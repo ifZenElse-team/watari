@@ -157,6 +157,13 @@ Fixes after the code and security review:
   and the rest is one summary record a minute with `connections` and
   `sources` counts. `bannin_rejected_total{reason="source"}` still counts
   every connection.
+- **Fixed: `bannin client remove -delete-slots` deleted the slots before the
+  client**, so a controller that was still running registered them again.
+  The file is now removed first, the command waits for the running service
+  to reload without the client (it reads `bannin_config_reloads_total` on
+  the local port; up to 22 s, no wait when the service is not running) and
+  then deletes the slots. A failed deletion no longer keeps the file: the
+  message names the clusters and the `bannin delete -cluster … -yes` to run.
 
 ### Added
 

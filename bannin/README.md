@@ -505,19 +505,22 @@ readable by the calling user).
 
 ```sh
 bannin client remove east                       # the slots stay until their lease expires
-bannin client remove east -delete-slots -yes    # first delete the slots of its clusters, then the file
+bannin client remove east -delete-slots -yes    # the file, then the slots of its clusters
 ```
 
 `remove` deletes only a file that `add` writes — `clients.d/<name>.yaml`; for
 a client defined in the main config or in another file it says which file to
 edit. Without `-delete-slots` it reports how many slots stay and the command
 that deletes them (`bannin delete -cluster … -yes`); with `-delete-slots`
-(needs `-yes`) the slots are deleted through the same path as `bannin delete
--cluster` and the file is removed only if that succeeded. A removal that
-would leave the configuration invalid (the last client, the only
-`allowed_sources`) is refused. Use `-delete-slots` for a cluster that is
-gone: a live controller registers its slots again until the service has
-dropped the client (up to 10 s).
+(needs `-yes`) the file is removed first, the command waits until the
+running service has reloaded its config without the client (it asks the
+local port, up to 22 s; no wait when the service is not running), and only
+then deletes the slots through the same path as `bannin delete -cluster` —
+so a controller that is still running cannot register them again in
+between. If deleting a slot fails, the file is already gone and the command
+says which `bannin delete -cluster … -yes` to run. A removal that would
+leave the configuration invalid (the last client, the only
+`allowed_sources`) is refused.
 
 `client add` and `client remove` need write access to the config directory
 (root); `client list` needs only to read the config.
@@ -677,7 +680,7 @@ client (its key no longer gets in):
 
 ```sh
 bannin client list                                # the client, its clusters, how many slots
-bannin client remove east -delete-slots -yes      # as root: the slots of its clusters, then clients.d/east.yaml
+bannin client remove east -delete-slots -yes      # as root: clients.d/east.yaml, then the slots of its clusters
 ```
 
 For a client that is written in the main config: delete it from `clients`
@@ -1047,7 +1050,7 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                 with the new entry, then writes clients.d/N.yaml; -update replaces the file
 bannin client list   [-config F] [-json] [-lang L]        clients of the effective config: clusters, slots, limit, file
 bannin client remove [-config F] [-delete-slots -yes] [-lang L] N
-                remove clients.d/N.yaml; -delete-slots -yes first deletes the slots of its clusters
+                remove clients.d/N.yaml; -delete-slots -yes then deletes the slots of its clusters
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]
                      [-name N] [-max-slots N] [-ttl 1h] [-lang L]
                 one-time join token: the cluster's controller registers itself with it;

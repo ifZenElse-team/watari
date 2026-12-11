@@ -499,19 +499,21 @@ east             east-watari  2      12      clients.d/east.yaml  sha256:…
 
 ```sh
 bannin client remove east                       # места останутся до конца аренды
-bannin client remove east -delete-slots -yes    # сначала удалить места его кластеров, затем файл
+bannin client remove east -delete-slots -yes    # файл, затем места его кластеров
 ```
 
 `remove` удаляет только файл, который пишет `add`, — `clients.d/<имя>.yaml`;
 для клиента из основного конфига или из другого файла команда называет файл,
 который нужно править. Без `-delete-slots` она сообщает, сколько мест
 осталось, и команду, которая их удалит (`bannin delete -cluster … -yes`); с
-`-delete-slots` (нужен `-yes`) места удаляются тем же путём, что и `bannin
-delete -cluster`, и файл удаляется, только если это удалось. Удаление, после
-которого конфиг перестал бы проходить проверку (последний клиент,
-единственный `allowed_sources`), получает отказ. `-delete-slots` — для
-кластера, которого больше нет: живой контроллер регистрирует свои места
-заново, пока служба не перестала принимать клиента (до 10 с).
+`-delete-slots` (нужен `-yes`) сначала удаляется файл, затем команда ждёт,
+пока работающая служба перечитает конфиг без клиента (спрашивает локальный
+порт, до 22 с; если служба не запущена — не ждёт), и только потом удаляет
+места тем же путём, что и `bannin delete -cluster`, — работающий контроллер
+не успеет завести их снова. Если место удалить не удалось, файла уже нет, и
+команда называет, какой `bannin delete -cluster … -yes` выполнить. Удаление,
+после которого конфиг перестал бы проходить проверку (последний клиент,
+единственный `allowed_sources`), получает отказ.
 
 `client add` и `client remove` требуют права записи в каталог конфига
 (root); `client list` достаточно читать конфиг.
@@ -667,7 +669,7 @@ Egress. Если кластер Kubernetes исчез целиком и без �
 
 ```sh
 bannin client list                                # клиент, его кластеры, сколько мест
-bannin client remove east -delete-slots -yes      # от root: места его кластеров, затем clients.d/east.yaml
+bannin client remove east -delete-slots -yes      # от root: clients.d/east.yaml, затем места его кластеров
 ```
 
 Для клиента, записанного в основном конфиге: удалите его из `clients`
@@ -1036,7 +1038,7 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                 с новой записью, затем пишет clients.d/N.yaml; -update заменяет файл
 bannin client list   [-config F] [-json] [-lang L]        клиенты итогового конфига: кластеры, места, предел, файл
 bannin client remove [-config F] [-delete-slots -yes] [-lang L] N
-                удалить clients.d/N.yaml; -delete-slots -yes сначала удаляет места его кластеров
+                удалить clients.d/N.yaml; -delete-slots -yes затем удаляет места его кластеров
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]
                      [-name N] [-max-slots N] [-ttl 1h] [-lang L]
                 одноразовый токен регистрации: контроллер кластера регистрируется по нему сам;
