@@ -98,6 +98,12 @@
   proxy.** The idle timeout of a keep-alive connection between requests was
   the value the instance started with; a reload now applies to it as it does
   to tunnelled connections.
+- **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile
+  frontend (`docker/dockerfile:1`) and the builder image
+  (`golang:1.27.5-alpine`) by digest, so a moved tag cannot change what is
+  built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
+  older Go 1.27.x switches to the release CI uses instead of carrying the
+  standard library advisories fixed since.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
