@@ -172,9 +172,10 @@ How the agent copes:
   commands do not interfere).
 - **Re-read before write and conditional write.** Every change starts by
   reading the files; the write is a fixed script inside the container: new
-  content to a temporary file next to the target, check of the current file's
-  sha256 against what was read, `chmod` as the old file, `sync`, `rename`,
-  `sync`. If the file changed since it was read (a person saved it), the write
+  content to a temporary file next to the target, check of its sha256
+  against what the agent sent (a stream cut on the way — a killed `docker
+  exec` — never becomes the file), check of the current file's sha256
+  against what was read, `chmod` as the old file, `sync`, `rename`, `sync`. If the file changed since it was read (a person saved it), the write
   is cancelled, the agent re-reads and retries (up to 5 times; after that —
   `busy`, reconciliation will finish). The checksum check and `rename` run
   back to back in one process — the race window is narrowed to microseconds

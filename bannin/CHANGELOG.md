@@ -128,10 +128,18 @@ Fixes after the code and security review:
   the agent answered 500 with the token already marked used, and every retry
   got `invalid_join_token`. Now the registration is taken back (the client
   file is removed, the token is valid again) and the retry goes through.
-- **Fixed: a config that failed to load was never tried again** until its
-  files changed. The poll (every 10 s) now retries it — the cause may be
-  outside the config files (a certificate file that is not there yet) — and
-  reports the same failure once, not every interval.
+- **Fixed: a config that could not be applied was never tried again** until
+  its files changed, even when the cause was outside them (a certificate
+  file of a new `tls` section that is not there yet, a file that could not
+  be read). The poll (every 10 s) now retries such a config and reports the
+  same failure once, not every interval; the log record has `retry: true`. A
+  file that is wrong in itself is still reported once and waits for an edit.
+- **Fixed: a server file could be replaced with a cut copy.** The write
+  script moved whatever arrived on its stdin into place; if the `docker exec`
+  client died mid-stream (timeout, service stop), `awg0.conf` or
+  `clientsTable` could be left truncated. The script now gets the sha256 of
+  the new content and verifies the temporary file before the rename; on a
+  mismatch nothing is written (the change is finished by reconciliation).
 
 ### Added
 
