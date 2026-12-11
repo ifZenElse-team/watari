@@ -289,7 +289,8 @@ ConfigMap обновляются подменой симлинка `..data`, и 
   меняется на лету, туннель не пересоздаётся (см. ниже). Адреса `listen.*`,
   `proxy.read_header_timeout` и весь блок `notify.queue` (хранилище, его
   пределы, Redis и его TLS) — после перезапуска: в журнале предупреждение, а
-  для очереди ещё и `notify.restart_needed: true` в `/status`, пока копию не
+  для очереди ещё и `notify.restart_needed: true` в `/status` (и заметка
+  контроллера `notify_restart_needed`), пока копию не
   перезапустят или блок не вернут к работающему. DNS и MTU туннелей — перезапуском
   затронутых туннелей.
 
@@ -1786,6 +1787,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `discovery_no_names` | note | SRV не дал имён подов, обнаружение по адресам |
 | `controller_config_error` | note | новая конфигурация контроллера не применена |
 | `config_unknown_keys` | note | в действующей конфигурации контроллера или экземпляров, перечисленных в `instances`, есть ключи, которых их версия не знает; ключи пропущены, остальное применено (файл написан для более новой версии: см. `docs/operator.ru.md`, «Обновления и расхождение версий»). Одна запись для контроллера и по одной на каждый набор ключей у экземпляров |
+| `notify_restart_needed` | note | экземпляры, перечисленные в `instances`, работают с прежним `notify.queue`: изменённый применяется их перезапуском |
 | `controller_config_split` | note | у копий контроллера разная конфигурация (хеш файла): новая доезжает до копий не одновременно |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded — если вид в `verdict.degrade_on`) | расхождения, см. ниже |
 | `account_pending` | degraded | управляемый выход копии ждёт параметров дольше `accounts.pending_grace` (2 мин; без блока `accounts` — тоже 2 мин, с объяснением «управляющий выключен»); в тексте — почему (агент недоступен, нет агента для выхода, последняя ошибка) |
@@ -1923,7 +1925,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `connections_total`, `connections_failed` | число | соединений через туннели с запуска / неудачных |
 | `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | число, байты | суммы по туннелям экземпляра |
 | `reload` | объект / null | перечитывание конфигурации и ключей: `ok`, `last_at`, `last_error` |
-| `notify` | объект / null | оповещения: `enabled`, `store` (по конфигурации), `active_store` (сейчас), `queued_in_memory` |
+| `notify` | объект / null | оповещения: `enabled`, `store` (по конфигурации), `active_store` (сейчас), `queued_in_memory`, `restart_needed` (добавлено позже; только когда true: `notify.queue` изменён и применяется перезапуском) |
 | `planned`, `planned_text` | строка | копия в плановом переходе: `scale_up` / `rollout` / `maintenance` (`""` — нет) и что происходит, с причиной и сроком; у такой копии `status_text` начинается с «плановое изменение — …» |
 
 #### `tunnels[]` — туннель (экземпляр × выход)

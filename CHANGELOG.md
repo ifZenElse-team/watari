@@ -368,7 +368,9 @@
   The queue is set up at start. A reload that changes the block now logs a
   WARN (once per changed value) and the instance `/status` shows
   `notify.restart_needed: true` until the instance is restarted or the
-  block is back to what runs.
+  block is back to what runs; the controller relays it
+  (`instances[].notify.restart_needed`) with the note
+  `notify_restart_needed` naming the instances.
 - **Fixed: one address that does not answer used up the whole connect
   timeout.** When a name resolves to several addresses,
   `proxy.connect_timeout` is now split between them (an equal share of the

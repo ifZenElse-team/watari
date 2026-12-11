@@ -34,6 +34,7 @@ func init() {
 		"report.issue.config_error":            "новая конфигурация контроллера не применена: {error}",
 		"report.issue.config_unknown_keys":     "в конфигурации контроллера есть ключи, которых эта версия контроллера не знает: {keys}; они пропущены, остальное применено (конфигурация написана для более новой версии)",
 		"report.issue.instance_unknown_keys":   "копии {instances} пропускают ключи конфигурации, которых их версия не знает: {keys} (конфигурация написана для более новой версии; остальное применено)",
+		"report.issue.notify_restart_needed":   "копии {instances} работают с прежней очередью оповещений (notify.queue изменён): новая применяется перезапуском копии",
 		"report.issue.no_instances":            "не найден ни один экземпляр",
 		"report.issue.no_instances_error":      "не найден ни один экземпляр ({error})",
 		"report.issue.no_instances_reachable":  "ни один экземпляр не отвечает",

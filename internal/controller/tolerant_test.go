@@ -121,6 +121,27 @@ func TestControllerReloadWithUnknownKeys(t *testing.T) {
 	}
 }
 
+// An instance whose notify.queue changed says restart_needed in /status; the
+// controller relays it in instances[].notify and as one note naming it.
+func TestInstanceNotifyRestartNeededRelayed(t *testing.T) {
+	a := newFake(t, "egress-0", "v1", allUp)
+	b := newFake(t, "egress-1", "v1", allUp)
+	a.set(func(r *app.StatusReport) { r.Notify.RestartNeeded = true })
+	tc := newCtl(t, staticConfig(2, a.addr(), b.addr()), nil)
+	r := tc.cycleNow(t)
+	wantVerdict(t, r, VerdictOK, "")
+	is := issuesOf(r, IssueNotifyRestartNeeded)
+	if len(is) != 1 || is[0].Severity != SeverityNote || !slices.Equal(is[0].Instances, []string{"egress-0"}) ||
+		!strings.Contains(is[0].Text, "egress-0") {
+		t.Fatalf("issues: %+v", r.Issues)
+	}
+	for _, ir := range r.Instances {
+		if ir.Notify == nil || ir.Notify.RestartNeeded != (ir.Name == "egress-0") {
+			t.Errorf("%s: notify %+v", ir.Name, ir.Notify)
+		}
+	}
+}
+
 // Instances that skip keys of their configuration say so in their /status;
 // the controller relays it: instances[].reload.unknown_config_keys and one
 // note per set of keys naming the instances.

@@ -309,7 +309,8 @@ symlink, and only re-reading sees that reliably.
   not recreated (see below). The `listen.*` addresses,
   `proxy.read_header_timeout` and the whole `notify.queue` block (the store,
   its limits, Redis and its TLS) — after a restart: a warning in the log,
-  and for the queue also `notify.restart_needed: true` in `/status` until
+  and for the queue also `notify.restart_needed: true` in `/status` (and
+  the controller's note `notify_restart_needed`) until
   the instance is restarted or the block is back to what runs. Tunnel DNS and MTU — by restarting the
   affected tunnels.
 
@@ -1890,6 +1891,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `discovery_no_names` | note | SRV gave no pod names, discovery by addresses |
 | `controller_config_error` | note | a new controller config was not applied |
 | `config_unknown_keys` | note | the active configuration of the controller, or of the instances listed in `instances`, has keys their version does not know; the keys are skipped and the rest is applied (the file was written for a newer version: see `docs/operator.md`, "Upgrades and version skew"). One entry for the controller, one per distinct set of keys for the instances |
+| `notify_restart_needed` | note | the instances listed in `instances` keep the previous `notify.queue`: the changed one is applied by restarting them |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
@@ -2027,7 +2029,7 @@ Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 | `connections_total`, `connections_failed` | number | connections through tunnels since start / failed |
 | `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | sums over the instance's tunnels |
 | `reload` | object / null | reload of the config and keys: `ok`, `last_at`, `last_error` |
-| `notify` | object / null | notifications: `enabled`, `store` (configured), `active_store` (current), `queued_in_memory` |
+| `notify` | object / null | notifications: `enabled`, `store` (configured), `active_store` (current), `queued_in_memory`, `restart_needed` (added later; only when true: `notify.queue` changed and is applied by a restart) |
 | `planned`, `planned_text` | string | the instance is in a planned transition: `scale_up` / `rollout` / `maintenance` (`""` — no) and what is happening, with the reason and the deadline; such an instance's `status_text` starts with "planned change — …" |
 
 #### `tunnels[]` — a tunnel (instance × upstream)
