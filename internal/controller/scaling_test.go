@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,8 +112,37 @@ func (e *scaleEnv) waitSynced(t *testing.T) {
 				}
 			}
 		}
+		confirmLists(s)
 		return true
 	})
+}
+
+// confirmLists marks the open watches of the scaler as confirmed now (under
+// s.mu). A healthy watch confirms itself in real time (events, bookmarks,
+// its regular reopening); a test moves the controller clock by minutes
+// between two steps, so the helper that has just compared the lists with
+// the fake API confirms them as a bookmark would. A watch that is broken or
+// in error is left as it is.
+func confirmLists(s *scaler) {
+	touch := func(mu *sync.Mutex, st *refState, now func() time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		if st.synced && st.connected && st.err == nil {
+			st.lastGood = now()
+		}
+	}
+	if r := s.sts; r != nil {
+		touch(&r.mu, &r.st, r.now)
+	}
+	if r := s.pods; r != nil {
+		touch(&r.mu, &r.st, r.now)
+	}
+	if r := s.nodes; r != nil {
+		touch(&r.mu, &r.st, r.now)
+	}
+	if r := s.ds; r != nil {
+		touch(&r.mu, &r.st, r.now)
+	}
 }
 
 // step: poll the instances (verdict), catch up with the API, one scaling evaluation.
@@ -940,5 +970,91 @@ func TestScalingTextsBilingual(t *testing.T) {
 	}
 	if r := relayed.localized(i18n.RU); r.Reason != local.Reason || r.Cause != local.Cause || r.Error != a.Error {
 		t.Fatalf("relayed action in Russian: %+v", r)
+	}
+}
+
+// An open watch is not a confirmation by itself: a connection that died
+// silently looks open. Without an event, a bookmark or a regular reopening
+// within stale_after the list is stale, and "the pod is certainly gone"
+// (immediate slot deletion) is not concluded from it.
+func TestOpenWatchWithoutConfirmationGoesStale(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	st := refState{synced: true, connected: true, lastGood: now}
+	if !st.fresh(now.Add(90*time.Second), 90*time.Second) {
+		t.Fatal("confirmed within stale_after, not fresh")
+	}
+	if st.fresh(now.Add(91*time.Second), 90*time.Second) {
+		t.Fatal("an open watch without any confirmation for longer than stale_after counts as fresh")
+	}
+	for stale, want := range map[time.Duration]time.Duration{90 * time.Second: 45 * time.Second, 10 * time.Second: 5 * time.Second,
+		30 * time.Second: 15 * time.Second, 10 * time.Minute: time.Minute} {
+		if got := watchLife(stale); got != want || 2*got > max(stale, 10*time.Second) {
+			t.Errorf("watchLife(%v) = %v, want %v", stale, got, want)
+		}
+	}
+
+	e := newScaleEnv(t, 2, "  mode: fixed\n  count: 2\n", []string{"n1", "n2"})
+	e.kube.reconcile()
+	e.step(t)
+	if e.tc.scale.sts.watchFor != 45*time.Second {
+		t.Fatalf("watch timeout for stale_after 90s: %v", e.tc.scale.sts.watchFor)
+	}
+	// egress-2 is outside the desired set and has no pod: gone as planned.
+	if !e.tc.scale.plannedGone("egress-2") {
+		t.Fatal("with fresh lists egress-2 is gone as planned")
+	}
+	// The watches stay open, nothing arrives (as on a dead connection).
+	e.tc.clk.Add(2 * time.Minute)
+	if e.tc.scale.plannedGone("egress-2") {
+		t.Fatal("immediate slot deletion decided from a watch that confirmed nothing for 2m")
+	}
+	if api := e.tc.Report().Scaling.API; api.Pods.Fresh || api.StatefulSet.Fresh || !api.Pods.Watching {
+		t.Fatalf("lists: %+v", api)
+	}
+	// An event confirms the list again.
+	e.kube.updatePod("egress-1", func(p *kPod) { p.Metadata.Labels["x"] = "1" })
+	waitUntil(t, "pods confirmed by an event", func() bool {
+		_, st := e.tc.scale.pods.snapshot()
+		return st.fresh(e.tc.clk.Now(), 90*time.Second)
+	})
+}
+
+// The API client could not be created at start (the CA file is not there
+// yet): the scaler tries again with a growing pause, not only after a
+// change of the settings.
+func TestScalingClientRetried(t *testing.T) {
+	e := newScaleEnv(t, 2, "  mode: fixed\n  count: 2\n", []string{"n1", "n2"})
+	e.kube.reconcile()
+	ca := e.kube.CAFile
+	hidden := ca + ".hidden"
+	if err := os.Rename(ca, hidden); err != nil {
+		t.Fatal(err)
+	}
+	s := e.tc.scale
+	s.step(t.Context())
+	if r := e.tc.Report(); r.Scaling.API.Error == "" || r.Scaling.API.OK {
+		t.Fatalf("api: %+v", r.Scaling.API)
+	}
+	if err := os.Rename(hidden, ca); err != nil {
+		t.Fatal(err)
+	}
+	s.step(t.Context()) // the pause has not passed
+	s.mu.Lock()
+	early := s.kc != nil
+	s.mu.Unlock()
+	if early {
+		t.Fatal("retried without a pause")
+	}
+	e.tc.clk.Add(kubeClientRetryMin)
+	s.step(t.Context())
+	s.mu.Lock()
+	ok := s.kc != nil && s.kcErr == nil
+	s.mu.Unlock()
+	if !ok {
+		t.Fatal("the API client was not created again after the CA file appeared")
+	}
+	r := e.step(t)
+	if !r.Scaling.API.OK || r.Scaling.API.Error != "" {
+		t.Fatalf("api after the retry: %+v", r.Scaling.API)
 	}
 }

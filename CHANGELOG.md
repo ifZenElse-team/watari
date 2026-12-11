@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Fixed (controller), smaller things:**
+  - Kubernetes API data counted as fresh for as long as a watch looked open,
+    whatever `scaling.kubernetes.stale_after` said; a connection that died
+    silently stayed "fresh" until the stream deadline, and the immediate
+    deletion of slots of instances stopped as planned relied on it. Data is
+    now fresh only if it was confirmed (a list, an event, a bookmark, a watch
+    opened or ended) within `stale_after`; a watch is reopened every
+    `stale_after/2` (at most a minute), so a healthy quiet one stays fresh;
+  - if the Kubernetes API client could not be created at start (for example
+    the CA file was not mounted yet), scaling stayed off until the settings
+    changed; it is retried with a growing pause (2 s to 1 min);
+  - a join token file that exists but cannot be read (permissions, not a
+    token) looked like "no token" and the controller silently never
+    registered; it is now `agent.join.state: failed` with the code
+    `join_token_unreadable` and the `agent_join_failed` issue names the file.
 - **Fixed: `watari -check` failed on every configuration with a managed
   upstream.** It tried to read a key file for each upstream, also for
   `key_source: managed`, which has none (the controller delivers the key).

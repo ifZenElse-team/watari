@@ -256,7 +256,11 @@ func (e *fleetEnv) waitAll() {
 			return false
 		}
 		nodes, _ := s.nodes.snapshot()
-		return len(nodes) == wantNodes
+		if len(nodes) != wantNodes {
+			return false
+		}
+		confirmLists(s)
+		return true
 	})
 }
 

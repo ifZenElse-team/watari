@@ -690,8 +690,18 @@ func (r *reflector[T]) watch(ctx context.Context, rv string) (string, int, error
 	}
 }
 
-// fresh: the data may be considered current: the watch is open, or it was
-// confirmed at most staleAfter ago.
+// fresh: the data may be considered current: it was confirmed (a list, an
+// event, a bookmark, a watch opened or ended normally) at most staleAfter
+// ago. An open watch alone is not a confirmation: a connection that died
+// silently stays "open" until its deadline. A healthy watch on a quiet
+// cluster confirms itself by ending and reopening (watchLife).
 func (s refState) fresh(now time.Time, staleAfter time.Duration) bool {
-	return s.synced && (s.connected && s.err == nil || now.Sub(s.lastGood) <= staleAfter)
+	return s.synced && now.Sub(s.lastGood) <= staleAfter
+}
+
+// watchLife is the watch timeoutSeconds for a given stale_after: at most
+// half of it (and at most a minute), so that a healthy stream without events
+// is confirmed twice within stale_after.
+func watchLife(staleAfter time.Duration) time.Duration {
+	return min(max(staleAfter/2, 5*time.Second), 60*time.Second)
 }
