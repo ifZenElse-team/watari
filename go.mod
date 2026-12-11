@@ -10,8 +10,8 @@ toolchain go1.27.5
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
-	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20260828
-	github.com/coder/websocket v1.8.15
+	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261116
+	github.com/coder/websocket v1.8.16
 	github.com/prometheus/client_golang v1.25.0
 	github.com/redis/go-redis/v9 v9.24.1
 	go.yaml.in/yaml/v3 v3.0.6

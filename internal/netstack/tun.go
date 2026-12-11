@@ -4,7 +4,7 @@
  */
 
 // A copy of package github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack,
-// version v3.1.20260828 (MIT license, see LICENSE next to it), with a fix
+// version v3.1.20261116 (MIT license, see LICENSE next to it), with a fix
 // for a race on close: see UPSTREAM.md. Changes are marked "egress:".
 
 package netstack
