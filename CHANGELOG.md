@@ -311,19 +311,23 @@
   unreachable for three attempts (a warning in the log) or started after the
   logout.
 - **Security: proxy limits against one client taking the whole instance.**
+  Both new limits are opt-in hardening: not set (or `0`), the proxy behaves
+  as before.
   - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
-    concurrent connections of one client address (IPv6: a /64). **Behaviour
-    change:** not set means half of `max_connections` (512 with the default
-    1024), where there was no such limit; a client over it gets HTTP 503
-    with the reason or a SOCKS5 "general failure" reply, counted as
-    `result="client_limit"` in `egress_proxy_connections_total` and logged
-    once per 10 s. Set it higher, or `0` (no limit), when all clients reach
-    the proxy from one address (a NodePort/LoadBalancer Service without the
-    client address) or one client pod needs more than half of the
+    concurrent connections of one client address (IPv6: a /64). A client
+    over it gets HTTP 503 with the reason or a SOCKS5 "general failure"
+    reply, counted as `result="client_limit"` in
+    `egress_proxy_connections_total` and logged once per 10 s. Recommended:
+    about half of `max_connections` (512 with the default 1024), unless all
+    clients reach the proxy from one address (a NodePort/LoadBalancer
+    Service without the client address) or one client pod needs most of the
     connections.
-  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`,
-    60 s): a plain HTTP request to a destination that accepts it and never
-    answers used to hang until the client gave up; it now ends with 504.
+  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`):
+    a plain HTTP request to a destination that accepts it and never answers
+    hangs until the client gives up; with the timeout set it ends with 504.
+    Not set by default because a non-streaming request to an LLM API can
+    wait minutes for its headers; set it above the slowest such request
+    (for example `10m`), or `60s` when no client makes such requests.
   - SOCKS5 clients refused over `max_connections` also get a failure reply
     instead of a closed connection.
 - **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile

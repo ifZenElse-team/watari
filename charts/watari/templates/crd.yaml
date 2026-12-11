@@ -534,11 +534,11 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 10m
                     responseHeaderTimeout:
-                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Empty: 60s.'
+                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Not set or 0: no limit. A limit such as 60s ends requests to a destination that never answers, but a non-streaming request to an LLM API can wait minutes for its headers: set it above the slowest such request.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                     maxConnectionsPerClient:
-                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set: half of maxConnections; 0: no limit. Raise it or set 0 when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
+                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set or 0: no limit. About half of maxConnections keeps one client from taking the whole instance; leave it unset when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
                       type: integer
                       format: int32
                       minimum: 0

@@ -146,16 +146,16 @@ func TestPerClientLimitLogRateLimited(t *testing.T) {
 	}
 }
 
-// The default per-client limit is half of max_connections; an explicit value
-// (0 included: no limit) wins; a negative one is a configuration error.
+// Both limits are opt-in: by default there is no per-client limit and no
+// response header timeout; an explicit value wins (0: no limit); a negative
+// one is a configuration error.
 func TestPerClientLimitFromConfig(t *testing.T) {
 	cfg := config.Default()
-	if got := proxy.PolicyFrom(&cfg).MaxPerClient; got != 512 {
-		t.Errorf("default: %d, want 512", got)
+	if got := proxy.PolicyFrom(&cfg).MaxPerClient; got != 0 {
+		t.Errorf("default: %d, want 0 (no limit)", got)
 	}
-	cfg.Proxy.MaxConnections = 1
-	if got := proxy.PolicyFrom(&cfg).MaxPerClient; got != 1 {
-		t.Errorf("max_connections 1: %d, want 1", got)
+	if got := proxy.PolicyFrom(&cfg).ResponseHeaderTimeout; got != 0 {
+		t.Errorf("default response_header_timeout: %v, want 0 (no limit)", got)
 	}
 	for _, v := range []int{0, 7} {
 		cfg.Proxy.MaxConnectionsPerClient = &v
@@ -163,21 +163,25 @@ func TestPerClientLimitFromConfig(t *testing.T) {
 			t.Errorf("explicit %d: %d", v, got)
 		}
 	}
-	if got := proxy.PolicyFrom(&cfg).ResponseHeaderTimeout; got != time.Minute {
-		t.Errorf("default response_header_timeout: %v", got)
-	}
 	base := "upstreams: [{name: a}]\n"
 	if _, err := config.Parse([]byte(base + "proxy: {max_connections_per_client: -1}\n")); err == nil || !strings.Contains(err.Error(), "proxy.max_connections_per_client") {
 		t.Errorf("negative limit: %v", err)
 	}
-	if _, err := config.Parse([]byte(base + "proxy: {response_header_timeout: 0s}\n")); err == nil || !strings.Contains(err.Error(), "proxy.response_header_timeout") {
-		t.Errorf("zero response_header_timeout: %v", err)
+	if _, err := config.Parse([]byte(base + "proxy: {response_header_timeout: -1s}\n")); err == nil || !strings.Contains(err.Error(), "proxy.response_header_timeout") {
+		t.Errorf("negative response_header_timeout: %v", err)
 	}
-	c, err := config.Parse([]byte(base + "proxy: {max_connections_per_client: 0, response_header_timeout: 5s}\n"))
+	c, err := config.Parse([]byte(base + "proxy: {response_header_timeout: 0s}\n"))
+	if err != nil {
+		t.Fatalf("zero response_header_timeout (no limit): %v", err)
+	}
+	if c.Proxy.PerClientLimit() != 0 || c.Proxy.ResponseHeaderTimeout.D() != 0 {
+		t.Errorf("parsed: %d %v", c.Proxy.PerClientLimit(), c.Proxy.ResponseHeaderTimeout)
+	}
+	c, err = config.Parse([]byte(base + "proxy: {max_connections_per_client: 300, response_header_timeout: 5s}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Proxy.PerClientLimit() != 0 || c.Proxy.ResponseHeaderTimeout.D() != 5*time.Second {
+	if c.Proxy.PerClientLimit() != 300 || c.Proxy.ResponseHeaderTimeout.D() != 5*time.Second {
 		t.Errorf("parsed: %d %v", c.Proxy.PerClientLimit(), c.Proxy.ResponseHeaderTimeout)
 	}
 }

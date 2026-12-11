@@ -268,8 +268,8 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | фактический выход каждого туннеля |
 | `proxy.httpPort`, `socks5Port` | `8888`, `1080` | `socks5Port: 0` — SOCKS5 выключен |
 | `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — туннельное соединение без данных и keep-alive соединение прокси между запросами |
-| `proxy.maxConnectionsPerClient` | половина `maxConnections` | одновременные соединения с одного адреса клиента на копию (IPv6 — /64); сверх него HTTP 503 / отказ SOCKS5, `result="client_limit"` в `egress_proxy_connections_total`. `0` — без предела. Поднимите (или `0`), если клиенты приходят с одного адреса: Service NodePort/LoadBalancer, скрывающий адрес клиента, или один под-клиент, которому по делу нужно больше половины соединений |
-| `proxy.responseHeaderTimeout` | `60s` | простой HTTP-запрос (не CONNECT) ждёт заголовков ответа назначения столько, затем 504 |
+| `proxy.maxConnectionsPerClient` | без предела | по желанию: одновременные соединения с одного адреса клиента на копию (IPv6 — /64); сверх него HTTP 503 / отказ SOCKS5, `result="client_limit"` в `egress_proxy_connections_total`. Рекомендуется около половины `maxConnections` (`512` при значении по умолчанию), чтобы один клиент не занял всю копию. Не задавайте, если клиенты приходят с одного адреса: Service NodePort/LoadBalancer, скрывающий адрес клиента, или один под-клиент, которому по делу нужна большая часть соединений |
+| `proxy.responseHeaderTimeout` | без предела | по желанию: простой HTTP-запрос (не CONNECT) ждёт заголовков ответа назначения столько, затем 504. Запрос к API LLM без потоковой передачи может ждать заголовков минуты, поэтому задавайте значение больше самого долгого такого запроса (например, `10m`) или `60s`, если таких запросов нет |
 | `proxy.allowedClients[]` | частные сети RFC 1918 и `fc00::/7` | второй рубеж после NetworkPolicy |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | или `least_latency` |

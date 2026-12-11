@@ -299,13 +299,14 @@ type Proxy struct {
 	ReadHeaderTimeout Duration `yaml:"read_header_timeout"`
 	// ResponseHeaderTimeout is how long a plain HTTP request (absolute URI)
 	// waits for the response headers of the destination after the request is
-	// sent; then the client gets 504. CONNECT and SOCKS5 are covered by
-	// idle_timeout.
+	// sent; then the client gets 504. Not set or 0: no limit (opt-in: a
+	// non-streaming request to an LLM API can wait minutes for its headers).
+	// CONNECT and SOCKS5 are covered by idle_timeout.
 	ResponseHeaderTimeout Duration `yaml:"response_header_timeout"`
 	// MaxConnectionsPerClient limits the simultaneous connections of one
 	// client address (an IPv6 /64 network counts as one client), so that one
-	// client cannot take the whole of max_connections. Not set: half of
-	// max_connections; 0: no limit.
+	// client cannot take the whole of max_connections. Not set or 0: no
+	// limit (opt-in hardening).
 	MaxConnectionsPerClient *int     `yaml:"max_connections_per_client"`
 	AllowedClients          []Prefix `yaml:"allowed_clients"`
 	ConnectPorts            []uint16 `yaml:"connect_ports"`
@@ -315,13 +316,13 @@ type Proxy struct {
 }
 
 // PerClientLimit is the effective limit of simultaneous connections of one
-// client address: max_connections_per_client, or half of max_connections
-// when it is not set; 0 means no limit.
+// client address: max_connections_per_client; 0 (also when it is not set)
+// means no limit.
 func (p Proxy) PerClientLimit() int {
 	if p.MaxConnectionsPerClient != nil {
 		return *p.MaxConnectionsPerClient
 	}
-	return max(1, p.MaxConnections/2)
+	return 0
 }
 
 // Reload configures re-reading the configuration and the keys.
@@ -477,8 +478,6 @@ func Default() Config {
 			ConnectTimeout:    Duration(3 * time.Second),
 			IdleTimeout:       Duration(10 * time.Minute),
 			ReadHeaderTimeout: Duration(10 * time.Second),
-
-			ResponseHeaderTimeout: Duration(60 * time.Second),
 			AllowedClients: []Prefix{
 				{netip.MustParsePrefix("10.0.0.0/8")},
 				{netip.MustParsePrefix("172.16.0.0/12")},
@@ -832,8 +831,8 @@ func (c *Config) Validate() error {
 	if p.ReadHeaderTimeout.D() <= 0 {
 		positive("proxy.read_header_timeout")
 	}
-	if p.ResponseHeaderTimeout.D() <= 0 {
-		positive("proxy.response_header_timeout")
+	if p.ResponseHeaderTimeout.D() < 0 {
+		atLeast("proxy.response_header_timeout", "0")
 	}
 	if p.MaxConnectionsPerClient != nil && *p.MaxConnectionsPerClient < 0 {
 		atLeast("proxy.max_connections_per_client", "0")
