@@ -244,7 +244,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.respectCapacity` | `true` | fixed: не больше копий, чем нод может их принять (одна копия на ноду) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | размещение и метаданные подов копий |
 | `copies.resources` | 50m/64Mi, предел памяти 256Mi | ресурсы контейнера копии |
-| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities |
+| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | сроки плановых изменений (`docs/reference.ru.md`, «Управление копиями») |
 | `servers[]` (обязательно, 1…16, ключ — `name`) | | серверы-выходы |
@@ -255,7 +255,9 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `servers[].agent.url`, `serverName`, `pins[]` | | агент bannin: `https://хост:порт`; отпечатки его ключа (или `peers.caSecretRef`) |
 | `servers[].agent.joinTokenSecretRef`: `name`, `key` | `key`: `token` | Secret с одноразовым токеном регистрации агента (`bannin token create` на сервере). Когда агент не знает ключ контроллера, контроллер один раз предъявляет токен, и агент сам регистрирует ключ. Результат: `status.servers[].agentJoin` (`joined` / `failed`, с `agentJoinMessage`), события `AgentJoined` (Normal) и `AgentJoinFailed` (Warning), проблема контроллера `agent_join_failed`. Токен, в котором отказано, не предъявляется снова, пока значение в Secret не изменится; про агент без токенов регистрации (старая версия или `tls.mode: ca`) говорится один раз. Secret монтирует в под контроллера kubelet (необязательный: может появиться позже и быть удалён после регистрации; новое значение доходит до пода примерно за минуту) — ни контроллер, ни оператор доступа к Secret не получают |
 | `servers[].title`, `hosting`, `city`, `country` | | описание для людей; `country` — ожидаемая страна выхода |
-| `tunnels.dns`, `mtu`, `endpointResolveInterval` | из параметров сервера, `0`, `5m` | |
+| `tunnels.dns` | `1.1.1.1`, `1.0.0.1` | серверы DNS на той стороне туннелей. Пусто при управляемых серверах — встроенная пара; она записывается в конфигурацию копий, чтобы DNS никогда не брался из параметров, приходящих на служебный порт без аутентификации. Пусто при одних файлах ключей — строка `DNS` файла ключа |
+| `tunnels.dnsFromServer` | `false` | `true` при пустом `tunnels.dns`: управляемые туннели берут серверы DNS, которые сообщает агент bannin (его `server.dns`). Только при действующей NetworkPolicy объекта: тот, кто дошёл до служебного порта копий, сможет подменить DNS ([модель угроз](#модель-угроз-что-может-тот-кто-украл-токен)) |
+| `tunnels.mtu`, `endpointResolveInterval` | `0` (из параметров сервера или 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret с файлами ключей; обязателен, если есть `keySource: file` |
 | `peers.cluster` | `<имя>-<id>`, например `watari-3fa9c1` | кластер в имени места у агента (`[a-z0-9-]{1,40}`). Значение по умолчанию составляет оператор: имя объекта — `<namespace>-<имя>`, если namespace назван не так, как объект, — и идентификатор этого кластера Kubernetes из 6 знаков; с параметром оператора `clusterName` — `<clusterName>-<имя>`; объект, который уже держит прежнее значение по умолчанию, сохраняет его ([Кластер мест peers](#несколько-объектов), [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). Действующее значение — `status.peers.cluster`. У Egress, работающих с одним агентом, — разное ([Несколько объектов](#несколько-объектов)). Сам `spec.peers` можно не писать: у всех полей есть значения по умолчанию |
 | `peers.clientSecretName` | — | Secret `kubernetes.io/tls` с клиентской парой контроллера; пусто — оператор создаст самоподписанную (`X-peers-client`) |
@@ -265,7 +267,9 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `health.expectStatus[]`, `interval`, `timeout`, `fall`, `rise` | любой, `15s`, `5s`, `2`, `2` | |
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | фактический выход каждого туннеля |
 | `proxy.httpPort`, `socks5Port` | `8888`, `1080` | `socks5Port: 0` — SOCKS5 выключен |
-| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | |
+| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — туннельное соединение без данных и keep-alive соединение прокси между запросами |
+| `proxy.maxConnectionsPerClient` | без предела | по желанию: одновременные соединения с одного адреса клиента на копию (IPv6 — /64); сверх него HTTP 503 / отказ SOCKS5, `result="client_limit"` в `egress_proxy_connections_total`. Рекомендуется около половины `maxConnections` (`512` при значении по умолчанию), чтобы один клиент не занял всю копию. Не задавайте, если клиенты приходят с одного адреса: Service NodePort/LoadBalancer, скрывающий адрес клиента, или один под-клиент, которому по делу нужна большая часть соединений |
+| `proxy.responseHeaderTimeout` | без предела | по желанию: простой HTTP-запрос (не CONNECT) ждёт заголовков ответа назначения столько, затем 504. Запрос к API LLM без потоковой передачи может ждать заголовков минуты, поэтому задавайте значение больше самого долгого такого запроса (например, `10m`) или `60s`, если таких запросов нет |
 | `proxy.allowedClients[]` | частные сети RFC 1918 и `fc00::/7` | второй рубеж после NetworkPolicy |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | или `least_latency` |
@@ -277,9 +281,11 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `rollout.soak`, `pause`, `verifyTimeout`, `minAvailable`, `canary` | `2m`, `30s`, `10m`, `0`, — | `docs/reference.ru.md`, «Выпуск версии» |
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (аварийное оповещение контроллера, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | язык оповещений Telegram копий и аварийного оповещения контроллера; переносится в `notify.telegram.language` и `alert.language` |
-| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` или `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
+| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` или `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS к Redis и Sentinel (блок есть — значит включён): `caSecretRef` (PEM с CA; пусто — системные корни), `serverName`, `insecureSkipVerify` (`false`). Без `tls` пароль и тексты оповещений идут по сети кластера открыто |
 | `ui.enabled`, `passwordSecretRef` | `false` | веб-интерфейс контроллера (только просмотр); пароль — открытый или хеш bcrypt |
-| `ui.sessionSecretRef`, `title`, `sessionTTL`, `trustedProxies`, `service` | создаётся, имя объекта, `12h` | |
+| `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | создаётся, имя объекта, `12h` | |
+| `ui.trustedProxies` | — | адреса или сети подов Ingress/Gateway, чьим `X-Forwarded-For`/`-Proto`/`-Host` верить. **Задавайте всегда, когда интерфейс опубликован через Ingress или Gateway, завершающий TLS** (значения чарта `uiIngress`, `uiHTTPRoute`): без этого у cookie сессии нет атрибута `Secure`, а предел попыток входа считает всех клиентов одним адресом прокси (четыре неверных пароля закрывают вход всем). При первом таком входе контроллер пишет в лог предупреждение с адресом прокси |
+| `ui.secureCookies` | `auto` | `Secure` у cookie интерфейса: `auto` — когда запрос пришёл по HTTPS по словам доверенного прокси; `always` — всегда (шлюз, адреса которого заранее неизвестны; вход по простому `http://localhost`, как при `kubectl port-forward`, тогда работает в Chrome и Firefox, но не в Safari); `never` |
 | `metrics.enabled` | `false` | `/metrics` для Prometheus у копий и контроллера на отдельном порту 9091 только для чтения (порт контейнера `metrics`); см. [Метрики](#метрики). Смена значения пересоздаёт поды (копии — выпуском версии) |
 | `metrics.from[]` | — (все) | кто может читать порт метрик (NetworkPolicyPeer) |
 | `metrics.podAnnotations` | `true` | добавить `prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path` подам копий и контроллера |
@@ -583,6 +589,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<основа>-operator` | `create: false` — взять существующий `serviceAccount.name` (тогда он обязателен); роли чарт привязывает к нему в любом случае |
 | `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать объекты Egress](#кто-может-создавать-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
+| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)) |
 | `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<имя>` (`<clusterName>-<namespace>-<имя>`, если namespace назван не так, как объект) вместо `<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
 | `lang`, `logLevel` | `en`, `info` | язык оператора (условия, события, `status.message`) и `spec.language` по умолчанию для объектов, где он не задан |
 | `extraArgs`, `extraEnv` | `[]` | дополнительные флаги `watari operator` (например `-resync=30s`) и переменные окружения его контейнера |
@@ -644,7 +651,9 @@ Hub переписаны на образ выпуска), проверяет п�
 поды и читать Secret — и больше никому. Не выдавайте `create` и `update` на
 `egresses` тем, кому не дали бы этого; там, где редакторы namespace не
 должны создавать объекты, задайте `rbac.aggregate: false` и привяжите свою
-роль.
+роль. Объекты, которые просят привилегированные поды, оператор отклоняет;
+при `allowUnsafeSecurityContext: true` — нет, и право записи становится
+доступом уровня ноды ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)).
 
 ### Имена и несколько релизов
 
@@ -1026,6 +1035,44 @@ kubelet, как и остальные секреты контроллера.
 Секреты, ConfigMap, exec, создание подов — нет (проверено `kubectl auth
 can-i` в сквозном прогоне: `update daemonsets` в чужом namespace — нет).
 
+### Кому можно писать объекты Egress
+
+`create`/`update` на `egresses` в namespace **равносильны администрированию
+этого namespace**. Выдавайте это право так же, как выдали бы там `admin`, а
+не как безобидное «может настраивать прокси»:
+
+- `spec.image` — любой образ: оператор запускает его как копии (и только
+  копии; контроллер всегда работает на образе самого оператора);
+- `spec.tunnels.keysSecretName` (Secret целиком, при сервере с
+  `keySource: file`), `notifications.telegram.tokenSecretRef`,
+  `notifications.queue.redis.passwordSecretRef` и
+  `notifications.queue.redis.tls.caSecretRef` (по одному ключу) называют
+  любой Secret этого namespace, и kubelet монтирует его в поды копий — поды
+  того самого образа, так что автор объекта может прочитать любой Secret
+  namespace. (Остальные ссылки — пароль и ключ сессий интерфейса, пара
+  ключей и CA для агентов, токены регистрации — монтируются в контроллер,
+  а он работает на образе оператора.);
+- поды — авторские: размещение по нодам, tolerations, метки, аннотации и
+  ресурсы передаются как есть.
+
+Чего оператор по умолчанию **не** даёт — больше, чем и так мог бы иметь под
+этого namespace: у копий нет токена ServiceAccount, нет пространств имён
+хоста, нет `hostPath`, а передаваемые `spec.copies.securityContext` /
+`podSecurityContext` отклоняются, если просят `privileged`,
+`allowPrivilegeEscalation`, добавленные capabilities, `procMount` не по
+умолчанию, профили seccomp/AppArmor `Unconfined` или `hostProcess` в Windows
+(объект получает `Reconciled=False`, причина `InvalidSpec`, поле названо, и
+из него ничего не применяется; уже работающие объекты продолжают работать
+как были). Администратор кластера снимает этот отказ для всего оператора
+значением чарта `allowUnsafeSecurityContext: true` (флаг оператора
+`-allow-unsafe-security-context`, переменная
+`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`); тогда право писать Egress — это
+доступ уровня ноды. Проверка не смотрит на `runAsUser`, `runAsNonRoot` и на
+контекст, в котором `allowPrivilegeEscalation` просто не указан: это
+обеспечивает **Pod Security Admission** — пометьте namespace с объектами
+Egress `pod-security.kubernetes.io/enforce: restricted`; поды Egress по
+умолчанию этот уровень проходят.
+
 ### Модель угроз: что может тот, кто украл токен
 
 - **Токен оператора, `watch.mode: all`.** Менять объекты Egress в любом
@@ -1053,9 +1100,31 @@ can-i` в сквозном прогоне: `update daemonsets` в чужом nam
   `/v1/replica`) закрыты NetworkPolicy, которую оператор создаёт по
   умолчанию: в копии — только контроллер своего Egress; в контроллер — его
   копии и поды оператора из namespace оператора. Подмена параметров туннеля
-  не уводит трафик (копия сверяет ключ сервера с закреплённым) — остаётся
-  отказ в обслуживании. CNI без NetworkPolicy — `proxy.networkPolicy.enabled:
+  не уводит трафик (копия сверяет ключ сервера с закреплённым) и не
+  подменяет DNS той стороны (оператор закрепляет `tunnels.dns` в
+  конфигурации копий; при `tunnels.dnsFromServer: true` — не закрепляет, и
+  DNS этого выхода подменить можно до следующей проверки контроллера: он
+  сравнивает DNS, о котором сообщает копия, с DNS агента и доставляет
+  параметры заново) — остаётся отказ в обслуживании. CNI без NetworkPolicy — `proxy.networkPolicy.enabled:
   false`, порты тогда открыты всем подам кластера: это осознанный риск.
+- **Под с метками контроллера.** Реплики контроллера не проверяют
+  подлинность друг друга. Они находят друг друга через headless Service
+  (выбор по меткам пода), ведущая — реплика с наименьшим адресом, отвечающая
+  на `/healthz`; NetworkPolicy тоже узнают контроллер по меткам. Поэтому
+  тот, кто может создать под в namespace объекта Egress, может дать ему
+  метки контроллера и (а) выдать себя за ведущую реплику: настоящие реплики
+  становятся ведомыми и перестают делать то, что делает только ведущая, —
+  регистрировать и продлевать места на VPN-серверах (без продления за
+  `peers.lease_ttl` агенты их удаляют: туннели к этим серверам теряются),
+  доставлять параметры, слать оповещение «нет исправных копий»; (б) прийти
+  на служебный порт копий как «контроллер» (см. предыдущий пункт: отказ в
+  обслуживании, трафик не уводится). Заставить копии ходить через другой
+  сервер или прочитать ключи так нельзя. Право создавать поды в этом
+  namespace, таким образом, — это право остановить этот выход; оно такое и
+  без того: такой под может смонтировать Secret с ключами. Держите Egress в
+  namespace, где поды создают только его администраторы (`watch.mode: own`:
+  namespace оператора). Lease в Kubernetes API закрыл бы (а) ценой
+  зависимости контроллера от API в его основной работе; этого не сделано.
 - **Порт метрик.** Служебный порт Prometheus не открывают: при
   `metrics.enabled` копии и контроллер отдают `GET /metrics` (и больше
   ничего, только чтение) на порту 9091, и NetworkPolicy открывают только
@@ -1068,7 +1137,10 @@ can-i` в сквозном прогоне: `update daemonsets` в чужом nam
   перечисляют в `proxy.networkPolicy.from`. `allowedClients` — второй рубеж
   по адресам.
 - **Интерфейс** слушает HTTP — снаружи только через Ingress/Gateway с TLS
-  (`SECURITY.md`).
+  (`SECURITY.md`), и этот прокси вносят в `ui.trustedProxies` (`Secure` у
+  cookie, предел попыток входа по клиентам). Выход передаётся между
+  репликами контроллера; реплика, которая была недоступна или запущена
+  позже, принимает скопированную cookie до `ui.sessionTTL`.
 
 ### Политики допуска (необязательно)
 
@@ -1085,7 +1157,11 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   egress-operator` и управляющего владельца Egress (объект с
   несуществующим владельцем к тому же за секунды удалит сборщик мусора). Шаблоны
   подов: без `hostNetwork`/`hostPID`/`hostIPC`, без томов `hostPath`, без
-  привилегированных и init-контейнеров; Deployment контроллера — только под
+  привилегированных и init-контейнеров, без `allowPrivilegeEscalation: true`,
+  без чего-либо в `capabilities.add`, без `procMount` не `Default`, без
+  профилей seccomp и AppArmor `Unconfined` (поэтому при включённых политиках
+  такой `spec.copies.securityContext` отклоняется, даже если оператор
+  запущен с `allowUnsafeSecurityContext`); Deployment контроллера — только под
   своим ServiceAccount `egress-controller-<имя>`; StatefulSet копий — без
   токена ServiceAccount. Secret — только `kubernetes.io/tls` и `Opaque` (не
   токены ServiceAccount). RoleBinding — только `egress-controller-<x>`,
@@ -1093,7 +1169,11 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   контроллера.
 - **Контроллер копий** (ServiceAccount с именем `egress-controller-*` и
   `egress-controller` файловой установки): только DaemonSet копий
-  (аннотация владельца, метка набора, имя `*-node`).
+  (аннотация владельца, метка набора, имя `*-node`), и шаблон их пода
+  подчинён тем же правилам, что шаблоны подов оператора выше, и без токена
+  ServiceAccount (`automountServiceAccountToken: false`, без своего
+  ServiceAccount) — шаблон, который контроллер пишет на самом деле, это
+  копия шаблона StatefulSet копий, и он проходит.
 
 Параметров у политик нет намеренно: Kubernetes разрешает параметры
 привязки раньше её `matchConditions`, и привязка «в namespace должен быть
@@ -1105,6 +1185,16 @@ namespace (без `namespaceLabel` — в любом, кроме запрещё�
 пока его не уберёт сборщик мусора, если у него нет настоящего владельца
 Egress) под ServiceAccount с именем `egress-controller-…`, с любым образом и
 любым Secret этого namespace, а также менять и удалять объекты egress там.
+Украденный токен контроллера всё ещё может запустить непривилегированный
+под без токена ServiceAccount на каждой ноде, до которой дотянется его
+namespace (DaemonSet с именем `…-node`, любой образ, любой смонтированный
+Secret этого namespace, любые селектор нод и tolerations).
+«Непривилегированный» здесь значит: без пространств имён хоста, без
+`hostPath`, без добавленных capabilities, без явного повышения привилегий;
+политики не требуют `runAsNonRoot`, сброса capabilities и
+`allowPrivilegeEscalation: false` (шаблон может их не указать и работать от
+root с capabilities среды исполнения по умолчанию) — этого требует Pod
+Security Admission `restricted` на namespace.
 Проверено в сквозном прогоне (server-side dry run от имени оператора:
 Deployment в `kube-system`, Deployment в namespace без метки, Deployment
 без метки оператора, Secret `service-account-token`, Secret без метки,
@@ -1169,8 +1259,12 @@ cordon/drain не делают вердикт degraded в пределах ср�
 `copies.terminationGracePeriodSeconds`). Долгий поток CONNECT (загрузка,
 WebSocket) через эту копию поэтому рвётся примерно через 30 секунд после
 того, как поду велели остановиться, и клиенту нужно переподключиться — он
-попадёт на другую копию. 25 секунд зашиты: более долгий срок завершения их
-не продлевает. Выпуск трогает копии по одной, так что при двух и более
+попадёт на другую копию. Более долгий срок завершения продлевает и
+ожидание: копия ждёт соединения столько, сколько срок завершения минус 10
+секунд (5 секунд `preStop` и 5 секунд на выход), так что
+`terminationGracePeriodSeconds: 315` даёт им 5 минут. Срок меньше 35 секунд
+25 секунд не сокращает (тогда Kubernetes останавливает под по истечении
+срока завершения). Выпуск трогает копии по одной, так что при двух и более
 копиях новым соединениям всегда есть куда идти.
 
 **Удаление.** `kubectl delete egress X`: финализатор

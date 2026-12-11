@@ -243,7 +243,7 @@ API server (CRD schema) and by the operator, identically.
 | `copies.respectCapacity` | `true` | fixed: no more instances than nodes can take (one instance per node) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | placement and metadata of instance pods |
 | `copies.resources` | 50m/64Mi, memory limit 256Mi | instance container resources |
-| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities |
+| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may write Egress objects](#who-may-write-egress-objects)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | planned change time limits (`docs/reference.md`, "Scaling") |
 | `servers[]` (required, 1…16, key `name`) | | upstream servers |
@@ -254,7 +254,9 @@ API server (CRD schema) and by the operator, identically.
 | `servers[].agent.url`, `serverName`, `pins[]` | | bannin agent: `https://host:port`; fingerprints of its key (or `peers.caSecretRef`) |
 | `servers[].agent.joinTokenSecretRef`: `name`, `key` | `key`: `token` | Secret with a one-time join token of the agent (`bannin token create` on the server). When the agent does not know the controller's key, the controller presents the token once and the agent registers the key by itself. The outcome: `status.servers[].agentJoin` (`joined` / `failed`, with `agentJoinMessage`), events `AgentJoined` (Normal) and `AgentJoinFailed` (Warning), the controller's issue `agent_join_failed`. A refused token is not presented again until the value in the Secret changes; an agent without join tokens (an older version, or `tls.mode: ca`) is said to be so once. The Secret is mounted into the controller pod by the kubelet (optional: it may appear later and be deleted after the registration; a new value reaches the pod within about a minute) — the controller and the operator get no access to Secrets |
 | `servers[].title`, `hosting`, `city`, `country` | | human-readable description; `country` is the expected exit country |
-| `tunnels.dns`, `mtu`, `endpointResolveInterval` | from server parameters, `0`, `5m` | |
+| `tunnels.dns` | `1.1.1.1`, `1.0.0.1` | DNS servers on the far side of the tunnels. Empty with managed servers: the built-in pair, written into the instance configuration so that DNS never comes from the parameters delivered to the unauthenticated service port. Empty with key files only: the `DNS` line of the key file |
+| `tunnels.dnsFromServer` | `false` | `true` with `tunnels.dns` empty: managed tunnels use the DNS servers the bannin agent reports (`server.dns` of the agent). Only with the NetworkPolicy of the object in force: whoever reaches the instances' service port can then replace the DNS ([threat model](#threat-model-what-a-stolen-token-allows)) |
+| `tunnels.mtu`, `endpointResolveInterval` | `0` (from server parameters, or 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret with key files; required if any `keySource: file` |
 | `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; an object that already holds an earlier default keeps it ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
 | `peers.clientSecretName` | — | `kubernetes.io/tls` Secret with the controller's client key pair; empty — the operator creates a self-signed one (`X-peers-client`) |
@@ -264,7 +266,9 @@ API server (CRD schema) and by the operator, identically.
 | `health.expectStatus[]`, `interval`, `timeout`, `fall`, `rise` | any, `15s`, `5s`, `2`, `2` | |
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | exit of every tunnel |
 | `proxy.httpPort`, `socks5Port` | `8888`, `1080` | `socks5Port: 0` disables SOCKS5 |
-| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | |
+| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — a tunnelled connection without data, and a keep-alive proxy connection between requests |
+| `proxy.maxConnectionsPerClient` | no limit | opt-in: concurrent connections of one client address per instance (IPv6: a /64); over it HTTP 503 / SOCKS5 failure, `result="client_limit"` in `egress_proxy_connections_total`. Recommended: about half of `maxConnections` (`512` with the default), so that one client cannot take the whole instance. Leave it unset when the clients share an address: a NodePort/LoadBalancer Service that hides the client address, or one client pod that legitimately holds most of the connections |
+| `proxy.responseHeaderTimeout` | no limit | opt-in: a plain HTTP request (not CONNECT) waits this long for the destination's response headers, then 504. A non-streaming request to an LLM API can wait minutes for its headers, so set it above the slowest such request (for example `10m`), or `60s` when no client makes such requests |
 | `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | or `least_latency` |
@@ -276,9 +280,11 @@ API server (CRD schema) and by the operator, identically.
 | `rollout.soak`, `pause`, `verifyTimeout`, `minAvailable`, `canary` | `2m`, `30s`, `10m`, `0`, — | `docs/reference.md`, "Rollout" |
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (the controller alert, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | language of the instances' Telegram notifications and the controller alert; written to `notify.telegram.language` and `alert.language` |
-| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
+| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS to Redis and Sentinel (the block present means on): `caSecretRef` (PEM of the CA; empty — the system roots), `serverName`, `insecureSkipVerify` (`false`). Without `tls` the password and the notification texts cross the cluster network in the clear |
 | `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash |
-| `ui.sessionSecretRef`, `title`, `sessionTTL`, `trustedProxies`, `service` | created, object name, `12h` | |
+| `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | created, object name, `12h` | |
+| `ui.trustedProxies` | — | addresses or networks of the Ingress/Gateway pods whose `X-Forwarded-For`/`-Proto`/`-Host` are trusted. **Set it whenever the UI is published through a TLS-terminating Ingress or Gateway** (chart values `uiIngress`, `uiHTTPRoute`): without it the session cookie has no `Secure` attribute and the login attempt limit counts all clients as the proxy's one address (four wrong passwords lock everyone out). The controller logs a warning naming the proxy address at the first such login |
+| `ui.secureCookies` | `auto` | `Secure` on the UI cookies: `auto` — when the request is HTTPS according to a trusted proxy; `always` — on every request (a gateway whose addresses are not known in advance; a login over plain `http://localhost`, as with `kubectl port-forward`, then works in Chrome and Firefox but not in Safari); `never` |
 | `metrics.enabled` | `false` | Prometheus `/metrics` of the instances and the controller on a separate read-only port 9091 (container port `metrics`); see [Metrics](#metrics). Changing it recreates the pods (the instances as a rollout) |
 | `metrics.from[]` | — (everyone) | who may read the metrics port (NetworkPolicyPeer) |
 | `metrics.podAnnotations` | `true` | add `prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path` to the instance and controller pods |
@@ -585,6 +591,7 @@ egress-operator`, `egress`, `egress-controller`), the metrics
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<base>-operator` | `create: false` uses the existing `serviceAccount.name` (required then); the chart binds its roles to it either way |
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create Egress objects](#who-may-create-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
+| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may write Egress objects](#who-may-write-egress-objects)) |
 | `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<name>` (`<clusterName>-<namespace>-<name>` when the namespace is not named as the object) instead of `<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
 | `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
@@ -648,7 +655,9 @@ it aggregates to `admin` and `edit`, who can already run pods and read
 Secrets there, and to nobody else. Do not grant `create` or `update` on
 `egresses` to anyone you would not let do that; where namespace editors
 must not create them, set `rbac.aggregate: false` and bind a role of your
-own.
+own. The operator refuses objects that ask for privileged pods; with
+`allowUnsafeSecurityContext: true` it does not, and write access becomes
+node-level access ([Who may write Egress objects](#who-may-write-egress-objects)).
 
 ### Names and several releases
 
@@ -1035,6 +1044,44 @@ secrets of the controller. No Secrets,
 ConfigMaps, exec or pod creation (checked with `kubectl auth can-i` in the
 end-to-end run: `update daemonsets` in another namespace — no).
 
+### Who may write Egress objects
+
+`create`/`update` on `egresses` in a namespace is **equivalent to
+administering that namespace**. Grant it as you would grant `admin` there,
+not as a harmless "may configure the proxy":
+
+- `spec.image` is any image: the operator runs it as the instances (and the
+  instances only; the controller always runs the operator's own image);
+- `spec.tunnels.keysSecretName` (a whole Secret, with a `keySource: file`
+  server), `notifications.telegram.tokenSecretRef`,
+  `notifications.queue.redis.passwordSecretRef` and
+  `notifications.queue.redis.tls.caSecretRef` (one key each) name any
+  Secret of the namespace, and the kubelet mounts it into the instance
+  pods — the pods of that image, so the author of the object can read every
+  Secret of the namespace. (The other references — UI password and session
+  key, peers client key pair and CA, join tokens — are mounted into the
+  controller, which runs the operator's image.);
+- the pods are the author's own: node placement, tolerations, labels,
+  annotations and resources are passed through.
+
+What the operator does **not** hand out by default is more than a pod of
+that namespace could have anyway: the instances have no ServiceAccount
+token, no host namespaces, no `hostPath`, and the passed-through
+`spec.copies.securityContext` / `podSecurityContext` are refused when they
+ask for `privileged`, `allowPrivilegeEscalation`, added capabilities, a
+non-default `procMount`, `Unconfined` seccomp/AppArmor profiles or Windows
+`hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
+with the field named, and nothing of it is applied; objects already running
+keep running as they were). The cluster administrator lifts this refusal
+for the whole operator with the chart value `allowUnsafeSecurityContext:
+true` (operator flag `-allow-unsafe-security-context`, environment
+`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`); then write access to Egress is
+node-level access. The check does not look at `runAsUser`, `runAsNonRoot`
+or a context that merely leaves `allowPrivilegeEscalation` out: enforce
+those with **Pod Security Admission** — label the namespaces that hold
+Egress objects `pod-security.kubernetes.io/enforce: restricted`; the
+default pods of an Egress pass that level.
+
 ### Threat model: what a stolen token allows
 
 - **Operator token, `watch.mode: all`.** Changing Egress objects in any
@@ -1063,10 +1110,33 @@ end-to-end run: `update daemonsets` in another namespace — no).
   creates by default: instances accept only the controller of their own
   Egress; the controller accepts its replicas and the operator pods of the
   operator namespace. Spoofing tunnel parameters does not divert traffic
-  (the instance checks the server key against the pinned one) — what
-  remains is denial of service. For a CNI without NetworkPolicy, set
+  (the instance checks the server key against the pinned one) and does not
+  replace the far-side DNS (the operator pins `tunnels.dns` in the instance
+  configuration; with `tunnels.dnsFromServer: true` it does not, and the
+  DNS of that upstream can be replaced until the controller's next check,
+  which compares the DNS the instance reports with the agent's and
+  delivers the parameters again) — what remains is denial of service. For a CNI without NetworkPolicy, set
   `proxy.networkPolicy.enabled: false`; the ports are then open to all pods
   in the cluster: this is a conscious risk.
+- **A pod with the controller's labels.** The controller replicas do not
+  authenticate each other. They find one another through the headless
+  Service (selected by pod labels), and the leader is the replica with the
+  lowest address that answers `/healthz`; the NetworkPolicies also tell the
+  controller by its labels. So whoever can create a pod in the namespace of
+  an Egress can give it the controller's labels and (a) pose as the leader:
+  the real replicas become followers and stop what only the leader does —
+  registering and renewing slots at the VPN servers (after
+  `peers.lease_ttl` without renewal the agents delete them: the tunnels to
+  those servers are lost), delivering parameters, the "no healthy
+  instances" alert; (b) reach the service port of the instances as "the
+  controller" (see the previous item: denial of service, no diversion of
+  traffic). It cannot make the instances use another server or read keys
+  this way. The right to create pods in that namespace is therefore the
+  right to stop this egress — it already is, such a pod can mount the key
+  Secret; keep an Egress in a namespace where only its administrators
+  create pods (`watch.mode: own`: the operator's namespace). A Lease in the
+  Kubernetes API would close (a), at the price of the controller depending
+  on the API for its main job; this is not done.
 - **Metrics port.** Prometheus does not get the service port: with
   `metrics.enabled` the instances and the controller serve `GET /metrics`
   (and nothing else, read-only) on port 9091, and the NetworkPolicies open
@@ -1079,7 +1149,10 @@ end-to-end run: `update daemonsets` in another namespace — no).
   are listed in `proxy.networkPolicy.from`. `allowedClients` is a second line
   of defence by address.
 - **The web UI** listens on HTTP — expose it only through an Ingress/Gateway
-  with TLS (`SECURITY.md`).
+  with TLS (`SECURITY.md`), and list that proxy in `ui.trustedProxies`
+  (cookie `Secure`, per-client login limit). A logout is shared between the
+  controller replicas; a replica that was unreachable or started later still
+  accepts a copied cookie until `ui.sessionTTL`.
 
 ### Admission policies (optional)
 
@@ -1096,7 +1169,11 @@ what RBAC cannot:
   egress-operator` and a controlling Egress owner (an object claiming a
   non-existent owner is also removed by the garbage collector within
   seconds). Pod templates: no `hostNetwork`/`hostPID`/`hostIPC`,
-  no `hostPath` volumes, no privileged or init containers; the controller
+  no `hostPath` volumes, no privileged or init containers, no
+  `allowPrivilegeEscalation: true`, nothing in `capabilities.add`, no
+  `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
+  profile (so with the policies on, such a `spec.copies.securityContext` is
+  denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
   Deployment runs as its own ServiceAccount `egress-controller-<name>` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
@@ -1104,7 +1181,11 @@ what RBAC cannot:
   the same namespace to the controller role.
 - **Controller** (ServiceAccounts named `egress-controller-*`, and
   `egress-controller` of a file-based installation): only the instance
-  DaemonSets (owner annotation, set label, name `*-node`).
+  DaemonSets (owner annotation, set label, name `*-node`), and their pod
+  template is held to the same rules as the operator's pod templates above,
+  without a ServiceAccount token (`automountServiceAccountToken: false`, no
+  ServiceAccount of its own) — the template the controller really writes is
+  a copy of the instance StatefulSet's and passes.
 
 The policies have no parameter resources on purpose: Kubernetes resolves
 the parameters of a binding before its `matchConditions`, so a binding
@@ -1116,7 +1197,15 @@ ones), a stolen operator token can still run a non-privileged pod
 (briefly, until the garbage collector removes it, if no Egress owns it)
 under a ServiceAccount named `egress-controller-…`, with any image and any
 Secret of that namespace mounted, and change or delete the egress objects
-there. Verified in the end-to-end run (server-side dry run as the
+there. A stolen controller token can still run a non-privileged pod
+without a ServiceAccount token on every node of its namespace's reach (a
+DaemonSet named `…-node`, any image, any Secret of that namespace mounted,
+any node selector and tolerations). "Non-privileged" here means: no host
+namespaces, no `hostPath`, no added capabilities, no explicit privilege
+escalation; the policies do not require `runAsNonRoot`, dropped
+capabilities or `allowPrivilegeEscalation: false` (a template may leave
+them out and run as root with the runtime's default capabilities) — Pod
+Security Admission `restricted` on the namespace does. Verified in the end-to-end run (server-side dry run as the
 operator: a Deployment in `kube-system`, a Deployment in an unlabelled
 namespace, a Deployment without the label, a `service-account-token`
 Secret, a Secret without the label, a RoleBinding of `default`, a
@@ -1183,8 +1272,11 @@ they are closed (the pod's grace period is 35 s,
 `copies.terminationGracePeriodSeconds`). A long-lived CONNECT stream (a
 download, a WebSocket) through that instance is therefore cut about 30 s
 after the pod was told to stop, and the client has to reconnect; it then
-lands on another instance. The 25 s are fixed: a larger grace period does
-not extend them. A rollout touches one instance at a time, so with two or
+lands on another instance. A larger grace period extends the draining: the
+instance waits for the connections the grace period minus 10 s (the 5 s of
+`preStop` and 5 s to exit), so `terminationGracePeriodSeconds: 315` lets
+them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
+(Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
 
 **Deletion.** `kubectl delete egress X`: the finalizer

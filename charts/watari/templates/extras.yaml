@@ -20,12 +20,46 @@ spec:
       {{- end }}
 ---
 {{- end }}
+{{- /*
+egress.vapPodTemplate: the validations of a pod template that both admission
+policies share (the operator's StatefulSets and Deployments, the
+controller's DaemonSets). They need the variable t = object.spec.template.spec.
+*/ -}}
+{{- define "egress.vapPodTemplate" }}
+    - expression: >-
+        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
+        !(has(variables.t.hostPID) && variables.t.hostPID) &&
+        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
+        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
+      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+{{- end }}
 {{- if .Values.admissionPolicy.enabled }}
 {{- $group := include "egress.apiGroup" . }}
 # The controller may create and change only the instances' DaemonSet: with
-# the owner annotation and the set label (docs/operator.md, "Permissions and
-# threat model"). Controllers are recognized by their ServiceAccount name
-# (egress-controller-<Egress>; egress-controller of a file-based installation).
+# the owner annotation and the set label, and with a pod template held to
+# the same rules as the instances' StatefulSet: no host namespaces, hostPath,
+# privileged or init containers, no privilege escalation, added
+# capabilities, procMount or Unconfined profiles, no ServiceAccount token
+# (docs/operator.md, "Permissions and threat model"). Controllers are
+# recognized by their ServiceAccount name (egress-controller-<Egress>;
+# egress-controller of a file-based installation).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -44,6 +78,9 @@ spec:
     - name: from-egress-controller
       expression: >-
         request.userInfo.username.matches('^system:serviceaccount:[^:]+:egress-controller(-[^:]+)?$')
+  variables:
+    - name: t
+      expression: object.spec.template.spec
   validations:
     - expression: >-
         has(object.metadata.annotations) && object.metadata.annotations[?'{{ $group }}/owner'].orValue('') == 'egress-controller' &&
@@ -51,6 +88,11 @@ spec:
         object.spec.template.metadata.labels[?'{{ $group }}/copies'].orValue('') == 'daemonset' &&
         object.metadata.name.endsWith('-node')
       message: the egress copies controller may only manage DaemonSets of egress copies
+    {{- include "egress.vapPodTemplate" . }}
+    - expression: >-
+        has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
+        (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
+      message: egress instances run without a ServiceAccount token
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -71,8 +113,9 @@ spec:
 # is split by resource (each policy type-checks against its own kinds):
 # objects - the label and the Egress owner on every object; pods - pod
 # templates without host namespaces, hostPath, privileged or init
-# containers, the controller Deployment as its own ServiceAccount, the
-# instances without a token; secrets - the tls and Opaque types only (not
+# containers, privilege escalation, added capabilities, procMount or
+# Unconfined profiles, the controller Deployment as its own ServiceAccount,
+# the instances without a token; secrets - the tls and Opaque types only (not
 # service-account-token); rolebindings - one controller ServiceAccount of
 # the same name bound to the controller role.
 {{- $op := include "egress.operator" . }}
@@ -130,14 +173,7 @@ spec:
     - name: t
       expression: object.spec.template.spec
   validations:
-    - expression: >-
-        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
-        !(has(variables.t.hostPID) && variables.t.hostPID) &&
-        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
-        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
-        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
-        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+    {{- include "egress.vapPodTemplate" $ }}
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&

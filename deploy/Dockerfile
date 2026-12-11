@@ -1,11 +1,16 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # watari: an image of a single static binary.
+# Both build inputs are pinned by digest (the digest of the multi-platform
+# index), so a moved tag cannot change what is built. The golang line is
+# updated by Dependabot (tag and digest together); the digest of the syntax
+# line above is updated by hand:
+#   docker buildx imagetools inspect docker/dockerfile:1
 # Locally:
 #   docker build -f deploy/Dockerfile -t watari:dev .
 # Several architectures at once (the compiler runs on the build machine and
 # cross-compiles, no emulation is needed):
 #   docker buildx build --platform linux/amd64,linux/arm64 -f deploy/Dockerfile .
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 RUN apk add --no-cache ca-certificates git
 ENV CGO_ENABLED=0

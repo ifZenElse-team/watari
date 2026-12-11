@@ -192,11 +192,21 @@ func (ss *slotState) clearErr() {
 
 // accountActive — the connection is in order: the slot has the instance's
 // current key, and the instance has this slot's parameters and the current
-// server fingerprint. The report uses the same condition (registered &&
-// delivered).
-func accountActive(place *client.Peer, ms *managed.Status, fp string) bool {
+// server fingerprint and DNS. The report uses the same condition (registered
+// && delivered). info: the server parameters, when known.
+func accountActive(place *client.Peer, ms *managed.Status, fp string, info *client.ServerInfo) bool {
 	return place != nil && ms != nil && place.PublicKey == ms.PublicKey && ms.State == managed.StateReady &&
-		ms.Address == place.Address && ms.ServerFingerprint == fp
+		ms.Address == place.Address && ms.ServerFingerprint == fp && serverDNSMatches(ms, info)
+}
+
+// serverDNSMatches reports whether the instance has the server's DNS. The
+// fingerprint does not cover what the sender of the parameters claims, so a
+// delivery to the unauthenticated service port that changes only the DNS
+// keeps it, and with spec.tunnels.dnsFromServer the tunnel uses that DNS.
+// True when it cannot be told: the server parameters are not known yet, or
+// the instance is older and does not report server_dns (nil).
+func serverDNSMatches(ms *managed.Status, info *client.ServerInfo) bool {
+	return info == nil || ms.ServerDNS == nil || slices.Equal(ms.ServerDNS, info.Client.DNS)
 }
 
 // observed — what the instance's /status says about its connection.
@@ -1091,7 +1101,7 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 		}
 		return &place
 	}
-	active := accountActive(placeP(), ms, fp) && ms.Slot == slot.String()
+	active := accountActive(placeP(), ms, fp, info) && ms.Slot == slot.String()
 	if !leader {
 		// The follower changes nothing, but does not trust a stale list either:
 		// if from its point of view the connection is not in order, the slot is
@@ -1166,7 +1176,7 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 		return place, have
 	}
 	delivered := ms.PublicKey == pub && ms.State == managed.StateReady && ms.Address == place.Address &&
-		ms.ServerFingerprint == info.Fingerprint && ms.Slot == slot.String()
+		ms.ServerFingerprint == info.Fingerprint && ms.Slot == slot.String() && serverDNSMatches(ms, info)
 	if delivered {
 		m.mu.Lock()
 		ss.clearErr() // the connection is in order — the previous error is stale
@@ -1283,9 +1293,9 @@ func (m *accountsManager) refresh(ctx context.Context) {
 			ss := m.slot(srv.Upstream, inst.name)
 			changed := ss.seen != obs
 			ss.seen = obs
-			fp := st.fingerprint
-			if st.info != nil {
-				fp = st.info.Fingerprint
+			fp, info := st.fingerprint, st.info
+			if info != nil {
+				fp = info.Fingerprint
 			}
 			var cur *client.Peer
 			if i := slices.IndexFunc(st.places, func(p client.Peer) bool { return p.Slot.Instance == inst.name }); i >= 0 {
@@ -1293,7 +1303,7 @@ func (m *accountsManager) refresh(ctx context.Context) {
 				cur = &p
 			}
 			m.mu.Unlock()
-			if !changed || accountActive(cur, ms, fp) {
+			if !changed || accountActive(cur, ms, fp, info) {
 				continue
 			}
 			if cl == nil {

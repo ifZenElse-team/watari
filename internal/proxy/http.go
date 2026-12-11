@@ -24,13 +24,16 @@ func (s *Server) ServeHTTP(l net.Listener) error {
 	hs := &http.Server{
 		Handler:           http.HandlerFunc(s.handleHTTP),
 		ReadHeaderTimeout: s.headerTO,
-		IdleTimeout:       s.pol().IdleTimeout,
-		ErrorLog:          nil,
+		// No IdleTimeout: http.Server reads it once, and the idle timeout
+		// must follow a configuration reload. Idle keep-alive connections
+		// are closed by trackIdle with the current proxy.idle_timeout.
+		ConnState: s.trackIdle,
+		ErrorLog:  nil,
 	}
 	s.mu.Lock()
 	s.httpSrvs = append(s.httpSrvs, hs)
 	s.mu.Unlock()
-	al := &admitListener{Listener: l, s: s, kind: kindHTTP, reject: rejectHTTP}
+	al := &admitListener{Listener: l, s: s, kind: kindHTTP, reject: s.rejectHTTP}
 	s.track(al)
 	// http.Server itself retries Accept after temporary errors (EMFILE etc.)
 	// with a backoff of up to 1 s; if it returned an error, the listener is
@@ -81,19 +84,33 @@ func (c *countedConn) Close() error {
 	return c.clientConn.Close()
 }
 
-func rejectHTTP(c net.Conn, result string) {
-	status := http.StatusForbidden
-	if result == resultLimit {
+// rejectHTTP answers a connection refused before any request was read. The
+// per-client limit says what happened, in the instance language (there is no
+// request to take a language from).
+func (s *Server) rejectHTTP(c net.Conn, result string) {
+	status, text := http.StatusForbidden, ""
+	switch result {
+	case resultLimit:
 		status = http.StatusServiceUnavailable
+	case resultClientLimit:
+		status = http.StatusServiceUnavailable
+		l := s.pol().Lang
+		if l == "" {
+			l = i18n.Default
+		}
+		text = i18n.T(l, "proxy.http.client_limit")
 	}
 	_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	writeStatus(c, status)
+	writeStatus(c, status, text)
 }
 
-func writeStatus(c net.Conn, status int) {
-	text := http.StatusText(status)
+// writeStatus writes a minimal response; text "" means the status text.
+func writeStatus(c net.Conn, status int, text string) {
+	if text == "" {
+		text = http.StatusText(status)
+	}
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s\n",
-		status, text, len(text)+1, text)
+		status, http.StatusText(status), len(text)+1, text)
 }
 
 // lang is the language of an error response: ?lang=, Accept-Language, then the
@@ -117,7 +134,7 @@ func statusFor(result string) int {
 	switch result {
 	case resultForbidden, resultPortDenied, resultClientDenied:
 		return http.StatusForbidden
-	case resultNoUpstream, resultLimit:
+	case resultNoUpstream, resultLimit, resultClientLimit:
 		return http.StatusServiceUnavailable
 	case resultTimeout:
 		return http.StatusGatewayTimeout
@@ -243,7 +260,7 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL = pr.In.URL
 			pr.Out.Host = pr.In.Host
 		},
-		Transport:     s.transport,
+		Transport:     s.transport.Load(),
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			res := classify(err)

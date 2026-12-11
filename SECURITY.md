@@ -22,20 +22,51 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   authentication** (`/status`, `/metrics`, and `PUT /v1/tunnels/{upstream}`
   on an instance). They are closed by the same NetworkPolicy: an instance
   accepts only its controller. Spoofing tunnel parameters does not divert
-  traffic (the server key is pinned in the instance configuration) — what
-  remains is denial of service. **Without a NetworkPolicy** (the CNI does
+  traffic (the server key is pinned in the instance configuration). It can
+  replace the far-side DNS of an upstream only where `tunnels.dns` is not
+  set: the operator always sets it for managed servers unless
+  `spec.tunnels.dnsFromServer: true`, and even then the controller delivers
+  the agent's parameters again at its next check (it compares the DNS the
+  instance reports); in a file-based installation set `tunnels.dns`
+  yourself. What remains otherwise is denial of service. **Without a NetworkPolicy** (the CNI does
   not support it, or a file-based installation without one) these ports are
   reachable by every pod in the cluster — close them some other way.
   Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`
   alone on a separate read-only port (9091), opened to `spec.metrics.from`.
+- **The controller replicas do not authenticate each other.** The leader is
+  the replica with the lowest address behind the headless Service that
+  answers `/healthz`, and the NetworkPolicies tell the controller by its pod
+  labels. Whoever can create a pod in the namespace of an Egress can give
+  it the controller's labels, pose as the leader (the real replicas stop
+  renewing slots at the VPN servers, delivering parameters and alerting)
+  and reach the service port of the instances: denial of service, no
+  diversion of traffic and no access to keys by this alone. Keep an Egress
+  in a namespace where only its administrators create pods.
 - **The web UI** is read-only with password login, and itself listens on
-  **HTTP**: expose it only through an Ingress/Gateway with TLS. Store the
+  **HTTP**: expose it only through an Ingress/Gateway with TLS, and list
+  that proxy in `ui.trusted_proxies` (`spec.ui.trustedProxies`): otherwise
+  the session cookie has no `Secure` attribute (`ui.secure_cookies: always`
+  forces it) and the login attempt limit sees every client as the proxy's
+  one address. A logout is passed to the other controller replica (signed
+  with the session key); a replica that was unreachable or started after the
+  logout accepts a copied cookie until `session_ttl` — change the password
+  to end all sessions at once. Store the
   password as a bcrypt hash (`watari controller ui-password`); a plain-text
   password in a Secret is accepted, but worse.
 - **Secrets** come only from files mounted from Secrets; they never reach
   the log, `/status`, metrics or error texts (tests check this). The private
   tunnel key of a managed upstream is born in the instance and never leaves
   it.
+- **Write access to Egress objects is namespace-admin-equivalent.** Whoever
+  may create or update an Egress chooses the image of the instance pods
+  (`spec.image`) and which Secrets of the namespace are mounted into them
+  (`spec.tunnels.keysSecretName` and the other Secret references), so they
+  can read every Secret of that namespace. The operator refuses security
+  contexts that would go beyond the namespace (`privileged`,
+  `allowPrivilegeEscalation`, added capabilities, `procMount`, `Unconfined`
+  profiles) unless the cluster administrator set
+  `allowUnsafeSecurityContext`; enforce the rest with Pod Security Admission
+  `restricted` on the namespaces that hold Egress objects.
 - **The operator** does not read Secrets (it only creates its own); its
   token allows creating workloads in the namespace — keep egress in a
   separate namespace. The controller can create DaemonSets — this is

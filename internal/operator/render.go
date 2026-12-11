@@ -11,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/awg"
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
@@ -75,6 +76,27 @@ func withPrevious(meta obj, prev []string) obj {
 	return meta
 }
 
+// Instance draining: the pod sleeps preStopSeconds while it leaves the
+// Service, then gets SIGTERM and lets the open connections run for the
+// shutdown timeout. The timeout is the grace period minus the preStop sleep
+// and shutdownMargin (time to close and exit before SIGKILL), and never less
+// than minShutdownSeconds, which the default grace period of 35 s gives.
+const (
+	preStopSeconds     = 5
+	shutdownMargin     = 5
+	minShutdownSeconds = 25
+)
+
+// shutdownTimeout is shutdown.timeout of the instances for the pod's
+// terminationGracePeriodSeconds (nil: the CRD default, 35).
+func shutdownTimeout(grace *int64) string {
+	g := int64(35)
+	if grace != nil {
+		g = *grace
+	}
+	return fmt.Sprintf("%ds", max(g-preStopSeconds-shutdownMargin, minShutdownSeconds))
+}
+
 func ownerRef(eg *v1.Egress) obj {
 	return obj{"apiVersion": v1.APIVersion, "kind": v1.Kind, "name": eg.Metadata.Name, "uid": eg.Metadata.UID,
 		"controller": true, "blockOwnerDeletion": true}
@@ -92,6 +114,19 @@ func (in *renderInput) managed() bool {
 
 func (in *renderInput) fileKeys() bool {
 	return slices.ContainsFunc(in.eg.Spec.Servers, func(s v1.ServerSpec) bool { return s.KeySource == "file" })
+}
+
+// redisTLS is the TLS block of the notification queue's Redis when TLS is in
+// use (store: redis, the block present and not disabled); nil otherwise.
+func redisTLS(s *v1.EgressSpec) *v1.RedisTLSSpec {
+	q := s.Notifications.Queue
+	if q.Store != "redis" || q.Redis == nil || q.Redis.TLS == nil {
+		return nil
+	}
+	if t := q.Redis.TLS; t.Enabled == nil || *t.Enabled {
+		return t
+	}
+	return nil
 }
 
 func socksPort(s *v1.EgressSpec) int32 {
@@ -194,8 +229,19 @@ func copiesConfig(in *renderInput) (string, error) {
 		socks = fmt.Sprintf(":%d", p)
 	}
 	tunnels := obj{"config_file": tunnelsDir + "/{instance}.{upstream}.conf", "endpoint_resolve_interval": durOr(s.Tunnels.EndpointResolveInterval, "5m")}
-	if len(s.Tunnels.DNS) > 0 {
+	switch {
+	case len(s.Tunnels.DNS) > 0:
 		tunnels["dns"] = s.Tunnels.DNS
+	case in.managed() && !s.Tunnels.DNSFromServer:
+		// The parameters of a managed upstream arrive on the instance's
+		// service port, which has no authentication: unless the object asks
+		// for the server's DNS, the far-side DNS is pinned here, so a spoofed
+		// delivery cannot replace it.
+		dns := make([]string, 0, len(awg.DefaultDNS))
+		for _, a := range awg.DefaultDNS {
+			dns = append(dns, a.String())
+		}
+		tunnels["dns"] = dns
 	}
 	if s.Tunnels.MTU > 0 {
 		tunnels["mtu"] = s.Tunnels.MTU
@@ -215,6 +261,14 @@ func copiesConfig(in *renderInput) (string, error) {
 	if len(s.Proxy.AllowedDestinations) > 0 {
 		proxy["allowed_destinations"] = s.Proxy.AllowedDestinations
 	}
+	// Written only when set: the instance has the defaults, and an instance
+	// image older than these keys keeps accepting the config.
+	if s.Proxy.ResponseHeaderTimeout != "" {
+		proxy["response_header_timeout"] = string(s.Proxy.ResponseHeaderTimeout)
+	}
+	if s.Proxy.MaxConnectionsPerClient != nil {
+		proxy["max_connections_per_client"] = *s.Proxy.MaxConnectionsPerClient
+	}
 	listen := obj{"http": fmt.Sprintf(":%d", s.Proxy.HTTPPort), "socks5": socks, "admin": fmt.Sprintf(":%d", adminPort)}
 	if s.Metrics.Enabled {
 		listen["metrics"] = fmt.Sprintf(":%d", metricsPort)
@@ -228,7 +282,7 @@ func copiesConfig(in *renderInput) (string, error) {
 		"selection": obj{"policy": s.Proxy.Selection},
 		"health":    health, "exit_detection": exit, "proxy": proxy,
 		"managed":  obj{"state_dir": stateDir},
-		"shutdown": obj{"timeout": "25s"},
+		"shutdown": obj{"timeout": shutdownTimeout(s.Copies.TerminationGracePeriodSeconds)},
 	}
 	notify := obj{}
 	if tg := s.Notifications.Telegram; tg != nil {
@@ -264,6 +318,19 @@ func copiesConfig(in *renderInput) (string, error) {
 		}
 		if q.Redis.PasswordSecretRef != nil {
 			r["password_file"] = redisDir + "/password"
+		}
+		if t := redisTLS(s); t != nil {
+			tl := obj{"enabled": true}
+			if t.CASecretRef != nil {
+				tl["ca_file"] = redisCADir + "/ca.crt"
+			}
+			if t.ServerName != "" {
+				tl["server_name"] = t.ServerName
+			}
+			if t.InsecureSkipVerify {
+				tl["insecure_skip_verify"] = true
+			}
+			r["tls"] = tl
 		}
 		notify["queue"] = obj{"store": "redis", "redis": r}
 	}
@@ -364,6 +431,10 @@ func controllerConfig(in *renderInput) (string, error) {
 			"title": cmp.Or(s.UI.Title, in.eg.Metadata.Name)}
 		if len(s.UI.TrustedProxies) > 0 {
 			ui["trusted_proxies"] = s.UI.TrustedProxies
+		}
+		// auto is the controller's default: written only when it differs.
+		if m := s.UI.SecureCookies; m != "" && m != "auto" {
+			ui["secure_cookies"] = m
 		}
 		cfg["ui"] = ui
 	}
@@ -502,6 +573,10 @@ func statefulSet(in *renderInput) desired {
 		mounts = append(mounts, obj{"name": "redis", "mountPath": redisDir, "readOnly": true})
 		vols = append(vols, secretVolume("redis", q.Redis.PasswordSecretRef.Name, keyItem(q.Redis.PasswordSecretRef.Key, "password")))
 	}
+	if t := redisTLS(s); t != nil && t.CASecretRef != nil {
+		mounts = append(mounts, obj{"name": "redis-ca", "mountPath": redisCADir, "readOnly": true})
+		vols = append(vols, secretVolume("redis-ca", t.CASecretRef.Name, keyItem(t.CASecretRef.Key, "ca.crt")))
+	}
 	ports := []obj{{"name": "http-proxy", "containerPort": s.Proxy.HTTPPort}}
 	if p := socksPort(s); p > 0 {
 		ports = append(ports, obj{"name": "socks5", "containerPort": p})
@@ -525,7 +600,7 @@ func statefulSet(in *renderInput) desired {
 		"startupProbe":   obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 1, "failureThreshold": 30},
 		"readinessProbe": obj{"httpGet": obj{"path": "/readyz", "port": "admin"}, "periodSeconds": 5, "failureThreshold": 2},
 		"livenessProbe":  obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 20, "failureThreshold": 3},
-		"lifecycle":      obj{"preStop": obj{"sleep": obj{"seconds": 5}}},
+		"lifecycle":      obj{"preStop": obj{"sleep": obj{"seconds": preStopSeconds}}},
 		"volumeMounts":   mounts,
 	}
 	podSpec := obj{

@@ -72,6 +72,8 @@ type instanceStatus struct {
 		Store       string `json:"store"`
 		ActiveStore string `json:"active_store"`
 		Queued      int    `json:"queued_in_memory"`
+		// Added later: notify.queue changed, applied only by a restart.
+		RestartNeeded bool `json:"restart_needed"`
 	} `json:"notify"`
 	// The second version of the instance's /status.
 	Node          string     `json:"node"`

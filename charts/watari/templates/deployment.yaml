@@ -94,6 +94,10 @@ spec:
             - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
               value: {{ include "egress.nodesRole" . | quote }}
             {{- end }}
+            {{- if .Values.allowUnsafeSecurityContext }}
+            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+              value: "true"
+            {{- end }}
             {{- if .Values.clusterName }}
             - name: EGRESS_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}

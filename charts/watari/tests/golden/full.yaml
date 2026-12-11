@@ -155,7 +155,7 @@ spec:
                       type: string
                       maxLength: 512
                     tag:
-                      description: 'Tag. Empty: the tag of the operator image (if the repository is not set either).'
+                      description: 'Tag. Not set: the tag of the operator image (if the repository is not set either).'
                       type: string
                       maxLength: 128
                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
@@ -272,7 +272,7 @@ spec:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     terminationGracePeriodSeconds:
-                      description: 'terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.'
+                      description: terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
                       type: integer
                       format: int64
                       default: 35
@@ -405,11 +405,14 @@ spec:
                   type: object
                   properties:
                     dns:
-                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.'
+                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.'
                       type: array
                       items:
                         type: string
                       maxItems: 4
+                    dnsFromServer:
+                      description: 'true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.'
+                      type: boolean
                     mtu:
                       description: 'Tunnel MTU; 0: from the parameters, or 1280.'
                       type: integer
@@ -598,10 +601,20 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 5s
                     idleTimeout:
-                      description: Connection idle timeout.
+                      description: 'Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 10m
+                    responseHeaderTimeout:
+                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Not set or 0: no limit. A limit such as 60s ends requests to a destination that never answers, but a non-streaming request to an LLM API can wait minutes for its headers: set it above the slowest such request.'
+                      type: string
+                      pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
+                    maxConnectionsPerClient:
+                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set or 0: no limit. About half of maxConnections keeps one client from taking the whole instance; leave it unset when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 100000
                     allowedClients:
                       description: Client networks allowed to use the proxy.
                       type: array
@@ -848,6 +861,39 @@ spec:
                               description: Key prefix.
                               type: string
                               maxLength: 64
+                            tls:
+                              description: 'TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).'
+                              type: object
+                              properties:
+                                enabled:
+                                  description: Use TLS (yes when the block is present).
+                                  type: boolean
+                                  default: true
+                                caSecretRef:
+                                  description: 'CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.'
+                                  type: object
+                                  required:
+                                    - name
+                                    - key
+                                  properties:
+                                    name:
+                                      description: Name of the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                    key:
+                                      description: Key in the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                serverName:
+                                  description: 'Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).'
+                                  type: string
+                                  maxLength: 253
+                                insecureSkipVerify:
+                                  description: 'Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.'
+                                  type: boolean
                       x-kubernetes-validations:
                         - rule: '!has(self.store) || self.store != ''redis'' || (has(self.redis) && ((has(self.redis.addr) && self.redis.addr != '''') || (has(self.redis.sentinelAddrs) && size(self.redis.sentinelAddrs) > 0)))'
                           message: 'store: redis requires redis.addr or redis.sentinelAddrs'
@@ -907,11 +953,19 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 12h
                     trustedProxies:
-                      description: Networks of reverse proxies trusted for X-Forwarded-For.
+                      description: 'Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy''s address.'
                       type: array
                       items:
                         type: string
                       maxItems: 16
+                    secureCookies:
+                      description: 'Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.'
+                      type: string
+                      enum:
+                        - auto
+                        - always
+                        - never
+                      default: auto
                     service:
                       description: Service of the UI (<name>-ui).
                       type: object
@@ -1572,6 +1626,8 @@ spec:
               value: "ClusterRole"
             - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
               value: "egress-operator-controller-nodes"
+            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+              value: "true"
             - name: EGRESS_CLUSTER_NAME
               value: "cluster-a"
             - name: EGRESS_LEASE
@@ -1775,9 +1831,13 @@ spec:
 ---
 # Source: watari/templates/extras.yaml
 # The controller may create and change only the instances' DaemonSet: with
-# the owner annotation and the set label (docs/operator.md, "Permissions and
-# threat model"). Controllers are recognized by their ServiceAccount name
-# (egress-controller-<Egress>; egress-controller of a file-based installation).
+# the owner annotation and the set label, and with a pod template held to
+# the same rules as the instances' StatefulSet: no host namespaces, hostPath,
+# privileged or init containers, no privilege escalation, added
+# capabilities, procMount or Unconfined profiles, no ServiceAccount token
+# (docs/operator.md, "Permissions and threat model"). Controllers are
+# recognized by their ServiceAccount name (egress-controller-<Egress>;
+# egress-controller of a file-based installation).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1802,6 +1862,9 @@ spec:
     - name: from-egress-controller
       expression: >-
         request.userInfo.username.matches('^system:serviceaccount:[^:]+:egress-controller(-[^:]+)?$')
+  variables:
+    - name: t
+      expression: object.spec.template.spec
   validations:
     - expression: >-
         has(object.metadata.annotations) && object.metadata.annotations[?'watari.ifzenelse.space/owner'].orValue('') == 'egress-controller' &&
@@ -1809,6 +1872,33 @@ spec:
         object.spec.template.metadata.labels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
         object.metadata.name.endsWith('-node')
       message: the egress copies controller may only manage DaemonSets of egress copies
+    - expression: >-
+        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
+        !(has(variables.t.hostPID) && variables.t.hostPID) &&
+        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
+        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
+      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
+        (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
+      message: egress instances run without a ServiceAccount token
 ---
 # Source: watari/templates/extras.yaml
 # The operator (its ServiceAccount only) may create, change and delete only
@@ -1820,8 +1910,9 @@ spec:
 # is split by resource (each policy type-checks against its own kinds):
 # objects - the label and the Egress owner on every object; pods - pod
 # templates without host namespaces, hostPath, privileged or init
-# containers, the controller Deployment as its own ServiceAccount, the
-# instances without a token; secrets - the tls and Opaque types only (not
+# containers, privilege escalation, added capabilities, procMount or
+# Unconfined profiles, the controller Deployment as its own ServiceAccount,
+# the instances without a token; secrets - the tls and Opaque types only (not
 # service-account-token); rolebindings - one controller ServiceAccount of
 # the same name bound to the controller role.
 apiVersion: admissionregistration.k8s.io/v1
@@ -1915,6 +2006,21 @@ spec:
         variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
       message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: egress pods may not use Unconfined seccomp or AppArmor profiles
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&

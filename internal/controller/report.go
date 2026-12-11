@@ -72,6 +72,7 @@ const (
 	IssueControllerConfigError = "controller_config_error" // the new controller configuration is not applied
 	IssueControllerConfigSplit = "controller_config_split" // note: controller replicas have different configurations (they arrive at different times)
 	IssueConfigUnknownKeys     = "config_unknown_keys"     // note: the controller or instances ignore configuration keys their version does not know
+	IssueNotifyRestartNeeded   = "notify_restart_needed"   // note: instances run another notify.queue than configured until restarted
 )
 
 // Instance states in the report.
@@ -367,6 +368,9 @@ type InstanceNotify struct {
 	Store          string `json:"store"`        // configured: memory | redis
 	ActiveStore    string `json:"active_store"` // in use now
 	QueuedInMemory int    `json:"queued_in_memory"`
+	// RestartNeeded: notify.queue in the configuration differs from the one
+	// in use; it is applied only by a restart of the instance.
+	RestartNeeded bool `json:"restart_needed,omitempty"`
 }
 
 // Cell is instance × upstream in brief (details are in tunnels[]).
@@ -1022,7 +1026,8 @@ func build(in buildInput) Report {
 			}
 			ir.Reload = &InstanceReload{OK: st.Reload.OK, LastAt: ptrTimeP(st.Reload.LastAt), LastError: oneline.Join(st.Reload.LastError),
 				UnknownConfigKeys: slices.Clone(st.Reload.UnknownConfigKeys)}
-			ir.Notify = &InstanceNotify{Enabled: st.Notify.Enabled, Store: st.Notify.Store, ActiveStore: st.Notify.ActiveStore, QueuedInMemory: st.Notify.Queued}
+			ir.Notify = &InstanceNotify{Enabled: st.Notify.Enabled, Store: st.Notify.Store, ActiveStore: st.Notify.ActiveStore, QueuedInMemory: st.Notify.Queued,
+				RestartNeeded: st.Notify.RestartNeeded}
 		}
 		usable := r.fresh && t.inDiscovery
 		tr, changing := transit[ir.Name]
@@ -1288,6 +1293,18 @@ func build(in buildInput) Report {
 		slices.Sort(insts)
 		rep.addM(SeverityNote, IssueConfigUnknownKeys, i18n.M("report.issue.instance_unknown_keys",
 			"instances", strings.Join(insts, ", "), "keys", strings.ReplaceAll(k, "\x00", ", ")), insts, nil)
+	}
+
+	var restart []string
+	for _, ir := range rep.Instances {
+		if ir.Notify != nil && ir.Notify.RestartNeeded {
+			restart = append(restart, ir.Name)
+		}
+	}
+	if len(restart) > 0 {
+		slices.Sort(restart)
+		rep.addM(SeverityNote, IssueNotifyRestartNeeded, i18n.M("report.issue.notify_restart_needed",
+			"instances", strings.Join(restart, ", ")), restart, nil)
 	}
 
 	applyAccounts(&rep, in, rows)

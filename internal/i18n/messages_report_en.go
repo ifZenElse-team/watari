@@ -36,6 +36,7 @@ func init() {
 		"report.issue.config_error":            "the new controller configuration is not applied: {error}",
 		"report.issue.config_unknown_keys":     "the controller configuration has keys this version of the controller does not know: {keys}; they are ignored, the rest is applied (the configuration was written for a newer version)",
 		"report.issue.instance_unknown_keys":   "instances {instances} ignore configuration keys their version does not know: {keys} (the configuration was written for a newer version; the rest is applied)",
+		"report.issue.notify_restart_needed":   "instances {instances} keep the previous notification queue (notify.queue changed): it is applied by a restart of the instance",
 		"report.issue.no_instances":            "no instance found",
 		"report.issue.no_instances_error":      "no instance found ({error})",
 		"report.issue.no_instances_reachable":  "no instance is answering",

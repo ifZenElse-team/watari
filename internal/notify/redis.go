@@ -3,6 +3,8 @@ package notify
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -140,8 +142,13 @@ func newRedisStore(q config.Queue, instance string) (*redisStore, error) {
 		}
 		password = strings.TrimSpace(string(b))
 	}
+	tlsConfig, err := redisTLS(rc.TLS)
+	if err != nil {
+		return nil, err
+	}
 	to := rc.Timeout.D()
 	opt := &redis.UniversalOptions{
+		TLSConfig:        tlsConfig,
 		Addrs:            []string{rc.Addr},
 		MasterName:       rc.MasterName,
 		Username:         rc.Username,
@@ -169,6 +176,29 @@ func newRedisStore(q config.Queue, instance string) (*redisStore, error) {
 		owner:  instance + "/" + hex.EncodeToString(rnd),
 		to:     to,
 	}, nil
+}
+
+// redisTLS builds the TLS settings of the Redis and Sentinel connections;
+// nil when TLS is off. With an empty ServerName the client checks the
+// certificate against the host of the address it connects to.
+func redisTLS(t config.RedisTLS) (*tls.Config, error) {
+	if !t.Enabled {
+		return nil, nil
+	}
+	c := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: t.ServerName,
+		InsecureSkipVerify: t.InsecureSkipVerify} //nolint:gosec // off by default; an explicit setting of the administrator
+	if t.CAFile != "" {
+		pem, err := os.ReadFile(t.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("CA file of Redis: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, errors.New("CA file of Redis: no certificates in it")
+		}
+		c.RootCAs = pool
+	}
+	return c, nil
 }
 
 func (r *redisStore) dueKey() string { return r.prefix + "notify:due" }

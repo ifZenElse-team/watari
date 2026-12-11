@@ -58,12 +58,18 @@ type Options struct {
 	// at the end. "": the identifier. An explicit spec.peers.cluster is taken
 	// as is.
 	ClusterName string
-	LeaseName   string
-	Identity    string
-	Listen      string
-	Resync      time.Duration
-	Workers     int
-	Log         *slog.Logger
+	// AllowUnsafeSecurityContext lifts the check of the security contexts an
+	// Egress passes to the instance pods (unsafeSecurityContexts): privileged,
+	// added capabilities and the like are then applied as written. Off by
+	// default; the cluster administrator's decision (chart value
+	// allowUnsafeSecurityContext).
+	AllowUnsafeSecurityContext bool
+	LeaseName                  string
+	Identity                   string
+	Listen                     string
+	Resync                     time.Duration
+	Workers                    int
+	Log                        *slog.Logger
 	// Lang is the operator language: condition and event messages,
 	// status.message, and the default spec.language of the rendered configs.
 	// "" means English.

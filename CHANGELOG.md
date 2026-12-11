@@ -238,6 +238,160 @@
     when a finalizer hangs), GitOps (Flux, Argo CD, fields owned by the
     controllers, promotion), scrape configuration and alerts, what an
     instance restart does to long connections.
+- **Security: parameters delivered to an instance can no longer replace the
+  far-side DNS under the operator.** `PUT /v1/tunnels/{upstream}` on the
+  instance's service port has no authentication (the NetworkPolicy closes
+  it), and the instance used the DNS servers of the delivered parameters
+  whenever `tunnels.dns` was not set — which the operator left unset unless
+  `spec.tunnels.dns` was given. Whoever reached the port (a cluster without
+  NetworkPolicy support) could repeat a delivery with other DNS servers and
+  have the destination names of that upstream resolved by them. Now:
+  - the operator always writes `tunnels.dns` for an object with managed
+    servers: `spec.tunnels.dns`, or the built-in `1.1.1.1, 1.0.0.1` when it
+    is empty. **Behaviour change:** an object with an empty
+    `spec.tunnels.dns` used the DNS servers its bannin agent reports
+    (`server.dns` of the agent, `1.1.1.1, 1.0.0.1` unless changed there); if
+    your agent reports other servers and you want them, write them into
+    `spec.tunnels.dns`, or set the new `spec.tunnels.dnsFromServer: true`
+    (the previous behaviour; only with the NetworkPolicy in force). Objects
+    with key files only are unchanged (the `DNS` line of the key file);
+  - the instance's `/status` shows the DNS of the applied parameters:
+    `upstreams[].managed.server_dns`, and the controller compares it with
+    the agent's: parameters that differ only in DNS are delivered again
+    (an instance that does not report the field is not compared);
+  - `SECURITY.md` and the threat-model texts no longer claim that
+    substituting DNS never works: it does not when `tunnels.dns` is set.
+- **Security: the operator refuses unsafe security contexts of the
+  instances.** `spec.copies.securityContext` and `podSecurityContext` are
+  passed to the instance pods as written (the CRD keeps them schemaless), so
+  whoever could write an Egress could ask for a privileged pod. **Behaviour
+  change — an existing Egress can be rejected after the upgrade:** an object
+  whose `spec.copies.securityContext` has `privileged: true`,
+  `allowPrivilegeEscalation: true`, a non-empty `capabilities.add`, a
+  `procMount` other than `Default`, `seccompProfile.type: Unconfined`,
+  `appArmorProfile.type: Unconfined` or `windowsOptions.hostProcess: true`,
+  or whose `spec.copies.podSecurityContext` has one of the last three, is no
+  longer applied: `Reconciled=False`, reason `InvalidSpec`, the field named
+  in the message, a Warning event. Its running pods are not touched, but no
+  later change of the object reaches them until the field is removed or the
+  cluster administrator starts the operator with
+  `-allow-unsafe-security-context` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT=true`,
+  chart value `allowUnsafeSecurityContext`). `runAsUser: 0` and a context
+  that leaves `allowPrivilegeEscalation` out are not refused. The
+  documentation now says plainly that write access to Egress objects equals
+  administering the namespace (any image, any Secret of the namespace
+  mounted) and recommends Pod Security Admission `restricted` there.
+- **Security: the admission policies constrain the controller's DaemonSet
+  pod template** (`admissionPolicy.enabled`). The controller policy checked
+  only the owner annotation, the set label and the `-node` name, so a stolen
+  controller token could create a privileged `hostNetwork` DaemonSet. Its
+  pod template is now held to the rules of the operator's pod templates (no
+  host namespaces, `hostPath`, privileged or init containers) and must have
+  `automountServiceAccountToken: false` and no ServiceAccount of its own.
+  Both policies additionally deny `allowPrivilegeEscalation: true`, anything
+  in `capabilities.add`, a `procMount` other than `Default` and `Unconfined`
+  seccomp/AppArmor profiles (fields and the legacy AppArmor annotation).
+  With the policies on, an Egress with such a `spec.copies.securityContext`
+  is denied at apply time (`ApplyFailed`) even when the operator runs with
+  `allowUnsafeSecurityContext`. The "what remains" paragraph of
+  `docs/operator.md` says what a stolen controller token can still do.
+- **Security: web UI cookies behind a TLS gateway.** New setting
+  `ui.secure_cookies` (`spec.ui.secureCookies`): `auto` (the default, as
+  before: `Secure` when a trusted proxy says the request is HTTPS), `always`,
+  `never`. In `auto`, the first login that arrives with `X-Forwarded-Proto:
+  https` from an address outside `ui.trusted_proxies` is logged as a warning
+  naming the address: without that setting the cookie has no `Secure` and
+  the login attempt limit counts every client as the gateway. The
+  documentation now requires `trustedProxies` whenever the UI is published
+  through an Ingress or Gateway.
+- **Security: a web UI logout ends the session on every controller
+  replica.** A logout was remembered only by the replica that served it, so
+  a copied cookie stayed valid on the other replica until `session_ttl`. The
+  replica now passes the logout to the addresses behind `replicas.dns`
+  (`POST /internal/revoke` on the UI port, signed with the session key; the
+  endpoint accepts nothing without the signature). Not covered: a replica
+  unreachable for three attempts (a warning in the log) or started after the
+  logout.
+- **Security: proxy limits against one client taking the whole instance.**
+  Both new limits are opt-in hardening: not set (or `0`), the proxy behaves
+  as before.
+  - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
+    concurrent connections of one client address (IPv6: a /64). A client
+    over it gets HTTP 503 with the reason or a SOCKS5 "general failure"
+    reply, counted as `result="client_limit"` in
+    `egress_proxy_connections_total` and logged once per 10 s. Recommended:
+    about half of `max_connections` (512 with the default 1024), unless all
+    clients reach the proxy from one address (a NodePort/LoadBalancer
+    Service without the client address) or one client pod needs most of the
+    connections.
+  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`):
+    a plain HTTP request to a destination that accepts it and never answers
+    hangs until the client gives up; with the timeout set it ends with 504.
+    Not set by default because a non-streaming request to an LLM API can
+    wait minutes for its headers; set it above the slowest such request
+    (for example `10m`), or `60s` when no client makes such requests.
+  - SOCKS5 clients refused over `max_connections` also get a failure reply
+    instead of a closed connection.
+- **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile
+  frontend (`docker/dockerfile:1`) and the builder image
+  (`golang:1.27.5-alpine`) by digest, so a moved tag cannot change what is
+  built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
+  older Go 1.27.x switches to the release CI uses instead of carrying the
+  standard library advisories fixed since.
+- **Security (documentation): the controller replicas do not authenticate
+  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
+  says what a pod with the controller's labels in the namespace of an
+  Egress can do (pose as the leader, reach the service port of the
+  instances: denial of service) and what it cannot. No change in behaviour.
+- **Fixed: a reload that removed the `ui` block while a web UI request was
+  being served crashed the handler** (the handlers read the configuration
+  again after the "UI enabled" check). A request is now served with the
+  configuration it started with.
+- **Fixed: `proxy.idle_timeout` and keep-alive connections of the HTTP
+  proxy.** The idle timeout of a keep-alive connection between requests was
+  the value the instance started with; a reload now applies to it as it does
+  to tunnelled connections.
+- **Fixed: notifications after Telegram was switched off and on.** Health
+  changes that happened while `notify.telegram.enabled` was `false` were
+  dropped, and the notifier went on from the state it had before: an
+  upstream that recovered meanwhile stayed "down" for it (the next loss
+  was not reported), and an instance started with notifications off
+  reported "no healthy tunnel" after they were switched on. The state is
+  now tracked while notifications are off, and what was sent or suppressed
+  before the switch is forgotten: after switching on, an outage that is
+  still going on is reported, a recovery nobody was told about is not.
+- **Fixed: a failed "N events skipped" note was retried for ever.** When the
+  note was the only thing left to send and the Bot API failed, it was sent
+  again every 2 s, logged as attempt 0, without a limit. It now has the
+  same backoff and `max_attempts` as any message.
+- **Fixed: a changed `notify.queue` was silently ignored until a restart.**
+  The queue is set up at start. A reload that changes the block now logs a
+  WARN (once per changed value) and the instance `/status` shows
+  `notify.restart_needed: true` until the instance is restarted or the
+  block is back to what runs; the controller relays it
+  (`instances[].notify.restart_needed`) with the note
+  `notify_restart_needed` naming the instances.
+- **Fixed: one address that does not answer used up the whole connect
+  timeout.** When a name resolves to several addresses,
+  `proxy.connect_timeout` is now split between them (an equal share of the
+  time left, at least 1 s; the last address gets all that is left), so the
+  next address is still tried. A single address has the whole timeout, as
+  before.
+- **Added: TLS to the Redis of the notification queue.**
+  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
+  `insecure_skip_verify`, off by default) and
+  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
+  `insecureSkipVerify`; the block present means TLS on). The server
+  certificate is verified against the CA file (or the system roots) and the
+  host of the address unless `insecure_skip_verify` is set explicitly; TLS
+  settings without `enabled: true` are a configuration error. Without TLS
+  the Redis password and the notification texts cross the cluster network
+  in the clear, as before.
+- **Instance draining follows `spec.copies.terminationGracePeriodSeconds`.**
+  The operator wrote `shutdown.timeout: 25s` whatever the grace period, so
+  raising it did not give open connections more time. The timeout is now
+  the grace period minus the 5 s `preStop` sleep and 5 s to exit, at least
+  25 s (the default 35 s gives 25 s as before).
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write

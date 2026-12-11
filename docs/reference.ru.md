@@ -166,8 +166,15 @@ health:
 
 proxy:
   max_connections: 1024 # общий предел одновременных соединений (HTTP + SOCKS5)
-  connect_timeout: 3s   # на попытку соединения через туннель (DNS + TCP)
-  idle_timeout: 10m     # простой туннельного соединения (как Timeout 600 у tinyproxy)
+  connect_timeout: 3s   # на попытку соединения через туннель (DNS + TCP); делится между адресами имени
+  idle_timeout: 10m     # простой туннельного соединения (как Timeout 600 у tinyproxy) и
+                        # keep-alive соединения прокси между запросами
+  response_header_timeout: 0s  # простой HTTP-запрос ждёт заголовков ответа назначения столько, затем 504;
+                        # 0 или не задано = без предела (по умолчанию): запрос к API LLM без потоковой передачи может
+                        # ждать заголовков минуты. По желанию: 60s, если таких запросов нет, иначе больше самого долгого
+  max_connections_per_client: 0  # с одного адреса клиента (IPv6 — /64); 0 или не задано = без предела (по умолчанию);
+                        # по желанию: около половины max_connections (512), если клиенты приходят со своих адресов;
+                        # сверх него: HTTP 503 с причиной / ответ SOCKS5 1, result="client_limit" в метриках
   read_header_timeout: 10s
   allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
   connect_ports: [443, 563]   # для CONNECT и SOCKS5
@@ -207,6 +214,11 @@ notify:
       db: 0
       key_prefix: "egress:"
       timeout: 500ms
+      tls:                # TLS к Redis и Sentinel; выключен — пароль и тексты идут открыто
+        enabled: false
+        ca_file: ""       # PEM с CA сертификата сервера; "" — системные корни
+        server_name: ""   # имя, ожидаемое в сертификате; "" — хост из адреса
+        insecure_skip_verify: false  # без проверки сертификата (только для тестового Redis)
 ```
 
 ### Что применяется на лету
@@ -275,8 +287,11 @@ ConfigMap обновляются подменой симлинка `..data`, и 
   (`title`/`hosting`/`city`/`country`), `exit_detection`,
   `endpoint_resolve_interval` — сразу. Смена `upstreams[].endpoint` — адрес пира
   меняется на лету, туннель не пересоздаётся (см. ниже). Адреса `listen.*`,
-  `proxy.read_header_timeout` и хранилище очереди оповещений — после
-  перезапуска (в журнале предупреждение). DNS и MTU туннелей — перезапуском
+  `proxy.read_header_timeout` и весь блок `notify.queue` (хранилище, его
+  пределы, Redis и его TLS) — после перезапуска: в журнале предупреждение, а
+  для очереди ещё и `notify.restart_needed: true` в `/status` (и заметка
+  контроллера `notify_restart_needed`), пока копию не
+  перезапустят или блок не вернут к работающему. DNS и MTU туннелей — перезапуском
   затронутых туннелей.
 
 ## Экземпляры и ключи
@@ -479,9 +494,18 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
   конфиг затем разбирается тем же разбором, что файлы ключей;
 - адрес места, маскировка, keepalive от подменённого отправителя — это только
   отказ в обслуживании этого выхода (выход перестанет быть исправным; проба
-  это покажет, остальные выходы работают). DNS той стороны из параметров
-  применяется, только если не задан `tunnels.dns` (в образцах задан —
-  `1.1.1.1, 1.0.0.1`), так что подмена DNS тоже не проходит.
+  это покажет, остальные выходы работают);
+- DNS той стороны из параметров применяется, **только если не задан
+  `tunnels.dns`**. Если задан — подмена DNS не проходит. Если нет — тот, кто
+  дошёл до служебного порта, читает `/status` копии (публичный ключ, место,
+  адрес, отпечаток) и передаёт те же параметры со своими серверами DNS:
+  имена назначений этого выхода будут разрешать они. Поэтому в образцах
+  `tunnels.dns` задан (`1.1.1.1, 1.0.0.1`), а оператор всегда пишет его для
+  объекта с управляемыми серверами (встроенные `1.1.1.1, 1.0.0.1`, когда
+  `spec.tunnels.dns` пуст), если только `spec.tunnels.dnsFromServer: true` не
+  просит DNS агента. В этом случае, как и в файловой установке без
+  `tunnels.dns`, DNS защищает NetworkPolicy; применённые серверы видны в
+  `/status` (`upstreams[].managed.server_dns`).
 
 Отвергнуто: «доверять первому и закреплять» — в памяти пода закрепление
 сбрасывалось бы при каждом пересоздании (окно для подмены после каждого
@@ -767,7 +791,7 @@ watari controller -check -config controller.yaml      # по каждому се
 | `upstreams[].key_source` | `file` или `managed` |
 | `upstreams[].config_file` | у `managed` — `""` |
 | `upstreams[].server.source` | у `managed` — `managed` (адрес из параметров агента) или `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
+| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (DNS той стороны из применённых параметров, список; туннель использует его, только если не задан `tunnels.dns`), `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
 
 Метрики копии: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `egress_managed_waiting{upstream}` (1 — ждёт параметров). Оповещение:
@@ -1763,6 +1787,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `discovery_no_names` | note | SRV не дал имён подов, обнаружение по адресам |
 | `controller_config_error` | note | новая конфигурация контроллера не применена |
 | `config_unknown_keys` | note | в действующей конфигурации контроллера или экземпляров, перечисленных в `instances`, есть ключи, которых их версия не знает; ключи пропущены, остальное применено (файл написан для более новой версии: см. `docs/operator.ru.md`, «Обновления и расхождение версий»). Одна запись для контроллера и по одной на каждый набор ключей у экземпляров |
+| `notify_restart_needed` | note | экземпляры, перечисленные в `instances`, работают с прежним `notify.queue`: изменённый применяется их перезапуском |
 | `controller_config_split` | note | у копий контроллера разная конфигурация (хеш файла): новая доезжает до копий не одновременно |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded — если вид в `verdict.degrade_on`) | расхождения, см. ниже |
 | `account_pending` | degraded | управляемый выход копии ждёт параметров дольше `accounts.pending_grace` (2 мин; без блока `accounts` — тоже 2 мин, с объяснением «управляющий выключен»); в тексте — почему (агент недоступен, нет агента для выхода, последняя ошибка) |
@@ -1900,7 +1925,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `connections_total`, `connections_failed` | число | соединений через туннели с запуска / неудачных |
 | `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | число, байты | суммы по туннелям экземпляра |
 | `reload` | объект / null | перечитывание конфигурации и ключей: `ok`, `last_at`, `last_error` |
-| `notify` | объект / null | оповещения: `enabled`, `store` (по конфигурации), `active_store` (сейчас), `queued_in_memory` |
+| `notify` | объект / null | оповещения: `enabled`, `store` (по конфигурации), `active_store` (сейчас), `queued_in_memory`, `restart_needed` (добавлено позже; только когда true: `notify.queue` изменён и применяется перезапуском) |
 | `planned`, `planned_text` | строка | копия в плановом переходе: `scale_up` / `rollout` / `maintenance` (`""` — нет) и что происходит, с причиной и сроком; у такой копии `status_text` начинается с «плановое изменение — …» |
 
 #### `tunnels[]` — туннель (экземпляр × выход)
@@ -2500,6 +2525,7 @@ ui:
   session_ttl: 12h             # абсолютный срок сессии (5m … 168h)
   idle_timeout: 30m            # без открытой страницы и запросов — выход (1m … session_ttl)
   trusted_proxies: []          # адреса/CIDR шлюза: верить X-Forwarded-For/-Proto/-Host
+  secure_cookies: auto         # Secure у cookie: auto = HTTPS по словам доверенного прокси | always | never
   max_connections: 16          # одновременных WebSocket на копию (1 … 256)
 ```
 
@@ -2687,11 +2713,30 @@ DaemonSet), имя копии (нода), версия.
 `deploy/k8s/controller-ui.yaml`) → шлюз с TLS, доступный только из VPN.
 Не выставлять напрямую (NodePort, LoadBalancer, публичный Ingress). Шлюз
 передаёт `Host` (или `X-Forwarded-Host`), `X-Forwarded-Proto: https`,
-`X-Forwarded-For` и не режет `Upgrade` на `/ws`; адреса шлюза — в
-`ui.trusted_proxies` (иначе cookie без `Secure`, а предел попыток считает
-шлюз одним клиентом). NetworkPolicy — порт 8080 только с подов шлюза
+`X-Forwarded-For` и не режет `Upgrade` на `/ws`; адреса шлюза
+**обязательно** вносят в `ui.trusted_proxies`: иначе cookie без `Secure`, а
+предел попыток считает шлюз одним клиентом — четыре неверных пароля от кого
+угодно закрывают вход всем. Первый вход, пришедший с `X-Forwarded-Proto:
+https` с адреса вне `ui.trusted_proxies`, попадает в лог предупреждением с
+этим адресом. `ui.secure_cookies: always` ставит `Secure`, что бы ни говорил
+прокси (для шлюза, адреса которого заранее неизвестны; предел попыток это не
+исправляет); `never` — не ставит; умолчание `auto` следует доверенному
+прокси. NetworkPolicy — порт 8080 только с подов шлюза
 (правилом в общей политике контроллера). `kubectl port-forward` к поду на
-8080 тоже работает (cookie без `Secure` — для `localhost` это нормально).
+8080 тоже работает (cookie без `Secure` — для `localhost` это нормально; при
+`secure_cookies: always` вход по `http://localhost` работает в Chrome и
+Firefox, которые считают его безопасным, и не работает в Safari).
+
+**Выход на всех репликах.** Сессия — подписанная cookie, которую принимают
+обе реплики, а выход запоминает в памяти та реплика, которая его обслужила.
+Она передаёт его остальным: `POST /internal/revoke` на порт интерфейса
+каждого адреса за `replicas.dns`, с подписью ключом сессий (у кого ключа
+нет, тот сессию не завершит, поэтому входа эта ручка не требует). Cookie,
+скопированную до выхода, после этого не примет и вторая реплика, а открытые
+на ней страницы закроются. Не покрыто: реплика, до которой не удалось
+достучаться за три попытки (предупреждение в логе), и реплика, запущенная
+после выхода, — там скопированная cookie действует до `session_ttl`. Смена
+пароля или ключа сессий завершает все сессии везде и сразу.
 
 **Что видно вошедшему.** Служебные сведения: адреса и имена VPN-серверов и
 агентов, адреса выхода, имена нод и адреса подов, версии, открытые ключи

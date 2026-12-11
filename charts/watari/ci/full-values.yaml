@@ -6,6 +6,7 @@ image: {repository: registry.example.com/team/watari, tag: v1.6.0, digest: "sha2
 imagePullSecrets: [{name: registry-credentials}]
 commonLabels: {example.com/team: net, app.kubernetes.io/name: ignored}
 clusterName: cluster-a
+allowUnsafeSecurityContext: true
 serviceAccount: {annotations: {example.com/role: operator}}
 extraArgs: ["-resync=30s"]
 extraEnv: [{name: HTTPS_PROXY, value: "http://proxy.example.com:3128"}]

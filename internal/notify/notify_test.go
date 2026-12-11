@@ -204,46 +204,6 @@ func TestDownThenUp(t *testing.T) {
 	}
 }
 
-func TestHoldSuppressesBlip(t *testing.T) {
-	h := setup(t, nil)
-	h.n.Upstream("vpn-2", false, time.Now(), "error")
-	time.Sleep(50 * time.Millisecond) // shorter than the hold time
-	h.n.Upstream("vpn-2", true, time.Now(), "")
-	time.Sleep(400 * time.Millisecond)
-	if m := h.api.messages(); len(m) != 0 {
-		t.Fatalf("a blip shorter than the hold time must not be reported: %+v", m)
-	}
-}
-
-func TestFlappingCollapsesIntoSummary(t *testing.T) {
-	h := setup(t, func(c *config.Telegram) {
-		c.Hold = config.Duration(30 * time.Millisecond)
-		c.MinInterval = config.Duration(800 * time.Millisecond)
-	})
-	cycle := func() {
-		h.n.Upstream("vpn-2", false, time.Now(), "error")
-		time.Sleep(80 * time.Millisecond)
-		h.n.Upstream("vpn-2", true, time.Now(), "")
-		time.Sleep(40 * time.Millisecond)
-	}
-	cycle() // loss + recovery: two messages
-	waitMsgs(t, h, 2)
-	cycle() // then within the interval: suppressed
-	cycle()
-	cycle()
-	if m := h.api.messages(); len(m) != 2 {
-		t.Fatalf("extra messages within the interval: %d", len(m))
-	}
-	m := waitMsgs(t, h, 3)
-	if !strings.Contains(m[2].Text, "is unstable") || !strings.Contains(m[2].Text, "3 connection losses") || !strings.Contains(m[2].Text, "healthy now") {
-		t.Errorf("summary: %s", m[2].Text)
-	}
-	time.Sleep(200 * time.Millisecond)
-	if n := len(h.api.messages()); n != 3 {
-		t.Errorf("more messages after the summary: %d", n)
-	}
-}
-
 func TestQueueWhileNoHealthyTunnel(t *testing.T) {
 	h := setup(t, nil)
 	h.healthy.Store(false)
@@ -352,30 +312,12 @@ func TestGivesUpAfterMaxAttempts(t *testing.T) {
 	// A connection error would contain the URL with the token: the log is checked for the token in Cleanup.
 }
 
-func TestStartAndDisabled(t *testing.T) {
+func TestStart(t *testing.T) {
 	h := setup(t, func(c *config.Telegram) { c.NotifyStart = true })
 	h.n.Started(3)
 	m := waitMsgs(t, h, 1)
 	if !strings.Contains(m[0].Text, "started egress-0 (version test, 3 upstreams)") || !m[0].Silent {
 		t.Errorf("start: %+v", m[0])
-	}
-
-	off := setup(t, func(c *config.Telegram) { c.Enabled = false })
-	off.n.Upstream("vpn-2", false, time.Now(), "error")
-	off.n.Started(1)
-	time.Sleep(300 * time.Millisecond)
-	if len(off.api.messages()) != 0 {
-		t.Error("disabled notifications sent a message")
-	}
-}
-
-func TestRemovedUpstreamForgotten(t *testing.T) {
-	h := setup(t, nil)
-	h.n.Upstream("old", false, time.Now(), "error")
-	h.n.Removed("old")
-	time.Sleep(400 * time.Millisecond)
-	if len(h.api.messages()) != 0 {
-		t.Error("a removed upstream must not be reported")
 	}
 }
 

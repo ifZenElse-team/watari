@@ -67,3 +67,15 @@ func TestRunOperatorWatchAndRole(t *testing.T) {
 		}
 	}
 }
+
+// The security context check is lifted only by a readable true: unset, empty
+// or a typo keeps it on.
+func TestEnvBool(t *testing.T) {
+	const k = "EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT"
+	for v, want := range map[string]bool{"": false, "true": true, " TRUE ": true, "1": true, "false": false, "0": false, "yes": false, "ture": false} {
+		t.Setenv(k, v)
+		if got := envBool(k); got != want {
+			t.Errorf("%q: %v, want %v", v, got, want)
+		}
+	}
+}

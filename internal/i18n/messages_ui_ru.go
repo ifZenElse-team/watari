@@ -643,6 +643,7 @@ func init() {
 		"ui.cfg.secret_short":       "ui.session_secret: не короче {n} байт",
 		"ui.cfg.session_ttl":        "ui.session_ttl: от 5m до 168h",
 		"ui.cfg.idle_timeout":       "ui.idle_timeout: не меньше 1m и не больше session_ttl",
+		"ui.cfg.secure_cookies":     "ui.secure_cookies: {value} — нужно auto, always или never",
 		"ui.cfg.trusted_proxy":      "ui.trusted_proxies: {value} — нужен адрес или сеть CIDR",
 		"ui.cfg.max_connections":    "ui.max_connections: от 1 до 256",
 		"ui.cfg.not_hash":           "не хеш bcrypt ($2a$/$2b$/$2y$…): {error}; создайте `watari controller ui-password`",

@@ -28,3 +28,8 @@ func (c *Config) SettingsFromEgress() bool { return c != nil && c.Scaling.fromEg
 func (c *Controller) UILogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(c.opt.LogOutput, &slog.HandlerOptions{Level: c.level})).With("component", "webui")
 }
+
+// ReplicasDNS is the name of the headless Service of the controller replicas
+// (replicas.dns, otherwise alert.peers.dns); "" — a single replica. The web
+// UI shares logouts with the addresses behind it.
+func (c *Config) ReplicasDNS() string { return c.replicas().DNS }

@@ -67,7 +67,11 @@ type memoryStore struct {
 	groups  map[string]*memGroup
 	total   int
 	dropped int
-	onDrop  func()
+	// dropAttempts and dropDue: the retry state of a batch that is only the
+	// "N skipped" note (there is no group to keep it in).
+	dropAttempts int
+	dropDue      time.Time
+	onDrop       func()
 }
 
 type memGroup struct {
@@ -127,7 +131,7 @@ func (m *memoryStore) Claim(_ context.Context, now time.Time) (*Batch, error) {
 		}
 	}
 	if best == nil {
-		if m.dropped > 0 && len(m.groups) == 0 {
+		if m.dropped > 0 && len(m.groups) == 0 && !now.Before(m.dropDue) {
 			return &Batch{Dropped: m.dropped, src: "memory"}, nil
 		}
 		return nil, nil
@@ -136,7 +140,11 @@ func (m *memoryStore) Claim(_ context.Context, now time.Time) (*Batch, error) {
 }
 
 func (m *memoryStore) settle(b *Batch, n int) *memGroup {
-	m.dropped -= min(b.Dropped, m.dropped)
+	if b.Dropped > 0 {
+		// The note went out (or was rejected for good).
+		m.dropped -= min(b.Dropped, m.dropped)
+		m.dropAttempts, m.dropDue = 0, time.Time{}
+	}
 	g, ok := m.groups[b.Group]
 	if !ok {
 		return nil
@@ -163,6 +171,19 @@ func (m *memoryStore) Ack(_ context.Context, b *Batch, n int, now time.Time) err
 func (m *memoryStore) Nack(_ context.Context, b *Batch, n int, now time.Time, r Retry) (NackResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if b.Group == "" {
+		// A batch of only the "N skipped" note: the same backoff and limit
+		// of attempts as for a group, kept in the store itself.
+		m.dropAttempts++
+		res := NackResult{Attempts: m.dropAttempts, Wait: r.wait(m.dropAttempts)}
+		if m.dropAttempts >= r.MaxAttempts {
+			m.dropped, m.dropAttempts, m.dropDue = 0, 0, time.Time{}
+			res.Dropped = true
+			return res, nil
+		}
+		m.dropDue = now.Add(res.Wait)
+		return res, nil
+	}
 	g := m.settle(b, n)
 	if g == nil {
 		return NackResult{}, nil

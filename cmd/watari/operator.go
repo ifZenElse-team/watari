@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -42,6 +43,7 @@ func runOperator(args []string, errOut io.Writer) int {
 	fs.StringVar(&o.ControllerRoleKind, "controller-role-kind", env("EGRESS_CONTROLLER_ROLE_KIND", "ClusterRole"), i18n.T(hl, "op.flag.controller_role_kind"))
 	fs.StringVar(&o.NodesClusterRoleBinding, "nodes-cluster-role-binding", env("EGRESS_NODES_CLUSTER_ROLE_BINDING", ""), i18n.T(hl, "op.flag.nodes_binding"))
 	fs.StringVar(&o.ClusterName, "cluster-name", env("EGRESS_CLUSTER_NAME", ""), i18n.T(hl, "op.flag.cluster_name"))
+	fs.BoolVar(&o.AllowUnsafeSecurityContext, "allow-unsafe-security-context", envBool("EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT"), i18n.T(hl, "op.flag.allow_unsafe_security_context"))
 	fs.StringVar(&o.LeaseName, "lease", env("EGRESS_LEASE", "egress-operator"), i18n.T(hl, "op.flag.lease"))
 	fs.StringVar(&o.Listen, "listen", env("EGRESS_LISTEN", ":9090"), i18n.T(hl, "op.flag.listen"))
 	fs.DurationVar(&o.Resync, "resync", 15*time.Second, i18n.T(hl, "op.flag.resync"))
@@ -88,12 +90,20 @@ func runOperator(args []string, errOut io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	o.Log.Info("operator started", "version", app.Version, "lang", string(o.Lang), "image", o.Image, "watch_namespaces", cmp.Or(strings.Join(o.WatchNamespaces, ","), "*"), "identity", o.Identity, "cluster_name", o.ClusterName)
+	o.Log.Info("operator started", "version", app.Version, "lang", string(o.Lang), "image", o.Image, "watch_namespaces", cmp.Or(strings.Join(o.WatchNamespaces, ","), "*"), "identity", o.Identity, "cluster_name", o.ClusterName,
+		"allow_unsafe_security_context", o.AllowUnsafeSecurityContext)
 	if err := operator.New(kc, o).Run(ctx); err != nil {
 		_, _ = fmt.Fprintln(errOut, "watari operator:", i18n.Text(l, err))
 		return 1
 	}
 	return 0
+}
+
+// envBool reads a boolean environment variable (strconv.ParseBool); unset
+// or unreadable is false, so a typo never lifts a check.
+func envBool(k string) bool {
+	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(k)))
+	return err == nil && v
 }
 
 // splitNamespaces parses the comma-separated list of watched namespaces

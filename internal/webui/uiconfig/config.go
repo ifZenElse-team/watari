@@ -31,6 +31,13 @@ const (
 	DefaultCost = 12
 )
 
+// Values of secure_cookies.
+const (
+	SecureCookiesAuto   = "auto"
+	SecureCookiesAlways = "always"
+	SecureCookiesNever  = "never"
+)
+
 // MinSessionSecret is the minimum length of the session signing key (bytes).
 const MinSessionSecret = 32
 
@@ -72,6 +79,13 @@ type Config struct {
 	// for the attempt limits, HTTPS for the Secure cookie flag). Empty — trust
 	// no headers.
 	TrustedProxies []string `yaml:"trusted_proxies"`
+	// SecureCookies is when the UI cookies get the Secure attribute: auto
+	// (the default, also "") — when the request is HTTPS as far as the UI can
+	// tell (X-Forwarded-Proto of a trusted proxy); always — on every request
+	// (behind a TLS gateway whose address is not known in advance; a login
+	// over plain HTTP then works only where the browser treats the address
+	// as secure, such as localhost in Chrome and Firefox); never.
+	SecureCookies string `yaml:"secure_cookies"`
 	// MaxConnections is the number of simultaneous WebSocket connections per replica.
 	MaxConnections int `yaml:"max_connections"`
 }
@@ -164,6 +178,11 @@ func (c *Config) Validate(serviceListen string) []error {
 		if _, err := ParsePrefix(p); err != nil {
 			add(i18n.Errorf("ui.cfg.trusted_proxy", "value", strconv.Quote(p)))
 		}
+	}
+	switch c.SecureCookies {
+	case "", SecureCookiesAuto, SecureCookiesAlways, SecureCookiesNever:
+	default:
+		add(i18n.Errorf("ui.cfg.secure_cookies", "value", strconv.Quote(c.SecureCookies)))
 	}
 	if c.MaxConnections < 1 || c.MaxConnections > 256 {
 		add(i18n.Errorf("ui.cfg.max_connections"))

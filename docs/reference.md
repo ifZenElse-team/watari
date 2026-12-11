@@ -171,8 +171,15 @@ health:
 
 proxy:
   max_connections: 1024 # total limit of simultaneous connections (HTTP + SOCKS5)
-  connect_timeout: 3s   # per connection attempt through a tunnel (DNS + TCP)
-  idle_timeout: 10m     # idle time of a tunnelled connection (like tinyproxy's Timeout 600)
+  max_connections_per_client: 0  # of one client address (IPv6: a /64); 0 or not set = no limit (the default);
+                        # opt-in: about half of max_connections (512) when the clients come with their own addresses;
+                        # over it: HTTP 503 with the reason / SOCKS5 reply 1, result="client_limit" in the metrics
+  connect_timeout: 3s   # per connection attempt through a tunnel (DNS + TCP); shared between the addresses of a name
+  idle_timeout: 10m     # idle time of a tunnelled connection (like tinyproxy's Timeout 600) and of a
+                        # keep-alive proxy connection between requests
+  response_header_timeout: 0s  # a plain HTTP request waits this long for the destination's response headers, then 504;
+                        # 0 or not set = no limit (the default): a non-streaming request to an LLM API can wait
+                        # minutes for its headers. Opt-in: 60s when no client makes such requests, else above the slowest
   read_header_timeout: 10s
   allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
   connect_ports: [443, 563]   # for CONNECT and SOCKS5
@@ -213,6 +220,11 @@ notify:
       db: 0
       key_prefix: "egress:"
       timeout: 500ms
+      tls:                # TLS to Redis and Sentinel; off: the password and the texts go in the clear
+        enabled: false
+        ca_file: ""       # PEM with the CA of the server certificate; "" — the system roots
+        server_name: ""   # name expected in the certificate; "" — the host of the address
+        insecure_skip_verify: false  # no certificate check (a test Redis only)
 ```
 
 `language` selects the language of everything the instance writes for people:
@@ -295,8 +307,11 @@ symlink, and only re-reading sees that reliably.
   `endpoint_resolve_interval`, `language` — at once. A change of
   `upstreams[].endpoint` changes the peer address on the fly, the tunnel is
   not recreated (see below). The `listen.*` addresses,
-  `proxy.read_header_timeout` and the notification queue store — after a
-  restart (a warning in the log). Tunnel DNS and MTU — by restarting the
+  `proxy.read_header_timeout` and the whole `notify.queue` block (the store,
+  its limits, Redis and its TLS) — after a restart: a warning in the log,
+  and for the queue also `notify.restart_needed: true` in `/status` (and
+  the controller's note `notify_restart_needed`) until
+  the instance is restarted or the block is back to what runs. Tunnel DNS and MTU — by restarting the
   affected tunnels.
 
 ## Instances and keys
@@ -509,9 +524,19 @@ no new secrets in the instance pod:
   are networks; the config is then parsed by the same parser as key files;
 - a slot address, obfuscation or keepalive from a spoofed sender is only a
   denial of service for this upstream (the upstream stops being healthy; the
-  probe shows it, the other upstreams work). The far-side DNS from the
-  parameters is applied only if `tunnels.dns` is not set (in the samples it is
-  set — `1.1.1.1, 1.0.0.1`), so substituting DNS does not work either.
+  probe shows it, the other upstreams work);
+- the far-side DNS from the parameters is applied **only if `tunnels.dns` is
+  not set**. With it set, substituting DNS does not work. Without it, whoever
+  reaches the service port can read the instance's `/status` (public key,
+  slot, address, fingerprint) and deliver the same parameters with their own
+  DNS servers: destination names of this upstream are then resolved by them.
+  So `tunnels.dns` is set in the samples (`1.1.1.1, 1.0.0.1`), and the
+  operator always writes it for an object with managed servers (the built-in
+  `1.1.1.1, 1.0.0.1` when `spec.tunnels.dns` is empty) unless
+  `spec.tunnels.dnsFromServer: true` asks for the DNS of the agent. In that
+  case, and in a file-based installation without `tunnels.dns`, the
+  NetworkPolicy is what protects the DNS; the applied servers are in
+  `/status` (`upstreams[].managed.server_dns`).
 
 Rejected: "trust on first use and pin" — pinning in pod memory would be reset
 on every recreation (a window for substitution after every restart); a shared
@@ -817,7 +842,7 @@ reference only, it goes to `managed.params_from` and the log.
 | `upstreams[].key_source` | `file` or `managed` |
 | `upstreams[].config_file` | `""` for `managed` |
 | `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
+| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
 
 Instance metrics: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `egress_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
@@ -1866,6 +1891,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `discovery_no_names` | note | SRV gave no pod names, discovery by addresses |
 | `controller_config_error` | note | a new controller config was not applied |
 | `config_unknown_keys` | note | the active configuration of the controller, or of the instances listed in `instances`, has keys their version does not know; the keys are skipped and the rest is applied (the file was written for a newer version: see `docs/operator.md`, "Upgrades and version skew"). One entry for the controller, one per distinct set of keys for the instances |
+| `notify_restart_needed` | note | the instances listed in `instances` keep the previous `notify.queue`: the changed one is applied by restarting them |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
@@ -2003,7 +2029,7 @@ Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 | `connections_total`, `connections_failed` | number | connections through tunnels since start / failed |
 | `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | sums over the instance's tunnels |
 | `reload` | object / null | reload of the config and keys: `ok`, `last_at`, `last_error` |
-| `notify` | object / null | notifications: `enabled`, `store` (configured), `active_store` (current), `queued_in_memory` |
+| `notify` | object / null | notifications: `enabled`, `store` (configured), `active_store` (current), `queued_in_memory`, `restart_needed` (added later; only when true: `notify.queue` changed and is applied by a restart) |
 | `planned`, `planned_text` | string | the instance is in a planned transition: `scale_up` / `rollout` / `maintenance` (`""` — no) and what is happening, with the reason and the deadline; such an instance's `status_text` starts with "planned change — …" |
 
 #### `tunnels[]` — a tunnel (instance × upstream)
@@ -2645,6 +2671,7 @@ ui:
   session_ttl: 12h             # absolute session lifetime (5m … 168h)
   idle_timeout: 30m            # no open page and no requests: logout (1m … session_ttl)
   trusted_proxies: []          # gateway addresses/CIDRs: trust X-Forwarded-For/-Proto/-Host
+  secure_cookies: auto         # Secure on the cookies: auto = HTTPS per a trusted proxy | always | never
   max_connections: 16          # concurrent WebSockets per replica (1 … 256)
 ```
 
@@ -2861,11 +2888,30 @@ other service pages: Service `egress-controller-ui` (port 8080,
 the VPN. Do not expose it directly (NodePort, LoadBalancer, a public
 Ingress). The gateway passes `Host` (or `X-Forwarded-Host`),
 `X-Forwarded-Proto: https`, `X-Forwarded-For` and does not strip `Upgrade`
-on `/ws`; the gateway addresses go into `ui.trusted_proxies` (otherwise the
-cookie has no `Secure`, and the attempt limit treats the gateway as one
-client). NetworkPolicy: port 8080 only from the gateway pods (a rule in the
+on `/ws`; the gateway addresses **must** go into `ui.trusted_proxies`:
+otherwise the cookie has no `Secure`, and the attempt limit treats the
+gateway as one client — four wrong passwords from anyone lock everybody out.
+The first login that arrives with `X-Forwarded-Proto: https` from an address
+outside `ui.trusted_proxies` is logged as a warning with that address.
+`ui.secure_cookies: always` sets `Secure` whatever the proxy says (for a
+gateway whose addresses are not known in advance; it does not fix the
+attempt limit); `never` leaves it out; the default `auto` follows the
+trusted proxy. NetworkPolicy: port 8080 only from the gateway pods (a rule in the
 controller's common policy). `kubectl port-forward` to the pod on 8080 also
-works (a cookie without `Secure` is fine for `localhost`).
+works (a cookie without `Secure` is fine for `localhost`; with
+`secure_cookies: always` a login over `http://localhost` works in Chrome and
+Firefox, which treat it as secure, and not in Safari).
+
+**Logout on every replica.** A session is a signed cookie both replicas
+accept, and a logout is remembered in the memory of the replica that served
+it. That replica passes it on: `POST /internal/revoke` on the UI port of
+every address behind `replicas.dns`, signed with the session key (whoever
+does not hold the key cannot end a session, so the endpoint needs no login).
+A cookie copied before the logout is then refused by the other replica too,
+and pages open there are closed. Not covered: a replica that could not be
+reached in three attempts (a warning in the log) and a replica started after
+the logout — there the copied cookie works until `session_ttl`. Changing the
+password or the session key ends every session everywhere at once.
 
 **What a logged-in user sees.** Service information: addresses and names of
 VPN servers and agents, exit addresses, node names and pod addresses,

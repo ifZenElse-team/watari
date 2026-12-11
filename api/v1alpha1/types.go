@@ -116,7 +116,7 @@ type EgressSpec struct {
 type ImageSpec struct {
 	// Image repository (registry/path/name). Empty: the repository of the operator image.
 	Repository string `json:"repository,omitempty" egress:"maxLength=512"`
-	// Tag. Empty: the tag of the operator image (if the repository is not set either).
+	// Tag. Not set: the tag of the operator image (if the repository is not set either).
 	Tag string `json:"tag,omitempty" egress:"maxLength=128;pattern=^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"`
 	// Digest (sha256:...); when set, the image is pulled by digest.
 	Digest string `json:"digest,omitempty" egress:"pattern=^sha256:[a-f0-9]{64}$"`
@@ -152,7 +152,7 @@ type CopiesSpec struct {
 	PodSecurityContext Object `json:"podSecurityContext,omitempty" egress:"preserve"`
 	// Container securityContext. Not set: strict; no privilege escalation, read-only root filesystem, all capabilities dropped.
 	SecurityContext Object `json:"securityContext,omitempty" egress:"preserve"`
-	// terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.
+	// terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty" egress:"min=1;max=600;default=35"`
 	// minReadySeconds: an instance counts as updated after being ready continuously for this many seconds.
 	MinReadySeconds int32 `json:"minReadySeconds,omitempty" egress:"min=0;max=3600;default=60"`
@@ -210,8 +210,10 @@ type JoinTokenSecretRef struct {
 
 // TunnelsSpec describes the tunnels.
 type TunnelsSpec struct {
-	// DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.
+	// DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.
 	DNS []string `json:"dns,omitempty" egress:"maxItems=4"`
+	// true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.
+	DNSFromServer bool `json:"dnsFromServer,omitempty"`
 	// Tunnel MTU; 0: from the parameters, or 1280.
 	MTU int32 `json:"mtu,omitempty" egress:"min=0;max=9000"`
 	// Secret with key files for keySource: file; keys "<instance>.<upstream>.conf" (raw AmneziaVPN export).
@@ -284,8 +286,12 @@ type ProxySpec struct {
 	MaxConnections int32 `json:"maxConnections,omitempty" egress:"min=1;max=100000;default=1024"`
 	// Timeout for connecting through a tunnel (DNS + TCP).
 	ConnectTimeout Duration `json:"connectTimeout,omitempty" egress:"duration;default=\"5s\""`
-	// Connection idle timeout.
+	// Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.
 	IdleTimeout Duration `json:"idleTimeout,omitempty" egress:"duration;default=\"10m\""`
+	// How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Not set or 0: no limit. A limit such as 60s ends requests to a destination that never answers, but a non-streaming request to an LLM API can wait minutes for its headers: set it above the slowest such request.
+	ResponseHeaderTimeout Duration `json:"responseHeaderTimeout,omitempty" egress:"duration"`
+	// Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set or 0: no limit. About half of maxConnections keeps one client from taking the whole instance; leave it unset when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).
+	MaxConnectionsPerClient *int32 `json:"maxConnectionsPerClient,omitempty" egress:"min=0;max=100000"`
 	// Client networks allowed to use the proxy.
 	AllowedClients []string `json:"allowedClients,omitempty" egress:"maxItems=64;default=[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\",\"fc00::/7\"]"`
 	// Destination ports for CONNECT and SOCKS5.
@@ -392,6 +398,20 @@ type RedisSpec struct {
 	DB int32 `json:"db,omitempty" egress:"min=0;max=1024"`
 	// Key prefix.
 	KeyPrefix string `json:"keyPrefix,omitempty" egress:"maxLength=64"`
+	// TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).
+	TLS *RedisTLSSpec `json:"tls,omitempty"`
+}
+
+// RedisTLSSpec is TLS to the Redis of the notification queue.
+type RedisTLSSpec struct {
+	// Use TLS (yes when the block is present).
+	Enabled *bool `json:"enabled,omitempty" egress:"default=true"`
+	// CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.
+	CASecretRef *SecretKeyRef `json:"caSecretRef,omitempty"`
+	// Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).
+	ServerName string `json:"serverName,omitempty" egress:"maxLength=253"`
+	// Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.
+	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 }
 
 // UISpec is the controller's web UI.
@@ -406,8 +426,10 @@ type UISpec struct {
 	Title string `json:"title,omitempty" egress:"maxLength=64"`
 	// Session lifetime.
 	SessionTTL Duration `json:"sessionTTL,omitempty" egress:"duration;default=\"12h\""`
-	// Networks of reverse proxies trusted for X-Forwarded-For.
+	// Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy's address.
 	TrustedProxies []string `json:"trustedProxies,omitempty" egress:"maxItems=16"`
+	// Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.
+	SecureCookies string `json:"secureCookies,omitempty" egress:"enum=auto|always|never;default=\"auto\""`
 	// Service of the UI (<name>-ui).
 	Service ServiceSpec `json:"service,omitempty"`
 }
