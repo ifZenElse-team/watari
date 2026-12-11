@@ -397,7 +397,8 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `clients[].name` | — | client label for logs; required with `public_key_sha256` |
 | `clients[].clusters` | — (required) | clusters whose slots this client manages; a cluster may be listed under one client only ([Several clusters on one server](#several-clusters-on-one-server)) |
 | `clients[].max_slots` | `0` | limit of slots in the clusters of this client; 0…250, `0` or absent — no limit of its own (only `peers.max_slots`) |
-| `allowed_sources` | — (required) | CIDRs connections are accepted from; others are closed before TLS |
+| `clients[].allowed_sources` | — | CIDRs this client connects from. When set, the client's requests are accepted **only** from them (`403 forbidden_source` otherwise) — not from the common `allowed_sources` and not from the addresses of other clients; absent — the common list |
+| `allowed_sources` | — (required unless every client has its own) | CIDRs connections are accepted from, for the clients without a list of their own. Connections from addresses in neither this list nor any client's list are closed before TLS |
 | `include` | `[]` | glob patterns of more files, absolute or relative to the directory of the main file (`[clients.d/*.yaml]`); see the notes below |
 | `limits.requests_per_minute` | `120` | token bucket per client |
 | `limits.burst` | `30` | |
@@ -459,8 +460,8 @@ written /etc/bannin/clients.d/east.yaml:
       clusters:
         - east-watari
       max_slots: 12
-  allowed_sources:
-    - 198.51.100.7/32
+      allowed_sources:
+        - 198.51.100.7/32
 the service applies the change by itself within 10s (at once: systemctl reload bannin)
 ```
 
@@ -480,7 +481,7 @@ notices the file by its own reload.
 | `-uri U`, `-cn CN` | instead of `-key` in `ca` and `mixed` modes: URI SAN or Common Name of the client certificate |
 | `-cluster C` | cluster whose slots the client manages; repeatable |
 | `-max-slots N` | limit of slots of this client (`clients[].max_slots`); absent — only `peers.max_slots` |
-| `-source CIDR` | where the controller connects from, added to `allowed_sources`; repeatable; not needed when the main config already allows the address |
+| `-source CIDR` | where the controller connects from: written as the client's own `allowed_sources`, so its key is accepted only from there; repeatable. Without it the client uses the common `allowed_sources` of the main config |
 | `-update` | replace the existing file of this client (a changed key, cluster list or limit); without it an existing file is an error |
 
 The main config must read the directory: `include: [clients.d/*.yaml]` (the
@@ -567,7 +568,8 @@ an active token for that address, lets the connection through to
 `POST /v1/join` only, checks the token and writes
 `/etc/bannin/clients.d/east.yaml` — the same file, through the same
 validation, as `bannin client add -name east -key <the key of the connection>
--cluster east-watari -max-slots 12 -source 198.51.100.7/32` would. The
+-cluster east-watari -max-slots 12 -source 198.51.100.7/32` would (the
+token's sources become the client's own `allowed_sources`). The
 token is marked used, the config is reloaded, and the controller goes on to
 register its slots in the same pass.
 
@@ -637,7 +639,10 @@ slot of its cluster as its own (it deletes the ones it does not know), so:
   (the message names the client's limit); confirming a slot, changing its
   label or replacing its key is not a new slot. `peers.max_slots` remains the
   limit of the whole agent and is checked too, so without the per-client
-  limits one cluster can take every slot. Lowering a limit below the current
+  limits one cluster can take every slot: with several clients, give each
+  one a limit (`bannin client add -max-slots`, `bannin token create
+  -max-slots`) — `bannin check` and the service log at start warn while some
+  client has none. Lowering a limit below the current
   number deletes nothing: only new slots are refused. `bannin` commands on
   the server are not limited by `clients[].max_slots`;
 - **addresses.** Every slot takes one address of the interface subnet, next
@@ -808,8 +813,14 @@ Errors use one JSON shape `{"error": {"code": "...", "message": "..."}}`;
 
 ### Authentication
 
-A connection is accepted only from `allowed_sources` (others are closed
-before TLS). A client certificate is mandatory; how it is checked depends on
+A connection is accepted only from `allowed_sources` and from the
+`clients[].allowed_sources` of the clients (others are closed before TLS).
+On every request the address is checked again for the client that was
+identified: a client with `allowed_sources` of its own is accepted only from
+them, any other client only from the common list (`403 forbidden_source`,
+log `rejected: source address not allowed for this client`,
+`bannin_rejected_total{reason="client_source"}`) — the key of one cluster
+does not work from the addresses of another. A client certificate is mandatory; how it is checked depends on
 `tls.mode`:
 
 - `ca` (default; a v0.1.0 config works unchanged): against the CA in
@@ -836,7 +847,9 @@ and counted in `bannin_tls_reloads_total{result="error"}`).
 **Limits.** `limits.requests_per_minute`/`burst` — a token bucket per
 client; `limits.max_body_bytes` (4 KiB); `limits.max_renew_slots`;
 `peers.max_slots` (32) — own slots in total; `clients[].max_slots` — slots
-of one client (none by default). Both answer `409 slot_limit`.
+of one client (none by default). Both answer `409 slot_limit`. Each limiter
+keeps at most 1000 buckets; when it is full, the bucket used longest ago is
+dropped.
 
 **`/healthz` and `/metrics`** — only on the local port `listen.local`
 (`127.0.0.1:9201`; the config rejects a non-loopback address). They are not
@@ -908,7 +921,8 @@ not in its state; the server itself (there are no arbitrary commands); the
 private keys of replicas (the agent never has them).
 
 **Someone who stole the controller's client certificate and key** (and can
-connect from an allowed address — `allowed_sources`) can, within the
+connect from an address allowed for that client — its own
+`clients[].allowed_sources` when set, else the common `allowed_sources`) can, within the
 clusters of that client: create slots (no more than the client's
 `max_slots`, if set, and `peers.max_slots`) with their
 own keys and get Internet egress through the VPN server; replace the keys of

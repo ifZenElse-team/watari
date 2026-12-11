@@ -754,3 +754,68 @@ func TestReloadRetriesAfterFailure(t *testing.T) {
 		t.Fatal("the config was not applied once the cause was gone")
 	}
 }
+
+// clients[].allowed_sources is enforced per request: the listener admits the
+// addresses of every client, but a key works only from the addresses of its
+// own client — not from another client's, and not from the common list when
+// it has a list of its own.
+func TestClientSourcesPerRequest(t *testing.T) {
+	e := newModeEnv(t, tlsPinned, clientsPinned(client.Pin{9}))
+	otherCert, otherKey := e.path("other.crt"), e.path("other.key")
+	otherPin, err := client.WriteKeyPair(otherCert, otherKey, client.KeygenOptions{Name: "other"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tests connect from 127.0.0.1.
+	base := e.baseYAML
+	conf := func(common, demo, other string) {
+		t.Helper()
+		e.baseYAML = strings.Replace(base, "allowed_sources: [127.0.0.0/8]", "allowed_sources: ["+common+"]", 1)
+		clients := "clients:\n" +
+			"  - {name: demo-ctl, public_key_sha256: [\"" + e.ctlPin.String() + "\"], clusters: [demo]" + demo + "}\n" +
+			"  - {name: other-ctl, public_key_sha256: [\"" + otherPin.String() + "\"], clusters: [other]" + other + "}\n"
+		if err := e.reload(tlsPinned, clients, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	demo := func() error {
+		_, err := e.pinnedClient(e.ctlPinned[0], e.ctlPinned[1], e.agentPin).List(ctx, client.WithoutLive())
+		return err
+	}
+	other := func() error {
+		_, err := e.pinnedClient(otherCert, otherKey, e.agentPin).List(ctx, client.WithoutLive())
+		return err
+	}
+	forbidden := func(err error) bool { return client.IsCode(err, client.CodeForbiddenSource) }
+
+	// No lists of their own: the common list decides, as before.
+	conf("127.0.0.0/8", "", "")
+	if err := demo(); err != nil {
+		t.Fatalf("common list: %v", err)
+	}
+	// demo has its own list without this address; the common list no longer
+	// helps it, the other client still uses the common list.
+	conf("127.0.0.0/8", ", allowed_sources: [192.0.2.0/24]", "")
+	if err := demo(); !forbidden(err) {
+		t.Fatalf("a client outside its own allowed_sources: %v", err)
+	}
+	if err := other(); err != nil {
+		t.Fatalf("a client of the common list: %v", err)
+	}
+	var metricsText strings.Builder
+	_, _ = e.m.WriteTo(&metricsText)
+	if !strings.Contains(e.logs.String(), "rejected: source address not allowed for this client") ||
+		!strings.Contains(metricsText.String(), `bannin_rejected_total{reason="client_source"}`) {
+		t.Fatal("the rejection is not in the log or the metrics")
+	}
+	// The address is listed for demo only: the listener lets the connection
+	// in, demo works, the key of the other client is not accepted from there.
+	conf("192.0.2.0/24", ", allowed_sources: [127.0.0.1/32]", "")
+	if err := demo(); err != nil {
+		t.Fatalf("a client from its own allowed_sources: %v", err)
+	}
+	if err := other(); !forbidden(err) {
+		t.Fatalf("a key used from the address of another client: %v", err)
+	}
+}

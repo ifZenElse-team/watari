@@ -148,6 +148,8 @@ type clientView struct {
 	Keys     []string `json:"public_key_sha256,omitempty"`
 	Clusters []string `json:"clusters"`
 	MaxSlots int      `json:"max_slots"`
+	// Sources — the client's own allowed_sources (absent: the common list).
+	Sources []string `json:"allowed_sources,omitempty"`
 	// Slots — own slots in the clusters of the client by the state file;
 	// null when the state cannot be read.
 	Slots *int `json:"slots"`
@@ -208,7 +210,7 @@ func (c *cli) clientList(args []string) int {
 	views := make([]clientView, 0, len(cfg.Clients))
 	for _, cl := range cfg.Clients {
 		v := clientView{Name: cl.Name, URI: cl.URI, CN: cl.CN, Keys: cl.PublicKeySHA256, Clusters: cl.Clusters,
-			MaxSlots: cl.MaxSlots, Slots: slotCount(st, cl.Clusters), File: cl.File()}
+			MaxSlots: cl.MaxSlots, Sources: cl.Sources, Slots: slotCount(st, cl.Clusters), File: cl.File()}
 		_, v.Managed = managedName(cl.File())
 		if v.File == "" {
 			v.File = filepath.Base(*path)

@@ -131,3 +131,25 @@ func TestDeleteCluster(t *testing.T) {
 		t.Fatalf("commands outside the container interface: %q", u)
 	}
 }
+
+// Several clients without max_slots: `bannin check` says that one of them
+// can take every slot.
+func TestCheckWarnsAboutUnlimitedClients(t *testing.T) {
+	cfg, _ := cliEnv(t)
+	_, out, _ := bannin(t, "check", "-config", cfg)
+	if !strings.Contains(out, "WARN  2 clients share this server and some have no max_slots (spiffe://example/one, spiffe://example/two)") ||
+		!strings.Contains(out, "all 32 slots") {
+		t.Fatalf("no warning:\n%s", out)
+	}
+	body, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limited := strings.ReplaceAll(string(body), "clusters: [", "max_slots: 5, clusters: [")
+	if err := os.WriteFile(cfg, []byte(limited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := bannin(t, "check", "-config", cfg); strings.Contains(out, "share this server") {
+		t.Fatalf("a warning with every client limited:\n%s", out)
+	}
+}

@@ -234,6 +234,17 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, lang, http.StatusForbidden, client.CodeUnauthenticated, i18n.M("api.client_not_allowed"))
 		return
 	}
+	// The address must be one this client may use: its own allowed_sources
+	// when it has them, the common list otherwise. The listener lets in the
+	// addresses of every client, so the key of one client would otherwise be
+	// accepted from the addresses of another.
+	if !cfg.ClientSourceAllowed(cl, ap.Addr()) {
+		srv.m.Rejected("client_source")
+		srv.log.Warn("rejected: source address not allowed for this client", "actor", actor, "remote", ap.Addr().String())
+		w.Header().Set("Connection", "close")
+		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
+		return
+	}
 	info := &reqInfo{client: cl, actor: agent.Actor{Identity: actor, Remote: ap.Addr().String(),
 		Clusters: cl.Clusters, MaxSlots: cl.MaxSlots}, id: newID(), lang: lang}
 	if !srv.lim.Load().allow(cl.Identity()) {

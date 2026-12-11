@@ -42,6 +42,17 @@ disclosure.
   authentication and must stay on loopback (the config refuses anything
   else).
 
+- **Several clusters on one server: give every client its own limits.** By
+  default a client has no slot limit of its own, so one cluster can take
+  every slot of `peers.max_slots`: set `clients[].max_slots`
+  (`bannin client add -max-slots`, `bannin token create -max-slots`);
+  `bannin check` and the service log warn while several clients share the
+  server and some have none. Register clients with their source addresses
+  (`bannin client add -source`, the `-source` of a join token): they become
+  the client's own `allowed_sources`, and its key is then accepted only from
+  there — not from the addresses of another cluster. A client written
+  without them is accepted from the whole common `allowed_sources`.
+
 - **Join tokens (`bannin token create`) open a narrow door on purpose.**
   While a token is active, connections from the token's source addresses are
   accepted even if they are not in `allowed_sources`, and a client with an

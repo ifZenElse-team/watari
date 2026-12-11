@@ -86,7 +86,7 @@ func TestClientAdd(t *testing.T) {
 	}
 	cl := c.Clients[1]
 	if cl.Name != "east" || cl.File() != "clients.d/east.yaml" || cl.MaxSlots != 12 || cl.Clusters[0] != "east-egress-egress" ||
-		cl.PublicKeySHA256[0] != testPin("B") || c.Sources[1] != "198.51.100.7/32" {
+		cl.PublicKeySHA256[0] != testPin("B") || len(c.Sources) != 1 || len(cl.Sources) != 1 || cl.Sources[0] != "198.51.100.7/32" {
 		t.Fatalf("%+v %v", cl, c.Sources)
 	}
 	before, _ := os.ReadFile(east)
@@ -100,7 +100,7 @@ func TestClientAdd(t *testing.T) {
 		"cluster of the main":  {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "demo"}, "is already in clients[0] of config.yaml"},
 		"duplicate key":        {[]string{"-name", "west", "-key", testPin("A"), "-cluster", "west"}, "clients.d/west.yaml: clients[0].public_key_sha256"},
 		"bad fingerprint":      {[]string{"-name", "west", "-key", "sha256:zz", "-cluster", "west"}, "clients.d/west.yaml: clients[0].public_key_sha256"},
-		"bad CIDR":             {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "west", "-source", "nope"}, `clients.d/west.yaml: allowed_sources: "nope" is not a CIDR`},
+		"bad CIDR":             {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "west", "-source", "nope"}, `clients.d/west.yaml: clients[0].allowed_sources: "nope" is not a CIDR`},
 		"bad cluster":          {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "West_1"}, "clients.d/west.yaml: clients[0].clusters"},
 		"uri in pinned mode":   {[]string{"-name", "west", "-uri", "spiffe://example/west", "-cluster", "west"}, "uri and cn are not used in pinned mode"},
 		"name of another file": {[]string{"-name", "demo-controller", "-key", testPin("C"), "-cluster", "west"}, "duplicate name demo-controller"},

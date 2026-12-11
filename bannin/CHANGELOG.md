@@ -167,6 +167,26 @@ Fixes after the code and security review:
 - The rate limiters (per client, and per address for join attempts) no
   longer forget every bucket once they hold 1000 of them — which gave every
   caller a fresh burst; the bucket used longest ago is evicted instead.
+- **New config key `clients[].allowed_sources`**: the CIDRs one client
+  connects from. The connection filter admits `allowed_sources` and the
+  lists of all clients; on every request the address is checked for the
+  identified client — a client with a list of its own is accepted only from
+  it, any other client only from the common list (`403 forbidden_source`,
+  log `rejected: source address not allowed for this client`,
+  `bannin_rejected_total{reason="client_source"}`). Before, the key of one
+  client was accepted from the addresses listed for another. A config
+  without the key behaves as before. The common `allowed_sources` may now be
+  empty when every client has its own.
+- **Behaviour change for new registrations:** `bannin client add -source`
+  and a join token write the addresses as the client's own
+  `allowed_sources` (inside the client entry) instead of a top-level
+  `allowed_sources` of the file, so the new client is confined to them.
+  Files written earlier keep working with their previous meaning; rewrite
+  one with `bannin client add … -update` to confine its client.
+  `bannin client list -json` shows `allowed_sources` of a client.
+- `bannin check` and the service log at start warn when several clients
+  share the server and some have no `max_slots` (one of them can take every
+  slot of `peers.max_slots`). The default is unchanged.
 
 ### Added
 
