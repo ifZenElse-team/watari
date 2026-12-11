@@ -138,6 +138,11 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	if err := validateSpec(&eg.Spec); err != nil {
 		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
 	}
+	if !o.opt.AllowUnsafeSecurityContext {
+		if errs := unsafeSecurityContexts(&eg.Spec); len(errs) > 0 {
+			return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", specErrors(errs))
+		}
+	}
 	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
 	// is used (this is how the operator takes over the objects of a previous
 	// installation); objects owned by someone else are left alone.

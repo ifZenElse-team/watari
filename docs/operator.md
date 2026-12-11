@@ -205,7 +205,7 @@ API server (CRD schema) and by the operator, identically.
 | `copies.respectCapacity` | `true` | fixed: no more instances than nodes can take (one instance per node) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | placement and metadata of instance pods |
 | `copies.resources` | 50m/64Mi, memory limit 256Mi | instance container resources |
-| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities |
+| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may write Egress objects](#who-may-write-egress-objects)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | planned change time limits (`docs/reference.md`, "Scaling") |
 | `servers[]` (required, 1…16, key `name`) | | upstream servers |
@@ -633,6 +633,43 @@ list/watch through the node-reader ClusterRoleBinding. A join token
 secrets of the controller. No Secrets,
 ConfigMaps, exec or pod creation (checked with `kubectl auth can-i` in the
 end-to-end run: `update daemonsets` in another namespace — no).
+
+### Who may write Egress objects
+
+`create`/`update` on `egresses` in a namespace is **equivalent to
+administering that namespace**. Grant it as you would grant `admin` there,
+not as a harmless "may configure the proxy":
+
+- `spec.image` is any image: the operator runs it as the instances (and the
+  instances only; the controller always runs the operator's own image);
+- `spec.tunnels.keysSecretName` (a whole Secret, with a `keySource: file`
+  server), `notifications.telegram.tokenSecretRef` and
+  `notifications.queue.redis.passwordSecretRef` (one key each) name any
+  Secret of the namespace, and the kubelet mounts it into the instance
+  pods — the pods of that image, so the author of the object can read every
+  Secret of the namespace. (The other references — UI password and session
+  key, peers client key pair and CA, join tokens — are mounted into the
+  controller, which runs the operator's image.);
+- the pods are the author's own: node placement, tolerations, labels,
+  annotations and resources are passed through.
+
+What the operator does **not** hand out by default is more than a pod of
+that namespace could have anyway: the instances have no ServiceAccount
+token, no host namespaces, no `hostPath`, and the passed-through
+`spec.copies.securityContext` / `podSecurityContext` are refused when they
+ask for `privileged`, `allowPrivilegeEscalation`, added capabilities, a
+non-default `procMount`, `Unconfined` seccomp/AppArmor profiles or Windows
+`hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
+with the field named, and nothing of it is applied; objects already running
+keep running as they were). The cluster administrator lifts this refusal
+for the whole operator with the chart value `allowUnsafeSecurityContext:
+true` (operator flag `-allow-unsafe-security-context`, environment
+`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`); then write access to Egress is
+node-level access. The check does not look at `runAsUser`, `runAsNonRoot`
+or a context that merely leaves `allowPrivilegeEscalation` out: enforce
+those with **Pod Security Admission** — label the namespaces that hold
+Egress objects `pod-security.kubernetes.io/enforce: restricted`; the
+default pods of an Egress pass that level.
 
 ### Threat model: what a stolen token allows
 

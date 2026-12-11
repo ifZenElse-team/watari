@@ -23,6 +23,26 @@
     `upstreams[].managed.server_dns`;
   - `SECURITY.md` and the threat-model texts no longer claim that
     substituting DNS never works: it does not when `tunnels.dns` is set.
+- **Security: the operator refuses unsafe security contexts of the
+  instances.** `spec.copies.securityContext` and `podSecurityContext` are
+  passed to the instance pods as written (the CRD keeps them schemaless), so
+  whoever could write an Egress could ask for a privileged pod. **Behaviour
+  change — an existing Egress can be rejected after the upgrade:** an object
+  whose `spec.copies.securityContext` has `privileged: true`,
+  `allowPrivilegeEscalation: true`, a non-empty `capabilities.add`, a
+  `procMount` other than `Default`, `seccompProfile.type: Unconfined`,
+  `appArmorProfile.type: Unconfined` or `windowsOptions.hostProcess: true`,
+  or whose `spec.copies.podSecurityContext` has one of the last three, is no
+  longer applied: `Reconciled=False`, reason `InvalidSpec`, the field named
+  in the message, a Warning event. Its running pods are not touched, but no
+  later change of the object reaches them until the field is removed or the
+  cluster administrator starts the operator with
+  `-allow-unsafe-security-context` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT=true`,
+  chart value `allowUnsafeSecurityContext`). `runAsUser: 0` and a context
+  that leaves `allowPrivilegeEscalation` out are not refused. The
+  documentation now says plainly that write access to Egress objects equals
+  administering the namespace (any image, any Secret of the namespace
+  mounted) and recommends Pod Security Admission `restricted` there.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

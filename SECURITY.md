@@ -39,6 +39,16 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   the log, `/status`, metrics or error texts (tests check this). The private
   tunnel key of a managed upstream is born in the instance and never leaves
   it.
+- **Write access to Egress objects is namespace-admin-equivalent.** Whoever
+  may create or update an Egress chooses the image of the instance pods
+  (`spec.image`) and which Secrets of the namespace are mounted into them
+  (`spec.tunnels.keysSecretName` and the other Secret references), so they
+  can read every Secret of that namespace. The operator refuses security
+  contexts that would go beyond the namespace (`privileged`,
+  `allowPrivilegeEscalation`, added capabilities, `procMount`, `Unconfined`
+  profiles) unless the cluster administrator set
+  `allowUnsafeSecurityContext`; enforce the rest with Pod Security Admission
+  `restricted` on the namespaces that hold Egress objects.
 - **The operator** does not read Secrets (it only creates its own); its
   token allows creating workloads in the namespace — keep egress in a
   separate namespace. The controller can create DaemonSets — this is

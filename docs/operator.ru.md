@@ -204,7 +204,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.respectCapacity` | `true` | fixed: не больше копий, чем нод может их принять (одна копия на ноду) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | размещение и метаданные подов копий |
 | `copies.resources` | 50m/64Mi, предел памяти 256Mi | ресурсы контейнера копии |
-| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities |
+| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | сроки плановых изменений (`docs/reference.ru.md`, «Управление копиями») |
 | `servers[]` (обязательно, 1…16, ключ — `name`) | | серверы-выходы |
@@ -629,6 +629,43 @@ list/watch/create/update/delete, `pods` list/watch, `pods/eviction` create
 kubelet, как и остальные секреты контроллера.
 Секреты, ConfigMap, exec, создание подов — нет (проверено `kubectl auth
 can-i` в сквозном прогоне: `update daemonsets` в чужом namespace — нет).
+
+### Кому можно писать объекты Egress
+
+`create`/`update` на `egresses` в namespace **равносильны администрированию
+этого namespace**. Выдавайте это право так же, как выдали бы там `admin`, а
+не как безобидное «может настраивать прокси»:
+
+- `spec.image` — любой образ: оператор запускает его как копии (и только
+  копии; контроллер всегда работает на образе самого оператора);
+- `spec.tunnels.keysSecretName` (Secret целиком, при сервере с
+  `keySource: file`), `notifications.telegram.tokenSecretRef` и
+  `notifications.queue.redis.passwordSecretRef` (по одному ключу) называют
+  любой Secret этого namespace, и kubelet монтирует его в поды копий — поды
+  того самого образа, так что автор объекта может прочитать любой Secret
+  namespace. (Остальные ссылки — пароль и ключ сессий интерфейса, пара
+  ключей и CA для агентов, токены регистрации — монтируются в контроллер,
+  а он работает на образе оператора.);
+- поды — авторские: размещение по нодам, tolerations, метки, аннотации и
+  ресурсы передаются как есть.
+
+Чего оператор по умолчанию **не** даёт — больше, чем и так мог бы иметь под
+этого namespace: у копий нет токена ServiceAccount, нет пространств имён
+хоста, нет `hostPath`, а передаваемые `spec.copies.securityContext` /
+`podSecurityContext` отклоняются, если просят `privileged`,
+`allowPrivilegeEscalation`, добавленные capabilities, `procMount` не по
+умолчанию, профили seccomp/AppArmor `Unconfined` или `hostProcess` в Windows
+(объект получает `Reconciled=False`, причина `InvalidSpec`, поле названо, и
+из него ничего не применяется; уже работающие объекты продолжают работать
+как были). Администратор кластера снимает этот отказ для всего оператора
+значением чарта `allowUnsafeSecurityContext: true` (флаг оператора
+`-allow-unsafe-security-context`, переменная
+`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`); тогда право писать Egress — это
+доступ уровня ноды. Проверка не смотрит на `runAsUser`, `runAsNonRoot` и на
+контекст, в котором `allowPrivilegeEscalation` просто не указан: это
+обеспечивает **Pod Security Admission** — пометьте namespace с объектами
+Egress `pod-security.kubernetes.io/enforce: restricted`; поды Egress по
+умолчанию этот уровень проходят.
 
 ### Модель угроз: что может тот, кто украл токен
 
