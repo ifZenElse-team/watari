@@ -44,7 +44,16 @@ type Policy struct {
 	Clients        *netpolicy.Clients
 	ConnectPorts   []uint16
 	MaxConnections int
-	IdleTimeout    time.Duration
+	// MaxPerClient limits the simultaneous connections of one client address
+	// (an IPv6 /64 network is one client); 0: no limit.
+	MaxPerClient int
+	// IdleTimeout closes a tunnelled connection (CONNECT, SOCKS5) with no
+	// data in either direction, and a keep-alive HTTP proxy connection
+	// between requests.
+	IdleTimeout time.Duration
+	// ResponseHeaderTimeout is how long a plain HTTP request waits for the
+	// response headers of the destination; 0: no limit.
+	ResponseHeaderTimeout time.Duration
 	// Lang is the instance language: error responses use it when the request
 	// asks for no language (empty: English).
 	Lang i18n.Lang
@@ -60,8 +69,11 @@ func PolicyFrom(c *config.Config) Policy {
 		Clients:        netpolicy.NewClients(nets),
 		ConnectPorts:   slices.Clone(c.Proxy.ConnectPorts),
 		MaxConnections: c.Proxy.MaxConnections,
+		MaxPerClient:   c.Proxy.PerClientLimit(),
 		IdleTimeout:    c.Proxy.IdleTimeout.D(),
-		Lang:           i18n.ServiceLang(c.Language),
+
+		ResponseHeaderTimeout: c.Proxy.ResponseHeaderTimeout.D(),
+		Lang:                  i18n.ServiceLang(c.Language),
 	}
 }
 
@@ -72,6 +84,7 @@ const (
 	resultPortDenied    = "port_denied"    // CONNECT port not allowed
 	resultClientDenied  = "client_denied"  // client not from an allowed network
 	resultLimit         = "limit"          // connection limit exceeded
+	resultClientLimit   = "client_limit"   // connection limit of one client address exceeded
 	resultNoUpstream    = "no_upstream"    // no healthy tunnels
 	resultTimeout       = "timeout"        // did not connect in time
 	resultUpstreamError = "upstream_error" // the connection failed
@@ -85,18 +98,24 @@ type Server struct {
 	policy    atomic.Pointer[Policy]
 	headerTO  time.Duration
 	metrics   *metrics
-	transport *http.Transport
+	transport atomic.Pointer[http.Transport] // rebuilt when ResponseHeaderTimeout changes
 	active    atomic.Int64
 	mu        sync.Mutex
 	conns     map[*clientConn]struct{}
-	listeners []net.Listener
-	httpSrvs  []*http.Server
-	wg        sync.WaitGroup // connection handlers (Add through enter, before connecting to the destination)
-	drained   bool           // under mu: wg.Wait has started, no more Add
-	closing   atomic.Bool
-	failure   atomic.Pointer[i18n.Message] // a listener stopped not because of Shutdown
-	base      context.Context              // cancelled on forced shutdown
-	cancel    context.CancelFunc
+	perClient map[netip.Prefix]int // under mu: open connections by client address
+	// politeRejects bounds the SOCKS5 refusals answered with a reply code at
+	// one time (each reads the client's greeting first); beyond it the
+	// connection is just closed.
+	politeRejects  chan struct{}
+	clientLimitLog rateLog
+	listeners      []net.Listener
+	httpSrvs       []*http.Server
+	wg             sync.WaitGroup // connection handlers (Add through enter, before connecting to the destination)
+	drained        bool           // under mu: wg.Wait has started, no more Add
+	closing        atomic.Bool
+	failure        atomic.Pointer[i18n.Message] // a listener stopped not because of Shutdown
+	base           context.Context              // cancelled on forced shutdown
+	cancel         context.CancelFunc
 }
 
 // Options are the parameters set at start.
@@ -113,13 +132,24 @@ func New(d Dialer, p Policy, opt Options, log *slog.Logger) *Server {
 		headerTO: opt.ReadHeaderTimeout,
 		metrics:  newMetrics(opt.Registerer),
 		conns:    map[*clientConn]struct{}{},
+
+		perClient:     map[netip.Prefix]int{},
+		politeRejects: make(chan struct{}, 64),
 	}
 	s.base, s.cancel = context.WithCancel(context.Background())
 	if s.headerTO <= 0 {
 		s.headerTO = 10 * time.Second
 	}
 	s.policy.Store(&p)
-	s.transport = &http.Transport{
+	s.transport.Store(s.newTransport(p.ResponseHeaderTimeout))
+	return s
+}
+
+// newTransport is the transport of plain HTTP requests (absolute URI): it
+// dials through the tunnel pool and gives up waiting for response headers
+// after responseHeader (0: never).
+func (s *Server) newTransport(responseHeader time.Duration) *http.Transport {
+	return &http.Transport{
 		Proxy: nil,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			host, port, err := splitHostPort(addr, 80)
@@ -132,14 +162,14 @@ func New(d Dialer, p Policy, opt Options, log *slog.Logger) *Server {
 				return nil, errors.New("proxy is shutting down")
 			}
 			defer s.wg.Done()
-			return d.Dial(ctx, host, port)
+			return s.dialer.Dial(ctx, host, port)
 		},
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   10,
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: responseHeader,
 	}
-	return s
 }
 
 // enter accounts for a handler in s.wg; false: shutdown is already waiting for
@@ -186,8 +216,20 @@ func (s *Server) FailureMsg() i18n.Message {
 	return i18n.Message{}
 }
 
-// SetPolicy changes the rules; they apply to new connections.
-func (s *Server) SetPolicy(p Policy) { s.policy.Store(&p) }
+// SetPolicy changes the rules; they apply to new connections, the idle
+// timeout to connections that become idle from now on, the response header
+// timeout to new plain HTTP requests.
+func (s *Server) SetPolicy(p Policy) {
+	old := s.policy.Swap(&p)
+	if old == nil || old.ResponseHeaderTimeout != p.ResponseHeaderTimeout {
+		// The timeout is a field of the transport that requests in flight
+		// read: a new transport instead of changing it under them. Requests
+		// in flight finish on the old one.
+		if prev := s.transport.Swap(s.newTransport(p.ResponseHeaderTimeout)); prev != nil {
+			prev.CloseIdleConnections()
+		}
+	}
+}
 
 func (s *Server) pol() *Policy { return s.policy.Load() }
 
@@ -198,18 +240,40 @@ func (s *Server) ActiveConnections() int64 { return s.active.Load() }
 // shutdown.
 type clientConn struct {
 	net.Conn
-	s    *Server
-	once sync.Once
+	s      *Server
+	once   sync.Once
+	client netip.Prefix // key of the per-client count
+
+	// Keep-alive idle timer of an HTTP proxy connection (idle.go).
+	idleMu    sync.Mutex
+	idleTimer *time.Timer
 }
 
 func (c *clientConn) Close() error {
 	c.once.Do(func() {
 		c.s.mu.Lock()
 		delete(c.s.conns, c)
+		if n := c.s.perClient[c.client] - 1; n > 0 {
+			c.s.perClient[c.client] = n
+		} else {
+			delete(c.s.perClient, c.client)
+		}
 		c.s.mu.Unlock()
 		c.s.active.Add(-1)
 	})
+	c.stopIdle()
 	return c.Conn.Close()
+}
+
+// clientKey is the unit of the per-client limit: the address, and for IPv6
+// its /64 network (one client can use any address of it).
+func clientKey(a netip.Addr) netip.Prefix {
+	bits := a.BitLen()
+	if a.Is6() {
+		bits = 64
+	}
+	p, _ := a.Prefix(bits)
+	return p
 }
 
 func (c *clientConn) CloseWrite() error {
@@ -237,11 +301,49 @@ func (s *Server) admit(raw net.Conn, kind string, reject func(net.Conn, string))
 		go func() { reject(raw, resultLimit); _ = raw.Close() }()
 		return nil, false
 	}
-	c := &clientConn{Conn: raw, s: s}
+	c := &clientConn{Conn: raw, s: s, client: clientKey(addr)}
 	s.mu.Lock()
+	if p.MaxPerClient > 0 && s.perClient[c.client] >= p.MaxPerClient {
+		s.mu.Unlock()
+		s.active.Add(-1)
+		s.metrics.conn(kind, resultClientLimit)
+		// One client over its limit refuses many connections a second: the
+		// log gets one line per interval with the number refused since.
+		if n, ok := s.clientLimitLog.allow(time.Now()); ok {
+			s.log.Warn("connection limit of one client address exceeded (proxy.max_connections_per_client)", "proxy", kind,
+				"client", addr.String(), "limit", p.MaxPerClient, "refused", n)
+		}
+		go func() { reject(raw, resultClientLimit); _ = raw.Close() }()
+		return nil, false
+	}
+	s.perClient[c.client]++
 	s.conns[c] = struct{}{}
 	s.mu.Unlock()
 	return c, true
+}
+
+// clientLimitLogEvery is how often the per-client limit is logged.
+const clientLimitLogEvery = 10 * time.Second
+
+// rateLog lets one log line through per clientLimitLogEvery and counts the
+// events in between.
+type rateLog struct {
+	mu      sync.Mutex
+	last    time.Time
+	pending int
+}
+
+// allow counts an event; ok means "log now", with the number of events since
+// the previous line (this one included).
+func (r *rateLog) allow(now time.Time) (n int, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pending++
+	if !r.last.IsZero() && now.Sub(r.last) < clientLimitLogEvery {
+		return 0, false
+	}
+	n, r.pending, r.last = r.pending, 0, now
+	return n, true
 }
 
 func remoteAddr(c net.Conn) netip.Addr {
@@ -286,13 +388,13 @@ func (s *Server) Shutdown(ctx context.Context) {
 				_ = c.Close()
 			}
 			s.waitHandlers()
-			s.transport.CloseIdleConnections()
+			s.transport.Load().CloseIdleConnections()
 			return
 		case <-t.C:
 		}
 	}
 	s.waitHandlers()
-	s.transport.CloseIdleConnections()
+	s.transport.Load().CloseIdleConnections()
 }
 
 func (s *Server) track(l net.Listener) {

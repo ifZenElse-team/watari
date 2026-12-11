@@ -205,6 +205,14 @@ func copiesConfig(in *renderInput) (string, error) {
 	if len(s.Proxy.AllowedDestinations) > 0 {
 		proxy["allowed_destinations"] = s.Proxy.AllowedDestinations
 	}
+	// Written only when set: the instance has the defaults, and an instance
+	// image older than these keys keeps accepting the config.
+	if s.Proxy.ResponseHeaderTimeout != "" {
+		proxy["response_header_timeout"] = string(s.Proxy.ResponseHeaderTimeout)
+	}
+	if s.Proxy.MaxConnectionsPerClient != nil {
+		proxy["max_connections_per_client"] = *s.Proxy.MaxConnectionsPerClient
+	}
 	listen := obj{"http": fmt.Sprintf(":%d", s.Proxy.HTTPPort), "socks5": socks, "admin": fmt.Sprintf(":%d", adminPort)}
 	if s.Metrics.Enabled {
 		listen["metrics"] = fmt.Sprintf(":%d", metricsPort)

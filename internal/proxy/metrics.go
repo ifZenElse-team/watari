@@ -20,7 +20,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	m := &metrics{
 		conns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "egress_proxy_connections_total",
-			Help: "Client connections (requests) by outcome: ok, forbidden, port_denied, client_denied, limit, no_upstream, timeout, upstream_error, bad_request.",
+			Help: "Client connections (requests) by outcome: ok, forbidden, port_denied, client_denied, limit, client_limit, no_upstream, timeout, upstream_error, bad_request.",
 		}, []string{"proxy", "result"}),
 		active: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "egress_proxy_active_connections",

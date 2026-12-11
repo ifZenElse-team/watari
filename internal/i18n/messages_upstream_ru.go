@@ -112,6 +112,7 @@ func init() {
 		"proxy.http.upstream_error":        "не удалось соединиться с назначением",
 		"proxy.http.not_proxy_request":     "это прокси: нужен абсолютный адрес http://… или метод CONNECT",
 		"proxy.http.bad_address":           "неверный адрес",
+		"proxy.http.client_limit":          "слишком много одновременных соединений с этого адреса клиента (proxy.max_connections_per_client)",
 		// proxy: readiness reason
 		"proxy.listener_stopped": "{proxy}: слушатель остановился: {error}",
 

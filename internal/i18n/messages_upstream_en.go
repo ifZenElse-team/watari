@@ -114,6 +114,7 @@ func init() {
 		"proxy.http.timeout":               "destination did not answer in time",
 		"proxy.http.upstream_error":        "could not connect to the destination",
 		"proxy.http.not_proxy_request":     "this is a proxy: an absolute http://… URL or the CONNECT method is required",
+		"proxy.http.client_limit":          "too many simultaneous connections from this client address (proxy.max_connections_per_client)",
 		"proxy.http.bad_address":           "invalid address",
 		// proxy: readiness reason
 		"proxy.listener_stopped": "{proxy}: listener stopped: {error}",

@@ -286,8 +286,12 @@ type ProxySpec struct {
 	MaxConnections int32 `json:"maxConnections,omitempty" egress:"min=1;max=100000;default=1024"`
 	// Timeout for connecting through a tunnel (DNS + TCP).
 	ConnectTimeout Duration `json:"connectTimeout,omitempty" egress:"duration;default=\"5s\""`
-	// Connection idle timeout.
+	// Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.
 	IdleTimeout Duration `json:"idleTimeout,omitempty" egress:"duration;default=\"10m\""`
+	// How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Empty: 60s.
+	ResponseHeaderTimeout Duration `json:"responseHeaderTimeout,omitempty" egress:"duration"`
+	// Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set: half of maxConnections; 0: no limit. Raise it or set 0 when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).
+	MaxConnectionsPerClient *int32 `json:"maxConnectionsPerClient,omitempty" egress:"min=0;max=100000"`
 	// Client networks allowed to use the proxy.
 	AllowedClients []string `json:"allowedClients,omitempty" egress:"maxItems=64;default=[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\",\"fc00::/7\"]"`
 	// Destination ports for CONNECT and SOCKS5.

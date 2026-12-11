@@ -522,10 +522,20 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 5s
                     idleTimeout:
-                      description: Connection idle timeout.
+                      description: 'Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 10m
+                    responseHeaderTimeout:
+                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Empty: 60s.'
+                      type: string
+                      pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
+                    maxConnectionsPerClient:
+                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set: half of maxConnections; 0: no limit. Raise it or set 0 when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 100000
                     allowedClients:
                       description: Client networks allowed to use the proxy.
                       type: array

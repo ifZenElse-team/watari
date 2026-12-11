@@ -78,6 +78,26 @@
   being served crashed the handler** (the handlers read the configuration
   again after the "UI enabled" check). A request is now served with the
   configuration it started with.
+- **Security: proxy limits against one client taking the whole instance.**
+  - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
+    concurrent connections of one client address (IPv6: a /64). **Behaviour
+    change:** not set means half of `max_connections` (512 with the default
+    1024), where there was no such limit; a client over it gets HTTP 503
+    with the reason or a SOCKS5 "general failure" reply, counted as
+    `result="client_limit"` in `egress_proxy_connections_total` and logged
+    once per 10 s. Set it higher, or `0` (no limit), when all clients reach
+    the proxy from one address (a NodePort/LoadBalancer Service without the
+    client address) or one client pod needs more than half of the
+    connections.
+  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`,
+    60 s): a plain HTTP request to a destination that accepts it and never
+    answers used to hang until the client gave up; it now ends with 504.
+  - SOCKS5 clients refused over `max_connections` also get a failure reply
+    instead of a closed connection.
+- **Fixed: `proxy.idle_timeout` and keep-alive connections of the HTTP
+  proxy.** The idle timeout of a keep-alive connection between requests was
+  the value the instance started with; a reload now applies to it as it does
+  to tunnelled connections.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

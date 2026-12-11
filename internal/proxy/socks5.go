@@ -52,7 +52,7 @@ var (
 // ServeSOCKS5 returns an error and Failure() reports it (the instance is "not
 // ready").
 func (s *Server) ServeSOCKS5(l net.Listener) error {
-	al := &admitListener{Listener: l, s: s, kind: kindSOCKS, reject: func(net.Conn, string) {}}
+	al := &admitListener{Listener: l, s: s, kind: kindSOCKS, reject: s.rejectSOCKS}
 	s.track(al)
 	var delay time.Duration
 	for {
@@ -79,6 +79,27 @@ func (s *Server) ServeSOCKS5(l net.Listener) error {
 			defer s.wg.Done()
 			s.handleSOCKS(c)
 		}()
+	}
+}
+
+// rejectSOCKS answers a connection refused over a connection limit with the
+// "general failure" reply, so the client sees a refusal rather than a reset:
+// SOCKS5 replies only after the client's greeting and request, so both are
+// read first, briefly. A client outside the allowed networks gets no answer,
+// and neither does anyone while too many refusals are being answered.
+func (s *Server) rejectSOCKS(c net.Conn, result string) {
+	if result != resultLimit && result != resultClientLimit {
+		return
+	}
+	select {
+	case s.politeRejects <- struct{}{}:
+		defer func() { <-s.politeRejects }()
+	default:
+		return
+	}
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := socksHandshake(bufio.NewReader(c), c); err == nil {
+		_ = writeSocksReply(c, socksGeneralFailure)
 	}
 }
 

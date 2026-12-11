@@ -149,7 +149,11 @@ health:
 proxy:
   max_connections: 1024 # общий предел одновременных соединений (HTTP + SOCKS5)
   connect_timeout: 3s   # на попытку соединения через туннель (DNS + TCP)
-  idle_timeout: 10m     # простой туннельного соединения (как Timeout 600 у tinyproxy)
+  idle_timeout: 10m     # простой туннельного соединения (как Timeout 600 у tinyproxy) и
+                        # keep-alive соединения прокси между запросами
+  response_header_timeout: 60s  # простой HTTP-запрос ждёт заголовков ответа назначения столько, затем 504
+  max_connections_per_client: 512  # с одного адреса клиента (IPv6 — /64); не задано = половина max_connections, 0 = без предела;
+                        # сверх него: HTTP 503 с причиной / ответ SOCKS5 1, result="client_limit" в метриках
   read_header_timeout: 10s
   allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
   connect_ports: [443, 563]   # для CONNECT и SOCKS5

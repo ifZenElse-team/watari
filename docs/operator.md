@@ -228,7 +228,9 @@ API server (CRD schema) and by the operator, identically.
 | `health.expectStatus[]`, `interval`, `timeout`, `fall`, `rise` | any, `15s`, `5s`, `2`, `2` | |
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | exit of every tunnel |
 | `proxy.httpPort`, `socks5Port` | `8888`, `1080` | `socks5Port: 0` disables SOCKS5 |
-| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | |
+| `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — a tunnelled connection without data, and a keep-alive proxy connection between requests |
+| `proxy.maxConnectionsPerClient` | half of `maxConnections` | concurrent connections of one client address per instance (IPv6: a /64); over it HTTP 503 / SOCKS5 failure, `result="client_limit"` in `egress_proxy_connections_total`. `0` — no limit. Raise it (or `0`) when the clients share an address: a NodePort/LoadBalancer Service that hides the client address, or one client pod that legitimately holds more than half of the connections |
+| `proxy.responseHeaderTimeout` | `60s` | a plain HTTP request (not CONNECT) waits this long for the destination's response headers, then 504 |
 | `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | or `least_latency` |

@@ -473,3 +473,30 @@ func TestRenderUISecureCookies(t *testing.T) {
 		}
 	}
 }
+
+// The proxy limits added later reach the instance config only when the
+// object sets them (an older instance image rejects unknown keys); 0 for the
+// per-client limit is a value, not "unset".
+func TestRenderProxyLimits(t *testing.T) {
+	eg := sampleEgress()
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "response_header_timeout") || strings.Contains(text, "max_connections_per_client") {
+		t.Fatalf("unset limits are written:\n%s", text)
+	}
+	zero := int32(0)
+	eg.Spec.Proxy.ResponseHeaderTimeout, eg.Spec.Proxy.MaxConnectionsPerClient = "90s", &zero
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxy.ResponseHeaderTimeout.D().String() != "1m30s" || cfg.Proxy.PerClientLimit() != 0 {
+		t.Fatalf("limits: %v %d\n%s", cfg.Proxy.ResponseHeaderTimeout.D(), cfg.Proxy.PerClientLimit(), text)
+	}
+}
