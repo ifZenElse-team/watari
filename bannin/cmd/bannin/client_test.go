@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
@@ -85,7 +86,7 @@ func TestClientAdd(t *testing.T) {
 	}
 	cl := c.Clients[1]
 	if cl.Name != "east" || cl.File() != "clients.d/east.yaml" || cl.MaxSlots != 12 || cl.Clusters[0] != "east-egress-egress" ||
-		cl.PublicKeySHA256[0] != testPin("B") || c.Sources[1] != "198.51.100.7/32" {
+		cl.PublicKeySHA256[0] != testPin("B") || len(c.Sources) != 1 || len(cl.Sources) != 1 || cl.Sources[0] != "198.51.100.7/32" {
 		t.Fatalf("%+v %v", cl, c.Sources)
 	}
 	before, _ := os.ReadFile(east)
@@ -99,7 +100,7 @@ func TestClientAdd(t *testing.T) {
 		"cluster of the main":  {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "demo"}, "is already in clients[0] of config.yaml"},
 		"duplicate key":        {[]string{"-name", "west", "-key", testPin("A"), "-cluster", "west"}, "clients.d/west.yaml: clients[0].public_key_sha256"},
 		"bad fingerprint":      {[]string{"-name", "west", "-key", "sha256:zz", "-cluster", "west"}, "clients.d/west.yaml: clients[0].public_key_sha256"},
-		"bad CIDR":             {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "west", "-source", "nope"}, `clients.d/west.yaml: allowed_sources: "nope" is not a CIDR`},
+		"bad CIDR":             {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "west", "-source", "nope"}, `clients.d/west.yaml: clients[0].allowed_sources: "nope" is not a CIDR`},
 		"bad cluster":          {[]string{"-name", "west", "-key", testPin("C"), "-cluster", "West_1"}, "clients.d/west.yaml: clients[0].clusters"},
 		"uri in pinned mode":   {[]string{"-name", "west", "-uri", "spiffe://example/west", "-cluster", "west"}, "uri and cn are not used in pinned mode"},
 		"name of another file": {[]string{"-name", "demo-controller", "-key", testPin("C"), "-cluster", "west"}, "duplicate name demo-controller"},
@@ -386,9 +387,35 @@ func TestClientRemove(t *testing.T) {
 		t.Fatalf("the config after the removal: %v", err)
 	}
 
-	// with -delete-slots -yes: the slots of the client's clusters go first, then the file
+	// with -delete-slots -yes: the file goes first, the service is waited
+	// for, and only then the slots of the client's clusters are deleted — a
+	// controller that is still running cannot register them again.
 	add()
+	prevReloads, prevEvery := serviceReloads, reloadPollEvery
+	t.Cleanup(func() { serviceReloads, reloadPollEvery = prevReloads, prevEvery })
+	reloadPollEvery = time.Millisecond
+	asked := 0
+	serviceReloads = func(string) (int, bool) {
+		asked++
+		if _, err := os.Stat(file); err != nil && asked > 3 {
+			return 8, true // the service has reloaded without the file
+		}
+		return 7, true
+	}
+	var early []string
+	fk.AfterRun = func(argv []string) {
+		if _, err := os.Stat(file); err == nil || asked <= 3 {
+			early = append(early, strings.Join(argv, " "))
+		}
+	}
 	code, out, errs = bannin(t, "client", "remove", "-config", cfg, "-delete-slots", "-yes", "three")
+	fk.AfterRun = nil
+	if len(early) > 0 {
+		t.Fatalf("the server was touched before the client was removed and the service reloaded: %q", early)
+	}
+	if asked <= 3 || !strings.Contains(out, "waiting for the service") || strings.Contains(errs, "did not apply") {
+		t.Fatalf("no wait for the service: asked %d\n%s\n%s", asked, out, errs)
+	}
 	if code != 0 {
 		t.Fatalf("remove -delete-slots: %d %s %s", code, out, errs)
 	}
@@ -396,7 +423,7 @@ func TestClientRemove(t *testing.T) {
 		strings.Contains(out, "one/") || strings.Contains(out, "stay") || !strings.Contains(out, "removed "+file) {
 		t.Fatalf("output:\n%s", out)
 	}
-	if strings.Index(out, "three/egress-1: deleted") > strings.Index(out, "removed "+file) {
+	if strings.Index(out, "three/egress-0: deleted") < strings.Index(out, "removed "+file) {
 		t.Fatalf("the slots are deleted before the file is removed:\n%s", out)
 	}
 	if got := slots(); strings.Contains(got, "three/") || !strings.Contains(got, "one/egress-0") {
@@ -411,6 +438,13 @@ func TestClientRemove(t *testing.T) {
 	}
 	if u := fk.UnknownCalls(); len(u) > 0 {
 		t.Fatalf("commands outside the container interface: %q", u)
+	}
+	// the service is not running (nothing answers on the local port): no wait
+	add()
+	serviceReloads = prevReloads // nothing answers: no wait
+	if code, out, errs := bannin(t, "client", "remove", "-config", cfg, "-delete-slots", "-yes", "three"); code != 0 ||
+		strings.Contains(out, "waiting") || strings.Contains(errs, "did not apply") {
+		t.Fatalf("service not running: %d\n%s\n%s", code, out, errs)
 	}
 	// a client without slots: no warning
 	add()

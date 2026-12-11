@@ -176,7 +176,8 @@ func TestPinsFileReload(t *testing.T) {
 	pins := filepath.Join(dir, "agent.pins")
 	_ = os.WriteFile(pins, []byte(oldPin.String()+"\n"), 0o644)
 	var errs []error
-	cfg, err := NewTLSConfig(TLSOptions{CertFile: cf, KeyFile: kf, ServerPinsFile: pins, OnError: func(e error) { errs = append(errs, e) }})
+	cfg, err := NewTLSConfig(TLSOptions{CertFile: cf, KeyFile: kf, ServerPinsFile: pins, CheckEvery: testCheckEvery,
+		OnError: func(e error) { errs = append(errs, e) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +186,7 @@ func TestPinsFileReload(t *testing.T) {
 	}
 	// 1. the operator adds the new pin
 	_ = os.WriteFile(pins, []byte("# vpn1\n"+oldPin.String()+"\n"+newPin.String()+" # new\n"), 0o644)
-	time.Sleep(2100 * time.Millisecond)
+	time.Sleep(3 * testCheckEvery)
 	if err := call(t, a.url(), cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +197,7 @@ func TestPinsFileReload(t *testing.T) {
 	}
 	// 3. the old pin is removed; a broken file is not applied
 	_ = os.WriteFile(pins, []byte("garbage\n"), 0o644)
-	time.Sleep(2100 * time.Millisecond)
+	time.Sleep(3 * testCheckEvery)
 	if err := call(t, a.url(), cfg); err != nil {
 		t.Fatalf("a broken pins file must not break the client: %v", err)
 	}
@@ -204,7 +205,7 @@ func TestPinsFileReload(t *testing.T) {
 		t.Fatal("the broken file error was not passed to OnError")
 	}
 	_ = os.WriteFile(pins, []byte(newPin.String()+"\n"), 0o644)
-	time.Sleep(2100 * time.Millisecond)
+	time.Sleep(3 * testCheckEvery)
 	a.cert.Store(&oldCert)
 	if err := call(t, a.url(), cfg); err == nil {
 		t.Fatal("the old agent key must be rejected once its pin is removed")
@@ -219,7 +220,7 @@ func TestCAFileReload(t *testing.T) {
 	a := newAgentStub(t, ca1.server(t, "vpn1.example.com", "127.0.0.1"))
 	caFile := filepath.Join(dir, "ca.crt")
 	_ = os.WriteFile(caFile, ca1.pem, 0o644)
-	cfg, err := TLSConfigFromFiles(cf, kf, caFile, "vpn1.example.com")
+	cfg, err := NewTLSConfig(TLSOptions{CertFile: cf, KeyFile: kf, CAFile: caFile, ServerName: "vpn1.example.com", CheckEvery: testCheckEvery})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +233,7 @@ func TestCAFileReload(t *testing.T) {
 		t.Fatal("a certificate from an unknown CA must be rejected")
 	}
 	_ = os.WriteFile(caFile, append(append([]byte{}, ca1.pem...), ca2.pem...), 0o644)
-	time.Sleep(2100 * time.Millisecond)
+	time.Sleep(3 * testCheckEvery)
 	if err := call(t, a.url(), cfg); err != nil {
 		t.Fatalf("the new CA from the file was not picked up: %v", err)
 	}
@@ -311,5 +312,18 @@ func TestListOptions(t *testing.T) {
 	_, _ = c.Get(t.Context(), s, WithoutLive())
 	if got.Load() != "/v1/peers/a/b?live=0" {
 		t.Fatal(got.Load())
+	}
+}
+
+// testCheckEvery is the file check period of the reload tests: the default
+// of 2 s would make every step of a test wait for seconds.
+const testCheckEvery = 50 * time.Millisecond
+
+func TestCheckEveryDefault(t *testing.T) {
+	if got := (TLSOptions{}).checkEvery(); got != 2*time.Second {
+		t.Fatalf("default: %s", got)
+	}
+	if got := (TLSOptions{CheckEvery: time.Second}).checkEvery(); got != time.Second {
+		t.Fatalf("set: %s", got)
 	}
 }

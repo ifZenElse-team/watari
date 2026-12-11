@@ -59,8 +59,9 @@ the "foreign entries unchanged" checks in tests.
   backward-compatibly**: add optional fields and new functions; do not rename,
   remove or change the meaning of existing fields, paths, functions or
   signatures. Older controllers must keep working with a newer agent
-  (`internal/compat/clientv010` and `clientv020` are frozen copies of released
-  clients used in tests — do not "update" them; add a new copy for a new
+  (`internal/compat/testdata/clientv010` and `clientv020` are frozen copies of released
+  clients used in tests (under `testdata`, so they are built only by the tests
+  that import them) — do not "update" them; add a new copy for a new
   release that clients depend on).
 - Machine values are stable English identifiers: error `code`s, `result`
   values, drift codes, metric names and labels. Human-readable texts may

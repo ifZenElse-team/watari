@@ -22,9 +22,9 @@ import (
 // validity and name are not checked. If both a CA and pins are set, either is
 // accepted (zero-downtime migration ca → pinned; see the README).
 //
-// All files are reloaded when they change (checked at most every 2 s, on new
-// connections); an invalid new file is not applied — the previous one stays
-// in effect and the error is passed to OnError.
+// All files are reloaded when they change (checked at most every CheckEvery,
+// 2 s by default, on new connections); an invalid new file is not applied —
+// the previous one stays in effect and the error is passed to OnError.
 type TLSOptions struct {
 	// CertFile, KeyFile are the client's own pair: a CA-issued certificate
 	// (ca) or a self-signed one from WriteKeyPair (pinned). Required.
@@ -42,6 +42,19 @@ type TLSOptions struct {
 	ServerPinsFile string
 	// OnError is optional: errors reloading files (the previous ones stay in effect).
 	OnError func(error)
+	// CheckEvery is optional: how often, at most, the files are looked at for
+	// changes (on new connections). Zero — 2 s.
+	CheckEvery time.Duration
+}
+
+// defaultCheckEvery — how often files are looked at when TLSOptions.CheckEvery is not set.
+const defaultCheckEvery = 2 * time.Second
+
+func (o TLSOptions) checkEvery() time.Duration {
+	if o.CheckEvery > 0 {
+		return o.CheckEvery
+	}
+	return defaultCheckEvery
 }
 
 // TLSConfigFromFiles returns a client TLS config in mode ca: the client
@@ -75,7 +88,7 @@ func NewTLSConfig(o TLSOptions) (*tls.Config, error) {
 	if err := t.reload(true); err != nil {
 		return nil, err
 	}
-	r := &certReloader{certFile: o.CertFile, keyFile: o.KeyFile, onError: o.OnError}
+	r := &certReloader{certFile: o.CertFile, keyFile: o.KeyFile, onError: o.OnError, every: o.checkEvery()}
 	if _, err := r.get(); err != nil {
 		return nil, err
 	}
@@ -117,7 +130,7 @@ func (t *trust) onError(err error) {
 func (t *trust) reload(force bool) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !force && time.Since(t.checked) < 2*time.Second {
+	if !force && time.Since(t.checked) < t.opts.checkEvery() {
 		return nil
 	}
 	t.checked = time.Now()
@@ -242,6 +255,7 @@ func ReadPinsFile(path string) ([]Pin, error) {
 type certReloader struct {
 	certFile, keyFile string
 	onError           func(error)
+	every             time.Duration
 	mu                sync.Mutex
 	cert              *tls.Certificate
 	stamp             string
@@ -251,7 +265,7 @@ type certReloader struct {
 func (r *certReloader) get() (*tls.Certificate, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.cert != nil && time.Since(r.checked) < 2*time.Second {
+	if r.cert != nil && time.Since(r.checked) < r.every {
 		return r.cert, nil
 	}
 	r.checked = time.Now()

@@ -378,6 +378,7 @@ func TestSourceNotAllowed(t *testing.T) {
 }
 
 func TestCertificateReload(t *testing.T) {
+	t.Cleanup(api.SetCertCheckEvery(20 * time.Millisecond))
 	e := newAPIEnv(t, "")
 	get := func() *x509.Certificate {
 		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
@@ -394,23 +395,29 @@ func TestCertificateReload(t *testing.T) {
 	e.write("server.crt", n.certPEM)
 	e.write("server.key", n.keyPEM)
 	deadline := time.Now().Add(10 * time.Second)
+	var second *x509.Certificate
 	for {
-		if got := get(); got.SerialNumber.Cmp(first.SerialNumber) != 0 {
+		if second = get(); second.SerialNumber.Cmp(first.SerialNumber) != 0 {
 			break
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("the new server certificate was not picked up")
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
-	// a broken file does not break the service: the previous one keeps working
+	// a broken file does not break the service: the previous certificate
+	// keeps being served (get fails the test when the handshake fails)
 	e.write("server.crt", []byte("garbage"))
-	time.Sleep(5500 * time.Millisecond)
-	if got := get(); got == nil {
-		t.Fatal("the service does not answer after a broken file")
+	deadline = time.Now().Add(10 * time.Second)
+	for !strings.Contains(e.logs.String(), "new certificate files not applied") {
+		if time.Now().After(deadline) {
+			t.Fatal("no log record about the broken certificate file")
+		}
+		get()
+		time.Sleep(20 * time.Millisecond)
 	}
-	if !strings.Contains(e.logs.String(), "new certificate files not applied") {
-		t.Fatal("no log record about the broken certificate file")
+	if got := get(); got.SerialNumber.Cmp(second.SerialNumber) != 0 {
+		t.Fatalf("after a broken file the service serves certificate %v, want the previous one, %v", got.SerialNumber, second.SerialNumber)
 	}
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -307,12 +308,79 @@ func TestClientFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the written file does not load: %v", err)
 	}
-	if cl := c.Clients[0]; cl.Name != "east" || cl.MaxSlots != 12 || len(cl.Pins()) != 1 || c.Sources[0] != "203.0.113.7/32" {
+	if cl := c.Clients[0]; cl.Name != "east" || cl.MaxSlots != 12 || len(cl.Pins()) != 1 || len(c.Sources) != 0 ||
+		len(cl.Sources) != 1 || cl.Sources[0] != "203.0.113.7/32" {
 		t.Fatalf("%+v", cl)
+	}
+	// The sources are the client's own: its key is accepted from them only.
+	if in, out := netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8"); !c.SourceAllowed(in) ||
+		!c.ClientSourceAllowed(c.Clients[0], in) || c.SourceAllowed(out) || c.ClientSourceAllowed(c.Clients[0], out) {
+		t.Fatal("the sources of the written file are not the client's own")
 	}
 	// without a limit and without sources the keys are absent
 	b, _ = ClientFile(Client{URI: "spiffe://x/east", Name: "east", Clusters: []string{"east"}}, nil)
 	if s := string(b); strings.Contains(s, "max_slots") || strings.Contains(s, "allowed_sources") || strings.Contains(s, "public_key_sha256") {
 		t.Fatalf("file:\n%s", s)
+	}
+}
+
+// clients[].allowed_sources: the connection filter admits the addresses of
+// every client, a request is accepted only from the addresses of its client.
+func TestClientSources(t *testing.T) {
+	main := "server: {name: vpn1}\ntls: {cert_file: /a, key_file: /b, client_ca_file: /c}\n" +
+		"clients:\n" +
+		"  - {uri: \"spiffe://x/a\", clusters: [a], allowed_sources: [198.51.100.0/24, \"2001:db8::/32\"]}\n" +
+		"  - {uri: \"spiffe://x/b\", clusters: [b], allowed_sources: [192.0.2.7/32]}\n" +
+		"  - {uri: \"spiffe://x/c\", clusters: [c]}\n" +
+		"allowed_sources: [203.0.113.0/24]\n"
+	c, err := Parse([]byte(main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b, common := c.Clients[0], c.Clients[1], c.Clients[2]
+	for _, tc := range []struct {
+		addr             string
+		listener         bool
+		forA, forB, forC bool
+	}{
+		{"198.51.100.9", true, true, false, false},
+		{"::ffff:198.51.100.9", true, true, false, false},
+		{"2001:db8::1", true, true, false, false},
+		{"192.0.2.7", true, false, true, false},
+		{"203.0.113.5", true, false, false, true},
+		{"192.0.2.8", false, false, false, false},
+	} {
+		ad := netip.MustParseAddr(tc.addr)
+		if c.SourceAllowed(ad) != tc.listener || c.ClientSourceAllowed(a, ad) != tc.forA ||
+			c.ClientSourceAllowed(b, ad) != tc.forB || c.ClientSourceAllowed(common, ad) != tc.forC {
+			t.Errorf("%s: listener %v, a %v, b %v, common %v", tc.addr, c.SourceAllowed(ad),
+				c.ClientSourceAllowed(a, ad), c.ClientSourceAllowed(b, ad), c.ClientSourceAllowed(common, ad))
+		}
+	}
+	// A bad CIDR names the client; the common list may be empty only when
+	// every client has its own.
+	_, err = Parse([]byte(strings.Replace(main, "192.0.2.7/32", "nope", 1)))
+	if err == nil || !strings.Contains(err.Error(), `clients[1].allowed_sources: "nope" is not a CIDR`) {
+		t.Fatalf("bad CIDR: %v", err)
+	}
+	if _, err := Parse([]byte(strings.Replace(main, "allowed_sources: [203.0.113.0/24]\n", "", 1))); err == nil ||
+		!strings.Contains(err.Error(), "allowed_sources: at least one CIDR") {
+		t.Fatalf("no common list with a client that needs it: %v", err)
+	}
+	own := strings.Replace(strings.Replace(main, "allowed_sources: [203.0.113.0/24]\n", "", 1), "clusters: [c]}", "clusters: [c], allowed_sources: [203.0.113.1/32]}", 1)
+	if _, err := Parse([]byte(own)); err != nil {
+		t.Fatalf("every client has its own list: %v", err)
+	}
+	// Unlimited: several clients, some without max_slots.
+	if got := strings.Join(c.Unlimited(), ","); got != "spiffe://x/a,spiffe://x/b,spiffe://x/c" {
+		t.Fatalf("unlimited: %s", got)
+	}
+	limited, err := Parse([]byte(strings.ReplaceAll(main, "clusters: [", "max_slots: 3, clusters: [")))
+	if err != nil || len(limited.Unlimited()) != 0 {
+		t.Fatalf("every client limited: %v %v", limited.Unlimited(), err)
+	}
+	single := "server: {name: vpn1}\ntls: {cert_file: /a, key_file: /b, client_ca_file: /c}\nclients: [{uri: \"spiffe://x/a\", clusters: [a]}]\nallowed_sources: [203.0.113.0/24]\n"
+	if one, err := Parse([]byte(single)); err != nil || len(one.Unlimited()) != 0 {
+		t.Fatalf("one client: %v", err)
 	}
 }

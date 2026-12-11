@@ -172,9 +172,10 @@ How the agent copes:
   commands do not interfere).
 - **Re-read before write and conditional write.** Every change starts by
   reading the files; the write is a fixed script inside the container: new
-  content to a temporary file next to the target, check of the current file's
-  sha256 against what was read, `chmod` as the old file, `sync`, `rename`,
-  `sync`. If the file changed since it was read (a person saved it), the write
+  content to a temporary file next to the target, check of its sha256
+  against what the agent sent (a stream cut on the way — a killed `docker
+  exec` — never becomes the file), check of the current file's sha256
+  against what was read, `chmod` as the old file, `sync`, `rename`, `sync`. If the file changed since it was read (a person saved it), the write
   is cancelled, the agent re-reads and retries (up to 5 times; after that —
   `busy`, reconciliation will finish). The checksum check and `rename` run
   back to back in one process — the race window is narrowed to microseconds
@@ -191,8 +192,10 @@ How the agent copes:
   section with the highest address stays last in the file (a new section with
   a lower address goes before the last `[Peer]` section). So the app never
   hands a person an address already in use. Holes left by deleted clients are
-  not reused (`lowest_free` reuses them; safe only if people do not create
-  clients with the app on this server). The network address, the interface
+  not reused while there is an address above the highest used one; once the
+  top of the subnet is taken, the lowest free address is given (`lowest_free`
+  always reuses holes; safe only if people do not create clients with the app
+  on this server). The network address, the interface
   address, `.1` and the broadcast address are never assigned; the first
   address is `.2`, as in the app.
 - **File formats exactly as the app writes them:** `[Peer]` / `PublicKey` /
@@ -394,7 +397,8 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `clients[].name` | — | client label for logs; required with `public_key_sha256` |
 | `clients[].clusters` | — (required) | clusters whose slots this client manages; a cluster may be listed under one client only ([Several clusters on one server](#several-clusters-on-one-server)) |
 | `clients[].max_slots` | `0` | limit of slots in the clusters of this client; 0…250, `0` or absent — no limit of its own (only `peers.max_slots`) |
-| `allowed_sources` | — (required) | CIDRs connections are accepted from; others are closed before TLS |
+| `clients[].allowed_sources` | — | CIDRs this client connects from. When set, the client's requests are accepted **only** from them (`403 forbidden_source` otherwise) — not from the common `allowed_sources` and not from the addresses of other clients; absent — the common list |
+| `allowed_sources` | — (required unless every client has its own) | CIDRs connections are accepted from, for the clients without a list of their own. Connections from addresses in neither this list nor any client's list are closed before TLS |
 | `include` | `[]` | glob patterns of more files, absolute or relative to the directory of the main file (`[clients.d/*.yaml]`); see the notes below |
 | `limits.requests_per_minute` | `120` | token bucket per client |
 | `limits.burst` | `30` | |
@@ -456,8 +460,8 @@ written /etc/bannin/clients.d/east.yaml:
       clusters:
         - east-watari
       max_slots: 12
-  allowed_sources:
-    - 198.51.100.7/32
+      allowed_sources:
+        - 198.51.100.7/32
 the service applies the change by itself within 10s (at once: systemctl reload bannin)
 ```
 
@@ -477,7 +481,7 @@ notices the file by its own reload.
 | `-uri U`, `-cn CN` | instead of `-key` in `ca` and `mixed` modes: URI SAN or Common Name of the client certificate |
 | `-cluster C` | cluster whose slots the client manages; repeatable |
 | `-max-slots N` | limit of slots of this client (`clients[].max_slots`); absent — only `peers.max_slots` |
-| `-source CIDR` | where the controller connects from, added to `allowed_sources`; repeatable; not needed when the main config already allows the address |
+| `-source CIDR` | where the controller connects from: written as the client's own `allowed_sources`, so its key is accepted only from there; repeatable. Without it the client uses the common `allowed_sources` of the main config |
 | `-update` | replace the existing file of this client (a changed key, cluster list or limit); without it an existing file is an error |
 
 The main config must read the directory: `include: [clients.d/*.yaml]` (the
@@ -502,19 +506,22 @@ readable by the calling user).
 
 ```sh
 bannin client remove east                       # the slots stay until their lease expires
-bannin client remove east -delete-slots -yes    # first delete the slots of its clusters, then the file
+bannin client remove east -delete-slots -yes    # the file, then the slots of its clusters
 ```
 
 `remove` deletes only a file that `add` writes — `clients.d/<name>.yaml`; for
 a client defined in the main config or in another file it says which file to
 edit. Without `-delete-slots` it reports how many slots stay and the command
 that deletes them (`bannin delete -cluster … -yes`); with `-delete-slots`
-(needs `-yes`) the slots are deleted through the same path as `bannin delete
--cluster` and the file is removed only if that succeeded. A removal that
-would leave the configuration invalid (the last client, the only
-`allowed_sources`) is refused. Use `-delete-slots` for a cluster that is
-gone: a live controller registers its slots again until the service has
-dropped the client (up to 10 s).
+(needs `-yes`) the file is removed first, the command waits until the
+running service has reloaded its config without the client (it asks the
+local port, up to 22 s; no wait when the service is not running), and only
+then deletes the slots through the same path as `bannin delete -cluster` —
+so a controller that is still running cannot register them again in
+between. If deleting a slot fails, the file is already gone and the command
+says which `bannin delete -cluster … -yes` to run. A removal that would
+leave the configuration invalid (the last client, the only
+`allowed_sources`) is refused.
 
 `client add` and `client remove` need write access to the config directory
 (root); `client list` needs only to read the config.
@@ -561,7 +568,8 @@ an active token for that address, lets the connection through to
 `POST /v1/join` only, checks the token and writes
 `/etc/bannin/clients.d/east.yaml` — the same file, through the same
 validation, as `bannin client add -name east -key <the key of the connection>
--cluster east-watari -max-slots 12 -source 198.51.100.7/32` would. The
+-cluster east-watari -max-slots 12 -source 198.51.100.7/32` would (the
+token's sources become the client's own `allowed_sources`). The
 token is marked used, the config is reloaded, and the controller goes on to
 register its slots in the same pass.
 
@@ -631,7 +639,10 @@ slot of its cluster as its own (it deletes the ones it does not know), so:
   (the message names the client's limit); confirming a slot, changing its
   label or replacing its key is not a new slot. `peers.max_slots` remains the
   limit of the whole agent and is checked too, so without the per-client
-  limits one cluster can take every slot. Lowering a limit below the current
+  limits one cluster can take every slot: with several clients, give each
+  one a limit (`bannin client add -max-slots`, `bannin token create
+  -max-slots`) — `bannin check` and the service log at start warn while some
+  client has none. Lowering a limit below the current
   number deletes nothing: only new slots are refused. `bannin` commands on
   the server are not limited by `clients[].max_slots`;
 - **addresses.** Every slot takes one address of the interface subnet, next
@@ -674,7 +685,7 @@ client (its key no longer gets in):
 
 ```sh
 bannin client list                                # the client, its clusters, how many slots
-bannin client remove east -delete-slots -yes      # as root: the slots of its clusters, then clients.d/east.yaml
+bannin client remove east -delete-slots -yes      # as root: clients.d/east.yaml, then the slots of its clusters
 ```
 
 For a client that is written in the main config: delete it from `clients`
@@ -802,8 +813,14 @@ Errors use one JSON shape `{"error": {"code": "...", "message": "..."}}`;
 
 ### Authentication
 
-A connection is accepted only from `allowed_sources` (others are closed
-before TLS). A client certificate is mandatory; how it is checked depends on
+A connection is accepted only from `allowed_sources` and from the
+`clients[].allowed_sources` of the clients (others are closed before TLS).
+On every request the address is checked again for the client that was
+identified: a client with `allowed_sources` of its own is accepted only from
+them, any other client only from the common list (`403 forbidden_source`,
+log `rejected: source address not allowed for this client`,
+`bannin_rejected_total{reason="client_source"}`) — the key of one cluster
+does not work from the addresses of another. A client certificate is mandatory; how it is checked depends on
 `tls.mode`:
 
 - `ca` (default; a v0.1.0 config works unchanged): against the CA in
@@ -830,7 +847,9 @@ and counted in `bannin_tls_reloads_total{result="error"}`).
 **Limits.** `limits.requests_per_minute`/`burst` — a token bucket per
 client; `limits.max_body_bytes` (4 KiB); `limits.max_renew_slots`;
 `peers.max_slots` (32) — own slots in total; `clients[].max_slots` — slots
-of one client (none by default). Both answer `409 slot_limit`.
+of one client (none by default). Both answer `409 slot_limit`. Each limiter
+keeps at most 1000 buckets; when it is full, the bucket used longest ago is
+dropped.
 
 **`/healthz` and `/metrics`** — only on the local port `listen.local`
 (`127.0.0.1:9201`; the config rejects a non-loopback address). They are not
@@ -841,6 +860,11 @@ record with `"msg":"audit"`: `op`, `actor` (identity from the certificate or
 `cli`), `remote`, `slot`, `result`, `address`, `key_id` (a short key
 fingerprint `k:…`; the key itself is never logged), `applied`, `problem`, on
 error — `code`. Keys and PSKs never appear in the log (checked by tests).
+Connections from addresses outside `allowed_sources` are logged sparingly
+(the port is public): the first connection of an address within a minute is
+a record `rejected: source address not allowed` (at most 10 addresses a
+minute), the rest is one summary record a minute with the counts
+`connections` and `sources`; the metric counts every connection.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,
@@ -882,7 +906,8 @@ pin, err := client.FingerprintFile("/keys/tls.crt")                 // fingerpri
 ```
 
 All files (own pair, CA, pins file) are re-read on change (at most every 2 s,
-on new connections); an invalid new file is not applied. The agent
+on new connections; `TLSOptions.CheckEvery` changes the period); an invalid
+new file is not applied. The agent
 certificate is checked in `VerifyConnection` (so the CA can change on the
 fly); for an IP address without `serverName`, `client.New` takes the name
 from the address — if you use the `tls.Config` outside `client.New`, set
@@ -897,7 +922,8 @@ not in its state; the server itself (there are no arbitrary commands); the
 private keys of replicas (the agent never has them).
 
 **Someone who stole the controller's client certificate and key** (and can
-connect from an allowed address — `allowed_sources`) can, within the
+connect from an address allowed for that client — its own
+`clients[].allowed_sources` when set, else the common `allowed_sources`) can, within the
 clusters of that client: create slots (no more than the client's
 `max_slots`, if set, and `peers.max_slots`) with their
 own keys and get Internet egress through the VPN server; replace the keys of
@@ -1039,7 +1065,7 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                 with the new entry, then writes clients.d/N.yaml; -update replaces the file
 bannin client list   [-config F] [-json] [-lang L]        clients of the effective config: clusters, slots, limit, file
 bannin client remove [-config F] [-delete-slots -yes] [-lang L] N
-                remove clients.d/N.yaml; -delete-slots -yes first deletes the slots of its clusters
+                remove clients.d/N.yaml; -delete-slots -yes then deletes the slots of its clusters
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]
                      [-name N] [-max-slots N] [-ttl 1h] [-lang L]
                 one-time join token: the cluster's controller registers itself with it;
@@ -1203,13 +1229,16 @@ more).
 
 The agent installs nothing by itself. A release contains:
 `bannin-linux-amd64`, `bannin-linux-arm64`, `bannin.service`,
-`config.example.yaml`, `config.example.ru.yaml`, `install.sh`, `SHA256SUMS`.
+`config.example.yaml`, `config.example.ru.yaml`, `install.sh`, `SHA256SUMS`
+and its signature `SHA256SUMS.sigstore.json`.
 
 ```
-install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-n]
+install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-S] [-I IDENTITY] [-n]
 ```
 
-- `-v` — version without "v" (required).
+- `-v` — version without "v" (required): a release version `X.Y.Z`.
+  Pre-release versions (`1.2.3-rc.1`) are refused by the script on purpose —
+  their files are published for testing and are installed by hand.
 - `-u` — download URL template with the placeholders `{version}` (without
   "v") and `{file}`; also the environment variable `BANNIN_URL`. The default is
   the `DEFAULT_URL` variable at the top of `install.sh`: the project
@@ -1220,10 +1249,21 @@ install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-n
   name for the token (default `Authorization`, sent as
   `Authorization: Bearer <token>`; any other name sends the raw token, e.g.
   GitLab `-H DEPLOY-TOKEN` or `-H PRIVATE-TOKEN`). The token is sent only when
-  `-t` is given.
+  `-t` is given, and only to the host (and port) of the download URL: with a
+  token the script follows redirects itself, one request at a time, and a
+  redirect to another host is fetched **without** the token (curl on its own
+  drops only `Authorization` there; a header with another name would travel
+  to the other host). Redirects to anything but `https://` are refused.
 - `-d DIR` — take the files from a local directory instead of downloading
   (when the server cannot reach the download host: download the release on
-  your machine, `scp` it, then `-d`).
+  your machine, `scp` it, then `-d`). Put `SHA256SUMS.sigstore.json` there
+  too to have the signature verified.
+- `-S` — require a verified release signature (also
+  `BANNIN_REQUIRE_SIGNATURE=1`): the installation fails when `cosign` is not
+  installed or the signature cannot be checked.
+- `-I IDENTITY` — the expected signer for a source other than the project
+  releases (also `BANNIN_SIGNER_IDENTITY`; `{version}` is substituted;
+  the issuer is `BANNIN_SIGNER_ISSUER`, by default GitHub Actions).
 - `-n` — do not run `bannin check` before the restart.
 
 Examples:
@@ -1255,9 +1295,33 @@ from an earlier version keeps working unchanged, and if it has no `include`
 line the installer prints the line that `bannin client add` needs. If a
 config exists, it runs `bannin check` and only then restarts the service.
 
-`SHA256SUMS` comes from the same source as the files: it detects corrupted
-downloads, not a compromised source. Releases are not signed yet — see
-[SECURITY.md](SECURITY.md#known-limitations).
+**Release signature.** `SHA256SUMS` comes from the same source as the
+files, so on its own it detects corrupted downloads, not a compromised
+source. The release workflow therefore signs `SHA256SUMS` with cosign
+(keyless: a short-lived certificate issued to the workflow, recorded in the
+public transparency log); the signature is the release file
+`SHA256SUMS.sigstore.json`. What `install.sh` does with it:
+
+| Situation | Result |
+|---|---|
+| `cosign` is installed, project releases (the default URL) or `-d DIR` with the bundle | `cosign verify-blob` against the release workflow of this repository at the tag `v<version>`; a signature that does not verify **stops the installation** |
+| `cosign` is installed, the release was downloaded and has no bundle | stops (removing the bundle must not be a way around the check); for a release from before signing use `-d DIR` |
+| `cosign` is not installed | a loud warning with the command to verify by hand, the installation goes on; with `-S` it stops |
+| another download source (`-u`, `BANNIN_URL`) without `-I` | a warning (the signer of a mirror cannot be guessed), the installation goes on; with `-S` it stops. With `-I` the bundle of the mirror is verified against that identity |
+
+By hand, next to the downloaded `SHA256SUMS` and `SHA256SUMS.sigstore.json`
+(cosign 2.4 or newer):
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v1.2.3 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`cosign` needs the network (the Sigstore trust root). `install.sh` itself is
+one of the files listed in the signed `SHA256SUMS`: check it the same way
+before running it. See also [SECURITY.md](SECURITY.md#release-integrity).
 
 ## Compatibility and upgrading
 
@@ -1301,7 +1365,7 @@ Tunnel addresses: IPv4 only, interface subnet /16…/30.
   the client sends `Accept-Language: ru` or the config says `language: ru`.
   Machine codes are unchanged; v0.1.0 and v0.2.0 clients keep working
   (tested with frozen copies of the v0.1.0 and v0.2.0 client packages,
-  `internal/compat/clientv010` and `clientv020`).
+  `internal/compat/testdata/clientv010` and `clientv020`).
 - Journal messages are now English. If you have alerts or searches on Russian
   log `msg` strings, update them; field names are unchanged.
 - `install.sh` now needs `-u` (or `-d`) and an explicit `-t` for a token.
@@ -1394,7 +1458,7 @@ Covered by tests:
   only, not the command line, changed by a reload); `bannin list -cluster`
   and `bannin delete -cluster` (confirmation, only that cluster).
 - **Compatibility:** `?live=0` without `awg show`; `lease_ttl_seconds`; the
-  v0.1.0 client (frozen copy `internal/compat/clientv010`) against the new
+  v0.1.0 client (frozen copy `internal/compat/testdata/clientv010`) against the new
   agent in ca and mixed; v0.1.0 config → ca; mode checks.
 - **Client package:** re-reading the CA and the pins file, IP address without
   `serverName`, CA and pins together; `keygen`/`fingerprint` (both
@@ -1421,7 +1485,8 @@ CI artifact). A tag `vX.Y.Z` on the main branch, after all checks, builds
 static binaries for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`,
 `-trimpath`, version embedded via `-ldflags`, shown by `bannin version`) and
 publishes them together with the unit, both example configs, `install.sh`
-and `SHA256SUMS`. Re-publishing the same version is refused. Installation on
+and `SHA256SUMS`, signed with cosign (`SHA256SUMS.sigstore.json`).
+Re-publishing the same version is refused. Installation on
 servers is done with `install.sh`, manually. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"reflect"
@@ -34,6 +36,13 @@ type Reloader struct {
 
 	mu    sync.Mutex
 	stamp string
+	// failed is the error text of the last reload when it did not apply the
+	// files of stamp for a cause that may lie outside them (a certificate
+	// file that is not there yet, a read error) and go away without them
+	// changing; "" otherwise. Such a config is tried again by the poll. A
+	// file that is wrong in itself (syntax, validation) is not: it fails the
+	// same way until it changes.
+	failed string
 }
 
 // Init records the stamp of the config files (the main file and the included
@@ -44,26 +53,53 @@ func (r *Reloader) Init() {
 	r.mu.Unlock()
 }
 
-// Changed reports whether the config files changed since the last reload.
+// Changed reports whether a reload is due: the config files changed since
+// the last reload, or the last reload failed for a cause outside them and
+// has to be tried again.
 func (r *Reloader) Changed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return config.Stamp(r.Path) != r.stamp
+	return r.failed != "" || config.Stamp(r.Path) != r.stamp
 }
 
 // Reload re-reads and applies the config. reason is for the log (signal, file).
-func (r *Reloader) Reload(reason string) error {
+func (r *Reloader) Reload(reason string) error { return r.reload(reason, false) }
+
+// Poll reloads when a reload is due (Changed). The same files failing in the
+// same way again are reported once, not on every call.
+func (r *Reloader) Poll() {
+	if r.Changed() {
+		_ = r.reload("file", true)
+	}
+}
+
+func (r *Reloader) reload(reason string, quietRepeat bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stamp = config.Stamp(r.Path)
-	fail := func(err error) error {
-		r.M.ConfigReloaded("error")
-		r.Log.Error("new config not applied; keeping the previous one", "reason", reason, "path", r.Path, "error", err.Error())
+	stamp := config.Stamp(r.Path)
+	prev := r.failed
+	if !quietRepeat || stamp != r.stamp {
+		prev = ""
+	}
+	r.stamp, r.failed = stamp, ""
+	fail := func(err error, retry bool) error {
+		if retry {
+			r.failed = err.Error()
+		}
+		if !retry || r.failed != prev {
+			r.M.ConfigReloaded("error")
+			r.Log.Error("new config not applied; keeping the previous one", "reason", reason, "path", r.Path,
+				"error", err.Error(), "retry", retry)
+		}
 		return err
 	}
 	next, err := config.Load(r.Path)
 	if err != nil {
-		return fail(err)
+		// A problem of the content is final for these files; a file that
+		// could not be read is not.
+		var ce *config.Error
+		var pe *fs.PathError
+		return fail(err, !errors.As(err, &ce) || errors.As(err, &pe))
 	}
 	old := r.Srv.conf()
 	merged, ignored := config.ForReload(old, next)
@@ -79,7 +115,7 @@ func (r *Reloader) Reload(reason string) error {
 	}
 	apply, err := r.Srv.PrepareConfig(merged)
 	if err != nil {
-		return fail(err)
+		return fail(err, true) // certificate files: not part of the stamp
 	}
 	r.Agent.SetConfig(merged)
 	apply()
@@ -127,9 +163,7 @@ func (r *Reloader) Run(ctx context.Context, interval time.Duration, hup <-chan o
 		case <-hup:
 			_ = r.Reload("signal")
 		case <-t.C:
-			if r.Changed() {
-				_ = r.Reload("file")
-			}
+			r.Poll()
 		}
 	}
 }

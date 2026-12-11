@@ -2,6 +2,8 @@ package host
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -16,15 +18,19 @@ const ReadScript = `if [ -e "$1" ]; then exec cat -- "$1"; fi; exit 44`
 
 // WriteScript is the constant script for a conditional atomic file replace.
 // $1 is the path, $2 the expected sha256 of the current content (or
-// "absent"), stdin the new content. The temporary file is next to the target
-// (same directory and filesystem, so rename is atomic); the previous file mode
-// is kept; sync before and after rename. The checksum check and rename run
-// back to back in one process — the race window with another writer is
-// narrowed to microseconds. Exit code 45: the file changed, nothing written.
+// "absent"), $3 the sha256 of the new content, stdin the new content. The
+// temporary file is next to the target (same directory and filesystem, so
+// rename is atomic); the previous file mode is kept; sync before and after
+// rename. The checksum check and rename run back to back in one process —
+// the race window with another writer is narrowed to microseconds. Exit code
+// 45: the file changed, nothing written. Exit code 46: what arrived on stdin
+// is not the new content (the stream was cut: when the docker client dies,
+// cat sees an ordinary end of input), nothing written.
 const WriteScript = `set -eu
-f="$1"; want="$2"; tmp="$f.peers-tmp"
+f="$1"; want="$2"; new="$3"; tmp="$f.peers-tmp"
 umask 077
 cat > "$tmp"
+if [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$new" ]; then rm -f "$tmp"; exit 46; fi
 if [ -e "$f" ]; then
   got=$(sha256sum "$f" | cut -d' ' -f1)
   mode=$(stat -c %a "$f")
@@ -118,7 +124,8 @@ func (d *Docker) ReadFile(ctx context.Context, path string) ([]byte, error) {
 	return out, nil
 }
 
-// WriteFile runs `docker exec -i <c> sh -c WriteScript sh <path> <sha256>`.
+// WriteFile runs `docker exec -i <c> sh -c WriteScript sh <path> <sha256 of
+// the current content> <sha256 of data>`.
 func (d *Docker) WriteFile(ctx context.Context, path string, data []byte, expect string) error {
 	if !ValidPath(path) {
 		return fmt.Errorf("invalid path %q", path)
@@ -129,10 +136,14 @@ func (d *Docker) WriteFile(ctx context.Context, path string, data []byte, expect
 	if data == nil {
 		data = []byte{}
 	}
-	_, err := d.exec(ctx, data, "sh", "-c", WriteScript, "sh", path, expect)
+	sum := sha256.Sum256(data)
+	_, err := d.exec(ctx, data, "sh", "-c", WriteScript, "sh", path, expect, hex.EncodeToString(sum[:]))
 	var ee *ExitError
 	if errors.As(err, &ee) && ee.Code == 45 {
 		return ErrChanged
+	}
+	if errors.As(err, &ee) && ee.Code == 46 {
+		return fmt.Errorf("writing %s: %w", path, ErrIncomplete)
 	}
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)

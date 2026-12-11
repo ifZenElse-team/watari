@@ -355,7 +355,9 @@ type Edit struct {
 	Append  []Section // added according to InsertPeer
 }
 
-// Apply applies the edit to a copy of the config. Foreign sections are untouched.
+// Apply applies the edit to a copy of the config. Foreign sections are
+// untouched. A replaced section keeps what a person wrote after its last
+// key (trailingNotes): in the file that is a comment above the next section.
 func (c *Conf) Apply(e Edit) *Conf {
 	out := &Conf{}
 	for i, s := range c.Sections {
@@ -363,6 +365,8 @@ func (c *Conf) Apply(e Edit) *Conf {
 			continue
 		}
 		if r, ok := e.Replace[i]; ok {
+			r = cloneSection(r)
+			r.Lines = append(r.Lines, trailingNotes(&s)...)
 			out.Sections = append(out.Sections, r)
 			continue
 		}
@@ -372,6 +376,29 @@ func (c *Conf) Apply(e Edit) *Conf {
 		out.InsertPeer(s)
 	}
 	return out
+}
+
+// trailingNotes returns the lines of a section after its last key = value
+// line, from the first one that is not blank. A section runs up to the next
+// header, so a comment a person put above the next section is, for the
+// parser, the tail of this one; it must survive a rewrite of this section.
+func trailingNotes(s *Section) []string {
+	last := 0 // the header
+	for i := 1; i < len(s.Lines); i++ {
+		if _, ok := parseKV(s.Lines[i]); ok {
+			last = i
+		}
+	}
+	if last+1 >= len(s.Lines) {
+		return nil
+	}
+	tail := s.Lines[last+1:]
+	for i, l := range tail {
+		if strings.TrimSpace(l) != "" {
+			return append([]string(nil), tail[i:]...)
+		}
+	}
+	return nil
 }
 
 func cloneSection(s Section) Section {
