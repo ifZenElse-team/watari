@@ -34,6 +34,13 @@ in `bannin/` (same module): `go build ./bannin/cmd/bannin`; its own notes are in
   documentation: addresses from RFC 5737 / RFC 3849, names under
   `example.com`.
 - Commit messages say what and why; every behaviour change comes with tests.
+- Tests do not depend on how fast the machine is (CI runners are slow, and
+  `-race` slows them further): no sleep followed by an assertion that
+  something has happened, no narrow real-time windows. Use an injected
+  clock or `testing/synctest`, explicit synchronisation, or wait for the
+  condition itself with `internal/testwait` (a generous deadline, scaled by
+  `WATARI_TEST_TIMEOUT_SCALE`). Timeouts that a test does not exercise are
+  generous; a test of a timeout sets its own.
 
 ## Messages and translations
 

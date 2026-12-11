@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 type node struct {
@@ -30,8 +32,14 @@ func redisQueue(addr string) config.Queue {
 	q.Redis.Addr = addr
 	q.Redis.KeyPrefix = "test:"
 	q.MergeWindow = config.Duration(300 * time.Millisecond)
-	q.Lease = config.Duration(2 * time.Second)
-	q.Redis.Timeout = config.Duration(200 * time.Millisecond)
+	// A slow answer of Redis is an outage for the notifier (it moves the
+	// queue to memory for redisRecheck): with a short timeout a loaded
+	// machine (-race, CI) "loses" the local miniredis and the tests of the
+	// shared queue fail. Neither the timeout nor the lease is what these
+	// tests exercise (lease expiry is tested with its own lease and
+	// FastForward), so both are generous.
+	q.Lease = config.Duration(testwait.Budget(30 * time.Second))
+	q.Redis.Timeout = config.Duration(testwait.Budget(5 * time.Second))
 	return q
 }
 
@@ -70,16 +78,21 @@ func startNode(t *testing.T, inst string, api *botAPI, q config.Queue) *node {
 		}
 	})
 	nd.n.Instance(true, time.Now())
-	// Wait for the Redis connection.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, active := nd.n.StoreState(); active == config.QueueRedis {
-			return nd
-		}
-		time.Sleep(10 * time.Millisecond)
+	testwait.For(t, inst+": Redis connected", func() bool {
+		_, active := nd.n.StoreState()
+		return active == config.QueueRedis
+	})
+	return nd
+}
+
+// groupLen is the number of events waiting in a group of the shared queue.
+func groupLen(t *testing.T, mr *miniredis.Miniredis, group string) int {
+	t.Helper()
+	l, err := mr.List("test:notify:group:" + group)
+	if err != nil && !errors.Is(err, miniredis.ErrKeyNotFound) {
+		t.Fatal(err)
 	}
-	t.Fatalf("%s: Redis did not connect", inst)
-	return nil
+	return len(l)
 }
 
 func TestRedisThreeInstancesDedupe(t *testing.T) {
@@ -87,19 +100,36 @@ func TestRedisThreeInstancesDedupe(t *testing.T) {
 	api := newBotAPI(t)
 	q := redisQueue(mr.Addr())
 	nodes := []*node{startNode(t, "egress-0", api, q), startNode(t, "egress-1", api, q), startNode(t, "egress-2", api, q)}
+	// Identical events of the instances are merged when they are in the
+	// group together when it is taken. In production they arrive within the
+	// merge window; here the deciders of the three instances may be
+	// scheduled far apart, so nobody may deliver (no healthy tunnel) until
+	// all three events are in Redis: what is tested is the merge and that
+	// exactly one instance delivers, not the scheduler.
+	setHealthy := func(v bool) {
+		for _, nd := range nodes {
+			nd.healthy.Store(v)
+		}
+	}
 
+	setHealthy(false)
 	for _, nd := range nodes {
 		nd.n.Upstream("vpn-2", false, time.Now(), "dial tcp: i/o timeout")
 	}
+	testwait.For(t, "three loss events in the group", func() bool { return groupLen(t, mr, "upstream:vpn-2") == 3 })
+	setHealthy(true)
 	m := waitAPI(t, api, 1)
 	if !strings.Contains(m[0].Text, "upstream vpn-2 is unhealthy on egress-0, egress-1, egress-2") &&
 		!containsAll(m[0].Text, "upstream vpn-2 is unhealthy on", "egress-0", "egress-1", "egress-2") {
 		t.Fatalf("merge: %s", m[0].Text)
 	}
-	time.Sleep(100 * time.Millisecond)
+	testwait.For(t, "the loss group acknowledged", func() bool { return groupLen(t, mr, "upstream:vpn-2") == 0 })
+	setHealthy(false)
 	for _, nd := range nodes {
 		nd.n.Upstream("vpn-2", true, time.Now(), "")
 	}
+	testwait.For(t, "three recovery events in the group", func() bool { return groupLen(t, mr, "upstream:vpn-2") == 3 })
+	setHealthy(true)
 	m = waitAPI(t, api, 2)
 	if !containsAll(m[1].Text, "upstream vpn-2 recovered on", "egress-0", "egress-1", "egress-2") {
 		t.Fatalf("recovery: %s", m[1].Text)
@@ -200,7 +230,10 @@ func TestRedisLeaseExpiryAndExclusiveClaim(t *testing.T) {
 
 func TestRedisNackBackoffAndDrop(t *testing.T) {
 	mr := miniredis.RunT(t)
-	s, _ := newRedisStore(redisQueue(mr.Addr()), "egress-0")
+	s, err := newRedisStore(redisQueue(mr.Addr()), "egress-0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer s.close()
 	ctx := context.Background()
 	now := time.Now()
@@ -208,7 +241,10 @@ func TestRedisNackBackoffAndDrop(t *testing.T) {
 		_ = s.Push(ctx, Event{Kind: KindUpstreamDown, Upstream: "a", Instance: itoa(uint16(i)), At: now, Emitted: now})
 	}
 	r := Retry{Base: time.Second, Cap: time.Minute, MaxAttempts: 2}
-	b, _ := s.Claim(ctx, now.Add(time.Second))
+	b, err := s.Claim(ctx, now.Add(time.Second))
+	if err != nil || b == nil || len(b.Events) != 2 {
+		t.Fatalf("claim: %+v %v", b, err)
+	}
 	res, err := s.Nack(ctx, b, 1, now, r) // the first delivered, the second not
 	if err != nil || res.Attempts != 1 || res.Wait != time.Second || res.Dropped {
 		t.Fatalf("first failure: %+v %v", res, err)
@@ -216,12 +252,12 @@ func TestRedisNackBackoffAndDrop(t *testing.T) {
 	if b2, _ := s.Claim(ctx, now.Add(500*time.Millisecond)); b2 != nil {
 		t.Fatal("taken before the backoff")
 	}
-	b, _ = s.Claim(ctx, now.Add(2*time.Second))
-	if b == nil || len(b.Events) != 1 {
-		t.Fatalf("one event must remain after the backoff: %+v", b)
+	b, err = s.Claim(ctx, now.Add(2*time.Second))
+	if err != nil || b == nil || len(b.Events) != 1 {
+		t.Fatalf("one event must remain after the backoff: %+v %v", b, err)
 	}
-	res, _ = s.Nack(ctx, b, 0, now, r)
-	if !res.Dropped {
+	res, err = s.Nack(ctx, b, 0, now, r)
+	if err != nil || !res.Dropped {
 		t.Fatalf("the rest must be dropped after max_attempts: %+v", res)
 	}
 	if len(mr.Keys()) != 0 {
@@ -333,27 +369,15 @@ func containsAll(s string, subs ...string) bool {
 
 func waitAPI(t *testing.T, api *botAPI, n int) []sent {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if m := api.messages(); len(m) >= n {
-			return m
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testwait.Poll(t, testwait.Default, func() bool { return len(api.messages()) >= n }) {
+		t.Fatalf("want %d messages, got %d: %+v", n, len(api.messages()), api.messages())
 	}
-	t.Fatalf("want %d messages, got %d: %+v", n, len(api.messages()), api.messages())
-	return nil
+	return api.messages()
 }
 
 func waitCond(t *testing.T, what string, f func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if f() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for: %s", what)
+	testwait.For(t, what, f)
 }
 
 // A group is read at most queue.size events at a time, even if the list in

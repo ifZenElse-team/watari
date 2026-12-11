@@ -22,6 +22,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 const testToken = "123456:TEST-token-not-real"
@@ -124,7 +125,9 @@ func setupQ(t *testing.T, mod func(*config.Telegram), qmod func(*config.Queue)) 
 	h.cfg.Hold = config.Duration(150 * time.Millisecond)
 	h.cfg.MinInterval = config.Duration(time.Second)
 	h.cfg.APIURL = h.api.srv.URL
-	h.cfg.Timeout = config.Duration(2 * time.Second)
+	// The fake Bot API answers at once; the request timeout is not what the
+	// tests exercise, so it is generous for a loaded machine.
+	h.cfg.Timeout = config.Duration(testwait.Budget(10 * time.Second))
 	if mod != nil {
 		mod(&h.cfg)
 	}
@@ -168,15 +171,17 @@ func itoa(p uint16) string { return strconv.Itoa(int(p)) }
 
 func waitMsgs(t *testing.T, h *harness, n int) []sent {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if m := h.api.messages(); len(m) >= n {
-			return m
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("want %d messages, got %d: %+v", n, len(h.api.messages()), h.api.messages())
-	return nil
+	return waitAPI(t, h.api, n)
+}
+
+// waitMetric waits until the counter of messages with the result reaches
+// want (the Bot API server records a message before the notifier has read
+// the answer and counted it).
+func waitMetric(t *testing.T, h *harness, result string, want float64) {
+	t.Helper()
+	testwait.For(t, "egress_notify_messages_total{result="+result+"} >= "+strconv.FormatFloat(want, 'f', -1, 64), func() bool {
+		return testutil.ToFloat64(h.n.mMsgs.WithLabelValues(result)) >= want
+	})
 }
 
 func TestDownThenUp(t *testing.T) {
@@ -199,6 +204,7 @@ func TestDownThenUp(t *testing.T) {
 	if !strings.Contains(up.Text, "upstream vpn-2 recovered on egress-0") || !strings.Contains(up.Text, "downtime") || !up.Silent {
 		t.Errorf("recovery message: %+v", up)
 	}
+	waitMetric(t, h, "sent", 2)
 	if v := testutil.ToFloat64(h.n.mMsgs.WithLabelValues("sent")); v != 2 {
 		t.Errorf("sent = %v", v)
 	}
@@ -209,10 +215,7 @@ func TestQueueWhileNoHealthyTunnel(t *testing.T) {
 	h.healthy.Store(false)
 	h.n.Upstream("vpn-2", false, time.Now(), "error")
 	h.n.Instance(false, time.Now())
-	deadline := time.Now().Add(2 * time.Second)
-	for h.n.QueueLen() < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Poll(t, testwait.Default, func() bool { return h.n.QueueLen() >= 2 })
 	if h.n.QueueLen() != 2 || len(h.api.messages()) != 0 {
 		t.Fatalf("without tunnels: %d queued, %d sent", h.n.QueueLen(), len(h.api.messages()))
 	}
@@ -237,10 +240,7 @@ func TestQueueOverflow(t *testing.T) {
 	for _, n := range []string{"a", "b", "c", "d", "e"} {
 		h.n.Upstream(n, false, time.Now(), "error")
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for testutil.ToFloat64(h.n.mMsgs.WithLabelValues("dropped")) < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMetric(t, h, "dropped", 3)
 	h.healthy.Store(true)
 	m := waitMsgs(t, h, 3)
 	if !strings.Contains(m[0].Text, "3 events skipped") {
@@ -264,8 +264,11 @@ func TestRetryWithBackoff(t *testing.T) {
 	h.api.mu.Unlock()
 	h.n.Upstream("vpn-2", false, time.Now(), "error")
 	waitMsgs(t, h, 1)
-	if h.api.calls != 3 {
-		t.Errorf("%d calls, want 3", h.api.calls)
+	h.api.mu.Lock()
+	calls := h.api.calls
+	h.api.mu.Unlock()
+	if calls != 3 {
+		t.Errorf("%d calls, want 3", calls)
 	}
 	if !strings.Contains(h.logs.String(), "retrying") {
 		t.Error("retries are not in the log")
@@ -280,13 +283,13 @@ func TestPermanentErrorNotRetried(t *testing.T) {
 	}
 	h.api.mu.Unlock()
 	h.n.Upstream("vpn-2", false, time.Now(), "error")
-	deadline := time.Now().Add(2 * time.Second)
-	for testutil.ToFloat64(h.n.mMsgs.WithLabelValues("failed")) < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
-	if h.api.calls != 1 {
-		t.Errorf("a permanent error was retried: %d calls", h.api.calls)
+	waitMetric(t, h, "failed", 1)
+	time.Sleep(100 * time.Millisecond) // room for a wrong retry (BackoffBase is 20 ms)
+	h.api.mu.Lock()
+	calls := h.api.calls
+	h.api.mu.Unlock()
+	if calls != 1 {
+		t.Errorf("a permanent error was retried: %d calls", calls)
 	}
 	if !strings.Contains(h.logs.String(), "chat not found") {
 		t.Error("the Bot API error is not in the log")
@@ -299,10 +302,7 @@ func TestGivesUpAfterMaxAttempts(t *testing.T) {
 		c.APIURL = "http://127.0.0.1:1" // nobody listens
 	})
 	h.n.Upstream("vpn-2", false, time.Now(), "error")
-	deadline := time.Now().Add(3 * time.Second)
-	for testutil.ToFloat64(h.n.mMsgs.WithLabelValues("failed")) < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMetric(t, h, "failed", 1)
 	if v := testutil.ToFloat64(h.n.mMsgs.WithLabelValues("failed")); v != 1 {
 		t.Fatalf("failed = %v", v)
 	}
@@ -338,16 +338,15 @@ func TestInstanceNeverReady(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go n.Run(ctx)
-	time.Sleep(300 * time.Millisecond) // readiness never came
+	// Readiness never comes: after the hold time the decider queues the
+	// "no healthy tunnels" message (the sender holds it: no healthy tunnel).
+	testwait.Poll(t, testwait.Default, func() bool { return n.QueueLen() >= 1 })
 	if n.QueueLen() != 1 {
 		t.Fatalf("%d queued, want the \"no healthy tunnels\" message", n.QueueLen())
 	}
 	healthy.Store(true)
 	n.Instance(true, time.Now())
-	deadline := time.Now().Add(3 * time.Second)
-	for len(api.messages()) < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Poll(t, testwait.Default, func() bool { return len(api.messages()) >= 2 })
 	m := api.messages()
 	if len(m) != 2 || !strings.Contains(m[0].Text, "no healthy tunnel") || !strings.Contains(m[1].Text, "a healthy tunnel is back") {
 		t.Fatalf("messages: %+v", m)
@@ -394,10 +393,7 @@ func TestDroppedNoteSurvivesFailedSend(t *testing.T) {
 	for _, n := range []string{"a", "b", "c", "d", "e"} {
 		h.n.Upstream(n, false, time.Now(), "error")
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for testutil.ToFloat64(h.n.mMsgs.WithLabelValues("dropped")) < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitMetric(t, h, "dropped", 3)
 	h.healthy.Store(true)
 	m := waitMsgs(t, h, 3)
 	if !strings.Contains(m[0].Text, "3 events skipped") {
