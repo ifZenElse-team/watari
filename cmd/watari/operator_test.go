@@ -21,17 +21,17 @@ func TestLangArg(t *testing.T) {
 	}
 }
 
-// The operator language comes from -lang, then EGRESS_LANG; startup errors
+// The operator language comes from -lang, then WATARI_LANG; startup errors
 // are printed in it, and an unsupported language is rejected.
 func TestRunOperatorLanguage(t *testing.T) {
-	t.Setenv("EGRESS_IMAGE", "")
-	t.Setenv("EGRESS_LANG", "ru")
+	t.Setenv("WATARI_IMAGE", "")
+	t.Setenv("WATARI_LANG", "ru")
 	var out bytes.Buffer
 	if code := runOperator([]string{"-watch-namespace", "ns"}, &out); code != 2 || !strings.Contains(out.String(), i18n.T(i18n.RU, "op.cli.no_image")) {
-		t.Fatalf("EGRESS_LANG=ru: %d %q", code, out.String())
+		t.Fatalf("WATARI_LANG=ru: %d %q", code, out.String())
 	}
 	out.Reset()
-	if code := runOperator([]string{"-watch-namespace", "ns", "-lang", "en"}, &out); code != 2 || !strings.Contains(out.String(), "-image (EGRESS_IMAGE) is not set") {
+	if code := runOperator([]string{"-watch-namespace", "ns", "-lang", "en"}, &out); code != 2 || !strings.Contains(out.String(), "-image (WATARI_IMAGE) is not set") {
 		t.Fatalf("-lang en: %d %q", code, out.String())
 	}
 	out.Reset()
@@ -50,11 +50,11 @@ func TestRunOperatorWatchAndRole(t *testing.T) {
 	if got := splitNamespaces(""); got != nil {
 		t.Fatalf("empty: %q", got)
 	}
-	t.Setenv("EGRESS_IMAGE", "example.com/egress:v1")
-	t.Setenv("EGRESS_LANG", "en")
-	t.Setenv("EGRESS_CONTROLLER_ROLE", "")
+	t.Setenv("WATARI_IMAGE", "example.com/watari:v1")
+	t.Setenv("WATARI_LANG", "en")
+	t.Setenv("WATARI_CONTROLLER_ROLE", "")
 	var out bytes.Buffer
-	if code := runOperator(nil, &out); code != 2 || !strings.Contains(out.String(), "-controller-role (EGRESS_CONTROLLER_ROLE) is not set") {
+	if code := runOperator(nil, &out); code != 2 || !strings.Contains(out.String(), "-controller-role (WATARI_CONTROLLER_ROLE) is not set") {
 		t.Fatalf("no role: %d %q", code, out.String())
 	}
 	for _, args := range [][]string{
@@ -71,7 +71,7 @@ func TestRunOperatorWatchAndRole(t *testing.T) {
 // The security context check is lifted only by a readable true: unset, empty
 // or a typo keeps it on.
 func TestEnvBool(t *testing.T) {
-	const k = "EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT"
+	const k = "WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT"
 	for v, want := range map[string]bool{"": false, "true": true, " TRUE ": true, "1": true, "false": false, "0": false, "yes": false, "ture": false} {
 		t.Setenv(k, v)
 		if got := envBool(k); got != want {

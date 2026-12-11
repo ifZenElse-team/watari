@@ -25,7 +25,7 @@ import (
 )
 
 func quietLog() *slog.Logger {
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -385,13 +385,13 @@ func TestCollector(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(upstream.NewCollector(p))
 	if err := testutil.GatherAndCompare(reg, strings.NewReader(`
-# HELP egress_upstream_healthy Tunnel is healthy and eligible for selection (1/0).
-# TYPE egress_upstream_healthy gauge
-egress_upstream_healthy{upstream="a"} 1
-# HELP egress_upstreams_healthy Number of healthy tunnels.
-# TYPE egress_upstreams_healthy gauge
-egress_upstreams_healthy 1
-`), "egress_upstream_healthy", "egress_upstreams_healthy"); err != nil {
+# HELP watari_upstream_healthy Tunnel is healthy and eligible for selection (1/0).
+# TYPE watari_upstream_healthy gauge
+watari_upstream_healthy{upstream="a"} 1
+# HELP watari_upstreams_healthy Number of healthy tunnels.
+# TYPE watari_upstreams_healthy gauge
+watari_upstreams_healthy 1
+`), "watari_upstream_healthy", "watari_upstreams_healthy"); err != nil {
 		t.Error(err)
 	}
 	if n, err := testutil.GatherAndCount(reg); err != nil || n < 15 {

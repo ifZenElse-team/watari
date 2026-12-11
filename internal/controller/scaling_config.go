@@ -141,7 +141,7 @@ func (s *Scaling) respectCapacity() bool { return s.RespectCapacity == nil || *s
 // rotated).
 type KubeAPI struct {
 	Server    string `yaml:"server"`     // https://host:port; "" means from inside the cluster
-	Namespace string `yaml:"namespace"`  // "" means the ServiceAccount's namespace (file), else egress
+	Namespace string `yaml:"namespace"`  // "" means the ServiceAccount's namespace (file), else watari
 	TokenFile string `yaml:"token_file"` // "" means the ServiceAccount token
 	CAFile    string `yaml:"ca_file"`    // "" means the ServiceAccount CA
 	// RequestTimeout: one request (except watch).
@@ -156,7 +156,7 @@ func (s *Scaling) applyDefaults() {
 		s.Min = 1
 	}
 	if s.StatefulSet == "" {
-		s.StatefulSet = "egress"
+		s.StatefulSet = "watari"
 	}
 	if s.DaemonSet == "" {
 		s.DaemonSet = s.StatefulSet + "-node"

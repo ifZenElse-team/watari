@@ -29,7 +29,7 @@ func sampleEgress() *v1.Egress {
 
 func sampleInput(eg *v1.Egress) *renderInput {
 	n := names{ns: eg.Metadata.Namespace, egress: eg.Metadata.Name}
-	return &renderInput{eg: eg, n: n, opNS: "egress-system", copiesImage: "example.com/egress:v1", controllerImage: "example.com/egress:v1",
+	return &renderInput{eg: eg, n: n, opNS: "watari-system", copiesImage: "example.com/watari:v1", controllerImage: "example.com/watari:v1",
 		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp), serviceAccount: "egress-controller",
 		clientSecret: n.peersClient(), uiSession: &v1.SecretKeyRef{Name: n.uiSession(), Key: "session-secret"}}
 }
@@ -154,16 +154,16 @@ func TestRenderDecommissionAndPromote(t *testing.T) {
 }
 
 func TestCopiesImage(t *testing.T) {
-	op := "example.com/egress:v1.6.0@sha256:" + strings.Repeat("a", 64)
+	op := "example.com/watari:v1.6.0@sha256:" + strings.Repeat("a", 64)
 	cases := []struct {
 		img  v1.ImageSpec
 		want string
 	}{
 		{v1.ImageSpec{}, op},
-		{v1.ImageSpec{Tag: "v1.5.0"}, "example.com/egress:v1.5.0"},
-		{v1.ImageSpec{Repository: "mirror.example.org/egress"}, "mirror.example.org/egress"},
-		{v1.ImageSpec{Repository: "mirror.example.org/egress", Tag: "v2"}, "mirror.example.org/egress:v2"},
-		{v1.ImageSpec{Digest: "sha256:" + strings.Repeat("b", 64)}, "example.com/egress:v1.6.0@sha256:" + strings.Repeat("b", 64)},
+		{v1.ImageSpec{Tag: "v1.5.0"}, "example.com/watari:v1.5.0"},
+		{v1.ImageSpec{Repository: "mirror.example.org/watari"}, "mirror.example.org/watari"},
+		{v1.ImageSpec{Repository: "mirror.example.org/watari", Tag: "v2"}, "mirror.example.org/watari:v2"},
+		{v1.ImageSpec{Digest: "sha256:" + strings.Repeat("b", 64)}, "example.com/watari:v1.6.0@sha256:" + strings.Repeat("b", 64)},
 	}
 	for _, c := range cases {
 		if got := copiesImage(c.img, op); got != c.want {
@@ -366,7 +366,7 @@ func TestRenderJoinToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Accounts.Servers) != 1 || cfg.Accounts.Servers[0].JoinTokenFile != "/etc/egress-controller/peers-join/vpn-1" {
+	if len(cfg.Accounts.Servers) != 1 || cfg.Accounts.Servers[0].JoinTokenFile != "/etc/watari-controller/peers-join/vpn-1" {
 		t.Fatalf("servers: %+v", cfg.Accounts.Servers)
 	}
 	objs, err := render(in)
@@ -383,7 +383,7 @@ func TestRenderJoinToken(t *testing.T) {
 		case d.kind() == "Deployment":
 			for _, s := range []string{
 				`{"name":"peers-join","projected":{"defaultMode":288,"sources":[{"secret":{"items":[{"key":"token","path":"vpn-1"}],"name":"vpn-1-join","optional":true}}]}}`,
-				`{"mountPath":"/etc/egress-controller/peers-join","name":"peers-join","readOnly":true}`,
+				`{"mountPath":"/etc/watari-controller/peers-join","name":"peers-join","readOnly":true}`,
 			} {
 				if !strings.Contains(string(b), s) {
 					t.Errorf("Deployment lacks %s:\n%s", s, b)
@@ -531,11 +531,11 @@ func TestRenderRedisTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Notify.Queue.Redis.TLS; !got.Enabled || got.CAFile != "/etc/egress/redis-ca/ca.crt" || got.ServerName != "redis.example.com" || got.InsecureSkipVerify {
+	if got := cfg.Notify.Queue.Redis.TLS; !got.Enabled || got.CAFile != "/etc/watari/redis-ca/ca.crt" || got.ServerName != "redis.example.com" || got.InsecureSkipVerify {
 		t.Fatalf("tls: %+v\n%s", got, text)
 	}
 	b, _ := json.Marshal(statefulSet(sampleInput(eg)).body)
-	for _, want := range []string{`"mountPath":"/etc/egress/redis-ca"`, `"secretName":"redis-ca"`, `"key":"ca.pem","path":"ca.crt"`} {
+	for _, want := range []string{`"mountPath":"/etc/watari/redis-ca"`, `"secretName":"redis-ca"`, `"key":"ca.pem","path":"ca.crt"`} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("StatefulSet lacks %s", want)
 		}

@@ -39,7 +39,7 @@ func TestCheckConfigDeployExample(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cm); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("EGRESS_INSTANCE", "")
+	t.Setenv("WATARI_INSTANCE", "")
 	var out, errOut bytes.Buffer
 	if code := testCLI(&out, &errOut).checkConfig(writeFile(t, cm.Data["config.yaml"])); code != 0 {
 		t.Fatalf("code %d:\n%s%s", code, out.String(), errOut.String())
@@ -104,7 +104,7 @@ func TestChecksRefuseUnknownKeys(t *testing.T) {
 // Warnings do not change the exit code.
 func TestCheckConfigWarnings(t *testing.T) {
 	text := `
-tunnels: {config_file: "/etc/egress/tunnels/{upstream}.conf"}
+tunnels: {config_file: "/etc/watari/tunnels/{upstream}.conf"}
 upstreams: [{name: vpn-1}]
 health:
   targets: ["http://example.com/", "https://1.1.1.1/", "http://example.com/"]
@@ -129,7 +129,7 @@ func TestCheckSkipsManagedUpstreams(t *testing.T) {
 instance: egress-0
 upstreams:
   - {name: vpn-1, key_source: managed, server_public_key: "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="}
-managed: {state_dir: /run/egress/state}
+managed: {state_dir: /run/watari/state}
 tunnels: {config_file: "` + dir + `/{instance}-{upstream}.conf"}
 `
 	var out, errOut bytes.Buffer

@@ -5,7 +5,7 @@ kind: CustomResourceDefinition
 metadata:
   name: egresses.watari.ifzenelse.space
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
   {{- if .Values.crds.keep }}
   annotations:
     helm.sh/resource-policy: keep

@@ -863,33 +863,33 @@ func writeScalingIn(b *strings.Builder, r Report, l i18n.Lang) {
 }
 
 var (
-	descScDesired = prometheus.NewDesc("egress_controller_scaling_desired",
+	descScDesired = prometheus.NewDesc("watari_controller_scaling_desired",
 		"Desired number of instances (no series: unknown).", nil, nil)
-	descScReplicas = prometheus.NewDesc("egress_controller_scaling_replicas",
+	descScReplicas = prometheus.NewDesc("watari_controller_scaling_replicas",
 		"The instances' StatefulSet by the API data: kind=spec|current|ready|available|updated.", []string{"kind"}, nil)
-	descScManage = prometheus.NewDesc("egress_controller_scaling_manage",
+	descScManage = prometheus.NewDesc("watari_controller_scaling_manage",
 		"Scaling management is on (manage: true) (1/0).", nil, nil)
-	descScLeader = prometheus.NewDesc("egress_controller_scaling_leader",
+	descScLeader = prometheus.NewDesc("watari_controller_scaling_leader",
 		"This controller replica may change the number of instances (leader) (1/0).", nil, nil)
-	descScAPI = prometheus.NewDesc("egress_controller_scaling_api_up",
+	descScAPI = prometheus.NewDesc("watari_controller_scaling_api_up",
 		"The Kubernetes API is available and the data is fresh (1/0).", nil, nil)
-	descScBlocked = prometheus.NewDesc("egress_controller_scaling_blocked",
+	descScBlocked = prometheus.NewDesc("watari_controller_scaling_blocked",
 		"A change of the number of instances is needed but postponed (1 for the current reason): reason is the blocked_by code.", []string{"reason"}, nil)
-	descScPending = prometheus.NewDesc("egress_controller_scaling_pending",
+	descScPending = prometheus.NewDesc("watari_controller_scaling_pending",
 		"The desired number differs from spec.replicas (1/0).", nil, nil)
-	descScNodes = prometheus.NewDesc("egress_controller_scaling_nodes",
+	descScNodes = prometheus.NewDesc("watari_controller_scaling_nodes",
 		"per-node, daemonset: nodes kind=total|eligible.", []string{"kind"}, nil)
 )
 
-var descPlanned = prometheus.NewDesc("egress_controller_planned_changes",
+var descPlanned = prometheus.NewDesc("watari_controller_planned_changes",
 	"Planned changes in progress within their deadline (docs/reference.md, \"Planned operations\"); overdue=1: the deadline has passed.", []string{"overdue"}, nil)
 
 var (
-	descRolloutPhase = prometheus.NewDesc("egress_controller_rollout_phase",
+	descRolloutPhase = prometheus.NewDesc("watari_controller_rollout_phase",
 		"Rollout phase (1 for the current one): phase is rollout.phase.", []string{"phase"}, nil)
-	descRolloutCopies = prometheus.NewDesc("egress_controller_rollout_copies",
+	descRolloutCopies = prometheus.NewDesc("watari_controller_rollout_copies",
 		"Rollout: instances kind=updated|total.", []string{"kind"}, nil)
-	descScSwitch = prometheus.NewDesc("egress_controller_scaling_switch_in_progress",
+	descScSwitch = prometheus.NewDesc("watari_controller_scaling_switch_in_progress",
 		"A mode switch fixed <-> daemonset is in progress (1/0).", nil, nil)
 )
 

@@ -39,7 +39,7 @@ temporary package directory) and run `go test -race`.
 
 ## Differences from the original (everything that was changed)
 
-Changes are marked in the code with an `egress:` comment. In short:
+Changes are marked in the code with a `watari:` comment. In short:
 
 1. A new field `closed chan struct{}` (and `closeOnce`); `incomingPacket` is
    **never closed** any more.
@@ -62,7 +62,7 @@ The full diff (`diff -u` of the original and the copy):
  
 +// A copy of package github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack,
 +// version v3.1.20261116 (MIT license, see LICENSE next to it), with a fix
-+// for a race on close: see UPSTREAM.md. Changes are marked "egress:".
++// for a race on close: see UPSTREAM.md. Changes are marked "watari:".
 +
  package netstack
  
@@ -79,8 +79,8 @@ The full diff (`diff -u` of the original and the copy):
  	events         chan tun.Event
  	notifyHandle   *channel.NotificationHandle
  	incomingPacket chan *buffer.View
-+	closed         chan struct{} // egress: closed in Close; incomingPacket is never closed
-+	closeOnce      sync.Once     // egress: Close may be called more than once
++	closed         chan struct{} // watari: closed in Close; incomingPacket is never closed
++	closeOnce      sync.Once     // watari: Close may be called more than once
  	mtu            int
  	dnsServers     []netip.Addr
  	hasV4, hasV6   bool
@@ -98,7 +98,7 @@ The full diff (`diff -u` of the original and the copy):
  func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
 -	view, ok := <-tun.incomingPacket
 -	if !ok {
-+	// egress: closing is signalled by the closed channel, not by closing incomingPacket.
++	// watari: closing is signalled by the closed channel, not by closing incomingPacket.
 +	var view *buffer.View
 +	select {
 +	case view = <-tun.incomingPacket:
@@ -111,7 +111,7 @@ The full diff (`diff -u` of the original and the copy):
  	pkt.DecRef()
  
 -	tun.incomingPacket <- view
-+	// egress: gVisor calls WriteNotify from its own goroutines without a lock
++	// watari: gVisor calls WriteNotify from its own goroutines without a lock
 +	// (the list of handlers is copied before the call), so a call may arrive
 +	// during and after Close. A send on a closed channel would panic in a
 +	// goroutine we do not own; instead, after close the packet is dropped.
@@ -135,7 +135,7 @@ The full diff (`diff -u` of the original and the copy):
 -	if tun.incomingPacket != nil {
 -		close(tun.incomingPacket)
 -	}
-+	// egress: closed is closed first: it wakes both Read and a WriteNotify
++	// watari: closed is closed first: it wakes both Read and a WriteNotify
 +	// stuck in a send (otherwise stopping the stack could wait for it);
 +	// incomingPacket is not closed at all. A repeated Close does nothing.
 +	tun.closeOnce.Do(func() {
@@ -182,7 +182,7 @@ in the test.
      so, delete the copy (see "How to go back to the library package");
    - otherwise copy the new `tun.go` over `internal/netstack/tun.go`, re-apply
      the changes from "Differences" (they are short; the places are marked
-     `egress:` in the old copy), and compare the new `diff -u` with the
+     `watari:` in the old copy), and compare the new `diff -u` with the
      previous one by meaning;
    - update `upstreamVersion`, `upstreamHash` (the test prints the actual
      one) and `copyHash` (`shasum -a 256 internal/netstack/tun.go`) in the

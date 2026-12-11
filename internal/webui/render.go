@@ -317,7 +317,7 @@ type langLink struct {
 }
 
 // langLinks is the language switch for a page in language cur. The link
-// only sets the viewer's preference (cookie egress_lang): it changes nothing
+// only sets the viewer's preference (cookie watari_lang): it changes nothing
 // in the system.
 func langLinks(cur i18n.Lang) []langLink {
 	names := map[i18n.Lang]string{

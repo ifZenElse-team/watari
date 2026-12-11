@@ -11,11 +11,6 @@ The chart installs the operator and the CRD. It does **not** create `Egress`
 objects: you apply them yourself, in any namespace.
 
 Full documentation: [docs/operator.md](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md).
-The project was renamed to watari; identifiers keep the word `egress` on
-purpose — the `Egress` kind, the labels (`app.kubernetes.io/name:
-egress-operator`), the metrics (`egress_operator_*`, `egress_controller_*`)
-and the environment variables (`EGRESS_*`) — so that existing installations,
-selectors and dashboards keep working.
 
 ## Prerequisites
 
@@ -172,7 +167,7 @@ finalizer:
 | `image.digest` | `""` | `sha256:…`; the image is pulled by digest |
 | `image.pullPolicy` | `IfNotPresent` | |
 | `imagePullSecrets` | `[]` | pull secrets of the operator pods |
-| `nameOverride` | `""` | replaces the word `egress` in the base of the object names |
+| `nameOverride` | `""` | replaces the word `watari` in the base of the object names |
 | `fullnameOverride` | `""` | replaces the base of the object names (`<base>-operator…`) |
 | `commonLabels` | `{}` | labels added to every object of the chart |
 | `replicaCount` | `2` | operator replicas (one leader) |

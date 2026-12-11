@@ -100,7 +100,7 @@ func TestReconcileAdoptsLegacy(t *testing.T) {
 	op := newTestOperator(t, api, eng)
 	api.mu.Lock()
 	api.put(path("apps", "statefulsets", "egress"), map[string]any{"metadata": map[string]any{"name": "egress"},
-		"spec": map[string]any{"replicas": 0.0, "selector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "egress"}}}})
+		"spec": map[string]any{"replicas": 0.0, "selector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "watari"}}}})
 	api.mu.Unlock()
 	api.setEgress(t, sampleEgress())
 	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
@@ -108,7 +108,7 @@ func TestReconcileAdoptsLegacy(t *testing.T) {
 	}
 	sts := api.get(path("apps", "statefulsets", "egress"))
 	sel := sts["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
-	if len(sel) != 1 || sel["app.kubernetes.io/name"] != "egress" {
+	if len(sel) != 1 || sel["app.kubernetes.io/name"] != "watari" {
 		t.Fatalf("selector of the previous installation not kept: %v", sel)
 	}
 	if r := sts["spec"].(map[string]any)["replicas"]; r != 0.0 {

@@ -2,7 +2,7 @@
 Values of a chart before 1.8.0. "helm upgrade --reuse-values" renders this
 chart with the values.yaml of the chart the release was installed with
 instead of this one, so the values added since 1.6.0 are missing there (and
-the removed ones are present: see "egress.watchMode"). egress.fillValues adds the
+the removed ones are present: see "watari.watchMode"). watari.fillValues adds the
 missing ones with the defaults of values.yaml; a key the values have is never
 changed. It runs only for values without serviceAccount, which every
 values.yaml since 1.8.0 has and the templates cannot do without.
@@ -10,7 +10,7 @@ hack/chart-test.sh renders the chart with the values of earlier charts
 (charts/watari/tests/previous) and compares the result with the defaults:
 a value added to values.yaml must be added here too.
 */ -}}
-{{- define "egress.addedValues" -}}
+{{- define "watari.addedValues" -}}
 global: {imageRegistry: "", imagePullSecrets: []}
 nameOverride: ""
 fullnameOverride: ""
@@ -42,41 +42,40 @@ metrics:
 uiIngress: {egressNamespace: ""}
 uiHTTPRoute: {egressNamespace: ""}
 {{- end -}}
-{{- define "egress.fillMissing" -}}
+{{- define "watari.fillMissing" -}}
 {{- $dst := .dst -}}
 {{- range $k, $v := .src -}}
 {{- if not (hasKey $dst $k) -}}
 {{- $_ := set $dst $k $v -}}
 {{- else if and (kindIs "map" $v) (kindIs "map" (get $dst $k)) -}}
-{{- include "egress.fillMissing" (dict "dst" (get $dst $k) "src" $v) -}}
+{{- include "watari.fillMissing" (dict "dst" (get $dst $k) "src" $v) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- define "egress.fillValues" -}}
+{{- define "watari.fillValues" -}}
 {{- if not (hasKey .Values "serviceAccount") -}}
-{{- include "egress.fillMissing" (dict "dst" .Values "src" (fromYaml (include "egress.addedValues" .))) -}}
+{{- include "watari.fillMissing" (dict "dst" .Values "src" (fromYaml (include "watari.addedValues" .))) -}}
 {{- end -}}
 {{- end -}}
 
-{{- define "egress.name" -}}{{ .Values.nameOverride | default "egress" }}{{- end -}}
+{{- define "watari.name" -}}{{ .Values.nameOverride | default "watari" }}{{- end -}}
 
 {{/* Base of the object names: fullnameOverride; otherwise the release name when it
-     already names the product (it contains nameOverride, by default "egress" as older
-     installations do, or "watari"), otherwise "<release>-<nameOverride or egress>".
-     The defaults give the names every existing release already has. */}}
-{{- define "egress.fullname" -}}
-{{- $name := include "egress.name" . -}}
+     already names the product (it contains nameOverride, by default "watari"),
+     otherwise "<release>-<nameOverride or watari>". */}}
+{{- define "watari.fullname" -}}
+{{- $name := include "watari.name" . -}}
 {{- if .Values.fullnameOverride -}}{{ .Values.fullnameOverride | trunc 50 | trimSuffix "-" }}
-{{- else if or (contains $name .Release.Name) (and (not .Values.nameOverride) (contains "watari" .Release.Name)) -}}{{ .Release.Name | trunc 50 | trimSuffix "-" }}
+{{- else if contains $name .Release.Name -}}{{ .Release.Name | trunc 50 | trimSuffix "-" }}
 {{- else -}}{{ printf "%s-%s" .Release.Name $name | trunc 50 | trimSuffix "-" }}{{- end -}}
 {{- end -}}
 
 {{/* commonLabels cannot replace the labels the chart and the operator rely on. */}}
-{{- define "egress.labels" -}}
-{{- include "egress.fillValues" . -}}
-app.kubernetes.io/name: egress-operator
+{{- define "watari.labels" -}}
+{{- include "watari.fillValues" . -}}
+app.kubernetes.io/name: watari-operator
 app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/part-of: egress
+app.kubernetes.io/part-of: watari
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
@@ -85,8 +84,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end }}
 {{- end -}}
 
-{{- define "egress.selector" -}}
-app.kubernetes.io/name: egress-operator
+{{- define "watari.selector" -}}
+app.kubernetes.io/name: watari-operator
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
@@ -94,7 +93,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
      image.repository (its first path component when that looks like a host:
      it has a dot or a port, or is "localhost"); a repository without a host
      is put under the registry as it is. */}}
-{{- define "egress.image" -}}
+{{- define "watari.image" -}}
 {{- $repo := .Values.image.repository -}}
 {{- $registry := (.Values.global).imageRegistry | default "" | trimSuffix "/" -}}
 {{- if $registry -}}
@@ -113,7 +112,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{/* Pull secrets of the operator pods: global.imagePullSecrets, then
      imagePullSecrets, without duplicates; an item is {name: ...} or a name. */}}
-{{- define "egress.imagePullSecrets" -}}
+{{- define "watari.imagePullSecrets" -}}
 {{- $names := list -}}
 {{- range concat ((.Values.global).imagePullSecrets | default list) (.Values.imagePullSecrets | default list) -}}
 {{- if kindIs "map" . -}}{{- $names = append $names .name -}}{{- else -}}{{- $names = append $names . -}}{{- end -}}
@@ -127,16 +126,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
      ends that way). It does not clash with the names of Egress objects (<egress>,
      <egress>-controller...), so the chart can be installed in the namespace of an existing
      installation. */}}
-{{- define "egress.operator" -}}
-{{- $f := include "egress.fullname" . -}}
+{{- define "watari.operator" -}}
+{{- $f := include "watari.fullname" . -}}
 {{- if hasSuffix "operator" $f -}}{{ $f }}{{- else -}}{{ $f }}-operator{{- end -}}
 {{- end -}}
-{{- define "egress.operatorSA" -}}
-{{- if .Values.serviceAccount.create -}}{{ .Values.serviceAccount.name | default (include "egress.operator" .) }}
+{{- define "watari.operatorSA" -}}
+{{- if .Values.serviceAccount.create -}}{{ .Values.serviceAccount.name | default (include "watari.operator" .) }}
 {{- else -}}{{ required "serviceAccount.create: false requires serviceAccount.name (an existing ServiceAccount of the release namespace)" .Values.serviceAccount.name }}{{- end -}}
 {{- end -}}
-{{- define "egress.controllerRole" -}}{{ include "egress.operator" . }}-controller{{- end -}}
-{{- define "egress.nodesRole" -}}{{ include "egress.operator" . }}-controller-nodes{{- end -}}
+{{- define "watari.controllerRole" -}}{{ include "watari.operator" . }}-controller{{- end -}}
+{{- define "watari.nodesRole" -}}{{ include "watari.operator" . }}-controller-nodes{{- end -}}
 
 {{- /*
 Watch mode: all | own | list.
@@ -152,7 +151,7 @@ leftovers are ignored:
   - egress.* is ignored unless egress.create is true or egress.spec is not
     empty (the chart no longer creates the object).
 */ -}}
-{{- define "egress.watchMode" -}}
+{{- define "watari.watchMode" -}}
 {{- $m := (.Values.watch | default dict).mode | default "all" -}}
 {{- $cw := .Values.clusterWide -}}
 {{- if not (kindIs "invalid" $cw) -}}
@@ -174,10 +173,10 @@ leftovers are ignored:
 {{- end -}}
 
 {{/* Watched namespaces, comma-separated (empty: all). */}}
-{{- define "egress.watchNamespaces" -}}
-{{- $m := include "egress.watchMode" . -}}
+{{- define "watari.watchNamespaces" -}}
+{{- $m := include "watari.watchMode" . -}}
 {{- if eq $m "own" -}}{{ .Release.Namespace }}{{- else if eq $m "list" -}}{{ join "," (uniq .Values.watch.namespaces) }}{{- end -}}
 {{- end -}}
 
 {{/* Prefix of the controller ServiceAccounts (internal/operator.ControllerSAPrefix). */}}
-{{- define "egress.controllerSAPrefix" -}}egress-controller-{{- end -}}
+{{- define "watari.controllerSAPrefix" -}}watari-controller-{{- end -}}

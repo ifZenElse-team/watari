@@ -34,7 +34,7 @@ func withControllerReplicas(rep *controller.Report) {
 	}
 	rep.Accounts.ClientKeyFingerprint, rep.Accounts.AgentsCA = demoCtl, true
 	rep.Accounts.ClientCertNotAfter = tp(now.Add(20 * time.Hour))
-	rep.Accounts.ServerPinsFile = &controller.PinsFileInfo{Path: "/etc/egress-controller/peers-pins.yaml", OK: true, Loaded: true,
+	rep.Accounts.ServerPinsFile = &controller.PinsFileInfo{Path: "/etc/watari-controller/peers-pins.yaml", OK: true, Loaded: true,
 		LoadedAt: tp(now.Add(-time.Hour)), Upstreams: []string{"vpn-1", "vpn-2"}}
 	for i := range rep.Upstreams {
 		a := rep.Upstreams[i].Agent

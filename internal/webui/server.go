@@ -9,9 +9,9 @@
 // preference).
 //
 // Language: every page, message and error is rendered in the viewer's
-// language — ?lang=, then the egress_lang cookie (set by the switch in the
+// language — ?lang=, then the watari_lang cookie (set by the switch in the
 // page header), then Accept-Language, then the controller language
-// (EGRESS_LANG, "language" of the controller config, English).
+// (WATARI_LANG, "language" of the controller config, English).
 package webui
 
 import (
@@ -203,7 +203,7 @@ func (s *Server) ui(r *http.Request) *uiconfig.Config {
 	return s.uiConfig()
 }
 
-// serverLang is the controller language: EGRESS_LANG, then "language" of
+// serverLang is the controller language: WATARI_LANG, then "language" of
 // the controller config, then English — the last fallback of a page.
 func (s *Server) serverLang() i18n.Lang {
 	lang := ""
@@ -223,7 +223,7 @@ func (s *Server) title(cfg *controller.Config) string {
 	if cfg != nil && cfg.UI != nil && cfg.UI.Title != "" {
 		return cfg.UI.Title
 	}
-	return "egress"
+	return "watari"
 }
 
 // apply opens or closes the port according to the configuration; warnings go to the log.
@@ -387,7 +387,7 @@ func (s *Server) secure(next http.Handler) http.Handler {
 }
 
 // switchLang handles the language switch: GET / or /login with a supported
-// ?lang= remembers the choice in the egress_lang cookie and redirects to the
+// ?lang= remembers the choice in the watari_lang cookie and redirects to the
 // same page without the parameter. It only sets the viewer's preference —
 // nothing in the system changes. Reports whether it answered.
 func (s *Server) switchLang(w http.ResponseWriter, r *http.Request) bool {

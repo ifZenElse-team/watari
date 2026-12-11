@@ -326,7 +326,7 @@ components:
       name: instance
       in: path
       required: true
-      description: Instance (an egress replica).
+      description: Instance (a watari replica).
       schema: {type: string, pattern: "^[a-z0-9-]{1,63}$"}
   headers:
     ContentLanguage:

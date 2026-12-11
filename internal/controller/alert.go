@@ -670,11 +670,11 @@ func (a *alerter) infoIn(l i18n.Lang) (AlertInfo, error) {
 	return ai, a.lastErr
 }
 
-// NotifyTest sends a test message over the same paths (for `egress
+// NotifyTest sends a test message over the same paths (for `watari
 // controller -notify-test`): discover the instances once (their proxy
 // addresses are paths too), then one round. It prints every attempt; the
 // token is never printed. The output is in the command's language (the -lang
-// flag via Options.Lang, EGRESS_LANG, "language" in the config, the locale);
+// flag via Options.Lang, WATARI_LANG, "language" in the config, the locale);
 // the message itself is in the alert language. Returned errors are
 // localizable (i18n.Text).
 func NotifyTest(ctx context.Context, o Options, out io.Writer) error {

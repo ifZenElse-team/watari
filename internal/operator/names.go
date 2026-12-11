@@ -37,31 +37,31 @@ var (
 )
 
 const (
-	managedBy      = "egress-operator"
-	operatorApp    = "egress-operator" // app.kubernetes.io/name of the operator pods (chart)
-	copiesApp      = "egress"
-	controllerApp  = "egress-controller"
-	replicasOwner  = "egress-replicas" // field manager that gets spec.replicas on creation
+	managedBy      = "watari-operator"
+	operatorApp    = "watari-operator" // app.kubernetes.io/name of the operator pods (chart)
+	copiesApp      = "watari"
+	controllerApp  = "watari-controller"
+	replicasOwner  = "watari-replicas" // field manager that gets spec.replicas on creation
 	adminPort      = 9090
 	uiPort         = 8080
 	metricsPort    = 9091 // spec.metrics.enabled: only GET /metrics
-	copiesConfDir  = "/etc/egress/config"
-	tunnelsDir     = "/etc/egress/tunnels"
-	telegramDir    = "/etc/egress/telegram"
-	redisDir       = "/etc/egress/redis"
-	redisCADir     = "/etc/egress/redis-ca"
-	stateDir       = "/run/egress/state"
-	ctlConfDir     = "/etc/egress-controller/config"
-	ctlPeersTLSDir = "/etc/egress-controller/peers-tls"
-	ctlPeersCADir  = "/etc/egress-controller/peers-ca"
+	copiesConfDir  = "/etc/watari/config"
+	tunnelsDir     = "/etc/watari/tunnels"
+	telegramDir    = "/etc/watari/telegram"
+	redisDir       = "/etc/watari/redis"
+	redisCADir     = "/etc/watari/redis-ca"
+	stateDir       = "/run/watari/state"
+	ctlConfDir     = "/etc/watari-controller/config"
+	ctlPeersTLSDir = "/etc/watari-controller/peers-tls"
+	ctlPeersCADir  = "/etc/watari-controller/peers-ca"
 	// One file per server that has agent.joinTokenSecretRef, named after the server.
-	ctlPeersJoinDir = "/etc/egress-controller/peers-join"
-	ctlTelegramDir  = "/etc/egress-controller/telegram"
-	ctlUIDir        = "/etc/egress-controller/ui"
+	ctlPeersJoinDir = "/etc/watari-controller/peers-join"
+	ctlTelegramDir  = "/etc/watari-controller/telegram"
+	ctlUIDir        = "/etc/watari-controller/ui"
 )
 
 // ControllerSAPrefix starts the name of every controller ServiceAccount.
-const ControllerSAPrefix = "egress-controller-"
+const ControllerSAPrefix = "watari-controller-"
 
 // names are the object names of one Egress.
 type names struct {
@@ -98,7 +98,7 @@ func (n names) commonLabels(app string) map[string]string {
 		"app.kubernetes.io/name":       app,
 		"app.kubernetes.io/instance":   n.egress,
 		"app.kubernetes.io/managed-by": managedBy,
-		"app.kubernetes.io/part-of":    "egress",
+		"app.kubernetes.io/part-of":    "watari",
 		LabelEgress:                    n.egress,
 	}
 }

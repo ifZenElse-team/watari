@@ -1,4 +1,4 @@
-# egress config. Mounted as a directory (not subPath), so an edit of the
+# watari config. Mounted as a directory (not subPath), so an edit of the
 # ConfigMap reaches the pod and is applied on the fly (reload.interval).
 # No secrets here: tunnel keys and the bot token are files from Secrets.
 # It mirrors a production config (server addresses, the Telegram chat and
@@ -7,14 +7,14 @@
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: egress-config
+  name: watari-config
   labels:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
 data:
   config.yaml: |
     # Language of human-readable texts: /status and /check when a request does
     # not ask for one (?lang=, Accept-Language), Telegram notifications,
-    # command output. en | ru; empty: en (EGRESS_LANG and the -lang flag
+    # command output. en | ru; empty: en (WATARI_LANG and the -lang flag
     # override it). Logs are always English. Set language: ru to keep the
     # Russian texts of an existing installation.
     language: en
@@ -25,7 +25,7 @@ data:
       admin: ":9090"     # /healthz /readyz /status /metrics
     tunnels:
       # Each StatefulSet instance takes ITS OWN keys: {instance} = pod name.
-      config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+      config_file: /etc/watari/tunnels/{instance}.{upstream}.conf
       dns: [1.1.1.1, 1.0.0.1]
       # Server names are re-resolved with the system resolver (cluster DNS).
       # When an address changes, the peer address changes on the fly, without
@@ -90,7 +90,7 @@ data:
     # restart brings the tunnels up at once; a recreated pod means a new key
     # and a new registration.
     managed:
-      state_dir: /run/egress/state
+      state_dir: /run/watari/state
       alert_after: 10m       # waiting for parameters from the controller longer than this: ⚠️ in Telegram
     # Detection of the actual exit of each tunnel (address and country): a
     # request through the tunnel. Does not affect health. The block is
@@ -103,8 +103,8 @@ data:
       timeout: 10s
     notify:
       telegram:
-        enabled: false         # enable once the secret egress-telegram exists
-        token_file: /etc/egress/telegram/token
+        enabled: false         # enable once the secret watari-telegram exists
+        token_file: /etc/watari/telegram/token
         chat_id: "-100XXXXXXXXXX"
         thread_id: 0
         prefix: cluster-a
@@ -117,5 +117,5 @@ data:
         # redis:
         #   sentinel_addrs: [sentinel.redis.example:26379]
         #   master_name: mymaster
-        #   password_file: /etc/egress/redis/password
-        #   key_prefix: "egress:"
+        #   password_file: /etc/watari/redis/password
+        #   key_prefix: "watari:"

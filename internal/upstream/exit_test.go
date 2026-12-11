@@ -17,7 +17,7 @@ import (
 )
 
 func TestParseExit(t *testing.T) {
-	trace := "fl=123f\nh=www.cloudflare.com\nip=203.0.113.56\nts=1765286400.1\nvisit_scheme=https\nuag=egress-probe/1\ncolo=ARN\nsliver=none\nhttp=http/1.1\nloc=SE\ntls=TLSv1.3\nsni=plaintext\nwarp=off\ngateway=off\nrbi=off\nkex=X25519\n"
+	trace := "fl=123f\nh=www.cloudflare.com\nip=203.0.113.56\nts=1765286400.1\nvisit_scheme=https\nuag=watari-probe/1\ncolo=ARN\nsliver=none\nhttp=http/1.1\nloc=SE\ntls=TLSv1.3\nsni=plaintext\nwarp=off\ngateway=off\nrbi=off\nkex=X25519\n"
 	jf := config.ExitJSONFields{IP: "ip", Country: "country_iso", Colo: "pop"}
 	cases := []struct {
 		name, format, body string

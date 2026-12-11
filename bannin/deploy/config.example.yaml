@@ -106,7 +106,7 @@ include: [clients.d/*.yaml]
 #   key_file: /etc/bannin/tls/server.key
 #   client_ca_file: /etc/bannin/tls/client-ca.crt  # CA that issues controller certificates (ca and mixed modes)
 # clients:
-#   - uri: spiffe://example/demo/egress-controller   # exact URI SAN (preferred) — or cn: <Common Name>
+#   - uri: spiffe://example/demo/watari-controller   # exact URI SAN (preferred) — or cn: <Common Name>
 #     clusters: [demo]
 #
 # Mixed mode — client_ca_file is required; clients may use uri/cn and public_key_sha256.

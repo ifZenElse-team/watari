@@ -2,7 +2,7 @@
 // service port and reload on the fly.
 //
 // Language: the instance language is i18n.ServiceLang(cfg.Language)
-// (EGRESS_LANG, set from -lang by the command line, then "language" in the
+// (WATARI_LANG, set from -lang by the command line, then "language" in the
 // configuration, then English), re-read after every reload. /status and the
 // PUT /v1/tunnels/{upstream} errors are rendered in the request language
 // (?lang=, Accept-Language), falling back to the instance language.
@@ -54,7 +54,7 @@ type App struct {
 	log      *slog.Logger
 	level    *slog.LevelVar
 	instance string
-	node     string // the cluster node ($EGRESS_NODE from the downward API spec.nodeName)
+	node     string // the cluster node ($WATARI_NODE from the downward API spec.nodeName)
 	reg      *prometheus.Registry
 	pool     *upstream.Pool
 	proxy    *proxy.Server
@@ -154,7 +154,7 @@ func New(o Options) (*App, error) {
 		log:       log,
 		level:     level,
 		instance:  inst,
-		node:      o.Getenv("EGRESS_NODE"),
+		node:      o.Getenv("WATARI_NODE"),
 		reg:       o.Registry,
 		cfgHash:   sha256.Sum256(data),
 		keyHashes: map[string][32]byte{},
@@ -166,23 +166,23 @@ func New(o Options) (*App, error) {
 	a.managed = managed.New(managed.Options{Dir: cfg.Managed.StateDir, Log: log.With("component", "managed")})
 	a.cfg.Store(cfg)
 	a.mReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "egress_config_reloads_total",
+		Name: "watari_config_reloads_total",
 		Help: "Reloads: source=config (the configuration file) or tunnel (the key files), result=success|error.",
 	}, []string{"source", "result"})
 	a.mReloadOK = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "egress_config_last_reload_success",
+		Name: "watari_config_last_reload_success",
 		Help: "Reload is ok (1/0): both the configuration and the key files were applied without errors.",
 	})
 	a.mReloadSrc = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "egress_config_reload_source_success",
+		Name: "watari_config_reload_source_success",
 		Help: "The last reload of the source was applied without errors (1/0): source=config or tunnel.",
 	}, []string{"source"})
 	a.mReloadTS = prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: "egress_config_last_reload_timestamp_seconds",
+		Name: "watari_config_last_reload_timestamp_seconds",
 		Help: "Time of the last reload (Unix).",
 	})
 	a.mBuildInfo = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-		Name: "egress_build_info",
+		Name: "watari_build_info",
 		Help: "Build version and instance name.",
 	}, []string{"version", "instance"})
 	a.reg.MustRegister(a.mReloads, a.mReloadOK, a.mReloadSrc, a.mReloadTS, a.mBuildInfo)
@@ -192,7 +192,7 @@ func New(o Options) (*App, error) {
 	a.mBuildInfo.WithLabelValues(Version, inst).Set(1)
 	if a.node != "" {
 		nodeInfo := prometheus.NewGauge(prometheus.GaugeOpts{
-			Name:        "egress_instance_node_info",
+			Name:        "watari_instance_node_info",
 			Help:        "The cluster node the instance runs on (the value is always 1).",
 			ConstLabels: prometheus.Labels{"instance": inst, "node": a.node},
 		})
@@ -602,7 +602,7 @@ func (a *App) setUnknownKeys(keys []string) {
 }
 
 // recordReload remembers the outcome of a source reload. The overall metric
-// egress_config_last_reload_success is 1 only if both sources are ok.
+// watari_config_last_reload_success is 1 only if both sources are ok.
 func (a *App) recordReload(source string, err error) {
 	now := time.Now()
 	a.reloadMu.Lock()
@@ -648,7 +648,7 @@ type StatusReport struct {
 
 	// The fields below were added in the second version of /status (additions only).
 
-	// Node is the cluster node ($EGRESS_NODE, spec.nodeName in the manifest); "" — not set.
+	// Node is the cluster node ($WATARI_NODE, spec.nodeName in the manifest); "" — not set.
 	Node          string     `json:"node"`
 	GeneratedAt   time.Time  `json:"generated_at"`   // when the answer was generated (UTC)
 	UptimeSeconds float64    `json:"uptime_seconds"` // since the process start

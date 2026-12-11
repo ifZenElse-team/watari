@@ -78,7 +78,7 @@ func newModeEnvSources(t *testing.T, sourcesYAML, tlsYAML, clientsYAML string) *
 		t.Fatal(err)
 	}
 	e.ctlPinned = [2]string{e.path("ctl.crt"), e.path("ctl.key")}
-	if e.ctlPin, err = client.WriteKeyPair(e.ctlPinned[0], e.ctlPinned[1], client.KeygenOptions{Name: "egress-controller"}, false); err != nil {
+	if e.ctlPin, err = client.WriteKeyPair(e.ctlPinned[0], e.ctlPinned[1], client.KeygenOptions{Name: "watari-controller"}, false); err != nil {
 		t.Fatal(err)
 	}
 	e.baseYAML = fmt.Sprintf(`
@@ -192,7 +192,7 @@ func (e *modeEnv) pinnedClient(certFile, keyFile string, agentPins ...client.Pin
 // caClient is a controller client in ca mode (certificate from clientCA, agent CA is serverCA).
 func (e *modeEnv) caClient() *client.Client {
 	e.t.Helper()
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	e.write("ca-ctl.crt", l.certPEM)
 	e.write("ca-ctl.key", l.keyPEM)
 	e.write("server-ca.crt", e.serverCA.pem)
@@ -295,18 +295,18 @@ func TestPinnedRejections(t *testing.T) {
 	e := newPinnedEnv(t)
 	t.Run("no certificate", func(t *testing.T) { e.handshakeFails(nil) })
 	t.Run("client key not pinned", func(t *testing.T) {
-		pair, p := selfSignedPair(t, "egress-controller")
+		pair, p := selfSignedPair(t, "watari-controller")
 		e.handshakeFails(&pair)
 		if logs := e.logs.String(); !strings.Contains(logs, p.String()) || !strings.Contains(logs, "rejected: client not allowed") {
 			t.Fatal("no fingerprint of the rejected key in the log")
 		}
 	})
 	t.Run("CA certificate in pinned mode", func(t *testing.T) {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 		e.handshakeFails(&c)
 	})
 	t.Run("client with the same name and URI but another key", func(t *testing.T) {
-		pair, _ := selfSignedPair(t, "egress-controller")
+		pair, _ := selfSignedPair(t, "watari-controller")
 		e.handshakeFails(&pair)
 	})
 	t.Run("wrong agent pin at the client", func(t *testing.T) {
@@ -339,7 +339,7 @@ func TestPinnedRejections(t *testing.T) {
 // and validity are not checked, only the key matters).
 func expiredPair(t *testing.T) (certPEM, keyPEM []byte, p client.Pin) {
 	t.Helper()
-	l := newCA(t, "expired").issue(t, "egress-controller", nil, false, time.Now().Add(-24*time.Hour))
+	l := newCA(t, "expired").issue(t, "watari-controller", nil, false, time.Now().Add(-24*time.Hour))
 	pair := l.tls(t)
 	leaf, _ := x509.ParseCertificate(pair.Certificate[0])
 	return l.certPEM, l.keyPEM, client.PinOf(leaf)
@@ -372,7 +372,7 @@ func TestMixedMode(t *testing.T) {
 	fakeCert := forgedURI(t)
 	e.handshakeFails(&fakeCert)
 	// an expired CA certificate in mixed is rejected (as in ca)
-	exp := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
+	exp := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
 	e.handshakeFails(&exp)
 
 	// second step: the agent switches to a self-signed certificate — both clients
@@ -393,7 +393,7 @@ func TestMixedMode(t *testing.T) {
 func forgedURI(t *testing.T) tls.Certificate {
 	t.Helper()
 	self := newCA(t, "forger")
-	l := self.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := self.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	return l.tls(t)
 }
 
@@ -471,7 +471,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 
 	// --- client key ---
 	// 1. a new pair next to the old one; its pin is added at the agent
-	newCtlPin, err := client.WriteKeyPair(e.path("ctl-new.crt"), e.path("ctl-new.key"), client.KeygenOptions{Name: "egress-controller"}, false)
+	newCtlPin, err := client.WriteKeyPair(e.path("ctl-new.crt"), e.path("ctl-new.key"), client.KeygenOptions{Name: "watari-controller"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -693,7 +693,7 @@ func TestListWithoutLive(t *testing.T) {
 }
 
 func (e *modeEnv) rawCAConfig() *tls.Config {
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	c := l.tls(e.t)
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(e.serverCA.pem)
@@ -704,7 +704,7 @@ func (e *modeEnv) rawCAConfig() *tls.Config {
 // ca mode with a v0.1.0 config — the whole protocol.
 func TestCompatClientV010(t *testing.T) {
 	e := newModeEnv(t, tlsCA, clientsCA)
-	l := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	e.write("v010.crt", l.certPEM)
 	e.write("v010.key", l.keyPEM)
 	e.write("server-ca.crt", e.serverCA.pem)

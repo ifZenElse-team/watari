@@ -499,7 +499,7 @@ func TestPollFallback(t *testing.T) {
 
 func TestSanitizedConfig(t *testing.T) {
 	cfg := testConfig()
-	cfg.Alert.TokenFile = "/etc/egress-telegram/token"
+	cfg.Alert.TokenFile = "/etc/watari-telegram/token"
 	cfg.Accounts = &controller.Accounts{Cluster: "demo", TLS: controller.AccountsTLS{KeyFile: "/etc/tls/tls.key"}}
 	tree := sanitizeConfig(i18n.EN, cfg)
 	j, _ := json.Marshal(treeJSON(i18n.EN, tree))
@@ -509,7 +509,7 @@ func TestSanitizedConfig(t *testing.T) {
 			t.Fatalf("secret in the configuration: %s", s)
 		}
 	}
-	for _, want := range []string{`"token_file":"/etc/egress-telegram/token"`, `"key_file":"/etc/tls/tls.key"`, `"password_hash":"hidden (set)"`, `"session_secret":"hidden (set)"`, `"password":"not set"`, `"listen":"127.0.0.1:0"`} {
+	for _, want := range []string{`"token_file":"/etc/watari-telegram/token"`, `"key_file":"/etc/tls/tls.key"`, `"password_hash":"hidden (set)"`, `"session_secret":"hidden (set)"`, `"password":"not set"`, `"listen":"127.0.0.1:0"`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %s in %s", want, s)
 		}

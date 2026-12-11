@@ -27,7 +27,7 @@ const baseConfig = `
 server: {name: vpn-test, endpoint: vpn.example.net}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
 tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
-clients: [{uri: "spiffe://example/demo/egress-controller", clusters: [demo]}]
+clients: [{uri: "spiffe://example/demo/watari-controller", clusters: [demo]}]
 allowed_sources: [127.0.0.0/8]
 `
 
@@ -125,7 +125,7 @@ func (e *env) assertForeign(before fake.Foreign) {
 	}
 }
 
-var actor = agent.Actor{Identity: "spiffe://example/demo/egress-controller", Remote: "127.0.0.1"}
+var actor = agent.Actor{Identity: "spiffe://example/demo/watari-controller", Remote: "127.0.0.1"}
 
 func slot(s string) client.Slot {
 	v, err := client.ParseSlot(s)

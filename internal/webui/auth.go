@@ -35,8 +35,8 @@ import (
 // expire) and the open WebSocket connections.
 
 const (
-	sessionCookie = "egress_ui_session"
-	csrfCookie    = "egress_ui_csrf"
+	sessionCookie = "watari_ui_session"
+	csrfCookie    = "watari_ui_csrf"
 
 	tokenVersion = 1
 	// payload: version(1) | id(16) | login(8, unix) | activity(8, unix)
@@ -183,7 +183,7 @@ func buildCreds(material, secret []byte, source string, err error) *creds {
 	} else {
 		c.plainSum = sha256.Sum256(material)
 	}
-	mac := hmac.New(sha256.New, append([]byte("egress-webui/session-key/v1\x00"), secret...))
+	mac := hmac.New(sha256.New, append([]byte("watari-webui/session-key/v1\x00"), secret...))
 	mac.Write(material)
 	c.key = mac.Sum(nil)
 	return c

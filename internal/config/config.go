@@ -43,7 +43,7 @@ const (
 )
 
 // DefaultTunnelConfigFile is the default path template of the AmneziaWG config.
-const DefaultTunnelConfigFile = "/etc/egress/tunnels/{instance}.{upstream}.conf"
+const DefaultTunnelConfigFile = "/etc/watari/tunnels/{instance}.{upstream}.conf"
 
 // Duration is a time.Duration written in YAML as a Go duration string: "5s", "1m30s".
 type Duration time.Duration
@@ -107,13 +107,13 @@ func ParsePrefix(s string) (netip.Prefix, error) {
 
 // Config is the whole service configuration.
 type Config struct {
-	// Instance is the instance name. Empty: the EGRESS_INSTANCE variable,
+	// Instance is the instance name. Empty: the WATARI_INSTANCE variable,
 	// then the host name (in a StatefulSet that is the pod name: egress-0,
 	// egress-1…).
 	Instance string `yaml:"instance"`
 	// Language — language of human-readable texts: /status and /check when
 	// the request does not ask for one, notifications, command output.
-	// en | ru; "" — en. Overridden by the -lang flag and EGRESS_LANG.
+	// en | ru; "" — en. Overridden by the -lang flag and WATARI_LANG.
 	Language  string     `yaml:"language"`
 	LogLevel  string     `yaml:"log_level"`
 	Listen    Listen     `yaml:"listen"`
@@ -503,7 +503,7 @@ func Default() Config {
 				MergeWindow: Duration(20 * time.Second),
 				MaxAge:      Duration(15 * time.Minute),
 				Lease:       Duration(30 * time.Second),
-				Redis:       Redis{KeyPrefix: "egress:", Timeout: Duration(500 * time.Millisecond)},
+				Redis:       Redis{KeyPrefix: "watari:", Timeout: Duration(500 * time.Millisecond)},
 			},
 		},
 	}
@@ -537,7 +537,7 @@ func PeekLanguage(path string) string {
 	return v.Language
 }
 
-// Lang is the language of the instance: EGRESS_LANG (set from -lang by the
+// Lang is the language of the instance: WATARI_LANG (set from -lang by the
 // command line), then "language", then English.
 func (c *Config) Lang() i18n.Lang { return i18n.ServiceLang(c.Language) }
 
@@ -930,11 +930,11 @@ func (c *Config) TunnelConfigPath(u Upstream, instance string) string {
 }
 
 // ResolveInstance determines the instance name: from the configuration, from
-// the EGRESS_INSTANCE variable, from the host name.
+// the WATARI_INSTANCE variable, from the host name.
 func ResolveInstance(cfg string, getenv func(string) string, hostname func() (string, error)) (string, error) {
 	name := cfg
 	if name == "" {
-		name = getenv("EGRESS_INSTANCE")
+		name = getenv("WATARI_INSTANCE")
 	}
 	if name == "" {
 		h, err := hostname()

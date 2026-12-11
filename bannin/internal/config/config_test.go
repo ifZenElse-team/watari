@@ -65,18 +65,18 @@ func TestCAClientRules(t *testing.T) {
 server: {name: vpn1}
 tls: {mode: ca, cert_file: /etc/bannin/tls/server.crt, key_file: /etc/bannin/tls/server.key, client_ca_file: /etc/bannin/tls/client-ca.crt}
 clients:
-  - uri: spiffe://example/demo/egress-controller
+  - uri: spiffe://example/demo/watari-controller
     clusters: [demo]
 allowed_sources: [203.0.113.0/24]
 `))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, ok := c.ClientByIdentity([]string{"spiffe://example/demo/egress-controller"}, "")
+	cl, ok := c.ClientByIdentity([]string{"spiffe://example/demo/watari-controller"}, "")
 	if !ok || cl.Clusters[0] != "demo" {
 		t.Fatal("client by URI")
 	}
-	if _, ok := c.ClientByIdentity(nil, "spiffe://example/demo/egress-controller"); ok {
+	if _, ok := c.ClientByIdentity(nil, "spiffe://example/demo/watari-controller"); ok {
 		t.Fatal("a URI rule must not match by CN")
 	}
 }

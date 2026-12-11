@@ -54,11 +54,11 @@ func init() {
 		"op.slots_release_waiting":   "the controller is receiving the command to release the slots",
 
 		// `watari operator` command line.
-		"op.cli.no_image":                       "-image (EGRESS_IMAGE) is not set: the controller needs the operator image",
-		"op.cli.controller_role_required":       "-controller-role (EGRESS_CONTROLLER_ROLE) is not set: the role the controllers are bound to",
+		"op.cli.no_image":                       "-image (WATARI_IMAGE) is not set: the controller needs the operator image",
+		"op.cli.controller_role_required":       "-controller-role (WATARI_CONTROLLER_ROLE) is not set: the role the controllers are bound to",
 		"op.cli.controller_role_kind":           "-controller-role-kind {kind}: ClusterRole or Role; watching all namespaces requires ClusterRole",
 		"op.cli.kube_api":                       "Kubernetes API",
-		"op.cli.cluster_name":                   "-cluster-name (EGRESS_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
+		"op.cli.cluster_name":                   "-cluster-name (WATARI_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
 		"op.flag.watch_namespace":               "namespaces of the Egress objects, comma-separated; empty: all namespaces",
 		"op.flag.namespace":                     "own namespace (leader Lease)",
 		"op.flag.image":                         "own image: the image of the controller and the default image of the instances (required)",

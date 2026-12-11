@@ -2,13 +2,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: egress
+  name: watari
   labels:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
   ports:
     - name: http-proxy
       port: 8888
@@ -18,18 +18,18 @@ spec:
       targetPort: socks5
 ---
 # Headless Service of the StatefulSet: the address of each instance
-# (egress-0.egress-headless.<ns>.svc), for per-instance /status and /metrics.
+# (watari-0.watari-headless.<ns>.svc), for per-instance /status and /metrics.
 apiVersion: v1
 kind: Service
 metadata:
-  name: egress-headless
+  name: watari-headless
   labels:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
   selector:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
   ports:
     - name: admin
       port: 9090

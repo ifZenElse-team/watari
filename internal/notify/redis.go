@@ -18,7 +18,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/config"
 )
 
-// Key layout (P is key_prefix, "egress:" by default):
+// Key layout (P is key_prefix, "watari:" by default):
 //
 //	P notify:due              ZSET  group → ready time (Unix ms)
 //	P notify:group:<group>    LIST  the group's events in order (JSON)
@@ -43,7 +43,7 @@ import (
 // longer, but an instance with another size may also have written to Redis).
 // A lease with a TTL longer than the configured queue.lease (or with no TTL
 // at all) is not honoured: it is cut to queue.lease, and the finding goes to
-// the log and to the egress_notify_foreign_leases_total metric. Otherwise a
+// the log and to the watari_notify_foreign_leases_total metric. Otherwise a
 // key without expiry (a manual write, a foreign instance with a huge lease)
 // would stop the delivery of the group forever.
 //

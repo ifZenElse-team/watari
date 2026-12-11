@@ -9,7 +9,7 @@ NET_ADMIN, no root), multiple servers at once with failover, and a
 Kubernetes operator that installs and runs all of it from a single object.
 
 ```
- cluster pods ──HTTP CONNECT / SOCKS5──► egress instances ──AmneziaWG tunnels──► VPN servers ──► internet
+ cluster pods ──HTTP CONNECT / SOCKS5──► watari instances ──AmneziaWG tunnels──► VPN servers ──► internet
                                             ▲  (each connection goes through any healthy tunnel,
                                             │   a failed one is retried through another)
  kubectl apply ── Egress ──► operator ──► controller: instance count, rollout, slots on

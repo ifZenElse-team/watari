@@ -52,11 +52,11 @@ func init() {
 		"op.slots_release_waiting":   "контроллер копий получает команду снять места",
 
 		// `watari operator` command line.
-		"op.cli.no_image":                       "не задан -image (EGRESS_IMAGE): образ оператора нужен для контроллера копий",
-		"op.cli.controller_role_required":       "не задан -controller-role (EGRESS_CONTROLLER_ROLE): роль, к которой привязываются контроллеры копий",
+		"op.cli.no_image":                       "не задан -image (WATARI_IMAGE): образ оператора нужен для контроллера копий",
+		"op.cli.controller_role_required":       "не задан -controller-role (WATARI_CONTROLLER_ROLE): роль, к которой привязываются контроллеры копий",
 		"op.cli.controller_role_kind":           "-controller-role-kind {kind}: ClusterRole или Role; для наблюдения за всеми namespace нужна ClusterRole",
 		"op.cli.kube_api":                       "API Kubernetes",
-		"op.cli.cluster_name":                   "-cluster-name (EGRESS_CLUSTER_NAME) {value}: нужен формат [a-z0-9-]{1,20} — имя этого кластера Kubernetes в кластере мест по умолчанию",
+		"op.cli.cluster_name":                   "-cluster-name (WATARI_CLUSTER_NAME) {value}: нужен формат [a-z0-9-]{1,20} — имя этого кластера Kubernetes в кластере мест по умолчанию",
 		"op.flag.watch_namespace":               "namespace объектов Egress через запятую; пусто — все namespace",
 		"op.flag.namespace":                     "свой namespace (Lease ведущей копии)",
 		"op.flag.image":                         "свой образ: образ контроллера копий и копий по умолчанию (обязателен)",

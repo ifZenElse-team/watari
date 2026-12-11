@@ -139,7 +139,7 @@ func TestCheckWaitClientCancel(t *testing.T) {
 		s := tc.serve(t)
 		return get(t, s.URL+"/metrics")
 	}()
-	if !strings.Contains(metrics, `egress_controller_check_waits_total{result="cancelled"} 1`) {
+	if !strings.Contains(metrics, `watari_controller_check_waits_total{result="cancelled"} 1`) {
 		t.Errorf("no cancellation metric")
 	}
 }
@@ -193,20 +193,20 @@ func TestHealthReadyMetrics(t *testing.T) {
 	}
 	_, m := get(t, srv.URL+"/metrics")
 	for _, want := range []string{
-		"egress_controller_verdict 1",
-		`egress_controller_instances{kind="expected"} 2`,
-		`egress_controller_instances{kind="visible"} 2`,
-		`egress_controller_instances{kind="reachable"} 1`,
-		`egress_controller_instances{kind="ready"} 1`,
-		`egress_controller_upstream_healthy{instance="egress-0",upstream="vpn-1"} 1`,
-		`egress_controller_upstream_healthy_instances{upstream="vpn-2"} 1`,
-		`egress_controller_upstream_state{state="healthy",upstream="vpn-1"} 1`,
-		`egress_controller_instance_data_age_seconds{instance="egress-0"} 0`,
-		`egress_controller_instance_poll_error{instance="egress-0"} 0`,
-		`egress_controller_polls_total{result="error"} 1`,
-		`egress_controller_polls_total{result="ok"} 1`,
-		"egress_controller_rollout_in_progress 0",
-		`egress_controller_build_info{version="ctl-test"} 1`,
+		"watari_controller_verdict 1",
+		`watari_controller_instances{kind="expected"} 2`,
+		`watari_controller_instances{kind="visible"} 2`,
+		`watari_controller_instances{kind="reachable"} 1`,
+		`watari_controller_instances{kind="ready"} 1`,
+		`watari_controller_upstream_healthy{instance="egress-0",upstream="vpn-1"} 1`,
+		`watari_controller_upstream_healthy_instances{upstream="vpn-2"} 1`,
+		`watari_controller_upstream_state{state="healthy",upstream="vpn-1"} 1`,
+		`watari_controller_instance_data_age_seconds{instance="egress-0"} 0`,
+		`watari_controller_instance_poll_error{instance="egress-0"} 0`,
+		`watari_controller_polls_total{result="error"} 1`,
+		`watari_controller_polls_total{result="ok"} 1`,
+		"watari_controller_rollout_in_progress 0",
+		`watari_controller_build_info{version="ctl-test"} 1`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("missing in /metrics: %s", want)
@@ -293,7 +293,7 @@ func TestTextView(t *testing.T) {
 		t.Fatalf("/ and /status?format=text must match: %d", code)
 	}
 	lines := strings.Split(text, "\n")
-	if !strings.HasPrefix(lines[0], "⚠️ egress: DEGRADED — vpn-2 is unhealthy on egress-1") {
+	if !strings.HasPrefix(lines[0], "⚠️ watari: DEGRADED — vpn-2 is unhealthy on egress-1") {
 		t.Errorf("first line: %q", lines[0])
 	}
 	for _, want := range []string{"instance", "vpn-1", "egress-0", "✅ 40ms", "🔴", "upstreams:", "✅ vpn-1: healthy on all", "problems:"} {
@@ -430,7 +430,7 @@ func TestRelayedTextsFollowRequestLanguage(t *testing.T) {
 	if ruText == enText {
 		t.Fatal("the test needs a key with different texts")
 	}
-	withCause := map[string]any{"lang": `"xx"`, "supported": "en, ru", "_cause": "open /etc/egress/egress.yaml: permission denied"}
+	withCause := map[string]any{"lang": `"xx"`, "supported": "en, ru", "_cause": "open /etc/watari/egress.yaml: permission denied"}
 
 	coded := newFake(t, "egress-0", "v1", map[string]bool{"vpn-1": true, "vpn-2": false})
 	coded.setPatch(func(m map[string]any) {
@@ -442,7 +442,7 @@ func TestRelayedTextsFollowRequestLanguage(t *testing.T) {
 			"resolve_error": ruText, "resolve_error_code": "lang.unsupported", "resolve_error_params": params}
 		u["exit"] = map[string]any{"ip": "198.51.100.2", "stale": true,
 			"error": ruText, "error_code": "lang.unsupported", "error_params": params}
-		m["reload"] = map[string]any{"ok": false, "last_error": ruText + ": open /etc/egress/egress.yaml: permission denied",
+		m["reload"] = map[string]any{"ok": false, "last_error": ruText + ": open /etc/watari/egress.yaml: permission denied",
 			"last_error_code": "lang.unsupported", "last_error_params": withCause}
 	})
 	old := newFake(t, "egress-1", "v1", map[string]bool{"vpn-1": true, "vpn-2": false})
@@ -473,7 +473,7 @@ func TestRelayedTextsFollowRequestLanguage(t *testing.T) {
 			tr.Exit == nil || tr.Exit.Error != c.want || !strings.Contains(tr.StatusText, c.want) {
 			t.Errorf("%s: tunnel egress-0/vpn-2: %+v server=%+v exit=%+v", c.lang, tr, tr.Server, tr.Exit)
 		}
-		if want := c.want + ": open /etc/egress/egress.yaml: permission denied"; in.Reload == nil || in.Reload.LastError != want {
+		if want := c.want + ": open /etc/watari/egress.yaml: permission denied"; in.Reload == nil || in.Reload.LastError != want {
 			t.Errorf("%s: reload.last_error %+v, want %q", c.lang, in.Reload, want)
 		}
 		// The older instance: its text as received, in any language.
@@ -540,7 +540,7 @@ func TestMetricsPortServesOnlyMetrics(t *testing.T) {
 	}
 	base := "http://" + tc.MetricsAddr()
 	code, body := get(t, base+"/metrics")
-	if code != 200 || !strings.Contains(body, "egress_controller_") {
+	if code != 200 || !strings.Contains(body, "watari_controller_") {
 		t.Errorf("GET /metrics on the metrics port: %d\n%s", code, body)
 	}
 	for _, p := range []string{"/", "/status", "/check", "/healthz", "/readyz", replicaPath} {

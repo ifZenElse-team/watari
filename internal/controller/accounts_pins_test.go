@@ -32,6 +32,7 @@ type pinEnv struct {
 func ctlTLSText(agent *peerstest.Agent, tlsBlock, serverExtra string, addrs ...string) string {
 	return realTimePoll(staticConfig(len(addrs), addrs...)) + fmt.Sprintf(`accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: %s
   servers:
     - {upstream: vpn-1, agent: %q%s}
@@ -533,6 +534,7 @@ func TestPinsCheckLines(t *testing.T) {
 discovery: {static: ["127.0.0.1:9090"]}
 accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: {cert_file: %q, key_file: %q, server_pins_file: %q}
   servers:
     - {upstream: vpn-1, agent: "https://a.example:7443"}

@@ -586,11 +586,11 @@ func statefulSet(in *renderInput) desired {
 		ports = append(ports, obj{"name": "metrics", "containerPort": metricsPort})
 	}
 	container := obj{
-		"name": "egress", "image": in.copiesImage, "imagePullPolicy": s.Image.PullPolicy,
+		"name": "watari", "image": in.copiesImage, "imagePullPolicy": s.Image.PullPolicy,
 		"args": []string{"-config", copiesConfDir + "/config.yaml"},
 		"env": []obj{
-			{"name": "EGRESS_INSTANCE", "valueFrom": obj{"fieldRef": obj{"fieldPath": "metadata.name"}}},
-			{"name": "EGRESS_NODE", "valueFrom": obj{"fieldRef": obj{"fieldPath": "spec.nodeName"}}},
+			{"name": "WATARI_INSTANCE", "valueFrom": obj{"fieldRef": obj{"fieldPath": "metadata.name"}}},
+			{"name": "WATARI_NODE", "valueFrom": obj{"fieldRef": obj{"fieldPath": "spec.nodeName"}}},
 			{"name": "GOMEMLIMIT", "valueFrom": obj{"resourceFieldRef": obj{"resource": "limits.memory", "divisor": "1"}}},
 		},
 		"ports":           ports,

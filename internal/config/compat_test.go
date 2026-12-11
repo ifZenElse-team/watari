@@ -16,7 +16,7 @@ listen:
   socks5: ":1080"
   admin: ":9090"
 tunnels:
-  config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+  config_file: /etc/watari/tunnels/{instance}.{upstream}.conf
   dns: [1.1.1.1, 1.0.0.1]
 upstreams:
   - name: vpn-1
@@ -43,7 +43,7 @@ shutdown:
 notify:
   telegram:
     enabled: true
-    token_file: /etc/egress/telegram/token
+    token_file: /etc/watari/telegram/token
     chat_id: "-100XXXXXXXXXX"
     thread_id: 42
     prefix: cluster-a

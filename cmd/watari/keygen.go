@@ -23,7 +23,7 @@ func runKeygen(args []string, global string, out, errOut io.Writer) int {
 	fs := c.flags("watari controller keygen")
 	cert := fs.String("cert", "", i18n.T(c.lang, "flag.cert"))
 	key := fs.String("key", "", i18n.T(c.lang, "flag.key"))
-	name := fs.String("name", "egress-controller", i18n.T(c.lang, "flag.name"))
+	name := fs.String("name", "watari-controller", i18n.T(c.lang, "flag.name"))
 	alg := fs.String("alg", client.AlgEd25519, i18n.T(c.lang, "flag.alg"))
 	force := fs.Bool("force", false, i18n.T(c.lang, "flag.force"))
 	if err := fs.Parse(args); err != nil {

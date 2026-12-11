@@ -215,7 +215,7 @@ type Options struct {
 	// Hostname: the name of this controller replica (the pod name); "" —
 	// os.Hostname.
 	Hostname string
-	// Lang — the language from the -lang flag or EGRESS_LANG ("" — not set:
+	// Lang — the language from the -lang flag or WATARI_LANG ("" — not set:
 	// "language" in the config decides).
 	Lang i18n.Lang
 }
@@ -812,7 +812,7 @@ func (c *Controller) poll(ctx context.Context, cfg *Config, addr string) (*insta
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "egress-controller/"+c.opt.Version)
+	req.Header.Set("User-Agent", "watari-controller/"+c.opt.Version)
 	resp, err := c.opt.Client.Do(req)
 	if err != nil {
 		return nil, shortErr(err)

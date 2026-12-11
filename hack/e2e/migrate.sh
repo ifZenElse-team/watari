@@ -1,6 +1,6 @@
 # migrate.sh: the "migrate" step of hack/e2e-k3d.sh (sourced with "."): a
 # file-based installation (hack/e2e/legacy.yaml, daemonset mode, as in
-# production) in namespace $MNS is moved to the operator (in egress-system)
+# production) in namespace $MNS is moved to the operator (in watari-system)
 # without interrupting egress. The procedure: docs/operator.md, "Migrating
 # from a file-based installation".
 log "migration: file-based installation (StatefulSet egress, DaemonSet egress-node, controller from a ConfigMap)"
@@ -62,4 +62,4 @@ K -n $MNS exec e2e-client -- sh -c 'grep -v " 204$" /tmp/probe.log || true' | he
 SLOTS_AFTER=$(slots e2e-legacy)
 echo "  slots at the agent: $SLOTS_BEFORE before, $SLOTS_AFTER after (same slot records: named after the nodes)"
 [ "$bad" = 0 ] || echo "  WARNING: some requests failed (see above)"
-[ "$(K -n $MNS get deploy egress-controller -o jsonpath='{.spec.template.spec.serviceAccountName}')" = egress-controller-egress ] || fail "the adopted controller does not run as egress-controller-egress"
+[ "$(K -n $MNS get deploy egress-controller -o jsonpath='{.spec.template.spec.serviceAccountName}')" = watari-controller-egress ] || fail "the adopted controller does not run as watari-controller-egress"

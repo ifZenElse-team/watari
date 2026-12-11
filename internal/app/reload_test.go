@@ -32,7 +32,7 @@ func TestReloadReadErrorClearsOnSameFile(t *testing.T) {
 		return r.Reload.OK && r.Reload.LastError == "" && r.Reload.Sources[reloadConfig].OK
 	})
 	if v := testutil.ToFloat64(ta.mReloadOK); v != 1 {
-		t.Errorf("egress_config_last_reload_success = %v after the file is back", v)
+		t.Errorf("watari_config_last_reload_success = %v after the file is back", v)
 	}
 }
 
@@ -60,7 +60,7 @@ func TestReloadBrokenConfigNotMaskedByKeys(t *testing.T) {
 		t.Errorf("split by source: %+v", src)
 	}
 	if v := testutil.ToFloat64(ta.mReloadOK); v != 0 {
-		t.Errorf("egress_config_last_reload_success = %v with a broken configuration", v)
+		t.Errorf("watari_config_last_reload_success = %v with a broken configuration", v)
 	}
 	if v := testutil.ToFloat64(ta.mReloadSrc.WithLabelValues(reloadTunnel)); v != 1 {
 		t.Errorf("tunnel source metric = %v", v)

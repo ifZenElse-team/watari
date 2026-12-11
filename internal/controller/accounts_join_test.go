@@ -282,7 +282,7 @@ func TestJoinTokenWaiting(t *testing.T) {
 
 func TestJoinTokenFileConfig(t *testing.T) {
 	cfg := "accounts:\n  cluster: a\n  tls: {cert_file: /c, key_file: /k, ca_file: /ca}\n  servers:\n    - {upstream: vpn-1, agent: \"https://vpn1.example.com:7443\", join_token_file: %s}\n"
-	if _, err := ParseConfig([]byte(staticConfig(1, "127.0.0.1:1") + strings.Replace(cfg, "%s", "/etc/egress-controller/peers-join/vpn-1", 1))); err != nil {
+	if _, err := ParseConfig([]byte(staticConfig(1, "127.0.0.1:1") + strings.Replace(cfg, "%s", "/etc/watari-controller/peers-join/vpn-1", 1))); err != nil {
 		t.Fatal(err)
 	}
 	_, err := ParseConfig([]byte(staticConfig(1, "127.0.0.1:1") + strings.Replace(cfg, "%s", "relative/path", 1)))

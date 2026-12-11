@@ -16,9 +16,9 @@ English: [README.md](README.md)
   сервером через приложение Amnezia.
 
 ```
- под копии egress ── генерирует пару ключей, отдаёт контроллеру открытый
+ под копии watari ── генерирует пару ключей, отдаёт контроллеру открытый
        │
- контроллер egress (кластер Kubernetes «demo»)
+ контроллер watari (кластер Kubernetes «demo»)
        │  HTTPS, mTLS (TLS 1.3): закреплённые ключи без центра (режим pinned)
        │  или сертификаты от центра сертификации (режим ca)
        ▼
@@ -337,7 +337,7 @@ English: [README.md](README.md)
   издателю клиентских сертификатов, не должен выдавать сертификаты чему-то
   ещё.
 - Клиентский сертификат (контроллер): только клиентское назначение, по
-  одному URI SAN на кластер, например `spiffe://example/demo/egress-controller`,
+  одному URI SAN на кластер, например `spiffe://example/demo/watari-controller`,
   EC P-256, короткий срок (например, 24 ч, не более 72 ч) — «отзыв сроком»
   без действий.
 - Серверный сертификат (агент): только серверное назначение, имя (имена)
@@ -352,11 +352,11 @@ English: [README.md](README.md)
 Пример с отдельным движком PKI в Vault, например `pki-agent`:
 
 - роль `bannin-client` (для контроллера): `client_flag=true`,
-  `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/egress-controller"`
+  `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/watari-controller"`
   (по одному URI на кластер), `allow_any_name=false`, `enforce_hostnames=false`,
   `require_cn=false`, `key_type=ec`, `key_bits=256`, `ttl=24h`, `max_ttl=72h`;
   в Kubernetes его может выдавать Vault Secrets Operator (`VaultPKISecret` с
-  `role: bannin-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
+  `role: bannin-client`, `uriSans: [spiffe://example/demo/watari-controller]`,
   обновление до истечения) с монтированием в под контроллера;
 - роль `bannin-server` (для агента): `server_flag=true`, `client_flag=false`,
   `allowed_domains` — имена VPN-серверов (`vpn1.example.com`, …),
@@ -374,7 +374,7 @@ tls:
   key_file: /etc/bannin/tls/server.key
   client_ca_file: /etc/bannin/tls/client-ca.crt
 clients:
-  - uri: spiffe://example/demo/egress-controller
+  - uri: spiffe://example/demo/watari-controller
     clusters: [demo]
 ```
 

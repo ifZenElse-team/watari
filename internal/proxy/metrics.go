@@ -19,24 +19,24 @@ type metrics struct {
 func newMetrics(reg prometheus.Registerer) *metrics {
 	m := &metrics{
 		conns: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_proxy_connections_total",
+			Name: "watari_proxy_connections_total",
 			Help: "Client connections (requests) by outcome: ok, forbidden, port_denied, client_denied, limit, client_limit, no_upstream, timeout, upstream_error, bad_request.",
 		}, []string{"proxy", "result"}),
 		active: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "egress_proxy_active_connections",
+			Name: "watari_proxy_active_connections",
 			Help: "Client connections open now.",
 		}, []string{"proxy"}),
 		dialT: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name:    "egress_proxy_connect_duration_seconds",
+			Name:    "watari_proxy_connect_duration_seconds",
 			Help:    "Time to connect to the destination through a tunnel (including far-side DNS and a possible retry).",
 			Buckets: []float64{.025, .05, .1, .2, .4, .8, 1.6, 3.2, 6.4, 12.8},
 		}, []string{"proxy"}),
 		bytes: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_proxy_bytes_total",
+			Name: "watari_proxy_bytes_total",
 			Help: "Bytes through the proxy: up from the client, down to the client (when the connection ends).",
 		}, []string{"proxy", "direction"}),
 		accept: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_proxy_accept_errors_total",
+			Name: "watari_proxy_accept_errors_total",
 			Help: "Temporary accept errors (EMFILE etc.) after which accepting is retried with a backoff.",
 		}, []string{"proxy"}),
 	}

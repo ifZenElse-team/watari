@@ -2,8 +2,8 @@
 # Benchmarks of a built service on this machine: time to ready, memory at
 # rest and under load, 20 MB download speed, 200 requests 20 at a time.
 #
-#   go build -o /tmp/egress ./cmd/watari
-#   scripts/bench.sh /tmp/egress /path/to/config.yaml
+#   go build -o /tmp/watari ./cmd/watari
+#   scripts/bench.sh /tmp/watari /path/to/config.yaml
 #
 # The config needs listen.http and listen.admin on 127.0.0.1. Keys are only
 # file paths; the script does not read them. Do not run it alongside another

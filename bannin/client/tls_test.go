@@ -129,7 +129,7 @@ func call(t *testing.T, base string, cfg *tls.Config) error {
 func clientPair(t *testing.T, dir string) (string, string, Pin) {
 	t.Helper()
 	cf, kf := filepath.Join(dir, "client.crt"), filepath.Join(dir, "client.key")
-	pin, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "egress-controller"}, false)
+	pin, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "watari-controller"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

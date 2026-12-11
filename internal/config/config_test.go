@@ -30,7 +30,7 @@ func TestParseMinimalDefaults(t *testing.T) {
 	if c.Health.Fall != 2 || c.Health.Rise != 2 || c.Health.Interval.D() != 5*time.Second {
 		t.Errorf("default health: %+v", c.Health)
 	}
-	if got := c.TunnelConfigPath(c.Upstreams[0], "egress-1"); got != "/etc/egress/tunnels/egress-1.vpn-2.conf" {
+	if got := c.TunnelConfigPath(c.Upstreams[0], "egress-1"); got != "/etc/watari/tunnels/egress-1.vpn-2.conf" {
 		t.Errorf("key path = %q", got)
 	}
 }
@@ -194,7 +194,7 @@ upstreams:
   - {name: vpn-1, key_source: managed, server_public_key: "` + pin + `"}
   - {name: vpn-2}
   - {name: vpn-3, key_source: file}
-managed: {state_dir: /run/egress/state}
+managed: {state_dir: /run/watari/state}
 `
 	c, err := Parse([]byte(ok))
 	if err != nil {
@@ -203,7 +203,7 @@ managed: {state_dir: /run/egress/state}
 	if !c.Upstreams[0].Managed() || c.Upstreams[1].Managed() || c.Upstreams[2].Managed() {
 		t.Fatal("Managed()")
 	}
-	if c.Managed.AlertAfter.D() != 10*time.Minute || c.Managed.StateDir != "/run/egress/state" {
+	if c.Managed.AlertAfter.D() != 10*time.Minute || c.Managed.StateDir != "/run/watari/state" {
 		t.Fatalf("managed: %+v", c.Managed)
 	}
 	for name, bad := range map[string]string{

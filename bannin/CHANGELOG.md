@@ -294,6 +294,10 @@ Fixes after the code and security review:
   `runuser -u bannin -- bannin check`, `systemctl enable --now bannin`,
   `bannin client add … -source`); its own check runs `bannin check` with the
   default config path.
+- **`bannin keygen -client` names the pair `watari-controller` by default**
+  (the CN; was `egress-controller`), like `watari controller keygen`. The
+  name is only for the agent log; pinned keys and CA trust do not depend
+  on it, so existing pairs keep working. Pass `-name` for another CN.
 - The old product name is gone where it was used as a name: the unit's
   `Description=`, the command help header, an error message, the OpenAPI
   title, the organisational unit of the certificates `bannin keygen` makes

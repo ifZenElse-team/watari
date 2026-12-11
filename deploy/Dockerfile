@@ -48,4 +48,4 @@ COPY --from=build /src/LICENSE /licenses/LICENSE
 USER 65534:65534
 EXPOSE 8888 1080 9090
 ENTRYPOINT ["/watari"]
-CMD ["-config", "/etc/egress/config.yaml"]
+CMD ["-config", "/etc/watari/config.yaml"]

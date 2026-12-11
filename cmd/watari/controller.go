@@ -59,7 +59,7 @@ func runController(args []string, global string, stdin *os.File, stdout, stderr 
 	if *check {
 		return c.controllerCheck(*cfgPath)
 	}
-	// The service: no locale; -lang reaches every component through EGRESS_LANG.
+	// The service: no locale; -lang reaches every component through WATARI_LANG.
 	useServiceLang(langFlag)
 	c.lang = commandLang(langFlag, *cfgPath, true)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

@@ -21,13 +21,13 @@ import (
 // below run two operators, "old" (image v1.6.0) and "new" (v1.7.0), against
 // one fake API server.
 
-const newImage = "example.com/egress:v1.7.0"
+const newImage = "example.com/watari:v1.7.0"
 
 func operatorOf(t *testing.T, api *fakeAPI, eng *fakeEngine, image string) *Operator {
 	t.Helper()
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: image,
-		ControllerRole: "egress-operator-controller", Identity: "op-0",
+	op := New(api.client(t), Options{OperatorNamespace: "watari-system", Image: image,
+		ControllerRole: "watari-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
@@ -309,7 +309,7 @@ func TestUpgradeFromBareNames(t *testing.T) {
 	eng.set(engineOK)
 	// What the previous operator left: rendered without a generation.
 	in := sampleInput(eg)
-	in.copiesImage, in.controllerImage = "example.com/egress:v1.5.0", "example.com/egress:v1.5.0"
+	in.copiesImage, in.controllerImage = "example.com/watari:v1.5.0", "example.com/watari:v1.5.0"
 	objs, err := render(in)
 	if err != nil {
 		t.Fatal(err)

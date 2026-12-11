@@ -1,7 +1,7 @@
 package i18n
 
 // Area "app": the instance (internal/app, internal/config, internal/notify,
-// internal/managed) and the egress command line (cmd/watari).
+// internal/managed) and the watari command line (cmd/watari).
 func init() {
 	register(EN, "app", map[string]string{
 		// Configuration file: reading, YAML values.

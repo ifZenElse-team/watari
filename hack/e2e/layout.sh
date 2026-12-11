@@ -1,7 +1,7 @@
 # layout.sh: the "layout" step of hack/e2e-k3d.sh (sourced with "."): an
 # installation where the operator of the previous version ($OLD_REF, chart
 # and image) lives in the same namespace as its Egress object is moved to the
-# operator in egress-system without recreating the instances and without
+# operator in watari-system without recreating the instances and without
 # interrupting egress; then the rollback to the previous layout. The procedure
 # and the checks: docs/operator.md, "Moving to the operator's own namespace".
 # Both versions must have the same API group: hack/e2e-k3d.sh skips the step
@@ -14,9 +14,12 @@ log "layout: operator $OLD_REF in $LNS next to its Egress (release egress-operat
 k3d image import "$IMG:old" "$IMG:$TAG1" -c "$CL" >/dev/null
 K create namespace $LNS >/dev/null
 # The CRD stays after every uninstall (crds.keep); the release that installs it
-# must be named in its Helm annotations.
-crd_owner() { K annotate crd "$CRD" meta.helm.sh/release-name=egress-operator meta.helm.sh/release-namespace="$1" --overwrite >/dev/null; }
-if K get crd "$CRD" >/dev/null 2>&1; then crd_owner $LNS; fi
+# must be named in its Helm annotations: crd_owner <release> <namespace>. The
+# release of $OLD_REF keeps the name it had before the rename (egress-operator),
+# so that its objects have the names that version expects; the release of
+# this tree is watari-operator.
+crd_owner() { K annotate crd "$CRD" meta.helm.sh/release-name="$1" meta.helm.sh/release-namespace="$2" --overwrite >/dev/null; }
+if K get crd "$CRD" >/dev/null 2>&1; then crd_owner egress-operator $LNS; fi
 helm_old() { helm --kube-context "k3d-$CL" "$@" --set image.repository=$IMG --set image.tag=old --set lang=ru; }
 helm_old install egress-operator "$WORK/old/charts/egress" -n $LNS --wait --timeout 3m >/dev/null
 egress_yaml $LNS egress fixed 2 "cluster: e2e-old" | K apply -f -
@@ -61,25 +64,25 @@ sleep 60
 echo "  requests without the operator: $(probe_total), failed: 0"
 
 log "2. the CRD moves to the new release, helm install into $OPNS (watch.mode all)"
-crd_owner $OPNS
+crd_owner watari-operator $OPNS
 K get namespace $OPNS >/dev/null 2>&1 || K create namespace $OPNS >/dev/null
-helm_new install egress-operator charts/watari -n $OPNS --set lang=ru --wait --timeout 3m >/dev/null
-new_ctl() { [ "$(ctl_sa)" = egress-controller-egress ] && reason_is $LNS egress Reconciled && verdict_is $LNS egress 2/2 && [ -z "$(jp $LNS egress '{.status.controller.pollError}')" ]; }
-wait_for 300 "the new operator took the object: Reconciled, controller as egress-controller-egress, verdict ok, status from the controller" new_ctl
+helm_new install watari-operator charts/watari -n $OPNS --set lang=ru --wait --timeout 3m >/dev/null
+new_ctl() { [ "$(ctl_sa)" = watari-controller-egress ] && reason_is $LNS egress Reconciled && verdict_is $LNS egress 2/2 && [ -z "$(jp $LNS egress '{.status.controller.pollError}')" ]; }
+wait_for 300 "the new operator took the object: Reconciled, controller as watari-controller-egress, verdict ok, status from the controller" new_ctl
 [ "$(K -n $LNS get sts egress -o jsonpath='{.metadata.uid}')" = "$STS_UID" ] || fail "StatefulSet recreated"
 [ "$(pods_uids)" = "$PODS" ] || fail "instance pods recreated"
 sleep 20 # a rollout would have recreated the canary by now
 [ "$(pods_uids)" = "$PODS" ] && [ "$(jp $LNS egress '{.status.rollout.phase}')" = done ] || fail "a rollout started (the instance template changed): $(jp $LNS egress '{.status.rollout.phase}')"
 [ "$(slots e2e-old)" = "$SLOTS0" ] || fail "slots changed: $SLOTS0 -> $(slots e2e-old)"
-node_readers "egress-operator-controller-nodes" | grep -q "$LNS/egress-controller-egress" || fail "node-reader binding lacks the controller"
+node_readers "watari-operator-controller-nodes" | grep -q "$LNS/watari-controller-egress" || fail "node-reader binding lacks the controller"
 K -n $LNS get netpol egress-controller -o jsonpath='  controller NetworkPolicy, operator peer: {.spec.ingress[0].from[1]}{"\n"}'
 echo "  same StatefulSet and instance pods, slots e2e-old: $(slots e2e-old), requests: $(probe_total), failed: $(probe_bad)"
 [ "$(probe_bad)" = 0 ] || probe_fail "requests failed during the move"
 K get egress -A
 
 log "3. rollback: back to the operator $OLD_REF in $LNS"
-helm --kube-context "k3d-$CL" uninstall egress-operator -n $OPNS --wait >/dev/null
-crd_owner $LNS
+helm --kube-context "k3d-$CL" uninstall watari-operator -n $OPNS --wait >/dev/null
+crd_owner egress-operator $LNS
 helm_old install egress-operator "$WORK/old/charts/egress" -n $LNS --wait --timeout 3m >/dev/null
 old_ctl() { [ "$(ctl_sa)" = egress-operator-controller ] && verdict_is $LNS egress 2/2 && [ -z "$(jp $LNS egress '{.status.controller.pollError}')" ]; }
 wait_for 300 "the old operator took the object back: controller as egress-operator-controller, verdict ok" old_ctl

@@ -81,7 +81,7 @@ func TestIntegrationDocker(t *testing.T) {
 server: {name: it, endpoint: vpn.example.net}
 amnezia: {docker: docker, container_pattern: "^` + regexp.QuoteMeta(name) + `$"}
 tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
-clients: [{uri: "spiffe://example/demo/egress-controller", clusters: [demo]}]
+clients: [{uri: "spiffe://example/demo/watari-controller", clusters: [demo]}]
 allowed_sources: [127.0.0.0/8]
 `))
 	if err != nil {

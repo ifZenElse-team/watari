@@ -239,7 +239,7 @@ func newAccountsManager(c *Controller) *accountsManager {
 		servers: map[string]*serverState{}, slots: map[string]*slotState{}, conns: map[string]*agentConn{},
 		trust: map[string]*agentTrust{},
 		m: accMetrics{ops: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_controller_accounts_operations_total",
+			Name: "watari_controller_accounts_operations_total",
 			Help: "Calls made by the connection manager: op=list|server|register|deliver|renew|delete|get|join, result=ok|error.",
 		}, []string{"upstream", "op", "result"})},
 	}
@@ -1359,9 +1359,9 @@ func (m *accountsManager) deliver(ctx context.Context, addr, upstream string, p 
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "egress-controller/"+m.c.opt.Version)
+	req.Header.Set("User-Agent", "watari-controller/"+m.c.opt.Version)
 	if m.identity != "" {
-		req.Header.Set("X-Egress-Controller", m.identity)
+		req.Header.Set("X-Watari-Controller", m.identity)
 	}
 	resp, err := m.c.opt.Client.Do(req)
 	if err != nil {

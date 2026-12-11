@@ -42,7 +42,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 	"flag.cert":      "куда записать сертификат (PEM, 0644)",
 	"flag.key":       "куда записать закрытый ключ (PEM PKCS#8, 0600)",
 	"flag.client":    "пара клиента (контроллера): extKeyUsage clientAuth; без флага — пара агента (serverAuth)",
-	"flag.name":      "имя в CN сертификата (по умолчанию — имя хоста, с -client — egress-controller)",
+	"flag.name":      "имя в CN сертификата (по умолчанию — имя хоста, с -client — watari-controller)",
 	"flag.alg":       "алгоритм ключа: ed25519 | ecdsa-p256",
 	"flag.force":     "перезаписать существующие файлы (замена ключа — см. README)",
 	"flag.host":      "имя DNS или адрес для SAN сертификата агента (можно несколько; необязательно)",

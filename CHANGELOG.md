@@ -23,6 +23,49 @@
   not be read by the service), and `bannin check` names an unreadable file
   and the command that fixes it.
 
+- **Every identifier that carried the old product name is renamed to
+  watari. Existing installations must be reinstalled from scratch**: delete
+  the Egress objects, uninstall the release, remove the CRD
+  (`egresses.watari.ifzenelse.space`; the kind `Egress`, its API group and
+  fields are unchanged), then install this version. An upgrade in place is
+  not supported: selectors and field managers change. If you scripted
+  against the old names:
+  - labels: `app.kubernetes.io/name` `egress` → `watari`,
+    `egress-controller` → `watari-controller`, `egress-operator` →
+    `watari-operator`; `app.kubernetes.io/part-of: watari`;
+    `app.kubernetes.io/managed-by: watari-operator`; the DaemonSet owner
+    annotation `watari.ifzenelse.space/owner: watari-controller`;
+  - environment variables `EGRESS_*` → `WATARI_*` (`WATARI_LANG`,
+    `WATARI_INSTANCE`, `WATARI_NODE`, `WATARI_IMAGE`, `WATARI_LEASE` and the
+    rest of the operator flags);
+  - metrics `egress_*` → `watari_*` (`watari_controller_*`,
+    `watari_operator_*`, `watari_upstream_*`, `watari_proxy_*`,
+    `watari_config_*`, `watari_notify_*`, `watari_managed_*`, …), also in
+    the chart's PrometheusRule;
+  - paths `/etc/egress/…`, `/etc/egress-controller/…`, `/run/egress/…` →
+    `/etc/watari/…`, `/etc/watari-controller/…`, `/run/watari/…` (default
+    config files included);
+  - names: the controller ServiceAccount and RoleBinding
+    `watari-controller-<name>`; the chart objects of the release `watari`
+    are `watari-operator`, `watari-operator-controller`,
+    `watari-operator-controller-nodes`, `watari-operator-lease` (another
+    release: `<release>-watari-operator…`; `nameOverride` defaults to
+    `watari`); the admission policy conditions `from-watari-controller`,
+    `from-watari-operator`; the file-based installation (`deploy/k8s`) is
+    namespace, StatefulSet and Service `watari`, `watari-headless`,
+    `watari-config`, `watari-tunnels`, `watari-controller…`, and the
+    controller defaults follow (`accounts.instance_prefix`,
+    `scaling.statefulset`, `alert.prefix`, `alert.paths.egress_service`);
+  - field managers `watari-operator`, `watari-controller`,
+    `watari-replicas`; the instance container `watari`; the user agents
+    `watari-controller/<version>` and `watari-probe/1`, the header
+    `X-Watari-Controller`;
+  - the web UI cookies `watari_ui_session`, `watari_ui_csrf`, `watari_lang`
+    (everyone signs in again);
+  - the Redis `key_prefix` default `watari:` (set `key_prefix: "egress:"`
+    to keep reading old keys) and the alert and text header `watari`;
+  - `watari controller keygen -name` defaults to `watari-controller`.
+
 ### Fixed
 
 - **The proxy test command of the quick start retries.** On k3s and k3d

@@ -6,9 +6,9 @@ metadata:
   name: watari-operator
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -16,7 +16,7 @@ spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
+      app.kubernetes.io/name: watari-operator
       app.kubernetes.io/instance: watari
 ---
 # Source: watari/templates/rbac.yaml
@@ -26,9 +26,9 @@ metadata:
   name: watari-operator
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -40,9 +40,9 @@ kind: ClusterRole
 metadata:
   name: watari-operator
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -106,9 +106,9 @@ kind: ClusterRole
 metadata:
   name: watari-operator-controller
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -135,9 +135,9 @@ kind: ClusterRole
 metadata:
   name: watari-operator-controller-nodes
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -152,9 +152,9 @@ kind: ClusterRoleBinding
 metadata:
   name: watari-operator
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -169,7 +169,7 @@ subjects:
 ---
 # Source: watari/templates/rbac.yaml
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount egress-controller-<name> in the object's
+# objects it sees (ServiceAccount watari-controller-<name> in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side
@@ -179,9 +179,9 @@ kind: ClusterRoleBinding
 metadata:
   name: watari-operator-controller-nodes
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -198,9 +198,9 @@ metadata:
   name: watari-operator-lease
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -220,9 +220,9 @@ metadata:
   name: watari-operator-lease
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -242,15 +242,15 @@ metadata:
   name: watari-operator
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
 spec:
   selector:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
   ports:
     - name: metrics
@@ -264,9 +264,9 @@ metadata:
   name: watari-operator
   namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/name: watari-operator
     app.kubernetes.io/instance: watari
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -275,12 +275,12 @@ spec:
   revisionHistoryLimit: 3
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
+      app.kubernetes.io/name: watari-operator
       app.kubernetes.io/instance: watari
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: egress-operator
+        app.kubernetes.io/name: watari-operator
         app.kubernetes.io/instance: watari
     spec:
       serviceAccountName: watari-operator
@@ -295,7 +295,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    app.kubernetes.io/name: egress-operator
+                    app.kubernetes.io/name: watari-operator
                     app.kubernetes.io/instance: watari
       securityContext:
         runAsGroup: 65534
@@ -314,22 +314,22 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: EGRESS_IMAGE
+            - name: WATARI_IMAGE
               value: "registry.example.com/watari:dev"
             # Empty: all namespaces (watch.mode all).
-            - name: EGRESS_WATCH_NAMESPACE
+            - name: WATARI_WATCH_NAMESPACE
               value: ""
-            - name: EGRESS_CONTROLLER_ROLE
+            - name: WATARI_CONTROLLER_ROLE
               value: "watari-operator-controller"
-            - name: EGRESS_CONTROLLER_ROLE_KIND
+            - name: WATARI_CONTROLLER_ROLE_KIND
               value: "ClusterRole"
-            - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
+            - name: WATARI_NODES_CLUSTER_ROLE_BINDING
               value: "watari-operator-controller-nodes"
-            - name: EGRESS_LEASE
+            - name: WATARI_LEASE
               value: watari-operator
-            - name: EGRESS_LANG
+            - name: WATARI_LANG
               value: "en"
-            - name: EGRESS_LOG_LEVEL
+            - name: WATARI_LOG_LEVEL
               value: "info"
             - name: GOMEMLIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}

@@ -23,12 +23,12 @@ import (
 
 // runOperator is `watari operator`: the operator of Egress objects
 // (docs/operator.md). Every flag can also be set with an environment
-// variable (EGRESS_...); this is how the chart passes them.
+// variable (WATARI_...); this is how the chart passes them.
 //
 // The operator language (conditions, events, status.message, and the default
-// spec.language of the configs it renders) is -lang, then EGRESS_LANG (the
+// spec.language of the configs it renders) is -lang, then WATARI_LANG (the
 // chart value lang), then English; the locale is not used, as for every
-// service. Flag help follows the rule of one-off output: -lang, EGRESS_LANG,
+// service. Flag help follows the rule of one-off output: -lang, WATARI_LANG,
 // then the locale.
 func runOperator(args []string, errOut io.Writer) int {
 	fs := flag.NewFlagSet("watari operator", flag.ContinueOnError)
@@ -36,22 +36,22 @@ func runOperator(args []string, errOut io.Writer) int {
 	env := func(k, def string) string { return cmp.Or(os.Getenv(k), def) }
 	hl := i18n.Resolve(i18n.Sources{Flag: langArg(args), Env: os.Getenv(i18n.EnvVar), Locale: os.Getenv})
 	var o operator.Options
-	watch := fs.String("watch-namespace", env("EGRESS_WATCH_NAMESPACE", ""), i18n.T(hl, "op.flag.watch_namespace"))
+	watch := fs.String("watch-namespace", env("WATARI_WATCH_NAMESPACE", ""), i18n.T(hl, "op.flag.watch_namespace"))
 	fs.StringVar(&o.OperatorNamespace, "namespace", env("POD_NAMESPACE", "default"), i18n.T(hl, "op.flag.namespace"))
-	fs.StringVar(&o.Image, "image", env("EGRESS_IMAGE", ""), i18n.T(hl, "op.flag.image"))
-	fs.StringVar(&o.ControllerRole, "controller-role", env("EGRESS_CONTROLLER_ROLE", ""), i18n.T(hl, "op.flag.controller_role"))
-	fs.StringVar(&o.ControllerRoleKind, "controller-role-kind", env("EGRESS_CONTROLLER_ROLE_KIND", "ClusterRole"), i18n.T(hl, "op.flag.controller_role_kind"))
-	fs.StringVar(&o.NodesClusterRoleBinding, "nodes-cluster-role-binding", env("EGRESS_NODES_CLUSTER_ROLE_BINDING", ""), i18n.T(hl, "op.flag.nodes_binding"))
-	fs.StringVar(&o.ClusterName, "cluster-name", env("EGRESS_CLUSTER_NAME", ""), i18n.T(hl, "op.flag.cluster_name"))
-	fs.BoolVar(&o.AllowUnsafeSecurityContext, "allow-unsafe-security-context", envBool("EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT"), i18n.T(hl, "op.flag.allow_unsafe_security_context"))
-	fs.StringVar(&o.LeaseName, "lease", env("EGRESS_LEASE", "egress-operator"), i18n.T(hl, "op.flag.lease"))
-	fs.StringVar(&o.Listen, "listen", env("EGRESS_LISTEN", ":9090"), i18n.T(hl, "op.flag.listen"))
+	fs.StringVar(&o.Image, "image", env("WATARI_IMAGE", ""), i18n.T(hl, "op.flag.image"))
+	fs.StringVar(&o.ControllerRole, "controller-role", env("WATARI_CONTROLLER_ROLE", ""), i18n.T(hl, "op.flag.controller_role"))
+	fs.StringVar(&o.ControllerRoleKind, "controller-role-kind", env("WATARI_CONTROLLER_ROLE_KIND", "ClusterRole"), i18n.T(hl, "op.flag.controller_role_kind"))
+	fs.StringVar(&o.NodesClusterRoleBinding, "nodes-cluster-role-binding", env("WATARI_NODES_CLUSTER_ROLE_BINDING", ""), i18n.T(hl, "op.flag.nodes_binding"))
+	fs.StringVar(&o.ClusterName, "cluster-name", env("WATARI_CLUSTER_NAME", ""), i18n.T(hl, "op.flag.cluster_name"))
+	fs.BoolVar(&o.AllowUnsafeSecurityContext, "allow-unsafe-security-context", envBool("WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT"), i18n.T(hl, "op.flag.allow_unsafe_security_context"))
+	fs.StringVar(&o.LeaseName, "lease", env("WATARI_LEASE", "watari-operator"), i18n.T(hl, "op.flag.lease"))
+	fs.StringVar(&o.Listen, "listen", env("WATARI_LISTEN", ":9090"), i18n.T(hl, "op.flag.listen"))
 	fs.DurationVar(&o.Resync, "resync", 15*time.Second, i18n.T(hl, "op.flag.resync"))
 	server := fs.String("kube-server", "", i18n.T(hl, "op.flag.kube_server"))
 	token := fs.String("kube-token-file", "", i18n.T(hl, "op.flag.kube_token_file"))
 	ca := fs.String("kube-ca-file", "", i18n.T(hl, "op.flag.kube_ca_file"))
 	lang := fs.String("lang", env(i18n.EnvVar, string(i18n.Default)), i18n.T(hl, "op.flag.lang"))
-	level := fs.String("log-level", env("EGRESS_LOG_LEVEL", "info"), i18n.T(hl, "op.flag.log_level"))
+	level := fs.String("log-level", env("WATARI_LOG_LEVEL", "info"), i18n.T(hl, "op.flag.log_level"))
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}

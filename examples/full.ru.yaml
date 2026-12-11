@@ -138,7 +138,7 @@ spec:
       redis:
         addr: redis.redis.svc.cluster.local:6379
         passwordSecretRef: {name: watari-redis, key: password}
-        keyPrefix: "egress:"
+        keyPrefix: "watari:"
 
   ui:
     enabled: true

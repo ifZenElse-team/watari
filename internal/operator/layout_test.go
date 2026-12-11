@@ -94,8 +94,8 @@ func TestLayoutObjectsInOtherNamespaces(t *testing.T) {
 		if got.Status.Peers == nil || got.Status.Peers.Cluster != ns+"-egress" {
 			t.Fatalf("%s: status.peers %+v", ns, got.Status.Peers)
 		}
-		sa := api.get(nsPath(ns, "", "serviceaccounts", "egress-controller-egress"))
-		rb := api.get(nsPath(ns, "rbac.authorization.k8s.io", "rolebindings", "egress-controller-egress"))
+		sa := api.get(nsPath(ns, "", "serviceaccounts", "watari-controller-egress"))
+		rb := api.get(nsPath(ns, "rbac.authorization.k8s.io", "rolebindings", "watari-controller-egress"))
 		if sa == nil || rb == nil {
 			t.Fatalf("%s: ServiceAccount %v, RoleBinding %v", ns, sa != nil, rb != nil)
 		}
@@ -107,11 +107,11 @@ func TestLayoutObjectsInOtherNamespaces(t *testing.T) {
 		}
 		ref := rb["roleRef"].(map[string]any)
 		subj := rb["subjects"].([]any)[0].(map[string]any)
-		if ref["kind"] != "ClusterRole" || ref["name"] != "egress-operator-controller" || subj["name"] != "egress-controller-egress" || subj["namespace"] != ns {
+		if ref["kind"] != "ClusterRole" || ref["name"] != "watari-operator-controller" || subj["name"] != "watari-controller-egress" || subj["namespace"] != ns {
 			t.Fatalf("%s: RoleBinding %v %v", ns, ref, subj)
 		}
 		dep := api.get(nsPath(ns, "apps", "deployments", "egress-controller"))
-		if sa := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["serviceAccountName"]; sa != "egress-controller-egress" {
+		if sa := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["serviceAccountName"]; sa != "watari-controller-egress" {
 			t.Fatalf("%s: controller ServiceAccount %v", ns, sa)
 		}
 		cm := api.get(nsPath(ns, "", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
@@ -121,8 +121,8 @@ func TestLayoutObjectsInOtherNamespaces(t *testing.T) {
 		np := api.get(nsPath(ns, "networking.k8s.io", "networkpolicies", "egress-controller"))
 		from := np["spec"].(map[string]any)["ingress"].([]any)[0].(map[string]any)["from"].([]any)
 		op := from[1].(map[string]any)
-		if op["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)["kubernetes.io/metadata.name"] != "egress-system" ||
-			op["podSelector"].(map[string]any)["matchLabels"].(map[string]any)["app.kubernetes.io/name"] != "egress-operator" {
+		if op["namespaceSelector"].(map[string]any)["matchLabels"].(map[string]any)["kubernetes.io/metadata.name"] != "watari-system" ||
+			op["podSelector"].(map[string]any)["matchLabels"].(map[string]any)["app.kubernetes.io/name"] != "watari-operator" {
 			t.Fatalf("%s: operator peer %v", ns, op)
 		}
 	}
@@ -137,16 +137,16 @@ func TestControllerRBACConflicts(t *testing.T) {
 	op := newTestOperator(t, api, eng)
 	eg := egressIn("team-a", "egress", "uid-a", "2026-12-10T10:00:00Z")
 	api.mu.Lock()
-	api.put(nsPath("team-a", "", "serviceaccounts", "egress-controller-egress"), map[string]any{"metadata": map[string]any{"name": "egress-controller-egress"}})
+	api.put(nsPath("team-a", "", "serviceaccounts", "watari-controller-egress"), map[string]any{"metadata": map[string]any{"name": "watari-controller-egress"}})
 	api.mu.Unlock()
 	reconcileAll(t, op, api, eg)
 	if c := condition(api.egress(t, "team-a", "egress").Status, v1.CondReconciled); c == nil || c.Reason != ReasonOwnedByOther {
 		t.Fatalf("foreign ServiceAccount: %+v", c)
 	}
 	api.mu.Lock()
-	delete(api.objs, nsPath("team-a", "", "serviceaccounts", "egress-controller-egress"))
-	api.put(nsPath("team-a", "rbac.authorization.k8s.io", "rolebindings", "egress-controller-egress"), map[string]any{
-		"metadata": map[string]any{"name": "egress-controller-egress", "ownerReferences": []any{map[string]any{"kind": "Egress", "name": "egress", "uid": "uid-a", "controller": true}}},
+	delete(api.objs, nsPath("team-a", "", "serviceaccounts", "watari-controller-egress"))
+	api.put(nsPath("team-a", "rbac.authorization.k8s.io", "rolebindings", "watari-controller-egress"), map[string]any{
+		"metadata": map[string]any{"name": "watari-controller-egress", "ownerReferences": []any{map[string]any{"kind": "Egress", "name": "egress", "uid": "uid-a", "controller": true}}},
 		"roleRef":  map[string]any{"kind": "ClusterRole", "name": "old-release-controller"}})
 	api.mu.Unlock()
 	reconcileAll(t, op, api, api.egress(t, "team-a", "egress"))
@@ -225,11 +225,11 @@ func TestPeersClusterConflict(t *testing.T) {
 func TestSyncNodeReaders(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	op := newTestOperator(t, api, eng)
-	op.opt.NodesClusterRoleBinding = "egress-operator-controller-nodes"
-	crb := kube.Path("rbac.authorization.k8s.io", "v1", "", "clusterrolebindings", "egress-operator-controller-nodes")
+	op.opt.NodesClusterRoleBinding = "watari-operator-controller-nodes"
+	crb := kube.Path("rbac.authorization.k8s.io", "v1", "", "clusterrolebindings", "watari-operator-controller-nodes")
 	api.mu.Lock()
-	api.put(crb, map[string]any{"metadata": map[string]any{"name": "egress-operator-controller-nodes"},
-		"roleRef":  map[string]any{"kind": "ClusterRole", "name": "egress-operator-controller-nodes"},
+	api.put(crb, map[string]any{"metadata": map[string]any{"name": "watari-operator-controller-nodes"},
+		"roleRef":  map[string]any{"kind": "ClusterRole", "name": "watari-operator-controller-nodes"},
 		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "stale", "namespace": "gone"}}})
 	api.mu.Unlock()
 	a, b := egressIn("team-a", "egress", "uid-a", ""), egressIn("team-b", "egress", "uid-b", "")
@@ -245,23 +245,23 @@ func TestSyncNodeReaders(t *testing.T) {
 		}
 		return out
 	}
-	if got := subjects(); !slices.Equal(got, []string{"team-a/egress-controller-egress", "team-b/egress-controller-egress"}) {
+	if got := subjects(); !slices.Equal(got, []string{"team-a/watari-controller-egress", "team-b/watari-controller-egress"}) {
 		t.Fatalf("subjects: %v", got)
 	}
-	if ref := api.get(crb)["roleRef"].(map[string]any); ref["name"] != "egress-operator-controller-nodes" {
+	if ref := api.get(crb)["roleRef"].(map[string]any); ref["name"] != "watari-operator-controller-nodes" {
 		t.Fatalf("roleRef changed: %v", ref)
 	}
 	op.cached(key("team-a", "egress"), nil)
 	if err := op.syncNodeReaders(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := subjects(); !slices.Equal(got, []string{"team-b/egress-controller-egress"}) {
+	if got := subjects(); !slices.Equal(got, []string{"team-b/watari-controller-egress"}) {
 		t.Fatalf("after deletion: %v", got)
 	}
 	// Watching several namespaces: nothing is written until every scope has
 	// been listed (an incomplete cache would drop subjects).
 	op2 := newTestOperator(t, api, eng)
-	op2.opt.NodesClusterRoleBinding, op2.opt.WatchNamespaces = "egress-operator-controller-nodes", []string{"team-a", "team-b"}
+	op2.opt.NodesClusterRoleBinding, op2.opt.WatchNamespaces = "watari-operator-controller-nodes", []string{"team-a", "team-b"}
 	op2.relisted("team-a", nil)
 	if err := op2.syncNodeReaders(t.Context()); err != nil {
 		t.Fatal(err)

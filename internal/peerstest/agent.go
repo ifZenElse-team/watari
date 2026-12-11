@@ -46,7 +46,7 @@ import (
 )
 
 // ClientURI — the client name (URI SAN) in the controller's certificate.
-const ClientURI = "spiffe://example/cluster-a/egress-controller"
+const ClientURI = "spiffe://example/cluster-a/watari-controller"
 
 // Cluster — the cluster allowed for the client.
 const Cluster = "cluster-a"

@@ -24,7 +24,7 @@ const (
 	// Fingerprints: see UPSTREAM.md ("The guard").
 	upstreamVersion = "v3.1.20261116"
 	upstreamHash    = "eac72c777ef215cbf526977311e8e67d108bdd850210807cbfa82dca90d810e8"
-	copyHash        = "ea985ae9d7e05228a55c398e324d7c92d14c2803394898232c738503630a5ae9"
+	copyHash        = "87d279fd3cc755ae66dda984b3abb925792cce7a26460939012665e36745003e"
 )
 
 // packageHash is the fingerprint of the package sources: sha256 over lines

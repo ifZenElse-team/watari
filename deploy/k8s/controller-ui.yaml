@@ -2,7 +2,7 @@
 # for the ui port (8080), so it can be exposed to a gateway without exposing
 # the service port 9090 (/status, /check, /metrics). Not in the kustomization
 # by default: apply it together with ui.enabled: true and the secret
-# egress-controller-ui.
+# watari-controller-ui.
 #
 # Publish it only behind a VPN gateway over HTTPS (no NodePort, no
 # LoadBalancer). The gateway passes Host (or X-Forwarded-Host),
@@ -20,13 +20,13 @@
 apiVersion: v1
 kind: Service
 metadata:
-  name: egress-controller-ui
+  name: watari-controller-ui
   labels:
-    app.kubernetes.io/name: egress-controller
+    app.kubernetes.io/name: watari-controller
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/name: egress-controller
+    app.kubernetes.io/name: watari-controller
   ports:
     - name: ui
       port: 8080

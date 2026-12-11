@@ -888,7 +888,7 @@ func (c *cli) keygen(args []string) int {
 	if *forClient {
 		o.Usage = client.UsageClient
 		if o.Name == "" {
-			o.Name = "egress-controller"
+			o.Name = "watari-controller"
 		}
 	} else if o.Name == "" {
 		h, _ := os.Hostname()

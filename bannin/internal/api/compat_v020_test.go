@@ -10,7 +10,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
 )
 
-// The v0.2.0 client (a frozen copy of the package — what the egress operator
+// The v0.2.0 client (a frozen copy of the package — what the watari operator
 // is built against today) against the current agent: pinned mode with the
 // whole protocol, ?live=0 and lease_ttl_seconds, then ca mode.
 func TestCompatClientV020(t *testing.T) {
@@ -65,7 +65,7 @@ func TestCompatClientV020(t *testing.T) {
 	if err := e.reload(tlsCA, clientsCA, ""); err != nil {
 		t.Fatal(err)
 	}
-	l := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	e.write("v020.crt", l.certPEM)
 	e.write("v020.key", l.keyPEM)
 	e.write("server-ca.crt", e.serverCA.pem)

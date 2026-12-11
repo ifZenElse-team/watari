@@ -5,7 +5,7 @@
 
 // A copy of package github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack,
 // version v3.1.20261116 (MIT license, see LICENSE next to it), with a fix
-// for a race on close: see UPSTREAM.md. Changes are marked "egress:".
+// for a race on close: see UPSTREAM.md. Changes are marked "watari:".
 
 package netstack
 
@@ -50,8 +50,8 @@ type netTun struct {
 	events         chan tun.Event
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
-	closed         chan struct{} // egress: closed in Close; incomingPacket is never closed
-	closeOnce      sync.Once     // egress: Close may be called more than once
+	closed         chan struct{} // watari: closed in Close; incomingPacket is never closed
+	closeOnce      sync.Once     // watari: Close may be called more than once
 	mtu            int
 	dnsServers     []netip.Addr
 	hasV4, hasV6   bool
@@ -129,7 +129,7 @@ func (tun *netTun) Events() <-chan tun.Event {
 }
 
 func (tun *netTun) Read(buf [][]byte, sizes []int, offset int) (int, error) {
-	// egress: closing is signalled by the closed channel, not by closing incomingPacket.
+	// watari: closing is signalled by the closed channel, not by closing incomingPacket.
 	var view *buffer.View
 	select {
 	case view = <-tun.incomingPacket:
@@ -174,7 +174,7 @@ func (tun *netTun) WriteNotify() {
 	view := pkt.ToView()
 	pkt.DecRef()
 
-	// egress: gVisor calls WriteNotify from its own goroutines without a lock
+	// watari: gVisor calls WriteNotify from its own goroutines without a lock
 	// (the list of handlers is copied before the call), so a call may arrive
 	// during and after Close. A send on a closed channel would panic in a
 	// goroutine we do not own; instead, after close the packet is dropped.
@@ -186,7 +186,7 @@ func (tun *netTun) WriteNotify() {
 }
 
 func (tun *netTun) Close() error {
-	// egress: closed is closed first: it wakes both Read and a WriteNotify
+	// watari: closed is closed first: it wakes both Read and a WriteNotify
 	// stuck in a send (otherwise stopping the stack could wait for it);
 	// incomingPacket is not closed at all. A repeated Close does nothing.
 	tun.closeOnce.Do(func() {

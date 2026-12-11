@@ -69,7 +69,7 @@ func init() {
 
 		// Page frame.
 		"ui.page.skip":         "К содержимому",
-		"ui.page.readonly":     "egress · только просмотр",
+		"ui.page.readonly":     "watari · только просмотр",
 		"ui.page.live_initial": "данные на момент загрузки страницы",
 		"ui.page.logout":       "Выйти",
 		"ui.page.footer":       "watari controller · копия {replica} · версия {version} · протокол v{protocol}",

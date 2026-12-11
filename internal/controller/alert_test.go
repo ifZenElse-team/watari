@@ -395,10 +395,10 @@ func TestAlertAllPathsFailRetry(t *testing.T) {
 		t.Fatalf("the backoff must grow: %+v", ai)
 	}
 	_, m := get(t, tc.serve(t).URL+"/metrics")
-	if !strings.Contains(m, `egress_controller_alert_attempts_total{path="fallback",result="error"} 2`) ||
-		!strings.Contains(m, `egress_controller_alert_messages_total{kind="alarm",result="failed"} 2`) ||
-		!strings.Contains(m, "egress_controller_alert_active 1") {
-		t.Errorf("metrics:\n%s", grepLines(m, "egress_controller_alert"))
+	if !strings.Contains(m, `watari_controller_alert_attempts_total{path="fallback",result="error"} 2`) ||
+		!strings.Contains(m, `watari_controller_alert_messages_total{kind="alarm",result="failed"} 2`) ||
+		!strings.Contains(m, "watari_controller_alert_active 1") {
+		t.Errorf("metrics:\n%s", grepLines(m, "watari_controller_alert"))
 	}
 
 	// The outage is over, and the outage message never went out: one "was unavailable" message.

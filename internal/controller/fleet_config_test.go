@@ -14,7 +14,7 @@ func TestFleetConfigValidation(t *testing.T) {
 	}{
 		{"scaling: {mode: daemonset, count: 3}\n", "count: only for fixed mode"},
 		{"scaling: {mode: daemonset, max: 4}\n", "max: not set in daemonset mode"},
-		{"scaling: {mode: daemonset, daemonset: egress}\n", "daemonset: \"egress\""},
+		{"scaling: {mode: daemonset, daemonset: watari}\n", "daemonset: \"watari\""},
 		{"scaling: {mode: daemonset, switch_grace: 10s}\n", "switch_grace"},
 		{"scaling: {mode: banana}\n", "allowed are fixed and daemonset"},
 		{"rollout: {promote: auto}\n", "rollout:"}, // rollout_config.go: a scaling block is required
@@ -33,11 +33,11 @@ func TestFleetConfigValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Scaling.DaemonSet != "egress-node" || cfg.Scaling.SwitchGrace.D().Minutes() != 20 || cfg.rollout().Soak.D().Minutes() != 2 {
+	if cfg.Scaling.DaemonSet != "watari-node" || cfg.Scaling.SwitchGrace.D().Minutes() != 20 || cfg.rollout().Soak.D().Minutes() != 2 {
 		t.Fatalf("defaults: %+v %+v", cfg.Scaling, cfg.rollout())
 	}
 	lines, warns := ScalingCheckLinesIn(cfg, i18n.EN)
-	if len(lines) != 2 || !strings.Contains(lines[0], "DaemonSet egress-node") || !strings.Contains(lines[1], "v1.5.0") || len(warns) != 0 {
+	if len(lines) != 2 || !strings.Contains(lines[0], "DaemonSet watari-node") || !strings.Contains(lines[1], "v1.5.0") || len(warns) != 0 {
 		t.Fatalf("-check: %v %v", lines, warns)
 	}
 	// per-node works, but with a deprecation warning.

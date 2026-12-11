@@ -33,6 +33,7 @@ func TestDaemonSetSlotsCleanup(t *testing.T) {
 	agent.SetServer(func(s *client.ServerInfo) { s.Endpoint = "127.0.0.1" })
 	acc := fmt.Sprintf(`accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}

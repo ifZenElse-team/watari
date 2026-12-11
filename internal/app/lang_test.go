@@ -71,11 +71,11 @@ func TestStatusLanguage(t *testing.T) {
 		}
 	}
 
-	// The instance language comes from EGRESS_LANG (set from -lang) when the
+	// The instance language comes from WATARI_LANG (set from -lang) when the
 	// request does not ask for one.
 	t.Setenv(i18n.EnvVar, "ru")
 	if resp, _ := ta.getLang(t, "/status", ""); resp.Header.Get("Content-Language") != "ru" {
-		t.Errorf("EGRESS_LANG=ru: Content-Language %q", resp.Header.Get("Content-Language"))
+		t.Errorf("WATARI_LANG=ru: Content-Language %q", resp.Header.Get("Content-Language"))
 	}
 	if _, body := ta.get(t, "/readyz"); !strings.HasPrefix(body, i18n.T(i18n.RU, "app.ready.ok", "n", 2)) {
 		t.Errorf("/readyz in the instance language: %q", body)

@@ -188,7 +188,7 @@ func (k *fakeKube) createStatefulSet(replicas int32) {
 	s := &kStatefulSet{}
 	s.Metadata = kMeta{Name: "egress", Namespace: "egress", UID: "uid-sts", Generation: 1}
 	s.Spec.Replicas = &replicas
-	s.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "egress"}
+	s.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "watari"}
 	s.Spec.MinReadySeconds = 60
 	s.Spec.PodManagementPolicy = "Parallel"
 	s.Spec.UpdateStrategy.Type = "RollingUpdate"
@@ -343,7 +343,7 @@ func (k *fakeKube) reconcile() {
 		if !ok {
 			created := k.now()
 			p = &kPod{Metadata: kMeta{Name: name, Namespace: "egress", Labels: map[string]string{
-				"app.kubernetes.io/name": "egress", "controller-revision-hash": k.sts.Status.UpdateRevision},
+				"app.kubernetes.io/name": "watari", "controller-revision-hash": k.sts.Status.UpdateRevision},
 				OwnerReferences: []kOwnerRef{{UID: "uid-sts", Kind: "StatefulSet", Name: "egress"}}, CreationTimestamp: &created, UID: "uid-" + name + "-" + k.nextRV()}}
 			p.Status.Phase = "Pending"
 			k.pods[name] = p
@@ -418,10 +418,10 @@ func (k *fakeKube) makeReady(name string) {
 // antiAffinity sets the template as deployed: labels and a required podAntiAffinity on hostname, terminationGracePeriodSeconds 35.
 func (k *fakeKube) antiAffinity() {
 	k.updateSTS(func(s *kStatefulSet) {
-		s.Spec.Template.Metadata.Labels = map[string]string{"app.kubernetes.io/name": "egress"}
+		s.Spec.Template.Metadata.Labels = map[string]string{"app.kubernetes.io/name": "watari"}
 		s.Spec.Template.Spec.Affinity = &kAffinity{PodAntiAffinity: &struct {
 			Required []kPodAffinityTerm `json:"requiredDuringSchedulingIgnoredDuringExecution,omitempty"`
-		}{Required: []kPodAffinityTerm{{LabelSelector: &kLabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "egress"}},
+		}{Required: []kPodAffinityTerm{{LabelSelector: &kLabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "watari"}},
 			TopologyKey: "kubernetes.io/hostname"}}}}
 		tgp := int64(35)
 		s.Spec.Template.Spec.TerminationGracePeriodSeconds = &tgp
@@ -488,7 +488,7 @@ func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
 	k.calls[op]++
 	k.mu.Unlock()
 	if denied {
-		k.writeStatus(w, http.StatusForbidden, "Forbidden", fmt.Sprintf("system:serviceaccount:egress:egress-controller cannot %s %s", r.Method, res))
+		k.writeStatus(w, http.StatusForbidden, "Forbidden", fmt.Sprintf("system:serviceaccount:egress:watari-controller cannot %s %s", r.Method, res))
 		return
 	}
 	switch {

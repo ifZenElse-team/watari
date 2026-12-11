@@ -44,7 +44,7 @@ if [ -n "${PACKAGE:-}" ]; then
   out=$(helm template watari "$PACKAGE" -n watari-system)
   want="image: \"${IMAGE}:${APP_VERSION}\""
   grep -qF -- "$want" <<<"$out" || { echo "package: the operator image is not $want"; grep -n 'image:' <<<"$out" | head -3; fail=1; }
-  grep -qF -- "value: \"${IMAGE}:${APP_VERSION}\"" <<<"$out" || { echo "package: EGRESS_IMAGE is not ${IMAGE}:${APP_VERSION}"; fail=1; }
+  grep -qF -- "value: \"${IMAGE}:${APP_VERSION}\"" <<<"$out" || { echo "package: WATARI_IMAGE is not ${IMAGE}:${APP_VERSION}"; fail=1; }
   meta=$(helm show chart "$PACKAGE")
   grep -qF -- "image: ${IMAGE}:${APP_VERSION}" <<<"$meta" || { echo "package: artifacthub.io/images does not name ${IMAGE}:${APP_VERSION}"; fail=1; }
   if helm show all "$PACKAGE" | grep -n 'registry\.example\.com/watari:' ; then
@@ -86,7 +86,7 @@ for v in "$CH"/ci/*-values.yaml; do
   name=$(basename "$v" -values.yaml)
   helm lint --strict "$CH" -f "$v" >/dev/null
   # Empty lines are removed: helm 3 and 4 place them differently.
-  out=$(helm template egress "$CH" -n egress -f "$v" | grep -v '^[[:space:]]*$')
+  out=$(helm template watari "$CH" -n watari-system -f "$v" | grep -v '^[[:space:]]*$')
   golden "$name" "$out"
   if [ -n "$kc" ]; then
     conform "$out" || { echo "kubeconform $name: failed"; fail=1; }
@@ -101,12 +101,8 @@ for g in "$CH"/tests/golden/*.yaml; do
 done
 
 # The default names of the install instructions: release "watari" in namespace
-# "watari-system" gives objects named "watari-operator..." (no "-egress" in
-# between). The goldens above keep the names of an older installation (release
-# "egress" in namespace "egress"). An upgrade must not rename these objects:
-# the controllers' RoleBindings point at the controller role by name and
-# cannot be changed, and the node-reader binding carries the subjects the
-# operator maintains.
+# "watari-system" gives objects named "watari-operator..." (the release name
+# already names the product, so it is not repeated).
 # Without the CRD: it does not depend on the release name and is in the goldens above.
 out=$(helm template watari "$CH" -n watari-system --set crds.enabled=false | grep -v '^[[:space:]]*$')
 golden release-watari "$out"
@@ -114,22 +110,24 @@ for want in "name: watari-operator" "name: watari-operator-controller" "name: wa
   "name: watari-operator-lease" "namespace: watari-system"; do
   grep -qxE "[[:space:]]*${want}" <<<"$out" || { echo "release watari: no line \"$want\""; fail=1; }
 done
-if grep -qE "watari-egress|^[[:space:]]*name: egress-operator" <<<"$out"; then
-  echo "release watari: unexpected object names"; grep -nE "watari-egress|^[[:space:]]*name: egress-operator" <<<"$out" | head -5; fail=1
+if grep -qiE "watari-watari|egress-operator|egress-controller" <<<"$out"; then
+  echo "release watari: unexpected object names"; grep -niE "watari-watari|egress-operator|egress-controller" <<<"$out" | head -5; fail=1
 fi
-# The same names for the other release names that existed before nameOverride
-# and fullnameOverride: "<release>-egress-operator" for a release that does
-# not name the product.
-for pair in "egress:egress-operator" "my-watari:my-watari-operator" "prod:prod-egress-operator" "egress-operator:egress-operator"; do
-  got=$(helm template "${pair%%:*}" "$CH" -n egress --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+# Other release names: "<release>-watari-operator" for a release that does
+# not name the product (nameOverride replaces "watari" there).
+for pair in "watari:watari-operator" "my-watari:my-watari-operator" "prod:prod-watari-operator" \
+  "watari-operator:watari-operator" "egress:egress-watari-operator"; do
+  got=$(helm template "${pair%%:*}" "$CH" -n watari-system --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
   [ "$got" = "${pair##*:}" ] || { echo "release ${pair%%:*}: the operator is named $got, not ${pair##*:}"; fail=1; }
 done
+got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+[ "$got" = prod-proxy-operator ] || { echo "nameOverride=proxy: the operator is named $got, not prod-proxy-operator"; fail=1; }
 
 # Values that must be rejected with a message (not rendered).
 # reject_chart <chart> <message> <helm args...>; reject: the chart of the tree.
 reject_chart() {
   local chart=$1 want=$2; shift 2
-  if out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
+  if out=$(helm template watari "$chart" -n watari-system "$@" 2>&1); then
     echo "accepted although it must fail: $chart $*"; fail=1
   elif ! grep -qF -- "$want" <<<"$out"; then
     echo "rejected without the expected message ($want): $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
@@ -139,7 +137,7 @@ reject() { reject_chart "$CH" "$@"; }
 # accept_chart <chart> <helm args...>: renders; the output is in $out.
 accept_chart() {
   local chart=$1; shift
-  if ! out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
+  if ! out=$(helm template watari "$chart" -n watari-system "$@" 2>&1); then
     echo "rejected although it must render: $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
   fi
 }
@@ -245,7 +243,7 @@ fi
 # helm 3 needs a cluster for install --dry-run: there the check is skipped.
 notes() {
   local want=$1; shift
-  if out=$(helm install egress "$CH" -n egress --dry-run=client --kubeconfig /dev/null "$@" 2>&1); then
+  if out=$(helm install watari "$CH" -n watari-system --dry-run=client --kubeconfig /dev/null "$@" 2>&1); then
     out=$(sed -n '/^NOTES:/,$p' <<<"$out")
     grep -qF -- "$want" <<<"$out" || { echo "NOTES: no \"$want\" with: $*"; fail=1; }
     if grep -qE '<no value>|%!' <<<"$out"; then echo "NOTES: unrendered value with: $*"; grep -nE '<no value>|%!' <<<"$out"; fail=1; fi
@@ -262,7 +260,7 @@ if notes "examples/minimal.yaml"; then
   notes "deploy/crd/egresses.yaml" --set crds.enabled=false
   notes "watch.namespaces (team-a) is ignored" --set 'watch.namespaces[0]=team-a'
   notes "namespaces: team-a,team-b" -f "$CH/ci/list-values.yaml"
-  notes "https://egress.example.com/" -f "$CH/ci/full-values.yaml"
+  notes "https://watari.example.com/" -f "$CH/ci/full-values.yaml"
   notes "cluster-a-<name>" -f "$CH/ci/full-values.yaml"
 fi
 

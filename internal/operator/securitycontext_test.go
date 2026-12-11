@@ -98,8 +98,8 @@ func TestReconcileRejectsUnsafeSecurityContext(t *testing.T) {
 	}
 
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	allow := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: testImage,
-		ControllerRole: "egress-operator-controller", Identity: "op-0", AllowUnsafeSecurityContext: true,
+	allow := New(api.client(t), Options{OperatorNamespace: "watari-system", Image: testImage,
+		ControllerRole: "watari-operator-controller", Identity: "op-0", AllowUnsafeSecurityContext: true,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})

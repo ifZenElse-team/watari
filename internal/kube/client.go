@@ -76,7 +76,7 @@ func New(cfg Config) (*Client, error) {
 		cfg.Timeout = 15 * time.Second
 	}
 	if cfg.FieldManager == "" {
-		cfg.FieldManager = "egress-operator"
+		cfg.FieldManager = "watari-operator"
 	}
 	return &Client{cfg: cfg}, nil
 }

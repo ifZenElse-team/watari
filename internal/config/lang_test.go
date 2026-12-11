@@ -89,7 +89,7 @@ func TestPeekLanguage(t *testing.T) {
 	}
 }
 
-// Config.Lang: EGRESS_LANG wins over the file, then the file, then English.
+// Config.Lang: WATARI_LANG wins over the file, then the file, then English.
 func TestConfigLang(t *testing.T) {
 	t.Setenv(i18n.EnvVar, "")
 	c := &Config{Language: "ru"}
@@ -101,6 +101,6 @@ func TestConfigLang(t *testing.T) {
 	}
 	t.Setenv(i18n.EnvVar, "en")
 	if c.Lang() != i18n.EN {
-		t.Errorf("EGRESS_LANG: %s", c.Lang())
+		t.Errorf("WATARI_LANG: %s", c.Lang())
 	}
 }

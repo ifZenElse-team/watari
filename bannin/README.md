@@ -16,9 +16,9 @@ runs egress replicas tunnelled through VPN servers). The design goals:
   who use the same server through the Amnezia app.
 
 ```
- egress replica pod ── generates a key pair, gives the controller the public key
+ watari replica pod ── generates a key pair, gives the controller the public key
        │
- egress controller (Kubernetes cluster "demo")
+ watari controller (Kubernetes cluster "demo")
        │  HTTPS, mTLS (TLS 1.3): pinned keys without any CA (mode pinned)
        │  or certificates from a CA (mode ca)
        ▼
@@ -348,7 +348,7 @@ its validity period.
 - Use a CA dedicated to `bannin`: the CA the agent trusts as the issuer of
   client certificates must not issue certificates for anything else.
 - Client certificate (controller): client usage only, a URI SAN per cluster,
-  e.g. `spiffe://example/demo/egress-controller`, EC P-256, short lifetime
+  e.g. `spiffe://example/demo/watari-controller`, EC P-256, short lifetime
   (e.g. 24 h, max 72 h) — "revocation by expiry" without any action.
 - Server certificate (agent): server usage only, the name(s) of the VPN
   server (`vpn1.example.com`; an IP SAN when connecting by address).
@@ -362,11 +362,11 @@ its validity period.
 Example with a dedicated Vault PKI mount, e.g. `pki-agent`:
 
 - role `bannin-client` (for the controller): `client_flag=true`,
-  `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/egress-controller"`
+  `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/watari-controller"`
   (one URI per cluster), `allow_any_name=false`, `enforce_hostnames=false`,
   `require_cn=false`, `key_type=ec`, `key_bits=256`, `ttl=24h`, `max_ttl=72h`;
   in Kubernetes it can be issued by the Vault Secrets Operator
-  (`VaultPKISecret` with `role: bannin-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
+  (`VaultPKISecret` with `role: bannin-client`, `uriSans: [spiffe://example/demo/watari-controller]`,
   renewal before expiry) and mounted into the controller pod;
 - role `bannin-server` (for the agent): `server_flag=true`, `client_flag=false`,
   `allowed_domains` — VPN server names (`vpn1.example.com`, …),
@@ -384,7 +384,7 @@ tls:
   key_file: /etc/bannin/tls/server.key
   client_ca_file: /etc/bannin/tls/client-ca.crt
 clients:
-  - uri: spiffe://example/demo/egress-controller
+  - uri: spiffe://example/demo/watari-controller
     clusters: [demo]
 ```
 

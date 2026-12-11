@@ -1,5 +1,5 @@
-{{- include "egress.fillValues" . -}}
-{{- $mode := include "egress.watchMode" . -}}
+{{- include "watari.fillValues" . -}}
+{{- $mode := include "watari.watchMode" . -}}
 {{- $ref := ternary "main" .Chart.AppVersion (eq .Chart.AppVersion "dev") -}}
 {{- $raw := printf "https://raw.githubusercontent.com/ifZenElse-team/watari/%s" $ref -}}
 watari operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}
@@ -8,7 +8,7 @@ watari operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Na
 {{- else if eq $mode "own" }}
 (watching Egress objects in namespace {{ .Release.Namespace }} only).
 {{- else }}
-(watching Egress objects in namespaces: {{ include "egress.watchNamespaces" . }}).
+(watching Egress objects in namespaces: {{ include "watari.watchNamespaces" . }}).
 {{- end }}
 {{- if and (ne $mode "list") .Values.watch.namespaces }}
 
@@ -63,7 +63,7 @@ Next steps (<ns> is the namespace of your Egress object; its instances and contr
 4. A new version of the instances awaits promotion once the canary instance is verified, also
    after every upgrade of this chart (the ready command is in status.rollout.hint):
 
-     kubectl -n <ns> annotate egress <name> {{ include "egress.apiGroup" . }}/promote=<version> --overwrite
+     kubectl -n <ns> annotate egress <name> {{ include "watari.apiGroup" . }}/promote=<version> --overwrite
 
 5. Language: conditions, events and status.message are in {{ ternary "Russian" "English" (eq .Values.lang "ru") }} (chart value lang).
    Instances and the controller use spec.language of each Egress (empty: the same language);
