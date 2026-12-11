@@ -27,6 +27,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/netpolicy"
 	"github.com/ifZenElse-team/watari/internal/proxy"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 	"github.com/ifZenElse-team/watari/internal/upstream"
 	"github.com/ifZenElse-team/watari/internal/upstream/upstreamtest"
 )
@@ -81,10 +82,15 @@ func setup(t *testing.T, o opts) *env {
 	probeSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(probeSrv.Close)
 	tg, _ := config.ParseTarget("http://probe.test:" + strconv.Itoa(probeSrv.Listener.Addr().(*net.TCPAddr).Port) + "/")
+	// The probe runs once (interval 1h) and a dial to the local echo server
+	// is instant, so the timeouts are generous: a short one turned into a
+	// failed first probe on a loaded machine, and with no second probe the
+	// tunnel stayed unhealthy for the whole test (503 everywhere). A test
+	// about a timeout sets its own short ConnectTimeout.
 	e.pSettng = upstream.Settings{
 		Policy: config.PolicyRoundRobin, Targets: []config.Target{tg},
-		Interval: time.Hour, Timeout: 200 * time.Millisecond, Rise: 1, Fall: 1,
-		ConnectTimeout: 300 * time.Millisecond, DNSCacheTTL: time.Minute,
+		Interval: time.Hour, Timeout: testwait.Budget(10 * time.Second), Rise: 1, Fall: 1,
+		ConnectTimeout: testwait.Budget(10 * time.Second), DNSCacheTTL: time.Minute,
 		Destinations: netpolicy.NewDestinations([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}),
 	}
 	if o.settings != nil {
@@ -99,10 +105,7 @@ func setup(t *testing.T, o opts) *env {
 	if err := e.pool.Apply(t.Context(), d, e.pSettng); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for e.pool.HealthyCount() < len(o.upstreams) && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.For(t, "all upstreams healthy", func() bool { return e.pool.HealthyCount() == len(o.upstreams) })
 	e.policy = proxy.Policy{
 		Clients:        netpolicy.NewClients([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}),
 		ConnectPorts:   []uint16{443, e.echo},
@@ -126,6 +129,10 @@ func setup(t *testing.T, o opts) *env {
 	return e
 }
 
+// ioDeadline bounds client I/O that is expected to succeed: it only stops a
+// hung test, so it is generous (a loaded machine is slow, not broken).
+func ioDeadline() time.Time { return time.Now().Add(testwait.Budget(testwait.Default)) }
+
 // connect sends CONNECT and returns the response code and the connection.
 func connect(t *testing.T, proxyAddr, target string) (int, net.Conn) {
 	t.Helper()
@@ -134,7 +141,7 @@ func connect(t *testing.T, proxyAddr, target string) (int, net.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetDeadline(ioDeadline())
 	_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
@@ -146,7 +153,7 @@ func connect(t *testing.T, proxyAddr, target string) (int, net.Conn) {
 
 func echoRoundTrip(t *testing.T, c net.Conn) {
 	t.Helper()
-	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetDeadline(ioDeadline())
 	if _, err := c.Write([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +183,8 @@ func TestConnectErrors(t *testing.T) {
 		"port not allowed": {opts{upstreams: []string{"a"}}, nil, func(*env) string { return "dst.test:22" }, 403},
 		"private network":  {opts{upstreams: []string{"a"}}, nil, func(e *env) string { return "10.1.2.3:" + echoPort(e) }, 403},
 		"no tunnels":       {opts{}, nil, func(e *env) string { return "dst.test:" + echoPort(e) }, 503},
-		"timeout": {opts{upstreams: []string{"a"}}, func(e *env) { e.b.Tunnel("a").SetMode(upstreamtest.Blackhole) },
+		"timeout": {opts{upstreams: []string{"a"}, settings: func(s *upstream.Settings) { s.ConnectTimeout = 300 * time.Millisecond }},
+			func(e *env) { e.b.Tunnel("a").SetMode(upstreamtest.Blackhole) },
 			func(e *env) string { return "127.0.0.1:" + echoPort(e) }, 504},
 		"destination refused": {opts{upstreams: []string{"a"}}, func(e *env) { e.b.Tunnel("a").SetMode(upstreamtest.RefuseDest) },
 			func(e *env) string { return "dst.test:" + echoPort(e) }, 502},
@@ -241,10 +249,7 @@ func TestConnectionLimit(t *testing.T) {
 		t.Fatalf("over the limit: code %d", code2)
 	}
 	_ = c.Close()
-	deadline := time.Now().Add(2 * time.Second)
-	for e.srv.ActiveConnections() > 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.For(t, "the connection released", func() bool { return e.srv.ActiveConnections() == 0 })
 	if code3, _ := connect(t, e.http, "dst.test:"+strconv.Itoa(int(e.echo))); code3 != 200 {
 		t.Fatalf("after release: code %d", code3)
 	}
@@ -337,7 +342,7 @@ func socksDial(t *testing.T, addr string, methods []byte) net.Conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	_ = c.SetDeadline(ioDeadline())
 	_, _ = c.Write(append([]byte{5, byte(len(methods))}, methods...))
 	return c
 }
@@ -460,12 +465,20 @@ func TestShutdownGraceful(t *testing.T) {
 		e.srv.Shutdown(ctx)
 		close(done)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	// Shutdown is under way once the listener is closed (it is closed
+	// first); only then is it checked that the open connection still works.
+	testwait.For(t, "the listener closed by Shutdown", func() bool {
+		nc, err := net.DialTimeout("tcp", e.http, time.Second)
+		if err == nil {
+			_ = nc.Close()
+		}
+		return err != nil
+	})
 	echoRoundTrip(t, c) // the current connection keeps working
 	_ = c.Close()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testwait.Budget(testwait.Default)):
 		t.Fatal("Shutdown did not finish after the last connection closed")
 	}
 }
@@ -527,7 +540,7 @@ func TestZoneRejected(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = pc.SetDeadline(time.Now().Add(3 * time.Second))
+		_ = pc.SetDeadline(ioDeadline())
 		_, _ = fmt.Fprintf(pc, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", target)
 		resp, err := http.ReadResponse(bufio.NewReader(pc), nil)
 		_ = pc.Close()
@@ -624,7 +637,7 @@ func TestListenerDeathReported(t *testing.T) {
 			if err == nil {
 				t.Error("stopping the listener returned no error")
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(testwait.Budget(testwait.Default)):
 			t.Fatal("the accept loop did not end after the listener was closed")
 		}
 	}
@@ -693,7 +706,7 @@ func TestShutdownWaitsForDialingHandlers(t *testing.T) {
 			start(t, hl.Addr().String(), sl.Addr().String())
 			select {
 			case <-d.entered:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Budget(testwait.Default)):
 				t.Fatal("the handler did not get to connecting to the destination")
 			}
 			done := make(chan struct{})
@@ -712,7 +725,7 @@ func TestShutdownWaitsForDialingHandlers(t *testing.T) {
 			close(d.release)
 			select {
 			case <-done:
-			case <-time.After(3 * time.Second):
+			case <-time.After(testwait.Budget(testwait.Default)):
 				t.Fatal("Shutdown did not return after the handler finished")
 			}
 		})
@@ -732,7 +745,7 @@ func TestErrorLanguage(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = c.Close() }()
-		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		_ = c.SetDeadline(ioDeadline())
 		hdr := ""
 		if accept != "" {
 			hdr = "Accept-Language: " + accept + "\r\n"

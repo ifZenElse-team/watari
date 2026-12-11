@@ -270,7 +270,7 @@ func (r *replicaSync) sync(ctx context.Context) {
 		}
 		slices.Sort(addrs)
 	}
-	timeout := min(cfg.Poll.Timeout.D(), 3*time.Second)
+	timeout := max(min(cfg.Poll.Timeout.D(), 3*time.Second), r.c.pollTimeoutFloor)
 	type res struct {
 		addr string
 		st   *ReplicaState

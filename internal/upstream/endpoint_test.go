@@ -240,6 +240,8 @@ func TestEndpointPeriodicChangeWithoutRestart(t *testing.T) {
 	}
 	dp.dns.set("vpn.example", "198.51.100.2")
 	waitFor(t, "new address applied", func() bool { return tun.Endpoint() == ap("198.51.100.2:51820") })
+	// The peer address changes before the state and the event are recorded: wait for the event.
+	waitFor(t, "address change event", func() bool { return len(dp.info.list()) > 0 })
 	if dp.b.Starts("a") != 1 || dp.b.Tunnel("a") != tun || tun.Closed() {
 		t.Fatalf("tunnel recreated: starts %d", dp.b.Starts("a"))
 	}

@@ -35,11 +35,13 @@ const (
 )
 
 const (
-	minKickGap  = time.Second     // at most one extra probe per second
-	exitKickGap = 5 * time.Second // at most one extra exit detection per 5 s
-	latencyEWMA = 0.3             // weight of a new latency in the moving average
-	dnsCacheMax = 4096            // DNS cache entries per upstream
+	minKickGap  = time.Second // at most one extra probe per second
+	latencyEWMA = 0.3         // weight of a new latency in the moving average
+	dnsCacheMax = 4096        // DNS cache entries per upstream
 )
+
+// exitKickGap: at most one extra exit detection per 5 s (a variable for tests).
+var exitKickGap = 5 * time.Second
 
 // Tunnel start retry after a failure (variables for tests).
 var (

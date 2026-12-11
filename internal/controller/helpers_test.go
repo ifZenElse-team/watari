@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/internal/app"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 	"github.com/ifZenElse-team/watari/internal/upstream"
 )
 
@@ -231,6 +232,10 @@ func newCtlOpts(t *testing.T, cfgText string, o Options) *testCtl {
 		t.Fatal(err)
 	}
 	c.started = clk.Now()
+	// The fakes answer within milliseconds, but a loaded machine (-race, CI)
+	// may take longer than the 500 ms poll.timeout of the test configurations;
+	// no test here exercises the timeout itself.
+	c.pollTimeoutFloor = testwait.Budget(10 * time.Second)
 	t.Cleanup(c.scale.stop)
 	return &testCtl{Controller: c, clk: clk, path: path}
 }

@@ -66,7 +66,8 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   `allowPrivilegeEscalation`, added capabilities, `procMount`, `Unconfined`
   profiles) unless the cluster administrator set
   `allowUnsafeSecurityContext`; enforce the rest with Pod Security Admission
-  `restricted` on the namespaces that hold Egress objects.
+  `restricted` on the namespaces that hold Egress objects. Details:
+  [Who may create and change Egress objects](docs/operator.md#who-may-create-and-change-egress-objects).
 - **The operator** does not read Secrets (it only creates its own); its
   token allows creating workloads in the namespace — keep egress in a
   separate namespace. The controller can create DaemonSets — this is

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/netpolicy"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 	"github.com/ifZenElse-team/watari/internal/upstream"
 	"github.com/ifZenElse-team/watari/internal/upstream/upstreamtest"
 )
@@ -60,16 +61,22 @@ func probeServer(t *testing.T) uint16 {
 	return uint16(srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port
 }
 
+// settings are fast probes for tests. The probe and connect timeouts are
+// generous: the fake tunnel and the local servers answer at once or fail at
+// once (Fail mode), so a timeout here only fires when the machine is slow
+// (-race, CI) — and then a healthy tunnel "flaps", which is not what the tests
+// look at. A test of a timeout sets its own (TestDialTimeout,
+// TestStalledConnsClosedWhenUnhealthy).
 func settings(probePort uint16) upstream.Settings {
 	tg, _ := config.ParseTarget("http://probe.test:" + strconv.Itoa(int(probePort)) + "/")
 	return upstream.Settings{
 		Policy:         config.PolicyRoundRobin,
 		Targets:        []config.Target{tg},
 		Interval:       40 * time.Millisecond,
-		Timeout:        150 * time.Millisecond,
+		Timeout:        testwait.Budget(5 * time.Second),
 		Rise:           2,
 		Fall:           2,
-		ConnectTimeout: 200 * time.Millisecond,
+		ConnectTimeout: testwait.Budget(5 * time.Second),
 		DNSCacheTTL:    time.Minute,
 		Destinations:   netpolicy.NewDestinations([]netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}),
 	}
@@ -85,14 +92,7 @@ func desired(names ...string) []upstream.Desired {
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for: %s", what)
+	testwait.For(t, what, cond)
 }
 
 func statusOf(p *upstream.Pool, name string) upstream.Status {
@@ -111,6 +111,38 @@ func newPool(t *testing.T, b *upstreamtest.Backend, s upstream.Settings, names .
 	if err := p.Apply(t.Context(), desired(names...), s); err != nil {
 		t.Fatal(err)
 	}
+	return p
+}
+
+// newQuietPool is newPool whose tunnels become healthy with the fast probes
+// of settings and then probe only every hour (s.Interval): extra probes are
+// what the test looks at. With the hour from the start a first probe that
+// failed on a slow machine would not be repeated for the whole test.
+func newQuietPool(t *testing.T, b *upstreamtest.Backend, s upstream.Settings, names ...string) *upstream.Pool {
+	t.Helper()
+	fast := s
+	fast.Interval = settings(0).Interval
+	p := newPool(t, b, fast, names...)
+	waitFor(t, "all healthy", func() bool { return p.HealthyCount() == len(names) })
+	probes := func(name string) uint64 { st := statusOf(p, name); return st.ProbesOK + st.ProbesFailed }
+	before := map[string]uint64{}
+	for _, n := range names {
+		before[n] = probes(n)
+	}
+	if err := p.Apply(t.Context(), desired(names...), s); err != nil {
+		t.Fatal(err)
+	}
+	// The probe already scheduled with the fast interval runs once more; after
+	// it the next one is an hour away.
+	waitFor(t, "the last fast probe", func() bool {
+		for _, n := range names {
+			if probes(n) == before[n] {
+				return false
+			}
+		}
+		return true
+	})
+	waitFor(t, "all healthy", func() bool { return p.HealthyCount() == len(names) })
 	return p
 }
 
@@ -168,8 +200,7 @@ func TestRetryThroughAnotherTunnel(t *testing.T) {
 	b := upstreamtest.NewBackend()
 	s := settings(probe)
 	s.Interval = time.Hour // probes will not notice in time: the retry kicks in
-	p := newPool(t, b, s, "a", "b")
-	waitFor(t, "two healthy", func() bool { return p.HealthyCount() == 2 })
+	p := newQuietPool(t, b, s, "a", "b")
 
 	b.Tunnel("a").SetMode(upstreamtest.Fail)
 	for range 6 {
@@ -229,8 +260,8 @@ func TestDialTimeout(t *testing.T) {
 	b := upstreamtest.NewBackend()
 	s := settings(probe)
 	s.Interval = time.Hour
-	p := newPool(t, b, s, "a")
-	waitFor(t, "a healthy", func() bool { return p.HealthyCount() == 1 })
+	s.ConnectTimeout = 200 * time.Millisecond // what is tested
+	p := newQuietPool(t, b, s, "a")
 	b.Tunnel("a").SetMode(upstreamtest.Blackhole)
 	start := time.Now()
 	_, err := p.Dial(t.Context(), "127.0.0.1", 443)
@@ -404,9 +435,8 @@ func TestDestinationErrorsNotBlamedOnTunnel(t *testing.T) {
 	dst := echoServer(t)
 	b := upstreamtest.NewBackend()
 	s := settings(probe)
-	s.Interval = time.Hour // only the first probe and extra ones
-	p := newPool(t, b, s, "a", "b")
-	waitFor(t, "two healthy", func() bool { return p.HealthyCount() == 2 })
+	s.Interval = time.Hour // after becoming healthy, only extra probes
+	p := newQuietPool(t, b, s, "a", "b")
 	probes := func() uint64 {
 		var n uint64
 		for _, st := range p.Status() {

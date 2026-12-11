@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/internal/config"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 	"github.com/ifZenElse-team/watari/internal/upstream"
 	"github.com/ifZenElse-team/watari/internal/upstream/upstreamtest"
 )
@@ -83,9 +84,13 @@ func (e *exitServer) count() int {
 	return e.calls
 }
 
+// exitSettings turn exit detection on. The detection timeout is generous:
+// with a long interval a detection that timed out on a slow machine is not
+// repeated for the whole test (TestExitDetectionAfterRecovery); a test that
+// needs it short sets its own.
 func exitSettings(s upstream.Settings, port int, interval time.Duration) upstream.Settings {
 	tg, _ := config.ParseTarget("http://exit.test:" + strconv.Itoa(port) + "/cdn-cgi/trace?token=SECRET-TOKEN")
-	s.Exit = upstream.ExitSettings{Enabled: true, Target: tg, Format: config.ExitFormatCloudflareTrace, Interval: interval, Timeout: 200 * time.Millisecond}
+	s.Exit = upstream.ExitSettings{Enabled: true, Target: tg, Format: config.ExitFormatCloudflareTrace, Interval: interval, Timeout: testwait.Budget(5 * time.Second)}
 	return s
 }
 
@@ -95,6 +100,10 @@ func exitSettings(s upstream.Settings, port int, interval time.Duration) upstrea
 func TestExitDetectionLifecycle(t *testing.T) {
 	ex := newExitServer(t, "ip=198.51.100.50\nloc=SE\ncolo=ARN\n")
 	s := exitSettings(settings(probeServer(t)), ex.port, 150*time.Millisecond)
+	// "stale" comes 2×interval + timeout after the last success; a detection
+	// that timed out is repeated after the interval, so a short timeout only
+	// costs a retry on a slow machine.
+	s.Exit.Timeout = 500 * time.Millisecond
 	dp := newDNSPool(t, s)
 	d := key("a", "")
 	d.Meta = upstream.Meta{Title: "VPN-02", Hosting: "HostCo", City: "Stockholm", Country: "SE"}
@@ -149,6 +158,10 @@ func TestExitDetectionLifecycle(t *testing.T) {
 // An unhealthy tunnel does not detect the exit; after recovery it does at once,
 // without waiting for the interval.
 func TestExitDetectionAfterRecovery(t *testing.T) {
+	// The first detection and the recovery come within exitKickGap (5 s) of
+	// each other here: the extra detection would wait for the gap, and the
+	// wait for it used to race the 5 s of the test helper.
+	t.Cleanup(upstream.SetExitKickGap(100 * time.Millisecond))
 	ex := newExitServer(t, "ip=198.51.100.60\nloc=FR\n")
 	s := exitSettings(settings(probeServer(t)), ex.port, time.Hour)
 	dp := newDNSPool(t, s)

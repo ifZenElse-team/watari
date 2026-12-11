@@ -29,3 +29,10 @@ func SetDrain(quiet, maxWait time.Duration) func() {
 	drainQuiet, drainMax = quiet, maxWait
 	return func() { drainQuiet, drainMax = a, b }
 }
+
+// SetExitKickGap shortens the minimum gap between extra exit detections in tests.
+func SetExitKickGap(d time.Duration) func() {
+	a := exitKickGap
+	exitKickGap = d
+	return func() { exitKickGap = a }
+}

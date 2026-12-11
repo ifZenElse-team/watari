@@ -266,7 +266,7 @@ func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg [
 		case controller.SeverityNote:
 			v.Notes = append(v.Notes, iv)
 		case controller.SeverityWarning:
-			v.Warnings = append(v.Warnings, warningOf(l, rep, iv))
+			v.Warnings = append(v.Warnings, warningOf(l, rep, iv, egress))
 		default:
 			v.Problems = append(v.Problems, iv)
 		}

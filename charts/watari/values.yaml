@@ -86,7 +86,8 @@ rbac:
   # Secrets of the namespace into it. That is why it aggregates to admin and
   # edit, who already have that power, and to nobody else. Do not grant
   # create/update on egresses to anyone you would not let run pods and read
-  # Secrets in the namespace.
+  # Secrets in the namespace. Details: docs/operator.md, "Who may create and
+  # change Egress objects".
   aggregate: true
 
 # Controller: reading nodes (ClusterRole), needed by daemonset mode and by
@@ -104,6 +105,7 @@ controllerNodeAccess: true
 # are applied as written, and write access to Egress becomes node-level
 # access. The admission policies (admissionPolicy.enabled) still deny
 # privileged instance pods. Environment EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT.
+# See docs/operator.md, "Who may create and change Egress objects".
 allowUnsafeSecurityContext: false
 
 # Name of this Kubernetes cluster, [a-z0-9-]{1,20}. The default peers cluster

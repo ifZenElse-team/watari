@@ -17,6 +17,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/app"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 func issueKinds(issues []Issue) []string {
@@ -302,10 +303,7 @@ func TestCheckMaxWaiters(t *testing.T) {
 			}
 		})
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for tc.waiters.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitUntil(t, "two waiters", func() bool { return tc.waiters.Load() >= 2 })
 	resp, err := http.Get(srv.URL + "/check?wait=5s") //nolint:noctx // the test server
 	if err != nil {
 		t.Fatal(err)
@@ -319,12 +317,8 @@ func TestCheckMaxWaiters(t *testing.T) {
 	}
 	cancel()
 	wg.Wait()
-	deadline = time.Now().Add(3 * time.Second)
-	for tc.waiters.Load() != 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if n := tc.waiters.Load(); n != 0 {
-		t.Errorf("waiters counter after cancellation: %d", n)
+	if !testwait.Poll(t, testwait.Default, func() bool { return tc.waiters.Load() == 0 }) {
+		t.Errorf("waiters counter after cancellation: %d", tc.waiters.Load())
 	}
 	if l := metricLine(t, srv.URL, `egress_controller_check_waits_total{result="rejected"}`); !strings.HasSuffix(l, " 1") {
 		t.Errorf("metric: %q", l)

@@ -30,7 +30,7 @@ type pinEnv struct {
 
 // ctlTLSText — the controller configuration: the tls block and the server line are set by the test.
 func ctlTLSText(agent *peerstest.Agent, tlsBlock, serverExtra string, addrs ...string) string {
-	return staticConfig(len(addrs), addrs...) + fmt.Sprintf(`accounts:
+	return realTimePoll(staticConfig(len(addrs), addrs...)) + fmt.Sprintf(`accounts:
   cluster: cluster-a
   tls: %s
   servers:

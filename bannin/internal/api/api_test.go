@@ -33,6 +33,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 // ---- a small CA for tests ----
@@ -394,7 +395,7 @@ func TestCertificateReload(t *testing.T) {
 	n := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(2*time.Hour))
 	e.write("server.crt", n.certPEM)
 	e.write("server.key", n.keyPEM)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := testwait.Deadline(t, testwait.Default)
 	var second *x509.Certificate
 	for {
 		if second = get(); second.SerialNumber.Cmp(first.SerialNumber) != 0 {
@@ -408,7 +409,7 @@ func TestCertificateReload(t *testing.T) {
 	// a broken file does not break the service: the previous certificate
 	// keeps being served (get fails the test when the handshake fails)
 	e.write("server.crt", []byte("garbage"))
-	deadline = time.Now().Add(10 * time.Second)
+	deadline = testwait.Deadline(t, testwait.Default)
 	for !strings.Contains(e.logs.String(), "new certificate files not applied") {
 		if time.Now().After(deadline) {
 			t.Fatal("no log record about the broken certificate file")

@@ -279,6 +279,11 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	switch r.Verdict {
 	case "ok":
 		m := i18n.M("op.all_healthy", "ready", st.Copies.Ready, "desired", st.Copies.Desired)
+		if st.Copies.Requested != st.Copies.Desired {
+			// READY shows ready/requested: the message must not contradict
+			// it ("3 of 3" next to "3/4").
+			m = i18n.M("op.all_healthy_requested", "ready", st.Copies.Ready, "desired", st.Copies.Desired, "requested", st.Copies.Requested)
+		}
 		st.Reason, st.Message = ReasonAllHealthy, m.In(in.lang)
 		set(v1.CondReady, "True", ReasonAllHealthy, m)
 		set(v1.CondDegraded, "False", ReasonAllHealthy, m)

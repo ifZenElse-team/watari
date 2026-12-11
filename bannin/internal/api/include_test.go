@@ -10,6 +10,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 // Included files (include: [clients.d/*.yaml]) and the live reload: a file
@@ -111,7 +112,7 @@ func TestReloadIncludedFilePolling(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.write("clients.d/other.yaml", []byte("clients:\n  - {uri: \"spiffe://x/other\", clusters: [other]}\n"))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := testwait.Deadline(t, testwait.Default)
 	for !strings.Contains(e.logs.String(), `"clients":2`) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the new file was not picked up by polling:\n%s", e.logs.String())

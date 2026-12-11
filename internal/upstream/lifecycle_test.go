@@ -130,6 +130,9 @@ func TestStalledConnsClosedWhenUnhealthy(t *testing.T) {
 			b := upstreamtest.NewBackend()
 			s := settings(probeServer(t))
 			s.CloseStalled = enabled
+			// health.timeout is the idle limit of a stalled connection: what
+			// is tested. The live connection gets data every 20 ms.
+			s.Timeout = 500 * time.Millisecond
 			p := newPool(t, b, s, "a")
 			waitFor(t, "healthy", func() bool { return p.HealthyCount() == 1 })
 			stalled := dialEcho(t, p, dst)
@@ -163,7 +166,7 @@ func TestStalledConnsClosedWhenUnhealthy(t *testing.T) {
 			b.SetMode("a", upstreamtest.Fail) // new connections and probes fail
 			waitFor(t, "unhealthy", func() bool { return statusOf(p, "a").State == upstream.StateUnhealthy })
 			time.Sleep(2 * s.Timeout)
-			got := closedSoon(stalled, 300*time.Millisecond)
+			got := closedSoon(stalled, time.Second)
 			if got != enabled {
 				t.Errorf("stalled connection closed=%v, want %v", got, enabled)
 			}

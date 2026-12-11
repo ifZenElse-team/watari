@@ -244,6 +244,9 @@ func TestAccountsAgentRetryNoAlertChurn(t *testing.T) {
 	e := newEnv(t, 1)
 	e.tc.round(t)
 	e.waitActive(t, e.copies[0])
+	// The steady state the outage is compared with: the new tunnel probed
+	// healthy too (its first probe may still be running on a loaded machine).
+	e.copies[0].waitHealthy(t, "vpn-1")
 	base := e.tc.round(t)
 	e.agent.SetDown(true)
 	// Two failed attempts: the backoff is a minute, so the text has a countdown.

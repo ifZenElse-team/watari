@@ -21,7 +21,10 @@ type warningView struct {
 	Fine    string   // what it means for the service
 }
 
-func warningOf(l i18n.Lang, rep *controller.Report, iv issueView) warningView {
+// egress: the configuration is generated from an Egress object, so the
+// settings are named by its fields only (spec.copies.count), as in the other
+// scaling texts (scaling.setting_names).
+func warningOf(l i18n.Lang, rep *controller.Report, iv issueView, egress bool) warningView {
 	w := warningView{issueView: iv, ID: "w-" + anchorRe.ReplaceAllString(strings.ToLower(iv.Kind), "_"), Title: iv.Text,
 		Fine: i18n.T(l, "ui.warn.fine")}
 	if iv.Kind != controller.IssueScalingCapacity {
@@ -33,10 +36,11 @@ func warningOf(l i18n.Lang, rep *controller.Report, iv issueView) warningView {
 	}
 	req, got := *s.Requested, *s.Desired
 	w.Title = i18n.T(l, "ui.warn.capacity.title", "requested", req, "placed", got)
-	w.Details = append(w.Details,
-		i18n.T(l, "ui.warn.capacity.count", "requested", req, "placed", got),
-		i18n.T(l, "ui.warn.capacity.rule"),
-	)
+	count := i18n.T(l, "ui.warn.capacity.count", "requested", req, "placed", got)
+	if egress {
+		count = i18n.T(l, "ui.warn.capacity.count_egress", "requested", req, "placed", got)
+	}
+	w.Details = append(w.Details, count, i18n.T(l, "ui.warn.capacity.rule"))
 	if len(s.CapacityNodes) > 0 {
 		w.Details = append(w.Details, i18n.T(l, "ui.warn.capacity.nodes", "n", len(s.CapacityNodes), "nodes", strings.Join(s.CapacityNodes, ", ")))
 	} else {
@@ -57,10 +61,11 @@ func warningOf(l i18n.Lang, rep *controller.Report, iv issueView) warningView {
 		w.Details = append(w.Details, i18n.T(l, "ui.warn.capacity.other", "nodes", strings.Join(other, "; ")))
 	}
 	w.Details = append(w.Details, i18n.T(l, "ui.warn.capacity.keeps", "placed", got, "requested", req))
-	w.Fix = []string{
-		i18n.T(l, "ui.warn.capacity.fix_count", "placed", got),
-		i18n.T(l, "ui.warn.capacity.fix_node"),
+	fixCount := i18n.T(l, "ui.warn.capacity.fix_count", "placed", got)
+	if egress {
+		fixCount = i18n.T(l, "ui.warn.capacity.fix_count_egress", "placed", got)
 	}
+	w.Fix = []string{fixCount, i18n.T(l, "ui.warn.capacity.fix_node")}
 	return w
 }
 

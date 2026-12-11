@@ -251,6 +251,12 @@ type Controller struct {
 	// startupRetries: the delays of the quick re-polls after start while no
 	// instance has answered yet (tests shorten them).
 	startupRetries []time.Duration
+	// pollTimeoutFloor is the least time a poll of an instance (or of the
+	// other replicas) waits for an answer: zero in production, where
+	// poll.timeout applies as configured; tests set it so that a local fake
+	// answering slowly on a loaded machine does not count as "not answering"
+	// (tests that exercise the timeout leave it zero).
+	pollTimeoutFloor time.Duration
 
 	started  time.Time
 	metrics  *metrics
@@ -799,7 +805,7 @@ func (c *Controller) prune(cfg *Config, now time.Time) {
 
 // poll requests /status of one instance.
 func (c *Controller) poll(ctx context.Context, cfg *Config, addr string) (*instanceStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, cfg.Poll.Timeout.D())
+	ctx, cancel := context.WithTimeout(ctx, max(cfg.Poll.Timeout.D(), c.pollTimeoutFloor))
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/status", nil)
 	if err != nil {

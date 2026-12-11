@@ -11,6 +11,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/app"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 func decodeCheck(t *testing.T, body string) CheckResult {
@@ -128,7 +129,7 @@ func TestCheckWaitClientCancel(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testwait.Budget(testwait.Default)):
 		t.Fatal("the handler did not return after the request was cancelled")
 	}
 	if rec.Body.Len() != 0 {
@@ -464,11 +465,14 @@ func TestRelayedTextsFollowRequestLanguage(t *testing.T) {
 			t.Fatal(err)
 		}
 		tr := findTunnel(r, "egress-0/vpn-2")
-		if tr == nil || tr.LastError != c.want || tr.Problem != c.want || tr.Server == nil || tr.Server.ResolveError != c.want ||
+		in := findInstance(r, "egress-0")
+		if tr == nil || in == nil || findInstance(r, "egress-1") == nil {
+			t.Fatalf("%s: the instances did not answer the poll: %s", c.lang, body)
+		}
+		if tr.LastError != c.want || tr.Problem != c.want || tr.Server == nil || tr.Server.ResolveError != c.want ||
 			tr.Exit == nil || tr.Exit.Error != c.want || !strings.Contains(tr.StatusText, c.want) {
 			t.Errorf("%s: tunnel egress-0/vpn-2: %+v server=%+v exit=%+v", c.lang, tr, tr.Server, tr.Exit)
 		}
-		in := findInstance(r, "egress-0")
 		if want := c.want + ": open /etc/egress/egress.yaml: permission denied"; in.Reload == nil || in.Reload.LastError != want {
 			t.Errorf("%s: reload.last_error %+v, want %q", c.lang, in.Reload, want)
 		}

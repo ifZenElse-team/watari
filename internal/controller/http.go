@@ -144,6 +144,9 @@ type checkCond struct {
 	upstream  string
 	rollout   string // canary | done — the rollout stage
 	release   string // the rollout's version (image tag, digest): rollout.target
+	// egress: the configuration is generated from an Egress object (the
+	// operator); the target version is then the object's, not git's.
+	egress bool
 }
 
 // evaluate reports whether the conditions hold; what does not hold is
@@ -233,7 +236,11 @@ func (k checkCond) rolloutUnmet(l i18n.Lang, ro RolloutInfo) []string {
 		return append(unmet, i18n.T(l, "check.http.rollout_not_controller", "mode", cmpOr(ro.ModeText, ro.Mode)))
 	}
 	if k.release != "" && !promoteMatches(k.release, ro.Target.Image, ro.Target.Hash) {
-		unmet = append(unmet, i18n.T(l, "check.http.release_mismatch", "version", ro.Target.Version, "need", k.release))
+		if k.egress {
+			unmet = append(unmet, i18n.T(l, "check.http.release_mismatch_egress", "version", ro.Target.Version, "need", k.release))
+		} else {
+			unmet = append(unmet, i18n.T(l, "check.http.release_mismatch", "version", ro.Target.Version, "need", k.release))
+		}
 	}
 	switch k.rollout {
 	case "canary":
@@ -289,6 +296,7 @@ func (c *Controller) handleCheck(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	cfg := c.cfg.Load()
+	k.egress = cfg.SettingsFromEgress()
 	var wait time.Duration
 	if s := q.Get("wait"); s != "" {
 		d, err := time.ParseDuration(s)

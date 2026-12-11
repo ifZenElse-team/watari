@@ -29,6 +29,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 // modeEnv is an agent with its config in a file (for reloading) and TLS files in dir:
@@ -414,8 +415,22 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	}
 	var failures atomic.Int64
 	var lastErr atomic.Value
+	// okStart is when the last successful request started (Unix ns).
+	var okStart atomic.Int64
+	// A new connection per request — every handshake sees the current keys —
+	// and it is closed after the request (a client per request used to leave
+	// hundreds of idle connections open for a minute).
+	c, err := client.NewWithHTTPClient("https://"+e.addr, &http.Client{
+		Transport: &http.Transport{TLSClientConfig: tc, DisableKeepAlives: true, Proxy: nil},
+		Timeout:   testwait.Budget(testwait.Default),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
+	stopLoop := sync.OnceFunc(func() { close(stop); wg.Wait() })
+	t.Cleanup(stopLoop) // also when a step fails the test
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -425,16 +440,28 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 				return
 			default:
 			}
-			// a new connection per request — every handshake sees the current keys
-			c, _ := client.New("https://"+e.addr, tc)
+			start := time.Now()
 			if _, err := c.List(context.Background(), client.WithoutLive()); err != nil {
 				failures.Add(1)
 				lastErr.Store(err.Error())
+			} else {
+				okStart.Store(start.UnixNano())
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	step := func() { time.Sleep(5 * period) } // each side re-reads at most once per period
+	// Each side looks at its files on a handshake, at most once per period:
+	// a handshake that starts a period after a change has seen it on both
+	// sides. A step ends when such a request has succeeded (a fixed sleep
+	// was not enough on a loaded machine, and the next step then cut off a
+	// side that had not switched yet).
+	step := func() {
+		t.Helper()
+		changed := time.Now()
+		testwait.For(t, "a request after the change succeeded", func() bool {
+			return okStart.Load() >= changed.Add(period).UnixNano()
+		})
+	}
 
 	// --- client key ---
 	// 1. a new pair next to the old one; its pin is added at the agent
@@ -476,8 +503,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	// 3. the old agent pin is removed at the client
 	_ = os.WriteFile(pinsFile, []byte(newAgentPin.String()+"\n"), 0o644)
 	step()
-	close(stop)
-	wg.Wait()
+	stopLoop()
 	if n := failures.Load(); n != 0 {
 		t.Fatalf("failed requests during key rotation: %d (%v)", n, lastErr.Load())
 	}
@@ -610,7 +636,7 @@ func TestConfigReloadPolling(t *testing.T) {
 	go e.reloader.Run(ctx, 50*time.Millisecond, nil)
 	time.Sleep(20 * time.Millisecond)
 	e.writeConfig(tlsCA, clientsCA, "read_only: true\n")
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := testwait.Deadline(t, testwait.Default)
 	for !e.ag.ReadOnly() {
 		if time.Now().After(deadline) {
 			t.Fatal("the file change was not picked up by polling")
