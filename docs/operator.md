@@ -70,8 +70,8 @@ Object names for an `Egress` named `X`:
 | Web UI Service | `X-controller-ui` | operator (with `spec.ui.enabled`) |
 | Instance / controller PDB | `X` / `X-controller` | operator |
 | Instance / controller NetworkPolicy | `X-clients` / `X-controller` | operator (by default) |
-| Secret with the peers client key pair | `X-peers-client` | created once by the operator unless `peers.clientSecretName` is set |
-| Secret with the web UI session key | `X-controller-ui-session` | created once by the operator unless `ui.sessionSecretRef` is set |
+| Secret with the peers client key pair | `X-peers-client` | created by the operator unless `peers.clientSecretName` is set; if it is deleted, created again within a minute (a new key pair, event `ClientKeyGenerated`) |
+| Secret with the web UI session key | `X-controller-ui-session` | created by the operator unless `ui.sessionSecretRef` is set; if it is deleted, created again within a minute |
 | Controller ServiceAccount and its RoleBinding to the controller role | `egress-controller-X` | created once by the operator (never changed) |
 
 All of them are in the namespace of the Egress and have `ownerReferences`
@@ -363,7 +363,8 @@ is always taken as is):
 `status.peers.cluster` already holds that value keeps it after the upgrade
 and after every operator restart — nothing changes at the agents, nothing to
 do. The same goes for a default given without the identifier when the
-permission to read it appears later. Only objects that get their cluster for
+permission to read it appears later, and for a default given with the
+identifier when the permission is taken away later. Only objects that get their cluster for
 the first time use the new default. The value moves when you ask for it:
 `spec.peers.cluster`, or `clusterName` (then every default becomes
 `<clusterName>-<base>`, which also drops the doubled name: `watari-watari`
@@ -761,7 +762,8 @@ downtime (new instances come up first). The StatefulSet instance count is
 managed by the controller (`scale`): the operator does not apply the
 `spec.replicas` field (on creation it hands it over to a separate field
 manager). The instance PDB has `minAvailable` = instances − 1 (recomputed
-from the controller state).
+from the controller state; while the controller is unreachable or has just
+started, the last number it told is kept).
 
 **Node maintenance** works as described in `docs/reference.md` ("Planned
 operations"): cordon/drain do not make the verdict degraded within the time
