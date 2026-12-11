@@ -207,6 +207,14 @@ Fixes after the code and security review:
   non-HTTPS addresses are refused.
 - `install.sh` says clearly that pre-release versions (`1.2.3-rc.1`) are not
   installed by it (the rule itself is unchanged).
+- Go package `client`: optional `TLSOptions.CheckEvery` — how often, at
+  most, the certificate, CA and pins files are looked at for changes
+  (default 2 s, as before).
+- Tests: the certificate reload test asserted nothing after a broken file
+  (now: the previous certificate is still served); the reload and key
+  rotation tests no longer sleep for the real 2 s and 5 s periods; package
+  `internal/state` has tests; the frozen copies of the v0.1.0 and v0.2.0
+  clients are built only for tests.
 - SECURITY.md: vulnerabilities are reported through GitHub private
   vulnerability reporting of the repository; the section about release
   integrity describes the signature and how to verify it.
@@ -264,7 +272,7 @@ Fixes after the code and security review:
   two `clients[]` entries (see above); behavior is otherwise unchanged except
   the language of human-readable output (see above).
 - The protocol is unchanged; v0.1.0 and v0.2.0 clients keep working (tested
-  with frozen copies of the v0.1.0 and v0.2.0 clients, `internal/compat`).
+  with frozen copies of the v0.1.0 and v0.2.0 clients, `internal/compat/testdata`).
 
 ## [0.2.0] — 2026-12-09
 

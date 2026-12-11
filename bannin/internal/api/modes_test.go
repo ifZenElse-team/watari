@@ -393,6 +393,10 @@ func forgedURI(t *testing.T) tls.Certificate {
 // Key rotation without downtime: of the client (controller) and of the agent.
 // Requests run continuously; none may fail.
 func TestKeyRotationNoDowntime(t *testing.T) {
+	// Both sides look at their files at most once per period; the periods
+	// are shortened so that a step of the procedure is not seconds long.
+	const period = 100 * time.Millisecond
+	t.Cleanup(api.SetCertCheckEvery(period))
 	e := newPinnedEnv(t)
 	oldCtl, err := tls.LoadX509KeyPair(e.ctlPinned[0], e.ctlPinned[1])
 	if err != nil {
@@ -400,7 +404,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	}
 	pinsFile := e.path("agent.pins")
 	_ = os.WriteFile(pinsFile, []byte(e.agentPin.String()+"\n"), 0o644)
-	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile})
+	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile, CheckEvery: period})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,10 +431,10 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 				failures.Add(1)
 				lastErr.Store(err.Error())
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	step := func() { time.Sleep(2500 * time.Millisecond) } // the client re-reads at most every 2 s
+	step := func() { time.Sleep(5 * period) } // each side re-reads at most once per period
 
 	// --- client key ---
 	// 1. a new pair next to the old one; its pin is added at the agent
@@ -468,7 +472,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(6 * time.Second) // the agent checks files at most every 5 s
+	step() // the agent checks its files at most once per period
 	// 3. the old agent pin is removed at the client
 	_ = os.WriteFile(pinsFile, []byte(newAgentPin.String()+"\n"), 0o644)
 	step()

@@ -906,7 +906,8 @@ pin, err := client.FingerprintFile("/keys/tls.crt")                 // fingerpri
 ```
 
 All files (own pair, CA, pins file) are re-read on change (at most every 2 s,
-on new connections); an invalid new file is not applied. The agent
+on new connections; `TLSOptions.CheckEvery` changes the period); an invalid
+new file is not applied. The agent
 certificate is checked in `VerifyConnection` (so the CA can change on the
 fly); for an IP address without `serverName`, `client.New` takes the name
 from the address — if you use the `tls.Config` outside `client.New`, set
@@ -1364,7 +1365,7 @@ Tunnel addresses: IPv4 only, interface subnet /16…/30.
   the client sends `Accept-Language: ru` or the config says `language: ru`.
   Machine codes are unchanged; v0.1.0 and v0.2.0 clients keep working
   (tested with frozen copies of the v0.1.0 and v0.2.0 client packages,
-  `internal/compat/clientv010` and `clientv020`).
+  `internal/compat/testdata/clientv010` and `clientv020`).
 - Journal messages are now English. If you have alerts or searches on Russian
   log `msg` strings, update them; field names are unchanged.
 - `install.sh` now needs `-u` (or `-d`) and an explicit `-t` for a token.
@@ -1457,7 +1458,7 @@ Covered by tests:
   only, not the command line, changed by a reload); `bannin list -cluster`
   and `bannin delete -cluster` (confirmation, only that cluster).
 - **Compatibility:** `?live=0` without `awg show`; `lease_ttl_seconds`; the
-  v0.1.0 client (frozen copy `internal/compat/clientv010`) against the new
+  v0.1.0 client (frozen copy `internal/compat/testdata/clientv010`) against the new
   agent in ca and mixed; v0.1.0 config → ca; mode checks.
 - **Client package:** re-reading the CA and the pins file, IP address without
   `serverName`, CA and pins together; `keygen`/`fingerprint` (both
