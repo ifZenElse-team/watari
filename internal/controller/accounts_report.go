@@ -446,7 +446,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			if st.info != nil {
 				fp = st.info.Fingerprint
 			}
-			ta.Delivered = accountActive(place, ms, fp)
+			ta.Delivered = accountActive(place, ms, fp, st.info)
 		}
 		switch {
 		case ms.State == managed.StateRejected:

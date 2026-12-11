@@ -256,7 +256,9 @@
     (the previous behaviour; only with the NetworkPolicy in force). Objects
     with key files only are unchanged (the `DNS` line of the key file);
   - the instance's `/status` shows the DNS of the applied parameters:
-    `upstreams[].managed.server_dns`;
+    `upstreams[].managed.server_dns`, and the controller compares it with
+    the agent's: parameters that differ only in DNS are delivered again
+    (an instance that does not report the field is not compared);
   - `SECURITY.md` and the threat-model texts no longer claim that
     substituting DNS never works: it does not when `tunnels.dns` is set.
 - **Security: the operator refuses unsafe security contexts of the

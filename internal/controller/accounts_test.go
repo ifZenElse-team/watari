@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -587,6 +588,35 @@ func TestAccountsAgentDown(t *testing.T) {
 	if hasIssue(rep, IssueAgentUnreachable) != nil || !findUpstream(rep, "vpn-1").Agent.Reachable {
 		t.Fatalf("after the agent recovered: %+v", rep.Issues)
 	}
+}
+
+// TestAccountsSpoofedDNSRedelivered — parameters that differ from the
+// agent's only in DNS (a delivery to the unauthenticated service port keeps
+// the fingerprint) are not taken as delivered: the controller delivers the
+// agent's parameters again.
+func TestAccountsSpoofedDNSRedelivered(t *testing.T) {
+	e := newEnv(t, 1)
+	e.tc.round(t)
+	c := e.copies[0]
+	e.waitActive(t, c)
+	want := e.agent.ServerInfo().Client.DNS
+	ms := c.managedStatus(t)
+	if !slices.Equal(ms.ServerDNS, want) {
+		t.Fatalf("server_dns after delivery: %v, want %v", ms.ServerDNS, want)
+	}
+	srv := serverParams(e.agent.ServerInfo())
+	srv.DNS = []string{"192.0.2.53"}
+	p := managed.Params{PublicKey: ms.PublicKey, Slot: ms.Slot, Address: ms.Address, Server: srv}
+	if code, body := putParams(t, c.admin(), "vpn-1", p); code != 200 {
+		t.Fatalf("spoofed delivery: %d %s", code, body)
+	}
+	if got := c.managedStatus(t).ServerDNS; !slices.Equal(got, srv.DNS) {
+		t.Fatalf("server_dns after the spoofed delivery: %v", got)
+	}
+	waitUntil(t, "the agent's DNS delivered again", func() bool {
+		e.tc.round(t)
+		return slices.Equal(c.managedStatus(t).ServerDNS, want)
+	})
 }
 
 // TestAccountsServerParamsChanged — the agent returned another fingerprint:

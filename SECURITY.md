@@ -25,8 +25,10 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   traffic (the server key is pinned in the instance configuration). It can
   replace the far-side DNS of an upstream only where `tunnels.dns` is not
   set: the operator always sets it for managed servers unless
-  `spec.tunnels.dnsFromServer: true`; in a file-based installation set
-  `tunnels.dns` yourself. What remains otherwise is denial of service. **Without a NetworkPolicy** (the CNI does
+  `spec.tunnels.dnsFromServer: true`, and even then the controller delivers
+  the agent's parameters again at its next check (it compares the DNS the
+  instance reports); in a file-based installation set `tunnels.dns`
+  yourself. What remains otherwise is denial of service. **Without a NetworkPolicy** (the CNI does
   not support it, or a file-based installation without one) these ports are
   reachable by every pod in the cluster — close them some other way.
   Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`

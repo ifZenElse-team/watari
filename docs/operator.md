@@ -1110,8 +1110,9 @@ default pods of an Egress pass that level.
   (the instance checks the server key against the pinned one) and does not
   replace the far-side DNS (the operator pins `tunnels.dns` in the instance
   configuration; with `tunnels.dnsFromServer: true` it does not, and the
-  DNS of that upstream can be replaced) — what remains is denial of
-  service. For a CNI without NetworkPolicy, set
+  DNS of that upstream can be replaced until the controller's next check,
+  which compares the DNS the instance reports with the agent's and
+  delivers the parameters again) — what remains is denial of service. For a CNI without NetworkPolicy, set
   `proxy.networkPolicy.enabled: false`; the ports are then open to all pods
   in the cluster: this is a conscious risk.
 - **A pod with the controller's labels.** The controller replicas do not
