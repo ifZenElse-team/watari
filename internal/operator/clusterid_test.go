@@ -301,7 +301,7 @@ func TestClusterIDRetried(t *testing.T) {
 			}
 		}
 		if got := api.egress(t, "watari", "watari"); got.Status != nil || len(got.Metadata.Finalizers) != 0 ||
-			api.get(nsPath("watari", "", "configmaps", "watari-controller-config")) != nil {
+			api.get(nsPath("watari", "", "configmaps", cmName("watari-controller-config"))) != nil {
 			t.Fatalf("HTTP %d: something was applied: %+v", code, got)
 		}
 		delete(api.fail, "GET "+kubeSystemPath)
@@ -322,7 +322,7 @@ func TestDefaultCoincidencesConflict(t *testing.T) {
 		if c == nil || c.Reason != ReasonPeersClusterConflict || !strings.Contains(c.Message, other) || !strings.Contains(c.Message, cluster+" ") {
 			t.Fatalf("%s/%s: %+v", ns, name, c)
 		}
-		if got.Status.Peers == nil || got.Status.Peers.Cluster != "" || api.get(nsPath(ns, "", "configmaps", name+"-controller-config")) != nil {
+		if got.Status.Peers == nil || got.Status.Peers.Cluster != "" || api.get(nsPath(ns, "", "configmaps", cmName(name+"-controller-config"))) != nil {
 			t.Fatalf("%s/%s applied despite the conflict: %+v", ns, name, got.Status.Peers)
 		}
 	}

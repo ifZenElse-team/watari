@@ -35,6 +35,10 @@ type Options struct {
 	// Image is the operator's own image: the image of the controller and the
 	// default image of the instances.
 	Image string
+	// Version is the build version of the operator. With Image it makes the
+	// configuration generation (configs.go), so that a rebuilt image under
+	// the same tag still gets its own ConfigMaps.
+	Version string
 	// ControllerRole is the role the operator binds the controller of every
 	// Egress to (a RoleBinding in the object's namespace); ControllerRoleKind
 	// is ClusterRole (any namespace) or Role (it must exist in every watched

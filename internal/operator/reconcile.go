@@ -30,7 +30,9 @@ import (
 type existing struct {
 	Metadata struct {
 		UID             string            `json:"uid"`
+		Generation      int64             `json:"generation"`
 		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
 		OwnerReferences []struct {
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
@@ -42,9 +44,15 @@ type existing struct {
 		Selector *struct {
 			MatchLabels map[string]string `json:"matchLabels"`
 		} `json:"selector"`
+		// Template is the pod template of a StatefulSet or Deployment as the
+		// API returned it (the ConfigMap it mounts, its hash).
+		Template json.RawMessage `json:"template"`
 	} `json:"spec"`
 	Status struct {
-		ReadyReplicas int32 `json:"readyReplicas"`
+		ReadyReplicas      int32 `json:"readyReplicas"`
+		Replicas           int32 `json:"replicas"`
+		UpdatedReplicas    int32 `json:"updatedReplicas"`
+		ObservedGeneration int64 `json:"observedGeneration"`
 	} `json:"status"`
 }
 
@@ -134,20 +142,22 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in := &renderInput{eg: eg, n: n, opNS: o.opt.OperatorNamespace, decommission: decommission, lang: o.opt.Lang,
 		copiesImage: copiesImage(eg.Spec.Image, o.opt.Image), controllerImage: o.opt.Image,
 		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp),
-		serviceAccount: n.controllerSA()}
+		serviceAccount: n.controllerSA(), configGen: configGeneration(o.opt.Image, o.opt.Version)}
 	if err := validateSpec(&eg.Spec); err != nil {
 		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
 	}
 	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
 	// is used (this is how the operator takes over the objects of a previous
 	// installation); objects owned by someone else are left alone.
+	var sts, dep existing
 	for _, it := range []struct {
 		group, res, name string
 		sel              *map[string]string
 		kind             string
+		ex               *existing
 	}{
-		{"apps", "statefulsets", n.copies(), &in.copiesSelector, "StatefulSet"},
-		{"apps", "deployments", n.controller(), &in.controllerSelector, "Deployment"},
+		{"apps", "statefulsets", n.copies(), &in.copiesSelector, "StatefulSet", &sts},
+		{"apps", "deployments", n.controller(), &in.controllerSelector, "Deployment", &dep},
 	} {
 		var ex existing
 		err := o.kc.Get(ctx, kube.Path(it.group, "v1", n.ns, it.res, it.name), &ex)
@@ -163,7 +173,13 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		if ex.Spec.Selector != nil && len(ex.Spec.Selector.MatchLabels) > 0 {
 			*it.sel = ex.Spec.Selector.MatchLabels
 		}
+		*it.ex = ex
 	}
+	// Pods started from earlier templates read the configuration of their
+	// own generation (configs.go).
+	in.controllerLiveConfig = configVolume(dep.Spec.Template)
+	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
+	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
 	if eg.Spec.Peers != nil && in.managed() {
 		in.clientSecret = eg.Spec.Peers.ClientSecretName
 		if in.clientSecret == "" {
@@ -193,6 +209,25 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	o.setReport(n, rep, err)
 	if rep != nil {
 		in.expectedCopies = rep.Summary.InstancesExpected
+	}
+	if decommission {
+		return in, "", i18n.Message{}
+	}
+	// The previous configurations are deleted once no pod can read them;
+	// until then spec changes do not reach the pods that do (applyAll says so).
+	if len(in.prevControllerConfigs) > 0 {
+		if workloadSettled(&dep, in.controllerCM()) {
+			in.prevControllerConfigs = o.retireConfigs(ctx, eg, in, in.prevControllerConfigs)
+		} else {
+			in.oldControllers = true
+		}
+	}
+	if len(in.prevCopiesConfigs) > 0 {
+		if workloadSettled(&sts, in.copiesCM()) && instancesSettled(&sts, rep) {
+			in.prevCopiesConfigs = o.retireConfigs(ctx, eg, in, in.prevCopiesConfigs)
+		} else {
+			in.oldCopies = true
+		}
 	}
 	return in, "", i18n.Message{}
 }
@@ -276,6 +311,14 @@ func (o *Operator) applyAll(ctx context.Context, eg *v1.Egress, in *renderInput)
 			}
 		}
 	}
+	// Reconciled, but not everywhere in effect yet: the pods of the previous
+	// generation keep their configuration until they are replaced.
+	switch {
+	case in.oldCopies:
+		return ReasonReconciled, i18n.M("op.reconciled.copies", "generation", eg.Metadata.Generation)
+	case in.oldControllers:
+		return ReasonReconciled, i18n.M("op.reconciled.ctl", "generation", eg.Metadata.Generation)
+	}
 	return ReasonReconciled, i18n.M("op.reconciled", "generation", eg.Metadata.Generation)
 }
 
@@ -316,7 +359,7 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	if d.kind() == "Deployment" && err == nil {
 		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
 	}
-	if d.resource == "configmaps" && d.name == in.n.controllerConfig() && in.eg.Spec.Peers != nil && in.managed() {
+	if d.resource == "configmaps" && d.name == in.controllerCM() && in.eg.Spec.Peers != nil && in.managed() {
 		in.appliedCluster = in.eg.Spec.Peers.Cluster
 	}
 	return nil
@@ -634,12 +677,18 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	}
 	in, reason, text := o.prepare(ctx, &work, n, true)
 	if reason == "" {
-		// Only the controller config (with decommission): nothing else is touched.
+		// Only the controller config (with decommission): nothing else is
+		// touched. It goes to the ConfigMap the Deployment mounts now: the
+		// Deployment is not applied here, so right after an operator upgrade
+		// that is still the one of the previous generation.
 		objs, err := render(in)
 		if err == nil {
 			for _, d := range objs {
-				if d.resource == "configmaps" && d.name == n.controllerConfig() {
-					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", d.name), d.body, nil)
+				if d.resource == "configmaps" && d.name == in.controllerCM() {
+					name := cmp.Or(in.controllerLiveConfig, d.name)
+					body := clone(d.body)
+					body["metadata"].(map[string]any)["name"] = name
+					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", name), body, nil)
 				}
 			}
 		}

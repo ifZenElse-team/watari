@@ -114,7 +114,7 @@ func TestLayoutObjectsInOtherNamespaces(t *testing.T) {
 		if sa := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["serviceAccountName"]; sa != "egress-controller-egress" {
 			t.Fatalf("%s: controller ServiceAccount %v", ns, sa)
 		}
-		cm := api.get(nsPath(ns, "", "configmaps", "egress-controller-config"))["data"].(map[string]any)["controller.yaml"].(string)
+		cm := api.get(nsPath(ns, "", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
 		if !strings.Contains(cm, "cluster: "+ns+"-egress") || !strings.Contains(cm, "kubectl -n "+ns+" annotate egress egress") {
 			t.Fatalf("%s: controller config:\n%s", ns, cm)
 		}
@@ -185,7 +185,7 @@ func TestPeersClusterConflict(t *testing.T) {
 	if gb.Status.Peers == nil || gb.Status.Peers.Cluster != "" {
 		t.Fatalf("second object claims the cluster: %+v", gb.Status.Peers)
 	}
-	for _, p := range []string{nsPath("team-b", "", "configmaps", "out-controller-config"), nsPath("team-b", "apps", "deployments", "out-controller"),
+	for _, p := range []string{nsPath("team-b", "", "configmaps", cmName("out-controller-config")), nsPath("team-b", "apps", "deployments", "out-controller"),
 		nsPath("team-b", "", "serviceaccounts", "egress-controller-out")} {
 		if api.get(p) != nil {
 			t.Fatalf("applied despite the conflict: %s", p)
@@ -205,7 +205,7 @@ func TestPeersClusterConflict(t *testing.T) {
 	if _, err := op.reconcile(t.Context(), "team-b", "out"); err != nil {
 		t.Fatal(err)
 	}
-	if len(api.egress(t, "team-b", "out").Metadata.Finalizers) != 0 || api.get(nsPath("team-b", "", "configmaps", "out-controller-config")) != nil {
+	if len(api.egress(t, "team-b", "out").Metadata.Finalizers) != 0 || api.get(nsPath("team-b", "", "configmaps", cmName("out-controller-config"))) != nil {
 		t.Fatal("blocked object: finalizer kept or decommission config written")
 	}
 
@@ -286,7 +286,7 @@ func TestFinalizeControllerGone(t *testing.T) {
 	if after, err := op.reconcile(t.Context(), "team-a", "egress"); err != nil || after == 0 {
 		t.Fatalf("within the grace: %v %v", after, err)
 	}
-	cm := api.get(nsPath("team-a", "", "configmaps", "egress-controller-config"))["data"].(map[string]any)["controller.yaml"].(string)
+	cm := api.get(nsPath("team-a", "", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
 	if !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: team-a-egress") {
 		t.Fatalf("decommission config:\n%s", cm)
 	}

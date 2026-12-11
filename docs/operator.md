@@ -25,12 +25,12 @@ Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
                                              Deployment, 2 replicas, leader via Lease)
                               │ server-side apply, ownerReferences, finalizer
                               ▼ everything below is created in the namespace of the Egress
-   ┌──────── ConfigMap <name>-config ─────────► proxy instances: StatefulSet <name>
+   ┌──────── ConfigMap <name>-config-<gen> ───► proxy instances: StatefulSet <name>
    │                                              (or DaemonSet <name>-node — managed by the controller)
    │                                              HTTP :8888, SOCKS5 :1080, in-process AmneziaWG tunnels
    ├──────── Service <name>, <name>-headless, PDB <name>, NetworkPolicy <name>-clients
    │
-   └──────── ConfigMap <name>-controller-config ► controller: Deployment <name>-controller
+   └──────── ConfigMap <name>-controller-config-<gen> ► controller: Deployment <name>-controller
                                                   (same image, `watari controller`)
                                                   instance count, DaemonSet, rollout,
                                                   slots on VPN servers, verdict, /status, web UI
@@ -64,7 +64,7 @@ Object names for an `Egress` named `X`:
 |---|---|---|
 | Instance StatefulSet | `X` | operator (template), controller (`spec.replicas` via `scale`) |
 | Instance DaemonSet (daemonset mode) | `X-node` | controller (inherits the owner from the StatefulSet) |
-| Instance / controller ConfigMap | `X-config` / `X-controller-config` | operator |
+| Instance / controller ConfigMap | `X-config-<gen>` / `X-controller-config-<gen>` | operator; `<gen>` is the configuration generation of the operator build ([Upgrades and version skew](#upgrades-and-version-skew)) |
 | Proxy Service / headless instance Service | `X` / `X-headless` | operator |
 | Controller Deployment, its Service, headless Service | `X-controller`, `X-controller`, `X-controller-headless` | operator |
 | Web UI Service | `X-controller-ui` | operator (with `spec.ui.enabled`) |
@@ -568,7 +568,7 @@ policies add.
 |---|---|---|
 | `egresses` | get, list, watch, patch | objects; the finalizer (merge patch) |
 | `egresses/status`, `egresses/finalizers` | update | status; the finalizer (needed for ownerReferences with blockOwnerDeletion) |
-| `configmaps` | get, create, patch, update | instance and controller configurations |
+| `configmaps` | get, create, patch, update, delete | instance and controller configurations. delete — the configurations of an earlier operator version once no pod reads them (own objects only: the owner is checked) |
 | `services`, `networkpolicies` | get, create, patch, update, delete | delete — the web UI Service and the NetworkPolicies when they are disabled (own objects only: the owner is checked) |
 | `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch, update | instances, controller, PDB. `update` (PUT) is used only when adopting an object of a previous installation (full replacement); everything else is server-side apply (`patch`). No delete: the garbage collector removes them |
 | `secrets` | **create** | create only: the peers client key pair and the web UI session key. The operator cannot read Secrets — the key pair fingerprint is reported by the controller |
@@ -641,8 +641,9 @@ end-to-end run: `update daemonsets` in another namespace — no).
   Secret of it as a volume, so indirectly reading Secrets and acting with
   any ServiceAccount of the cluster. Also: creating Secrets (including
   `kubernetes.io/service-account-token` ones, which a pod could mount),
-  Services, ConfigMaps, NetworkPolicies anywhere; deleting Services and
-  NetworkPolicies anywhere (denial of service); creating RoleBindings that
+  Services, ConfigMaps, NetworkPolicies anywhere; deleting Services,
+  ConfigMaps and NetworkPolicies anywhere (denial of service; a ConfigMap
+  it could already overwrite); creating RoleBindings that
   bind any ServiceAccount to the controller role (DaemonSets, scale,
   eviction in that namespace). This is the unavoidable price of an operator
   that creates workloads in other namespaces (CloudNativePG and others have
@@ -752,8 +753,9 @@ the promotion the rollout history says how it was promoted: "promoted on
 the Egress object: annotation watari.ifzenelse.space/promote=v1.6.0" (or
 "… spec.rollout.promote: v1.6.0"). Rollback: set the
 previous tag back (instances return in the same order, without gates).
-Upgrading the operator itself (`helm upgrade`) updates the controllers and —
-if `spec.image` is not set — the instances (also as a rollout with gates).
+Upgrading the operator itself (`helm upgrade`) updates the controllers and
+the instances (also as a rollout with gates): see
+[Upgrades and version skew](#upgrades-and-version-skew).
 
 **Instance count and mode.** `spec.copies.count` and `spec.copies.mode` are
 changed by editing the object; switching fixed ↔ daemonset happens without
@@ -853,6 +855,139 @@ Metric names: `docs/reference.md` ("Service port", "Other endpoints"). The
 operator's own metrics are a different endpoint, set up by the chart
 (`metrics.serviceMonitor`, `networkPolicy.metricsFrom`).
 
+## Upgrades and version skew
+
+One image holds three programs: the operator, the controller (`watari
+controller`) and the instance. `helm upgrade` replaces the operator at once,
+the controller of every Egress within a minute (a Deployment rolling
+update), and the instances only as fast as the rollout allows — with the
+default `rollout.promote: manual` the canary waits for a person, so for
+hours or days the three run **different versions**. That is supported, by
+two rules.
+
+**1. A pod reads the configuration written for it.** The operator renders
+the instance and controller configurations in the format of its own
+version, and their ConfigMaps carry its *configuration generation* in the
+name: `X-config-<gen>`, `X-controller-config-<gen>`, where `<gen>` is 10 hex
+characters of the hash of the operator's image and build version. The pod
+template names the ConfigMap, so:
+
+- pods started from an earlier template (the previous operator version)
+  keep mounting the ConfigMap of *their* generation, and nobody writes it
+  any more — the new operator never puts a key or value into a file that an
+  older binary reads. An old container that restarts in place (OOM, a
+  failed liveness probe, a node reboot) starts from a file of its own
+  version;
+- pods of the current template mount the current ConfigMap, which the
+  operator keeps in line with `spec`: within one operator version a change
+  of `spec` is still reloaded by the running pods without a restart;
+- the names change only when the operator does, and that changes the pod
+  templates, so the new configuration always arrives together with an
+  ordinary, gated rollout — also when `spec.image` pins the instances to
+  another image (then the canary is where an image that cannot read the new
+  configuration is found, and the rollout stops there).
+
+The ConfigMaps of an earlier generation are listed in the annotation
+`watari.ifzenelse.space/previous-configs` of the StatefulSet and the
+Deployment and deleted when no pod can read them any more: for the
+controller, when the Deployment reports every replica on its current
+template; for the instances, when the StatefulSet does and the controller,
+asked in the same reconciliation, reports every instance (StatefulSet and
+DaemonSet pods alike) on the current pod template with no rollout or
+planned change in progress. Without that evidence they stay. The
+ConfigMaps `X-config` and `X-controller-config` written by operators before
+1.8.0 are treated the same way; a ConfigMap that does not belong to the
+Egress is never deleted.
+
+**2. A binary does not die of a key it does not know.** From 1.8.0 the
+running instance and controller skip configuration keys their version does
+not know and apply the rest, with a warning in the log and in `/status`
+(the note `config_unknown_keys`; `docs/reference.md`, "Configuration").
+`-check`, `-check-config` and `controller -check` stay strict. This covers
+what rule 1 cannot: an image tag that is moved to another build, instances
+pinned to an older image than the operator, a file-based installation
+upgraded by hand.
+
+**Supported combinations**
+
+| Combination | How long | Notes |
+|---|---|---|
+| operator N, controller N−1 | the Deployment rolling update | the old replicas read the configuration of their generation |
+| operator N and controller N, instances N−1 | the whole rollout, including the wait for promotion | the old instances read the configuration of their generation; the controller's contract with the instances (`/status`, `PUT /v1/tunnels/…`) only gains fields |
+| operator N, instances pinned by `spec.image` to N−1 ≥ 1.8.0 | indefinitely | the instances skip the keys they do not know (`config_unknown_keys` names them); what those keys turn on does not work on them |
+| operator N, instances pinned by `spec.image` to a version before 1.8.0 | not supported | those binaries refuse a file with an unknown key: the canary does not start and the rollout stops at it; the other instances keep working on their previous configuration |
+| operator N−1 (`helm rollback`), pods N | until the rollout back finishes | the same rules mirrored, see below |
+
+**What an upgrade does, step by step**
+
+1. The new operator pod takes the lease and reconciles every Egress.
+2. It writes the two ConfigMaps of its generation next to the existing
+   ones, then applies the StatefulSet and the Deployment, whose templates
+   now mount the new ConfigMaps and (unless `spec.image` says otherwise)
+   name the new image. The previous ConfigMaps are recorded in
+   `previous-configs` and left as they are.
+3. Kubernetes rolls the controller Deployment: for about a minute old and
+   new replicas run side by side, each with its own configuration.
+4. The controller starts the instance rollout: the canary is recreated on
+   the new template (new image, new ConfigMap), verified and — with
+   `promote: manual` — waits. All the other instances run the old image
+   with the old ConfigMap.
+5. After the promotion the rest are replaced one by one.
+6. When the controller reports the rollout done, the operator deletes the
+   previous ConfigMaps and clears the annotation.
+
+**Changing `spec` while old pods are still running.** The change is applied
+to the objects and to the current ConfigMaps at once, so the canary and
+every instance already replaced reload it. The instances that are still on
+the previous version **do not get it**: their configuration is frozen.
+They get it when the rollout replaces them — after the promotion. The
+object says so for as long as it is true: the `Reconciled` condition stays
+`True` with the message "objects created and brought in line with spec
+(generation N); the instances that are not on the target version yet keep
+the configuration written for their version, so spec changes reach them
+when the rollout replaces them (see status.rollout)" (and the same about
+the controller replicas while the Deployment is rolling). Before 1.8.0 such
+a change was written into the one shared ConfigMap; old instances then
+refused the reload if it brought a key they did not know, and crash-looped
+if their container restarted. What is not part of the instance
+configuration file is not frozen: the controller is replaced within a
+minute, so `spec.rollout`, `spec.copies`, `spec.controller`, the servers'
+agents and the Services, PDBs and NetworkPolicies follow `spec` at once.
+If a change must reach every instance now (a server replaced, a probe
+target that died), promote the rollout or set `spec.rollout.promote: auto`
+for the time being.
+
+**Rollback.** `helm rollback` starts the previous operator. It renders the
+configurations of *its* generation (under the names it used before, written
+again if they were deleted) and applies its templates; the pods of the
+newer version keep the ConfigMap of the newer generation until the
+controller rolls them back (instances return in the same order, without
+gates), and then that ConfigMap is deleted. Rolling back to an operator
+older than 1.8.0 works the same way for the pods — it writes `X-config` and
+`X-controller-config` and points the templates at them — but it does not
+know about the generation ConfigMaps of the newer operator and leaves them
+behind; they are small, owned by the Egress (deleted with it), and are
+picked up again by the next upgrade. Returning only the instances
+(`spec.image.tag` set back, the operator unchanged) is an ordinary rollout
+within one generation.
+
+**What is not protected.** The operators up to 1.8.0-rc.7 write one shared
+ConfigMap, and the binaries up to 1.8.0-rc.7 are strict, so everything that
+happens *under such an operator* is as before: upgrading 1.7.x → one of the
+1.8.0 release candidates rewrites the configuration of running 1.7.x pods
+with the keys `scaling.setting_names` and `rollout.promote_source` (the old
+controller refuses the reload and crash-loops if it restarts before its
+Deployment has rolled) and, when `spec.metrics.enabled` is turned on while
+1.7.x instances await promotion, with `listen.metrics`. Upgrading from any
+of them to 1.8.0 is protected, because the operator that carries out the
+upgrade is the new one: it does not touch the ConfigMaps the old pods read
+(for the versions with the previous API group, after the move described in
+[Changing the API group and project name](#changing-the-api-group-and-project-name):
+the re-pointed ConfigMaps are the "previous" ones). Two more cases rely on rule 2 alone and therefore need
+binaries ≥ 1.8.0: an image tag that is re-pushed and pulled under the same
+name with the same build version (use immutable tags or digests), and
+instances pinned to an older image.
+
 ## Moving to the operator's own namespace
 
 Before 1.7.0 the default was the operator in the same namespace as its
@@ -936,10 +1071,15 @@ change as a normal rollout (canary, gates). Verified by an end-to-end run
 migration — no failures.
 
 Mapping for an `Egress` named `X` = the name of the instance StatefulSet
-(usually `egress`): StatefulSet `X`, DaemonSet `X-node`, ConfigMaps `X-config`
-and `X-controller-config`, Deployment `X-controller`, Services `X`,
-`X-headless`, `X-controller`, `X-controller-headless`, `X-controller-ui`,
-PDBs `X` and `X-controller`, NetworkPolicy `X-clients`.
+(usually `egress`): StatefulSet `X`, DaemonSet `X-node`, Deployment
+`X-controller`, Services `X`, `X-headless`, `X-controller`,
+`X-controller-headless`, `X-controller-ui`, PDBs `X` and `X-controller`,
+NetworkPolicy `X-clients`. The ConfigMaps are **not** taken over: the
+operator writes its own (`X-config-<gen>`, `X-controller-config-<gen>`,
+[Upgrades and version skew](#upgrades-and-version-skew)) and points the pod
+templates at them, so the pods of the previous installation keep reading
+their own files until the rollout replaces them. The previous ConfigMaps
+stay untouched; delete them by hand after step 5.
 
 1. **Nobody else applies the objects of the previous installation any
    more.** If GitOps applies them, first disable pruning (Flux: the
@@ -1191,6 +1331,12 @@ hand, `.github/workflows/e2e.yml`.
 ## Limitations
 
 - `v1alpha1`: fields may change until `v1beta1` (with a lossless transition).
+- During a rollout, a change of `spec` that lands in the instance
+  configuration does not reach the instances that are not replaced yet
+  (their configuration is frozen, see
+  [Upgrades and version skew](#upgrades-and-version-skew)); this applies to
+  rollouts that follow an operator upgrade, not to a change of
+  `spec.image` or of the pod template under the same operator.
 - Drift of created objects (manual edits) is corrected at the next
   reconciliation (every 15 s), not instantly: the operator watches only
   Egress objects.

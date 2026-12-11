@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+- **Fixed: an upgrade no longer hands a new configuration to pods of the
+  previous version.** The operator rewrote the instance and controller
+  ConfigMaps in the format of its own version at once, while the pods were
+  replaced later — the controller within a minute, the instances only after
+  the rollout (hours with the default manual promotion). The binaries
+  refused a file with a key they did not know: a running process kept its
+  previous configuration, but a container that restarted in that window did
+  not start and crash-looped (for example, an instance of the previous
+  version after `spec.metrics.enabled` was turned on while the canary
+  awaited promotion). Now there are two layers
+  (`docs/operator.md`, "Upgrades and version skew"):
+  - **A configuration per operator version.** The ConfigMaps are named
+    `<name>-config-<gen>` and `<name>-controller-config-<gen>`, where `<gen>`
+    is derived from the operator's image and build version, and the pod
+    templates name them. Pods started by the previous operator keep the
+    ConfigMap they were started with, which is no longer written; pods of
+    the current template read the current one, and a `spec` change within
+    one operator version is reloaded without a restart as before. The
+    previous ConfigMaps (those named `<name>-config` and
+    `<name>-controller-config` by earlier operators included) are listed in
+    the annotation `watari.ifzenelse.space/previous-configs` of the
+    StatefulSet and the Deployment and deleted once the Deployment, the
+    StatefulSet and the controller's rollout report show that no pod reads
+    them. **The chart grants the operator `delete` on `configmaps`** for
+    that (own objects only: the owner is checked; with an older chart the
+    deletion is retried and nothing else is affected).
+  - **Behaviour change:** while instances of the previous version are still
+    running (a canary awaiting promotion), a `spec` change that lands in
+    the instance configuration reaches only the instances already replaced;
+    the others get it when the rollout replaces them. The `Reconciled`
+    condition says so in its message ("…the instances that are not on the
+    target version yet keep the configuration written for their version…").
+    Promote the rollout (or set `spec.rollout.promote: auto`) when a change
+    must reach every instance at once. An operator upgrade now always
+    changes the instance pod template, so instances pinned by `spec.image`
+    also go through a (gated) rollout once.
+  - **Unknown configuration keys are a warning for the running services.**
+    The instance and the controller, at start and on reload, skip keys
+    their version does not know and apply the rest: one `WARN` log line per
+    content of the file, `reload.unknown_config_keys` in the instance's
+    `/status`, `controller.config_unknown_keys`,
+    `instances[].reload.unknown_config_keys` and the new note kind
+    `config_unknown_keys` in the controller's `/status`. Everything else
+    (a wrong type, a duplicate key, a failed validation) is an error as
+    before, and `-check`, `-check-config` and `controller -check` still
+    refuse unknown keys.
+  - When a file-based installation is adopted, its ConfigMaps are no longer
+    taken over (the operator writes its own); delete the old ones by hand
+    after the rollout.
+  - Not covered: upgrades carried out by an operator up to 1.8.0-rc.7
+    (it writes one shared ConfigMap), and instances pinned by `spec.image`
+    to a version before 1.8.0 under a newer operator (when the configuration
+    has a key that version does not know, the canary does not start and the
+    rollout stops at it).
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write
