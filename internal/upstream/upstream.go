@@ -701,20 +701,11 @@ func (u *Upstream) dial(ctx context.Context, host string, port uint16, s Setting
 	if len(allowed) == 0 {
 		return nil, fmt.Errorf("%w: %s resolves only to internal networks", ErrForbidden, host)
 	}
-	var lastErr error
-	allRefused := true
-	for _, a := range allowed {
-		c, err := t.DialContext(ctx, netip.AddrPortFrom(a, port))
-		if err == nil {
-			u.total.Add(1)
-			u.active.Add(1)
-			return newTrackedConn(c, u, t), nil
-		}
-		lastErr = err
-		allRefused = allRefused && IsRefused(err)
-		if ctx.Err() != nil {
-			break
-		}
+	c, lastErr, allRefused := dialEach(ctx, allowed, port, t.DialContext)
+	if c != nil {
+		u.total.Add(1)
+		u.active.Add(1)
+		return newTrackedConn(c, u, t), nil
 	}
 	if allRefused {
 		// Every address answered with RST: the answer came through the tunnel, a destination failure.
@@ -723,6 +714,43 @@ func (u *Upstream) dial(ctx context.Context, host string, port uint16, s Setting
 	}
 	u.noteFailure(lastErr)
 	return nil, lastErr
+}
+
+// minDialShare is the least time one address gets when the connect timeout
+// is split between several (if that much is left at all).
+const minDialShare = time.Second
+
+// dialEach tries the addresses in order until one connects. The deadline of
+// ctx (the connect timeout) is split: every address but the last gets an
+// equal share of the time that is left, at least minDialShare, so that one
+// address that does not answer cannot use up the whole timeout and leave the
+// others untried; what an address does not use goes to the next ones. It
+// returns the connection, or the last error and whether every address that
+// was tried refused the connection.
+func dialEach(ctx context.Context, addrs []netip.Addr, port uint16,
+	dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error, bool) {
+	var lastErr error
+	allRefused := true
+	deadline, limited := ctx.Deadline()
+	for i, a := range addrs {
+		actx, cancel := ctx, context.CancelFunc(func() {})
+		if left := len(addrs) - i; limited && left > 1 {
+			remaining := time.Until(deadline)
+			share := max(remaining/time.Duration(left), min(minDialShare, remaining))
+			actx, cancel = context.WithTimeout(ctx, share)
+		}
+		c, err := dial(actx, netip.AddrPortFrom(a, port))
+		cancel()
+		if err == nil {
+			return c, nil, false
+		}
+		lastErr = err
+		allRefused = allRefused && IsRefused(err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr, allRefused
 }
 
 func (u *Upstream) noteFailure(err error) {

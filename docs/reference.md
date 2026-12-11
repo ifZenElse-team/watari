@@ -155,7 +155,7 @@ proxy:
   max_connections: 1024 # total limit of simultaneous connections (HTTP + SOCKS5)
   max_connections_per_client: 512  # of one client address (IPv6: a /64); not set = half of max_connections, 0 = no limit;
                         # over it: HTTP 503 with the reason / SOCKS5 reply 1, result="client_limit" in the metrics
-  connect_timeout: 3s   # per connection attempt through a tunnel (DNS + TCP)
+  connect_timeout: 3s   # per connection attempt through a tunnel (DNS + TCP); shared between the addresses of a name
   idle_timeout: 10m     # idle time of a tunnelled connection (like tinyproxy's Timeout 600) and of a
                         # keep-alive proxy connection between requests
   response_header_timeout: 60s  # a plain HTTP request waits this long for the destination's response headers, then 504
