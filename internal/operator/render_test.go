@@ -117,6 +117,10 @@ func TestRenderDecommissionAndPromote(t *testing.T) {
 	if cfg.Rollout.Promote != "v1.6.0" || cfg.Scaling.StatefulSet != "egress" || cfg.Scaling.DaemonSet != "egress-node" {
 		t.Fatalf("rollout/scaling: %+v %+v", cfg.Rollout, cfg.Scaling)
 	}
+	// The person edits the Egress object: the controller's texts name its fields.
+	if cfg.Scaling.SettingNames != controller.SettingNamesEgress {
+		t.Fatalf("scaling.setting_names: %q", cfg.Scaling.SettingNames)
+	}
 }
 
 func TestCopiesImage(t *testing.T) {

@@ -34,7 +34,7 @@ spec:
         - name: Ready
           type: string
           jsonPath: .status.ready
-          description: Ready instances / desired instances.
+          description: Ready instances / requested instances.
         - name: Version
           type: string
           jsonPath: .status.version
@@ -963,7 +963,11 @@ spec:
                       description: 'Mode: fixed or daemonset.'
                       type: string
                     desired:
-                      description: How many instances there should be.
+                      description: 'How many instances there should be now: what the controller keeps and judges by (in fixed mode no more than the nodes can take).'
+                      type: integer
+                      format: int32
+                    requested:
+                      description: 'How many instances were asked for: spec.copies.count in fixed mode, even when the nodes can take fewer (then desired is less, condition CapacityLimited); in daemonset mode the same as desired (one per eligible node).'
                       type: integer
                       format: int32
                     total:
@@ -975,7 +979,7 @@ spec:
                       type: integer
                       format: int32
                 ready:
-                  description: '"ready/desired" for kubectl get.'
+                  description: '"ready/requested" for kubectl get: "3/4" while fewer instances are ready than were asked for (including the ones the nodes cannot take, see copies.requested).'
                   type: string
                 version:
                   description: Instance version from the template (image tag or digest prefix).

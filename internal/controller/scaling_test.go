@@ -900,7 +900,7 @@ func TestScalingTextsBilingual(t *testing.T) {
 
 	wait := i18n.M("scaling.config_wait.waiting", "peer", "b", "peer_desired", 2, "desired", 3,
 		"elapsed", i18n.Age(30*time.Second), "wait", i18n.Age(2*time.Minute))
-	reason := i18n.M("scaling.reason.up", "from", 2, "to", 3, "desired", i18n.M("scaling.desired.count", "count", 3))
+	reason := i18n.M("scaling.reason.up", "from", 2, "to", 3, "desired", i18n.M("scaling.desired.count", "setting", "scaling.count", "count", 3))
 	var pl ScalingPlan
 	pl.Reason, pl.ReasonCode, pl.ReasonParams = wireText(i18n.EN, reason)
 	pl.ConfigWait, pl.ConfigWaitCode, pl.ConfigWaitParams = wireText(i18n.EN, wait)
@@ -921,7 +921,7 @@ func TestScalingTextsBilingual(t *testing.T) {
 		t.Fatalf("a text without a code must stay as received: %q", ru.BlockedText)
 	}
 
-	a := newScalingAction(time.Now(), ScaleUp, 2, 3, reason, i18n.M("fleet.cause.switch_to", "mode", ScaleDaemonSet), InitConfig, "c-0")
+	a := newScalingAction(time.Now(), ScaleUp, 2, 3, reason, i18n.M("fleet.cause.switch_to", "mode", ScaleDaemonSet, "setting", "scaling.mode"), InitConfig, "c-0")
 	a.setError(&apiError{Code: http.StatusForbidden, Reason: "Forbidden", Message: "denied"})
 	if a.Reason != reason.String() || !strings.Contains(a.Error, "denied") {
 		t.Fatalf("action in English: %+v", a)

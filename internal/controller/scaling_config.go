@@ -91,8 +91,46 @@ type Scaling struct {
 	// replica to get the same configuration before changing the number of
 	// instances according to the new one.
 	ConfigWait Duration `yaml:"config_wait"`
-	Kubernetes KubeAPI  `yaml:"kubernetes"`
+	// SettingNames: how texts for people name the settings of this block.
+	// config (the default): by the keys of this file (scaling.count); egress:
+	// by the fields of the Egress object (spec.copies.count). The operator
+	// sets egress: there the person edits the object, and this file is
+	// generated from it.
+	SettingNames string  `yaml:"setting_names"`
+	Kubernetes   KubeAPI `yaml:"kubernetes"`
 }
+
+// Values of scaling.setting_names.
+const (
+	SettingNamesConfig = "config"
+	SettingNamesEgress = "egress"
+)
+
+// egressSettings maps the keys of the scaling block to the fields of
+// spec.copies of the Egress object (the ones texts for people name).
+var egressSettings = map[string]string{
+	"count":            "count",
+	"min":              "min",
+	"mode":             "mode",
+	"manage":           "manage",
+	"respect_capacity": "respectCapacity",
+	"node_selector":    "nodeSelector",
+}
+
+// setting returns the name of a setting of the scaling block as the person
+// who changes it knows it: the key of the configuration file, or, when the
+// file is generated from an Egress object, the field of the object.
+func (s *Scaling) setting(key string) string {
+	if s != nil && s.SettingNames == SettingNamesEgress {
+		if f, ok := egressSettings[key]; ok {
+			return "spec.copies." + f
+		}
+	}
+	return "scaling." + key
+}
+
+// fromEgress: the settings come from an Egress object.
+func (s *Scaling) fromEgress() bool { return s != nil && s.SettingNames == SettingNamesEgress }
 
 // respectCapacity is the effective respect_capacity (true by default).
 func (s *Scaling) respectCapacity() bool { return s.RespectCapacity == nil || *s.RespectCapacity }
@@ -191,6 +229,9 @@ func (s *Scaling) validate(expected int, expectedSet bool, acc *Accounts) []erro
 	}
 	if s.Min < 1 {
 		errs = append(errs, i18n.Errorf("scaling.config.min"))
+	}
+	if n := s.SettingNames; n != "" && n != SettingNamesConfig && n != SettingNamesEgress {
+		errs = append(errs, i18n.Errorf("scaling.config.setting_names", "value", strconv.Quote(n)))
 	}
 	if s.Max < 0 || s.Max > 0 && s.Max < s.Min {
 		errs = append(errs, i18n.Errorf("scaling.config.max"))

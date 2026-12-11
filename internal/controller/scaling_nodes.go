@@ -23,16 +23,19 @@ var conditionTaints = map[string]string{
 }
 
 // Kinds of reasons a node is not eligible: temporary (maintenance, NotReady)
-// and permanent (labels, a taint the template does not tolerate,
-// nodeAffinity).
+// and permanent (labels, a taint the template does not tolerate, the
+// control-plane role, nodeAffinity).
 const (
 	reasonDeleting = "deleting"
 	reasonNotReady = "not_ready"
 	reasonCordon   = "cordon"
 	reasonMaint    = "maintenance_taint" // a maintenance taint (by key or value name)
 	reasonTaint    = "taint"
-	reasonSelector = "selector"
-	reasonAffinity = "affinity"
+	// reasonControlPlane is the standard taint of a control-plane node: the
+	// node's role, permanent, never maintenance (whenever it appeared).
+	reasonControlPlane = "control_plane"
+	reasonSelector     = "selector"
+	reasonAffinity     = "affinity"
 )
 
 type nodeReason struct {
@@ -43,6 +46,13 @@ type nodeReason struct {
 // maintTaintRe matches a taint set for the time of maintenance (rather than
 // a node role).
 var maintTaintRe = regexp.MustCompile(`(?i)maint|drain|upgrade|reboot|cordon`)
+
+// controlPlaneTaints are the standard taints of the control-plane role
+// (master is the name before Kubernetes 1.24).
+var controlPlaneTaints = map[string]bool{
+	"node-role.kubernetes.io/control-plane": true,
+	"node-role.kubernetes.io/master":        true,
+}
 
 // nodeEligibility tells whether a node is eligible and why not.
 func nodeEligibility(n *kNode, tmpl kPodSpecLite, selector map[string]string) (bool, []i18n.Message) {
@@ -91,6 +101,10 @@ func nodeReasons(n *kNode, tmpl kPodSpecLite, selector map[string]string) []node
 		if slices.ContainsFunc(tmpl.Tolerations, func(tl kToleration) bool { return tolerates(tl, t) }) {
 			continue
 		}
+		if controlPlaneTaints[t.Key] {
+			add(reasonControlPlane, i18n.M("scaling.node.control_plane", "taint", taintString(t)))
+			continue
+		}
 		kind := reasonTaint
 		if maintTaintRe.MatchString(t.Key) || maintTaintRe.MatchString(t.Value) {
 			kind = reasonMaint
@@ -119,13 +133,17 @@ func nodeReasons(n *kNode, tmpl kPodSpecLite, selector map[string]string) []node
 // classify, by the reasons: whether the node is under maintenance (cordon or
 // a maintenance taint, while otherwise eligible) and whether it can take an
 // instance once maintenance and NotReady are over (capacity in fixed mode).
-func classify(rs []nodeReason, wasEligible bool) (maint, capable bool) {
+// closed: the node is handled as under maintenance only because of a taint
+// without maintenance markers; people are told "closed by a taint", since
+// nothing says it is maintenance.
+func classify(rs []nodeReason, wasEligible bool) (maint, capable, closed bool) {
 	capable = true
 	permanentTaint := false
+	marked := false
 	for _, r := range rs {
 		switch r.kind {
 		case reasonCordon, reasonMaint:
-			maint = true
+			maint, marked = true, true
 		case reasonNotReady:
 		case reasonTaint:
 			permanentTaint = true
@@ -134,8 +152,9 @@ func classify(rs []nodeReason, wasEligible bool) (maint, capable bool) {
 		}
 	}
 	// A taint without maintenance markers on a node that was eligible as far
-	// as the controller remembers is maintenance too (the node was taken out);
-	// otherwise the node is simply not for instances.
+	// as the controller remembers is handled as maintenance too (the node was
+	// taken out); otherwise the node is simply not for instances. The
+	// control-plane taint is not among them: it is the node's role.
 	if permanentTaint {
 		if wasEligible && capable {
 			maint = true
@@ -143,7 +162,8 @@ func classify(rs []nodeReason, wasEligible bool) (maint, capable bool) {
 			capable = false
 		}
 	}
-	return maint && capable, capable
+	maint = maint && capable
+	return maint, capable, maint && !marked
 }
 
 func taintString(t kTaint) string {
@@ -235,6 +255,7 @@ type nodeTrack struct {
 	// node is not for instances").
 	ever    bool
 	maint   bool // under maintenance: cordon or a maintenance taint
+	closed  bool // maint only because of a taint without maintenance markers
 	capable bool // will take an instance once maintenance and NotReady are over (fixed capacity)
 	ready   bool
 }
@@ -264,7 +285,7 @@ func trackNodes(tracks map[string]*nodeTrack, nodes []kNode, tmpl kPodSpecLite, 
 			tracks[name] = tr
 		}
 		tr.ever = tr.ever || ok
-		tr.maint, tr.capable = classify(rs, tr.ever)
+		tr.maint, tr.capable, tr.closed = classify(rs, tr.ever)
 		tr.present, tr.gone, tr.reasons, tr.ready = true, time.Time{}, reasons, !notReady
 		tr.step(ok, now, grace)
 	}
@@ -276,7 +297,7 @@ func trackNodes(tracks map[string]*nodeTrack, nodes []kNode, tmpl kPodSpecLite, 
 			tr.present, tr.gone = false, now
 		}
 		tr.reasons = []i18n.Message{i18n.M("scaling.node.absent")}
-		tr.maint, tr.ready = false, false // capable stays as it was until the grace period ends: a lost node counts after node_grace
+		tr.maint, tr.closed, tr.ready = false, false, false // capable stays as it was until the grace period ends: a lost node counts after node_grace
 		tr.step(false, now, grace)
 		if !tr.effective && now.Sub(tr.gone) >= grace {
 			delete(tracks, name)

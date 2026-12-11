@@ -227,7 +227,7 @@ details.tunnel > summary {
 }
 details.tunnel > summary .lat { float: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 details.tunnel[open] > summary { border-bottom: 1px solid var(--line); }
-details.tunnel.flash { outline: 2px solid var(--focus); }
+details.tunnel.flash, details.warn-item.flash { outline: 2px solid var(--focus); }
 .tunnel-body { padding: 0.5rem 0.8rem 0.7rem; }
 
 /* history */

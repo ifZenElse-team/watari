@@ -221,7 +221,7 @@ API server (CRD schema) and by the operator, identically.
 | `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; an object that already holds an earlier default keeps it ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
 | `peers.clientSecretName` | — | `kubernetes.io/tls` Secret with the controller's client key pair; empty — the operator creates a self-signed one (`X-peers-client`) |
 | `peers.caSecretRef` | — | CA used to verify agents (instead of or together with `pins`) |
-| `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | |
+| `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | `interval` is also the first step of the retry backoff after an agent error; its limit (`retry_max` of the controller, 5 min) has no field here — see [Retries after an agent failure](reference.md#retries-after-an-agent-failure) |
 | `health.targets[]` | `https://www.cloudflare.com/cdn-cgi/trace`, `https://www.gstatic.com/generate_204` | probe through every tunnel; neutral public addresses in two independent networks |
 | `health.expectStatus[]`, `interval`, `timeout`, `fall`, `rise` | any, `15s`, `5s`, `2`, `2` | |
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | exit of every tunnel |
@@ -265,7 +265,7 @@ applied.
 | `observedGeneration` | the generation the state was built from |
 | `verdict`, `reason`, `message` | the controller's verdict (`ok`, `degraded`, `critical`, `unknown`); the reason is a machine CamelCase code (the controller's issue code: `NoHealthyTunnels`, `UpstreamDown`, `RolloutFailed`…), `message` is the same in words, in the operator's language |
 | `changing` | a planned change is in progress (rollout, instance count, mode) |
-| `copies.mode`, `desired`, `total`, `ready`; `ready` (string "2/3") | instances |
+| `copies.mode`, `desired`, `requested`, `total`, `ready`; `ready` (string "2/3") | instances. `desired` is how many the controller keeps now, `requested` how many were asked for: `spec.copies.count` in fixed mode, even when the nodes can take fewer (then `desired` is less and `CapacityLimited` is True); in daemonset mode the same as `desired`. The string `ready` is "ready/requested": "3/4" while fewer instances are ready than were asked for |
 | `version` | instance version from the template |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
@@ -274,7 +274,10 @@ applied.
 | `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
-ROLLOUT, AGE; with `-o wide` also MODE and REASON. Events (`kubectl describe
+ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
+out of the requested number: with `spec.copies.count: 4` and three nodes
+that can take an instance it shows `ok` and `3/4` (the egress works, one
+instance has no node; the reason is in the `CapacityLimited` condition). Events (`kubectl describe
 egress`): changes of the `Ready`/`Reconciled`/`CapacityLimited` reason, created Secrets,
 adopted objects of a previous installation, slot release on deletion;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`

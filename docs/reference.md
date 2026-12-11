@@ -398,11 +398,64 @@ the log).
 |---|---|
 | the controller is down (both replicas) | working tunnels keep working (the instances have everything); a container restart too (state directory); **new** pods wait (`waiting`; after `managed.alert_after` — ⚠️ in Telegram from the instance through its other healthy tunnels). After `peers.lease_ttl` (24 h) without renewal the agent deletes the slots — the instances lose their tunnels to this server (the price of a lease; slots also go away this way if the cluster disappears completely) |
 | one controller replica | the other one takes over the leader role from the next reconciliation (the leader's `/healthz` does not answer) |
-| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. Once the connection is back, the backoffs of this upstream's slots are reset |
+| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 4m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
 | the agent answered a registration with an error (`public_key_in_use`, `slot_limit`, `forbidden_cluster`…) or the instance rejected the parameters | `tunnels[].account.last_error`, `issues[]` `account_error`, retries with a backoff. The backoff is bound to the situation — the slot, the instance's public key and pod address, the instance version, the server fingerprint, the operation (registration or passing parameters): if any of them changed (pod recreated, instance updated, server parameters changed), an attempt is made in the same reconciliation and the backoff starts over |
 | the Amnezia server was recreated (new server key → new fingerprint) | the controller passes the new parameters to the instances, and the instances **reject** them (server key ≠ pinned): working tunnels stay on the old parameters (and do not work, since the server key changed); `account_error`/`account_rejected`. The operator verifies the new key and updates `server_public_key` in the ConfigMap — the rest happens by itself |
 | a pod was recreated | a new key, a "key replacement" registration in the same entry within one reconciliation, then the parameters are passed; until then the upstream is `unavailable` (the instance's other upstreams work) |
 | an instance disappeared (pod deleted) | see "Cleanup" |
+
+#### Retries after an agent failure
+
+An agent that does not answer is retried with a backoff: the first retry is
+`accounts.interval` (30 s) after the failure, every next wait is twice as
+long — 30 s, 1 min, 2 min, 4 min — up to `accounts.retry_max` (5 min), and
+stays there until the agent answers. The attempt is made by the first
+reconciliation at or after `next_try_at`, and reconciliations run every
+`accounts.interval`, so **the longest wait between two attempts is
+`retry_max` plus one `interval`** — 5.5 min with the defaults. After a fix on
+the server (a firewall rule, a restarted service) the controller reconnects
+by itself within that time; nothing has to be restarted.
+
+Where the retries are visible while the agent is unreachable:
+
+- `/status`: `upstreams[].agent.unreachable_since` (the first failed
+  attempt), `attempts` (failed attempts since then), `next_try_at` (the
+  earliest time of the next one), next to `last_error`; the three fields are
+  absent while the agent answers;
+- `issues[]` `agent_unreachable`: the text ends with "next attempt in 4m",
+  "next attempt in less than a minute" or "retrying now". The countdown is in
+  whole minutes rounded up, so the text changes at most once a minute; the
+  issue is a note, so it is never the verdict, the `reason`, an alert text or
+  a condition of the Egress object, and nothing is re-sent or rewritten
+  because of it;
+- the web UI, "Servers": "Unreachable since", the number of failed attempts
+  and "Next attempt" as a live relative time;
+- the log: one `WARN` `bannin agent unreachable` at the first failure (and
+  again if the error changes), then an `INFO` `bannin agent still
+  unreachable` for every further failed attempt with `attempt`, `since`,
+  `unreachable_for` and `retry_in` — at the cap that is one line per
+  `retry_max`, and never more than one a minute — and an `INFO` `bannin
+  agent reachable again` with `unreachable_for` and `failed_attempts`.
+
+What makes an attempt at once, without the accumulated backoff:
+
+- a change of what the connection is made with: the agent address
+  (`servers[].agent`), `server_name`, the TLS files of the controller — their
+  paths or content (`tls.cert_file`, `key_file`, `ca_file`; for example, a
+  Secret with a certificate appeared or was rotated) — and the pinned
+  fingerprints of the agent (`servers[].pins`, the fingerprints file). The
+  log says `situation changed (address, TLS files); retrying now without
+  backoff`;
+- a restart of the controller pod: the backoff is kept in memory, by every
+  replica for itself. It is not worth restarting the controller for this:
+  the wait is at most `retry_max` plus `interval`.
+
+There is no command or endpoint for "retry now". `retry_max` is a key of the
+`accounts` block of the controller configuration (not less than `interval`);
+the same limit applies to the per-slot retries of registration and passing
+parameters. An installation managed by the operator uses the default:
+`spec.peers` of the Egress object has `interval` (the first step of the
+backoff), but no field for `retry_max`.
 
 ### Threat model of the parameters endpoint
 
@@ -1772,7 +1825,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
-| `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work) |
+| `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
 | `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens; the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
 | `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff) |
 | `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
@@ -1785,9 +1838,9 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `scaling_nodes_stale` | note | node data is stale — no scaling down |
 | `instance_unschedulable` | note | the instance is Pending: no suitable node (waiting for room); the text is a clear line ("waiting for a node: node-c is under maintenance, no free suitable nodes"), the scheduler's raw text is in `scaling.pods[].scheduler_message` |
 | `planned_change` | note | a planned change is in progress ([Planned operations](#planned-operations)): what, who initiated it, how long it has been running and its deadline; one entry per change (= `planned.changes[]`) |
-| `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint) and what will happen to the instance on it |
+| `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint), or closed for new instances by another taint that appeared while the controller was watching, and what will happen to the instance on it. Never a control-plane node: that is the node's role, it is "not for instances" |
 | `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
-| `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, 3 fit: 3 suitable nodes (…)"; daemonset: fewer suitable nodes than `scaling.min` |
+| `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, fits 3: 3 suitable nodes (…); reduce scaling.count to 3 or add a worker node. Not counted: cp-1 — control-plane node (taint …, not tolerated by the pod template)" (the text names the setting as `spec.copies.count` under the operator, see `setting_names`, and up to five nodes that do not count, with the reason); daemonset: fewer suitable nodes than `scaling.min` |
 | `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `egress-N`) — there is no instance on it |
 | `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
@@ -1975,6 +2028,7 @@ registration).
 | `lease_expires_at` | time / null | the nearest lease expiry among slots in use |
 | `last_renew_at`, `renew_error` | time / null, string | the last successful renewal; the error of the last one |
 | `last_ok_at`, `last_error`, `last_error_at` | time / null, string, time / null | the last successful poll; the error of the last one |
+| `unreachable_since`, `attempts`, `next_try_at` | time, number, time; absent while the agent answers | the current outage: the first failed attempt, the number of failed attempts since then, the earliest time of the next attempt — it is made by the first reconciliation at or after it ([Retries after an agent failure](#retries-after-an-agent-failure)) |
 | `trust_mode` | string | how the agent is verified according to the config: `ca` (CA), `pin` (fingerprint), `ca+pin` (either — a transition), `none` (no way — there will be no connection) |
 | `pins` | [string] | pinned fingerprints of the agent key (`servers[].pins` and the entry in the fingerprints file) |
 | `verified_by`, `verified_at` | string, time / null | how the agent was accepted in the last successful handshake: `ca` / `pin`; `""` — no handshakes yet |
@@ -2309,7 +2363,8 @@ accounts:                      # managed connections; no block = observation onl
   active_handshake: 3m         # a slot with a recent handshake is not deleted
   pending_grace: 2m            # waiting for registration longer than this = account_pending (not less than interval)
   request_timeout: 15s         # one request to an agent or an instance
-  retry_max: 5m                # backoff limit for retries after errors
+  retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
+                               # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
@@ -2872,6 +2927,7 @@ scaling:
   maintenance_grace: 30m # fixed: how long an instance may wait for a node while the node is under maintenance (1m … 168h)
   recent_keep: 15m     # how long finished planned changes are shown (1m … 24h)
   config_wait: 2m      # wait for the other controller replica to get the new config (10s … 30m)
+  setting_names: config # how texts for people name these settings: config = by the keys of this file (scaling.count); egress = by the fields of the Egress object (spec.copies.count), set by the operator
   kubernetes:
     server: ""         # "" = from inside the cluster ($KUBERNETES_SERVICE_HOST/PORT)
     namespace: ""      # "" = the ServiceAccount's namespace (otherwise egress)
@@ -2903,11 +2959,15 @@ scaling:
   labels, `nodeSelector`, required `nodeAffinity` and taints; cordon,
   maintenance taints and NotReady do **not** reduce capacity (maintenance is
   no reason to remove an instance), and a vanished node counts until the end
-  of `node_grace`. Pods that certainly cannot be placed are not created;
+  of `node_grace`. A control-plane node (taint
+  `node-role.kubernetes.io/control-plane` or the former `…/master`, not
+  tolerated by the template) never counts and is never "under maintenance",
+  whenever the taint appeared: it is "not for instances", with the reason
+  "control-plane node (taint …, not tolerated by the pod template)". Pods that certainly cannot be placed are not created;
   when a node appears, the number grows by itself. Requesting more than can
   be placed gives the warning `scaling_capacity` (`severity: warning`,
-  verdict `ok`); the report has `scaling.requested`, `capacity`,
-  `capacity_nodes`. No anti-affinity in the template, no right to list
+  verdict `ok`), which also names the nodes that do not count and why; the
+  report has `scaling.requested`, `capacity`, `capacity_nodes`. No anti-affinity in the template, no right to list
   nodes, or `respect_capacity: false`: as before (desired = `count`), with
   the reason in `scaling.capacity_text`.
 - **Node grace period** (`node_grace`): a node vanished, appeared, became
@@ -3332,7 +3392,7 @@ the request language; the example is in English:
 | `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
-| `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
+| `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance" or, with the same `state: maintenance`, "closed by a taint", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
 | `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
 | `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
@@ -3434,10 +3494,15 @@ automation that needs to wait for changes to finish. The contract is
 additions only.
 
 **A node under maintenance** is cordoned or has a maintenance taint (a key
-or value containing the words maint / drain / upgrade / reboot / cordon, or
-any taint on a node that was suitable while the controller was watching).
+or value containing the words maint / drain / upgrade / reboot / cordon).
 In `scaling.nodes[]` it has `state: maintenance` "under maintenance", not
-"not suitable" / "vanished"; note `node_maintenance`:
+"not suitable" / "vanished". Any other taint that appears on a node that was
+suitable while the controller was watching is handled the same way (the
+node was taken out: `state: maintenance`, the instance stays), but nothing
+says it is maintenance, so the words are "closed by a taint" and "node
+node-c is closed for new instances (taint …)". The control-plane taint is
+not among them: such a node is "not for instances" and gets no note. Note
+`node_maintenance`:
 - **fixed**, the instance on the node is running: "running on node node-c,
   which is under maintenance (stays until eviction)"; the note says what
   will happen after eviction: "will move to the free node node-b" or "will
@@ -3529,7 +3594,7 @@ as a bar above the verdict.
 
 | `kind` | When | What to do |
 |---|---|---|
-| `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce `scaling.count` to the number of nodes or add a worker node |
+| `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce the requested number (`spec.copies.count` of the Egress object; without the operator, `scaling.count`) to the number of nodes or add a worker node |
 | `scaling_mode_deprecated` | `scaling.mode: per-node` | move to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
 | `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |

@@ -78,7 +78,7 @@ func (t *plannedTracker) updateDS(in scaleInput, p scalePlan, now time.Time) boo
 	departCause := func(node string) (i18n.Message, string) {
 		switch {
 		case fromDS:
-			return i18n.M("planned.cause.ds_switch_away", "mode", in.sc.Mode), InitConfig
+			return i18n.M("planned.cause.ds_switch_away", "mode", in.sc.Mode, "setting", in.sc.setting("mode")), InitConfig
 		case slices.Contains(v.Excluded, node):
 			return i18n.M("planned.cause.ds_excluded", "node", node), InitController
 		}
@@ -189,7 +189,7 @@ func (t *plannedTracker) updateDS(in scaleInput, p scalePlan, now time.Time) boo
 			return r
 		}
 		switchRec := func(phase i18n.Message) transitRec {
-			return mk(PlanKindModeSwitch, phase, t.switchSince, t.switchDeadline, i18n.M("planned.cause.ds_switch_to"), InitConfig)
+			return mk(PlanKindModeSwitch, phase, t.switchSince, t.switchDeadline, i18n.M("planned.cause.ds_switch_to", "setting", in.sc.setting("mode")), InitConfig)
 		}
 		created := now
 		if pod != nil && pod.Metadata.CreationTimestamp != nil {

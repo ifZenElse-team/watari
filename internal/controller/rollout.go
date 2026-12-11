@@ -448,7 +448,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			"retry", i18n.Age(pdbRetryAfter-in.now.Sub(in.roMem.pdbAt)), "error", truncate(in.roMem.pdbErr, 200)))
 	}
 	if !in.sc.Manage {
-		r.block(BlockDryRun, i18n.M("rollout.block.dry_run"))
+		r.block(BlockDryRun, i18n.M("rollout.block.dry_run", "setting", in.sc.setting("manage")))
 	}
 	if r.Blocked == "" {
 		r.Evict, r.EvictCopy = cand.Pod.Metadata.Name, cand.Name
