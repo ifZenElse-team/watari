@@ -22,7 +22,7 @@ const (
 	upstreamModule = "github.com/amnezia-vpn/amneziawg-go/v3"
 	upstreamPkg    = "tun/netstack"
 	// Fingerprints: see UPSTREAM.md ("The guard").
-	upstreamVersion = "v3.1.20260828"
+	upstreamVersion = "v3.1.20261116"
 	upstreamHash    = "eac72c777ef215cbf526977311e8e67d108bdd850210807cbfa82dca90d810e8"
 	copyHash        = "f8580016b406ab2bccef235ecc0699e08d3b45d9c0bd46f3d0507e23c9654414"
 )

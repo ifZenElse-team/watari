@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Library | `github.com/amnezia-vpn/amneziawg-go/v3` |
-| Version | `v3.1.20260828` (the one in `go.mod`) |
+| Version | `v3.1.20261116` (the one in `go.mod`) |
 | Source package | `tun/netstack` (file `tun.go`; the `examples` directory is not copied) |
 | License | MIT; `LICENSE` next to it is a copy of the library's license; the SPDX header in `tun.go` is kept |
 | Used by | `internal/awg` (instead of the library package) |
@@ -54,14 +54,14 @@ Changes are marked in the code with an `egress:` comment. In short:
 The full diff (`diff -u` of the original and the copy):
 
 ```diff
---- a/tun/netstack/tun.go (amneziawg-go v3.1.20260828)
+--- a/tun/netstack/tun.go (amneziawg-go v3.1.20261116)
 +++ b/internal/netstack/tun.go
 @@ -3,6 +3,10 @@
   * Copyright (C) 2017-2025 WireGuard LLC. All Rights Reserved.
   */
  
 +// A copy of package github.com/amnezia-vpn/amneziawg-go/v3/tun/netstack,
-+// version v3.1.20260828 (MIT license, see LICENSE next to it), with a fix
++// version v3.1.20261116 (MIT license, see LICENSE next to it), with a fix
 +// for a race on close: see UPSTREAM.md. Changes are marked "egress:".
 +
  package netstack
