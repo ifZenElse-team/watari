@@ -297,16 +297,17 @@ spec:
                     app.kubernetes.io/name: egress-operator
                     app.kubernetes.io/instance: watari
       securityContext:
+        runAsGroup: 65534
         runAsNonRoot: true
         runAsUser: 65534
-        runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
           image: "registry.example.com/watari:dev"
           imagePullPolicy: IfNotPresent
-          args: ["operator"]
+          args:
+            - operator
           env:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
@@ -336,10 +337,11 @@ spec:
               containerPort: 9090
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            privileged: false
             capabilities:
-              drop: ["ALL"]
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
           resources:
             limits:
               memory: 128Mi

@@ -1,0 +1,7 @@
+# Only the release namespace, with node access for the controllers (the
+# node-reader ClusterRole and binding stay cluster-wide) and a CRD that goes
+# away with the release (crds.keep: false). The PodMonitor is limited to the
+# watched namespace.
+watch: {mode: own}
+crds: {keep: false}
+metrics: {podMonitor: {enabled: true}}

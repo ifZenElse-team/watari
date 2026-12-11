@@ -1,0 +1,213 @@
+# watari
+
+The operator of `Egress` objects: Kubernetes cluster egress to the internet
+through [AmneziaWG](https://github.com/amnezia-vpn/amneziawg-go) VPN servers.
+For every `Egress` object the operator runs HTTP CONNECT and SOCKS5 proxy
+instances with the tunnels inside the process (no tun device, no `NET_ADMIN`,
+no root), a controller that rolls them out and registers their slots on the
+VPN servers, and everything around them (Services, PDBs, NetworkPolicies).
+
+The chart installs the operator and the CRD. It does **not** create `Egress`
+objects: you apply them yourself, in any namespace.
+
+Full documentation: [docs/operator.md](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md).
+The project was renamed to watari; identifiers keep the word `egress` on
+purpose — the `Egress` kind, the labels (`app.kubernetes.io/name:
+egress-operator`), the metrics (`egress_operator_*`, `egress_controller_*`)
+and the environment variables (`EGRESS_*`) — so that existing installations,
+selectors and dashboards keep working.
+
+## Prerequisites
+
+- Kubernetes ≥ 1.30 (the instances use the `preStop` `sleep` hook, on by
+  default since 1.30; the optional admission policies are
+  `ValidatingAdmissionPolicy` `v1`).
+- A CNI that enforces NetworkPolicy. Without one everything still works, but
+  the proxy and the service ports are open to every pod of the cluster.
+- Helm ≥ 3.8 (OCI registries).
+- At least one AmneziaWG VPN server with the
+  [bannin agent](https://github.com/ifZenElse-team/watari/blob/main/bannin/README.md#quick-start-pinned-keys-no-ca).
+- Network: the nodes that run instances reach the VPN endpoint over UDP;
+  the controller pods reach the agent over TCP (HTTPS, 7443 by default).
+- Instances are one per node, on nodes without a `NoSchedule` taint: a
+  cluster needs as many such nodes as `spec.copies.count`.
+
+## Install
+
+```sh
+helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <version> \
+  -n watari-system --create-namespace
+```
+
+`<version>` is a release without `v` (the image tag is `v<version>`). Then
+apply an `Egress` object
+([examples/minimal.yaml](https://github.com/ifZenElse-team/watari/blob/main/examples/minimal.yaml))
+and register the cluster at the agent: the
+[quick start](https://github.com/ifZenElse-team/watari/blob/main/README.md#quick-start)
+is the whole path.
+
+Installing needs cluster-admin by default (the CRD, ClusterRoles). For an
+install with namespace rights only see `watch.mode: own` in
+[Layout and watch modes](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#layout-and-watch-modes).
+
+## Verifying the signatures
+
+The chart and the image are signed with [cosign](https://docs.sigstore.dev/)
+(keyless) by the release workflow of the tag:
+
+```sh
+identity=https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v<version>
+issuer=https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ifzenelse-team/charts/watari:<version> \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify ghcr.io/ifzenelse-team/watari:v<version> \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+```
+
+Each command prints the digest it verified. Install exactly what was
+verified by pinning both digests:
+
+```sh
+helm install watari oci://ghcr.io/ifzenelse-team/charts/watari@sha256:<chart digest> \
+  -n watari-system --create-namespace --set image.digest=sha256:<image digest>
+```
+
+The image also carries SBOM and build provenance attestations
+(`gh attestation verify oci://ghcr.io/ifzenelse-team/watari:v<version> --repo ifZenElse-team/watari`).
+
+## Air-gapped install and mirrors
+
+Copy the image (both architectures) and the chart to your registry, then
+point the chart at the copy:
+
+```sh
+crane copy ghcr.io/ifzenelse-team/watari:v<version> registry.example.com/mirror/watari:v<version>
+helm pull oci://ghcr.io/ifzenelse-team/charts/watari --version <version>
+helm push watari-<version>.tgz oci://registry.example.com/mirror/charts
+
+helm install watari oci://registry.example.com/mirror/charts/watari --version <version> \
+  -n watari-system --create-namespace \
+  --set image.repository=registry.example.com/mirror/watari \
+  --set 'imagePullSecrets[0].name=registry-credentials'
+```
+
+`crane copy` keeps the digest, so `image.digest` from the verification above
+still applies. `global.imageRegistry` replaces only the registry host of
+`image.repository` (`ghcr.io/ifzenelse-team/watari` becomes
+`<imageRegistry>/ifzenelse-team/watari`); it wins over the host written in
+`image.repository`.
+
+The operator image is also the image of the controller and the instances of
+every `Egress` (unless `spec.image` names another). Their pods are created
+in the namespace of the object and take pull secrets from
+`spec.imagePullSecrets` of the object, not from the chart: create the Secret
+in that namespace too.
+
+## Upgrade
+
+```sh
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new version> -n watari-system
+```
+
+- The CRD is a template of the chart and is upgraded with it (with
+  `crds.enabled: false` apply `deploy/crd/egresses.yaml` of the new version
+  first).
+- The operator and then the controllers of every object restart; an object
+  keeps its last known state for up to a minute meanwhile. Proxy traffic is
+  not interrupted by this.
+- The instances of the objects without `spec.image` get the new version as
+  a **rollout with a canary that waits for promotion**: one instance is
+  replaced and verified, the rest wait for
+
+  ```sh
+  kubectl -n <ns> annotate egress <name> watari.ifzenelse.space/promote=v<new version> --overwrite
+  ```
+
+  (the ready command is in `status.rollout.hint`), unless the object has
+  `spec.rollout.promote: auto`.
+- `helm rollback` returns the operator, the image and, the CRD being a
+  template, the schema of the previous version. A field that only the newer
+  schema knows is dropped from an object the next time the object is
+  written: stop using such fields before rolling back. With
+  `crds.enabled: false` the CRD is not touched by a rollback.
+- Changing `nameOverride`, `fullnameOverride` or the release name renames
+  the operator objects, including the cluster-wide ones: do it on a new
+  installation, not on an upgrade (see
+  [Upgrade](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#upgrade)).
+
+## Uninstall
+
+Order matters: the operator must be running while the objects are deleted,
+because it releases their slots on the VPN servers.
+
+```sh
+kubectl delete egress --all -A --wait        # slots are released; at most spec.deletion.timeout (5 min) per object
+helm uninstall watari -n watari-system
+kubectl delete crd egresses.watari.ifzenelse.space   # optional: the CRD is kept (crds.keep)
+```
+
+What to do when the operator is already gone and an object hangs on its
+finalizer:
+[Uninstall](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#uninstall).
+
+## Values
+
+| Value | Default | Description |
+|---|---|---|
+| `global.imageRegistry` | `""` | registry host that replaces the host of `image.repository` (for a parent chart or a mirror) |
+| `global.imagePullSecrets` | `[]` | added in front of `imagePullSecrets`; items are `{name: …}` or names |
+| `image.repository` | the image of the release (`registry.example.com/watari` in the source tree) | operator image; also the controller's and, by default, the instances' |
+| `image.tag` | chart `appVersion` | |
+| `image.digest` | `""` | `sha256:…`; the image is pulled by digest |
+| `image.pullPolicy` | `IfNotPresent` | |
+| `imagePullSecrets` | `[]` | pull secrets of the operator pods |
+| `nameOverride` | `""` | replaces the word `egress` in the base of the object names |
+| `fullnameOverride` | `""` | replaces the base of the object names (`<base>-operator…`) |
+| `commonLabels` | `{}` | labels added to every object of the chart |
+| `replicaCount` | `2` | operator replicas (one leader) |
+| `crds.enabled` | `true` | install and upgrade the CRD with the chart |
+| `crds.keep` | `true` | `helm uninstall` leaves the CRD (and so the `Egress` objects) in place |
+| `watch.mode` | `all` | `all`: every namespace; `own`: the release namespace; `list`: `watch.namespaces` |
+| `watch.namespaces` | `[]` | for `list` (ignored otherwise; NOTES warn) |
+| `serviceAccount.create` | `true` | `false`: use the existing `serviceAccount.name` |
+| `serviceAccount.name` | `""` | empty: `<base>-operator` |
+| `serviceAccount.annotations` | `{}` | |
+| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` (aggregated to `admin` and `edit`) and `<base>-egress-view` (to `view`), rendered with the CRD. **Write access to `Egress` equals namespace admin** (the object chooses the image and mounts Secrets of its namespace) |
+| `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode, capacity) |
+| `clusterName` | `""` | readable name of this cluster in the default peers cluster |
+| `lang` | `en` | operator language (`en`, `ru`) and the default `spec.language` |
+| `logLevel` | `info` | `debug`, `info`, `warn`, `error` |
+| `extraArgs` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) |
+| `extraEnv` | `[]` | extra environment variables of the operator container |
+| `resources` | requests 10m / 32Mi, limit 128Mi | |
+| `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName` | empty (soft anti-affinity across nodes) | placement of the operator pods |
+| `podAnnotations`, `podLabels` | `{}` | |
+| `terminationGracePeriodSeconds` | `10` | |
+| `strategy` | `{}` | Deployment strategy |
+| `podSecurityContext` | non-root, uid/gid 65534, `RuntimeDefault` seccomp | set a key to `null` to drop it (OpenShift: `runAsUser`, `runAsGroup`) |
+| `securityContext` | no privilege escalation, read-only root, no capabilities | container securityContext |
+| `pdb.enabled` | `true` | PodDisruptionBudget (`maxUnavailable: 1`) |
+| `service.annotations` | `{}` | the metrics Service |
+| `metrics.serviceMonitor.enabled` | `false` | ServiceMonitor for the operator metrics |
+| `metrics.serviceMonitor.namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | release namespace, `30s` | |
+| `metrics.podMonitor.enabled` | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
+| `metrics.podMonitor.namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | release namespace, `30s` | |
+| `metrics.prometheusRule.enabled` | `false` | alerts `WatariEgressVerdict`, `WatariRolloutWaitingPromotion`, `WatariOperatorNoLeader` |
+| `metrics.prometheusRule.namespace`, `labels` | release namespace | |
+| `metrics.prometheusRule.for.verdict`, `promotion`, `leader` | `5m`, `1h`, `5m` | how long before each alert fires |
+| `metrics.prometheusRule.severity.verdict`, `promotion`, `leader` | `critical`, `warning`, `critical` | the `severity` label |
+| `networkPolicy.enabled` | `false` | NetworkPolicy of the operator pods |
+| `networkPolicy.metricsFrom` | `[]` | who may read the operator metrics (NetworkPolicyPeer) |
+| `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator |
+| `admissionPolicy.deniedNamespaces` | `kube-system`, `kube-public`, `kube-node-lease` | |
+| `admissionPolicy.namespaceLabel` | `""` | `key=value`: the operator acts only in namespaces with this label |
+| `uiIngress.enabled` | `false` | Ingress for the web UI of one object; requires `egressName`, `egressNamespace`, `host` and `tls` |
+| `uiIngress.className`, `annotations` | | |
+| `uiHTTPRoute.enabled` | `false` | HTTPRoute for the web UI; requires `egressName`, `egressNamespace` and `parentRefs` |
+| `uiHTTPRoute.hostnames` | `[]` | |
+
+Removed values fail the install with an explanation: `clusterWide` (1.7.0,
+use `watch.mode`) and `egress.*` (1.8.0, apply the object separately).
+
+`values.schema.json` validates the values; a mistyped key is an error, not
+a silently ignored setting.

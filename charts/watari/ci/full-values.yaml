@@ -1,23 +1,28 @@
-# Everything enabled: all namespaces (the default mode), optional objects, an
-# Egress object in another namespace.
-image: {repository: registry.example.com/watari, tag: v1.6.0, digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+# Everything enabled: all namespaces (the default mode), optional objects,
+# the web UI of an Egress object in another namespace, the values a parent
+# chart shares (global).
+global: {imageRegistry: mirror.example.com, imagePullSecrets: [mirror-credentials, {name: registry-credentials}]}
+image: {repository: registry.example.com/team/watari, tag: v1.6.0, digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
 imagePullSecrets: [{name: registry-credentials}]
+commonLabels: {example.com/team: net, app.kubernetes.io/name: ignored}
 clusterName: cluster-a
-metrics: {serviceMonitor: {enabled: true, labels: {release: prometheus}}}
+serviceAccount: {annotations: {example.com/role: operator}}
+extraArgs: ["-resync=30s"]
+extraEnv: [{name: HTTPS_PROXY, value: "http://proxy.example.com:3128"}]
+tolerations: [{key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}]
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector: {matchLabels: {app.kubernetes.io/name: egress-operator}}
+strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1}}
+terminationGracePeriodSeconds: 15
+service: {annotations: {example.com/scrape: "true"}}
+metrics:
+  serviceMonitor: {enabled: true, namespace: monitoring, scrapeTimeout: 10s, labels: {release: prometheus}, relabelings: [{action: labeldrop, regex: endpoint}]}
+  podMonitor: {enabled: true, labels: {release: prometheus}}
+  prometheusRule: {enabled: true, labels: {release: prometheus}, for: {promotion: 2h}}
 networkPolicy: {enabled: true, metricsFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]}
 admissionPolicy: {enabled: true, namespaceLabel: egress.example.com/allowed=true}
-egress:
-  create: true
-  name: egress
-  namespace: team-a
-  spec:
-    copies: {mode: daemonset}
-    peers: {cluster: my-cluster}
-    servers:
-      - name: vpn-1
-        endpoint: vpn-1.example.com:51820
-        serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
-        agent: {url: "https://vpn-1.example.com:7443", pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]}
-    ui: {enabled: true, passwordSecretRef: {name: egress-ui, key: password}}
-uiIngress: {enabled: true, className: nginx, host: egress.example.com, tls: [{secretName: egress-ui-tls, hosts: [egress.example.com]}]}
-uiHTTPRoute: {enabled: true, parentRefs: [{name: gateway, namespace: gateway-system}], hostnames: [egress.example.com]}
+uiIngress: {enabled: true, egressName: egress, egressNamespace: team-a, className: nginx, host: egress.example.com, tls: [{secretName: egress-ui-tls, hosts: [egress.example.com]}]}
+uiHTTPRoute: {enabled: true, egressName: egress, egressNamespace: team-a, parentRefs: [{name: gateway, namespace: gateway-system}], hostnames: [egress.example.com]}
