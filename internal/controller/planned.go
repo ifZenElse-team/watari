@@ -373,6 +373,7 @@ type plannedTracker struct {
 	dsTracked                   bool
 	dsExpected                  []string
 	switchSince, switchDeadline time.Time
+	switchToDS                  bool          // the mode switch in progress goes to the DaemonSet
 	rolloutGrace                time.Duration // the controller runs the rollout: verify_timeout
 
 	startGrace, stopGrace, maintGrace, keep time.Duration
@@ -442,6 +443,7 @@ func (t *plannedTracker) update(in scaleInput, p scalePlan, actions []ScalingAct
 	if !switchSince.IsZero() {
 		t.switchDeadline = switchSince.Add(sc.SwitchGrace.D())
 	}
+	t.switchToDS = p.Switch.Active && p.Switch.To == SetDaemonSet
 	t.rolloutGrace = 0
 	if p.RO.Mode == "controller" {
 		t.rolloutGrace = in.ro.VerifyTimeout.D()
@@ -771,8 +773,14 @@ type plannedSnap struct {
 	dsOut   map[string]bool
 	// prevDSExpected: the expected DaemonSet instances of the last computation.
 	prevDSExpected []string
+	// dsPods: the DaemonSet instances (nodes) whose pod the last computation saw.
+	dsPods map[string]bool
 
 	switchSince, switchDeadline time.Time
+	// switchToDS: the mode switch in progress goes to the DaemonSet;
+	// switchCause is its cause for the instances it creates.
+	switchToDS  bool
+	switchCause i18n.Message
 
 	startGrace, stopGrace, keep, configWait time.Duration
 }
@@ -780,10 +788,12 @@ type plannedSnap struct {
 func (t *plannedTracker) snap(sc *Scaling) plannedSnap {
 	ps := plannedSnap{enabled: sc != nil, ok: t.ok, note: t.note, prefix: t.prefix, limit: t.limit, spec: t.spec,
 		depart: map[string]departRec{}, transit: maps.Clone(t.transit), events: slices.Clone(t.events), maint: slices.Clone(t.maint),
-		dsOut: maps.Clone(t.dsOut), prevDSExpected: slices.Clone(t.dsExpected), switchSince: t.switchSince, switchDeadline: t.switchDeadline,
+		dsOut: maps.Clone(t.dsOut), dsPods: maps.Clone(t.prevDS), prevDSExpected: slices.Clone(t.dsExpected), switchSince: t.switchSince, switchDeadline: t.switchDeadline,
 		startGrace: t.startGrace, stopGrace: t.stopGrace, keep: t.keep}
 	if sc != nil {
 		ps.configWait = sc.ConfigWait.D()
+		ps.switchToDS = t.switchToDS && !t.switchSince.IsZero()
+		ps.switchCause = i18n.M("planned.cause.ds_switch_to", "setting", sc.setting("mode"))
 	}
 	for k, v := range t.depart {
 		ps.depart[k] = *v
@@ -822,11 +832,28 @@ var suppressible = []string{IssueInstanceNeverAnswered, IssueInstanceNotReady, I
 // time limit at now. expected is spec.replicas from a fresh snapshot: if it
 // grew after the last computation (the controller has just increased the
 // instance count), the new names are already starting, not "instances
-// missing" for a second until the next computation.
-func plannedTransit(ps plannedSnap, now time.Time, expected int, actions []ScalingAction) map[string]transitRec {
+// missing" for a second until the next computation. created maps the
+// instances to the creation of their pods, also from a fresh snapshot: the
+// same holds for the DaemonSet instances of a mode switch. The controller
+// creates the DaemonSet, Kubernetes starts its pods at once, and the poll
+// cycle may see the new instances ("not ready: no healthy tunnels") before
+// the next computation gives them a transition; they belong to the switch
+// from their first appearance.
+func plannedTransit(ps plannedSnap, now time.Time, expected int, actions []ScalingAction, created map[string]time.Time) map[string]transitRec {
 	out := map[string]transitRec{}
 	if !ps.ok {
 		return out
+	}
+	if ps.switchToDS {
+		for name := range created {
+			if ordinal(ps.prefix, name) >= 0 || ps.dsOut[name] {
+				continue // a StatefulSet instance; a DaemonSet instance that is leaving
+			}
+			if _, ok := ps.transit[name]; ok || ps.dsPods[name] {
+				continue // the last computation has seen its pod and decided
+			}
+			ps.transit[name] = newTransit(PlanKindModeSwitch, i18n.M("planned.phase.starting"), ps.switchCause, ps.switchSince, ps.switchDeadline, InitConfig)
+		}
 	}
 	for i := ps.spec; ps.spec > 0 && i < expected; i++ {
 		name := fmt.Sprintf("%s-%d", ps.prefix, i)

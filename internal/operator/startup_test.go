@@ -56,6 +56,7 @@ func newStartEnv(t *testing.T) *startEnv {
 			defer e.mu.Unlock()
 			return e.now
 		}})
+	e.op.synced[""] = true // reconciled by hand: the watch scope counts as listed
 	e.api.setEgress(t, sampleEgress())
 	return e
 }

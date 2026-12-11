@@ -119,3 +119,34 @@ health:
 		}
 	}
 }
+
+// -check with a managed upstream: there is no key file for it (the
+// controller delivers the key), so it is not read and the check passes; a
+// key file upstream next to it is still checked.
+func TestCheckSkipsManagedUpstreams(t *testing.T) {
+	dir := t.TempDir()
+	cfg := `
+instance: egress-0
+upstreams:
+  - {name: vpn-1, key_source: managed, server_public_key: "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="}
+managed: {state_dir: /run/egress/state}
+tunnels: {config_file: "` + dir + `/{instance}-{upstream}.conf"}
+`
+	var out, errOut bytes.Buffer
+	if code := testCLI(&out, &errOut).check(writeFile(t, cfg)); code != 0 {
+		t.Fatalf("code %d:\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "vpn-1") || !strings.Contains(out.String(), "managed: the key comes from the controller") || strings.Contains(out.String(), "unreadable") {
+		t.Errorf("output:\n%s", out.String())
+	}
+
+	// A key file upstream without its file still fails the check.
+	out.Reset()
+	cfg = strings.Replace(cfg, "managed: {state_dir", "  - {name: vpn-2}\nmanaged: {state_dir", 1)
+	if code := testCLI(&out, &errOut).check(writeFile(t, cfg)); code != 2 {
+		t.Fatalf("code %d, want 2:\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "egress-0-vpn-2.conf: unreadable") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}

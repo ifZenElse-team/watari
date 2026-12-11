@@ -1872,7 +1872,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
-| `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens; the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
+| `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens, or the token file exists but cannot be read (`join_token_unreadable`: permissions, not a token); the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
 | `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff) |
 | `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
 | `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
@@ -2084,7 +2084,7 @@ registration).
 | `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — the agent does not report it (v0.1.0) |
 | `renew_interval_seconds` | number / null | the effective renewal interval for this agent |
 | `live_at` | time / null | when live slot data (handshakes) was last read as a list |
-| `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
+| `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …; `join_token_unreadable` is the controller's own: the token file exists but cannot be read), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
 
 `tunnels[].account` — the tunnel's connection (`null` — the instance has no
 such upstream or runs an older version):
@@ -2987,7 +2987,7 @@ scaling:
     token_file: ""     # "" = /var/run/secrets/kubernetes.io/serviceaccount/token
     ca_file: ""        # "" = …/serviceaccount/ca.crt
     request_timeout: 10s
-    stale_after: 90s   # API data older than this (watch broken) = "stale"
+    stale_after: 90s   # API data not confirmed for longer (watch broken or silent) = "stale"; the watch is reopened every stale_after/2 (at most 60s)
 ```
 
 - **daemonset**: instances of the `egress-node` DaemonSet, one on each

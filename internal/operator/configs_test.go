@@ -26,11 +26,13 @@ const newImage = "example.com/egress:v1.7.0"
 func operatorOf(t *testing.T, api *fakeAPI, eng *fakeEngine, image string) *Operator {
 	t.Helper()
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	return New(api.client(t), Options{OperatorNamespace: "egress-system", Image: image,
+	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: image,
 		ControllerRole: "egress-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
+	op.synced[""] = true // reconciled by hand: the watch scope counts as listed
+	return op
 }
 
 func genName(base, image string) string { return generationName(base, configGeneration(image, "")) }

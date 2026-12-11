@@ -270,11 +270,15 @@ func cmName(base string) string { return generationName(base, configGeneration(t
 
 func newTestOperator(t *testing.T, api *fakeAPI, eng *fakeEngine) *Operator {
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	return New(api.client(t), Options{OperatorNamespace: "egress-system", Image: testImage,
+	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: testImage,
 		ControllerRole: "egress-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
+	// The tests reconcile by hand: the watch scope counts as listed (the
+	// cache is filled with cached/relisted where a test needs it).
+	op.synced[""] = true
+	return op
 }
 
 // isCollection reports whether the path is a collection (.../<resource>)

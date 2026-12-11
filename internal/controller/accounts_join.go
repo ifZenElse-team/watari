@@ -56,17 +56,33 @@ type joinState struct {
 	waiting bool
 }
 
+// joinTokenMax is the size limit of a join token file.
+const joinTokenMax = 4096
+
+// CodeJoinTokenUnreadable is the join code (upstreams[].agent.join.code) of
+// a token file that exists but cannot be used; the other codes are the
+// agent's.
+const CodeJoinTokenUnreadable = "join_token_unreadable"
+
 // readJoinToken reads the token of a server; "" — none (no file configured,
-// the Secret or its key is absent, the file is empty).
-func readJoinToken(path string) string {
+// the Secret or its key is absent, the file is empty). A file that is there
+// but cannot be read (permissions, an I/O error) or is not a token (too
+// large) is an error, not "no token": otherwise the controller would
+// silently never register.
+func readJoinToken(path string) (string, error) {
 	if path == "" {
-		return ""
+		return "", nil
 	}
 	b, err := os.ReadFile(path) // #nosec G304 -- the path comes from the controller's configuration
-	if err != nil || len(b) > 4096 {
-		return ""
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", i18n.Errorf("accounts.join.token_unreadable", "file", path, "error", err)
+	case len(b) > joinTokenMax:
+		return "", i18n.Errorf("accounts.join.token_too_large", "file", path, "max", joinTokenMax)
 	}
-	return strings.TrimSpace(string(b))
+	return strings.TrimSpace(string(b)), nil
 }
 
 func tokenHash(token string) string {
@@ -121,7 +137,19 @@ func (m *accountsManager) tryJoin(ctx context.Context, acc *Accounts, srv AgentS
 	if srv.JoinTokenFile == "" || !unknownToAgent(listErr) {
 		return false
 	}
-	token := readJoinToken(srv.JoinTokenFile)
+	token, terr := readJoinToken(srv.JoinTokenFile)
+	if terr != nil {
+		// Shown like a refusal (state failed, issue agent_join_failed): the
+		// agent does not know this controller and the token cannot be presented.
+		m.mu.Lock()
+		first := st.join.code != CodeJoinTokenUnreadable
+		st.join.err, st.join.code, st.join.errAt = terr, CodeJoinTokenUnreadable, m.c.now()
+		m.mu.Unlock()
+		if first {
+			m.c.log.Warn("bannin agent: join token file unusable", "upstream", srv.Upstream, "agent", srv.Agent, "error", errEN(terr))
+		}
+		return false
+	}
 	if token == "" {
 		return false
 	}
@@ -172,7 +200,7 @@ func (m *accountsManager) joinWaiting(srv AgentServer, st *serverState, listErr 
 	var ce *client.Error
 	waiting := false
 	if srv.JoinTokenFile != "" && !errors.As(listErr, &ce) {
-		if token := readJoinToken(srv.JoinTokenFile); token != "" {
+		if token, _ := readJoinToken(srv.JoinTokenFile); token != "" {
 			m.mu.Lock()
 			waiting = st.lastOK.IsZero() && st.join.tried != tokenHash(token)
 			m.mu.Unlock()
