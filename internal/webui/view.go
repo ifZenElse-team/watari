@@ -83,7 +83,11 @@ type issueView struct {
 }
 
 type pageView struct {
-	Lang      i18n.Lang
+	Lang i18n.Lang
+	// Egress: the controller configuration is generated from an Egress object
+	// (the operator runs the installation). The labels then do not speak of
+	// git or of the configuration file: the person edits the object.
+	Egress    bool
 	Langs     []langLink
 	Title     string
 	Rep       *controller.Report
@@ -178,8 +182,8 @@ func serverInfoOf(l i18n.Lang, rep *controller.Report, replica string) serverInf
 }
 
 // buildView builds the page model in language l.
-func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg []treeNode) *pageView {
-	v := &pageView{Lang: l, Langs: langLinks(l), Title: title, Rep: rep, Server: serverInfoOf(l, rep, replica), Config: cfg, Scale: buildScaleView(l, rep)}
+func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg []treeNode, egress bool) *pageView {
+	v := &pageView{Egress: egress, Lang: l, Langs: langLinks(l), Title: title, Rep: rep, Server: serverInfoOf(l, rep, replica), Config: cfg, Scale: buildScaleView(l, rep)}
 	v.Verdict = stateOf(l, "verdict", rep.Verdict)
 
 	for _, u := range rep.Upstreams {
@@ -267,8 +271,8 @@ func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg [
 			v.Problems = append(v.Problems, iv)
 		}
 	}
-	v.Planned = buildPlannedView(l, rep)
-	v.Rollout = buildRolloutView(l, rep)
+	v.Planned = buildPlannedView(l, rep, egress)
+	v.Rollout = buildRolloutView(l, rep, egress)
 	v.DS = buildDSCard(l, rep)
 	if rep.Changing {
 		v.Changing = stateView{"changing", i18n.T(l, "ui.planned.in_progress"), "⟳", "info"}

@@ -2380,6 +2380,7 @@ scaling:                       # number of instances; no block = not managed (se
   # recent_keep, config_wait
 rollout:                       # rollout driven by the controller ("Rollout"); no block = defaults
   promote: manual              # manual | auto | "<version>" = promotion of this version (written by the CI promote job)
+  promote_source: ""           # where a person sets promote, for the texts: "" = in this file; spec | annotation = on the Egress object (spec.rollout.promote or the <group>/promote annotation), set by the operator
   soak: 2m                     # how long the canary must stay healthy (10s … 24h)
   pause: 30s                   # how long each next instance must stay healthy before the following one (0 … 1h)
   verify_timeout: 10m          # not healthy within this time: the rollout stops, degraded (1m … 2h)
@@ -3903,6 +3904,13 @@ is needed in CI any more.
   change is promoted by the same value if it is already written (the canary
   is verified anyway); to make such a change wait for a human, set
   `promote: manual` in the same commit and promote with the template hash.
+  Under the operator this file is generated from the Egress object, and the
+  person promotes on the object: the operator sets `rollout.promote_source`
+  (`annotation` when the value came from the `<group>/promote` annotation,
+  `spec` when from `spec.rollout.promote`), and the texts for people (the
+  phase, the gate, "promoted by", the history, planned changes, the labels
+  of the web UI) then name the annotation and the fields of the object
+  instead of this file and git ([operator.md](operator.md), "Operations").
 - **Failure.** An updated instance (the canary or the next one) has not
   passed verification within `verify_timeout`: the rollout is **stopped**
   (`rollout.phase: stopped`): the other instances keep running the previous
@@ -3974,7 +3982,7 @@ version is running.
 | `canary`, `canary_rule`, `next`, `focus` | string | the canary (in advance: which one it will be) and the rule; the next one; what is being verified now |
 | `checks[]` | object | checks of the `focus` instance: `name` (`pod`, `status`, `tunnels`, `accounts`), `ok`, `text` |
 | `healthy_for_seconds`, `need_seconds`, `deadline` | number / null, number / null, time / null | how long the instance has been healthy, how long is needed (`soak`/`pause`), the verification deadline |
-| `promote`, `promote_text`, `gate_needed`, `promoted`, `promoted_by`, `promote_hint` | | the value of `rollout.promote` and in words; whether a gate is needed; whether it has been passed and how ("promoted in git: rollout.promote: v1.5.0", "automatically", "return to the last released version"); what to do while waiting |
+| `promote`, `promote_text`, `gate_needed`, `promoted`, `promoted_by`, `promote_hint` | | the value of `rollout.promote` and in words; whether a gate is needed; whether it has been passed and how ("promoted in git: rollout.promote: v1.5.0", "automatically", "return to the last released version"; under the operator "promoted on the Egress object: annotation watari.ifzenelse.space/promote=v1.5.0" or "… spec.rollout.promote: v1.5.0"); what to do while waiting |
 | `started_at`, `canary_at`, `proven_at`, `promoted_at`, `waiting_since` | time / null | phases (from the leader's memory) |
 | `stopped`, `blocked_by`, `blocked_text` | string | the reason for stopping; what prevents the next step now (codes as in `scaling.plan.blocked_by`) |
 | `min_available`, `soak_seconds`, `pause_seconds`, `verify_timeout_seconds` | number | effective settings |

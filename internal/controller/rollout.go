@@ -89,6 +89,9 @@ type rolloutPlan struct {
 	Image     string
 	Hash      string
 	From      string // the version the rollout started from (leader's memory or the instances' build)
+	// fromEgress: the settings come from an Egress object; the texts do not
+	// speak of git or of the configuration file.
+	fromEgress bool
 
 	Copies           []rolloutCopy
 	Updated          int
@@ -148,7 +151,7 @@ type rolloutMemView struct {
 func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	rc := in.ro
 	sts := p.StatefulSet
-	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash}
+	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash, fromEgress: in.sc.fromEgress()}
 	if sts == nil {
 		r.ModeText = i18n.M("rollout.mode.no_statefulset")
 		return r
@@ -263,7 +266,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		r.CanaryBy = i18n.M("rollout.canary_rule.last_node")
 	}
 	if rc.Canary != "" {
-		r.CanaryBy = i18n.M("rollout.canary_rule.configured", "canary", rc.Canary, "fallback", r.CanaryBy)
+		if r.fromEgress {
+			r.CanaryBy = i18n.M("rollout.canary_rule.configured_egress", "canary", rc.Canary, "fallback", r.CanaryBy)
+		} else {
+			r.CanaryBy = i18n.M("rollout.canary_rule.configured", "canary", rc.Canary, "fallback", r.CanaryBy)
+		}
 	}
 	r.Canary = pick(r.Copies).Name
 	if len(outdated) == 0 && len(updated) > 0 && in.roMem.lastDone[set] == r.Hash {
@@ -282,10 +289,10 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	}
 	rollback := in.roMem.lastDone[set] != "" && in.roMem.lastDone[set] == r.Hash
 	switch {
-	case rc.Promote == PromoteAuto:
-		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.auto")
-	case promoteMatches(rc.Promote, r.Image, r.Hash):
-		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.git", "promote", rc.Promote)
+	case rc.Promote == PromoteAuto, promoteMatches(rc.Promote, r.Image, r.Hash):
+		r.PromoteOK, r.PromotedBy = true, rc.promotedBy()
+	case rollback && r.fromEgress:
+		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.revert_egress")
 	case rollback:
 		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.revert")
 	}
@@ -372,7 +379,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	}
 	switch r.Phase {
 	case RolloutStopped:
-		r.PhaseText = i18n.M("rollout.phase.stopped", "version", versionMsg(r.Version), "reason", r.Stopped)
+		if r.fromEgress {
+			r.PhaseText = i18n.M("rollout.phase.stopped_egress", "version", versionMsg(r.Version), "reason", r.Stopped)
+		} else {
+			r.PhaseText = i18n.M("rollout.phase.stopped", "version", versionMsg(r.Version), "reason", r.Stopped)
+		}
 		return r
 	case RolloutVerify:
 		switch {
@@ -405,8 +416,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			if vd.ok {
 				r.HealthyFor = in.now.Sub(vd.since)
 			}
-			r.PhaseText = i18n.M("rollout.phase.waiting", "version", versionMsg(r.Version), "canary", r.Canary, "for", i18n.Age(r.HealthyFor),
-				"promote", strconv.Quote(cmp.Or(tagOf(r.Image), r.Version)))
+			r.PhaseText = rc.waitingText(versionMsg(r.Version), r.Canary, r.HealthyFor, cmp.Or(tagOf(r.Image), r.Version))
 			return r
 		}
 	}
@@ -440,7 +450,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			r.block(BlockAPI, i18n.M("rollout.block.api"))
 		}
 	case others < r.MinAvail:
-		r.block(BlockNotReady, i18n.M("rollout.block.min_available", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		if r.fromEgress {
+			r.block(BlockNotReady, i18n.M("rollout.block.min_available_egress", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		} else {
+			r.block(BlockNotReady, i18n.M("rollout.block.min_available", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		}
 	}
 	if !in.roMem.pdbAt.IsZero() && in.now.Sub(in.roMem.pdbAt) < pdbRetryAfter && r.Blocked == "" {
 		// Not a retry every second: the reason is visible, the retry comes after the back-off.
@@ -626,6 +640,9 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 			res, text := "superseded", i18n.M("rollout.history.superseded", "version", versionMsg(r.Version))
 			if m.lastDone[m.set] == r.Hash {
 				res, text = "reverted", i18n.M("rollout.history.reverted", "version", versionMsg(r.Version))
+				if r.fromEgress {
+					text = i18n.M("rollout.history.reverted_egress", "version", versionMsg(r.Version))
+				}
 			}
 			m.push(newRolloutEvent(RolloutEvent{Version: m.version, Set: m.set, Result: res, Canary: m.canary,
 				StartedAt: ptrTime(m.started), FinishedAt: now.UTC()}, text, m.from, m.promotedBy))
@@ -886,6 +903,9 @@ func rolloutInfo(cfg *Config, r rolloutPlan, m rolloutMemory, hs healthSnap, now
 	if r.Phase == RolloutWaiting {
 		ver := cmp.Or(tagOf(r.Image), r.Version)
 		ri.msg.promoteHint = i18n.M("rollout.promote_hint", "canary", r.Canary, "version", versionMsg(ver))
+		if rc.fromEgress() {
+			ri.msg.promoteHint = i18n.M("rollout.promote_hint_egress", "canary", r.Canary, "version", versionMsg(ver), "annotation", PromoteAnnotation)
+		}
 		if h := rc.PromoteHint; h != "" {
 			// A hint from the configuration (the operator's kubectl command)
 			// is not in the catalog: the same text in every language.

@@ -63,7 +63,7 @@ func parseTemplatesIn(l i18n.Lang, now func() time.Time) *template.Template {
 			}
 			return s
 		},
-		"initiator": func(code string) string { return initiatorLabel(l, code) },
+		"initiator": func(egress bool, code string) string { return initiatorLabel(l, code, egress) },
 		"join": func(l []string) string {
 			if len(l) == 0 {
 				return "—"

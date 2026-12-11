@@ -43,9 +43,12 @@ type renderInput struct {
 	// expectedCopies is how many instances there should be according to the
 	// controller (0: unknown).
 	expectedCopies int
-	promote        string
-	decommission   bool
-	serviceAccount string // ServiceAccount of the controller pods
+	// promote is the effective rollout gate: the promote annotation if it is
+	// set (promoteAnnotated), else spec.rollout.promote.
+	promote          string
+	promoteAnnotated bool
+	decommission     bool
+	serviceAccount   string // ServiceAccount of the controller pods
 	// appliedCluster is the peers cluster of the controller config once it has
 	// been applied ("": not applied in this reconciliation).
 	appliedCluster string
@@ -361,6 +364,12 @@ func controllerConfig(in *renderInput) (string, error) {
 		"verify_timeout": durOr(r.VerifyTimeout, "10m"), "min_available": r.MinAvailable}
 	if r.Canary != "" {
 		ro["canary"] = r.Canary
+	}
+	// Texts for people say where the promotion is set on the Egress object:
+	// the annotation (it overrides the field) or spec.rollout.promote.
+	ro["promote_source"] = controller.PromoteSourceSpec
+	if in.promoteAnnotated {
+		ro["promote_source"] = controller.PromoteSourceAnnotation
 	}
 	ro["promote_hint"] = fmt.Sprintf("kubectl -n %s annotate egress %s %s={version} --overwrite", n.ns, in.eg.Metadata.Name, AnnPromote)
 	cfg["rollout"] = ro

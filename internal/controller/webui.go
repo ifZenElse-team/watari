@@ -18,6 +18,11 @@ func (c *Controller) ReportAndWait(l i18n.Lang) (Report, <-chan struct{}) { retu
 // Read-only: the returned value must not be modified.
 func (c *Controller) CurrentConfig() *Config { return c.cfg.Load() }
 
+// SettingsFromEgress: the configuration is generated from an Egress object
+// (by the operator), so texts for people name the object, its fields and
+// annotations, not this file and git.
+func (c *Config) SettingsFromEgress() bool { return c != nil && c.Scaling.fromEgress() }
+
 // UILogger is the web UI logger: the same output and level as the
 // controller's, component=webui.
 func (c *Controller) UILogger() *slog.Logger {

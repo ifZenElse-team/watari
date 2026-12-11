@@ -228,7 +228,7 @@ func TestReconcilePromoteUIAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	cm := api.get(path("", "configmaps", "egress-controller-config"))["data"].(map[string]any)["controller.yaml"].(string)
-	if !strings.Contains(cm, "promote: v1.7.0") {
+	if !strings.Contains(cm, "promote: v1.7.0") || !strings.Contains(cm, "promote_source: annotation") {
 		t.Fatalf("promote annotation not applied:\n%s", cm)
 	}
 	if api.get(path("", "services", "egress-controller-ui")) == nil || api.get(path("", "secrets", "egress-controller-ui-session")) == nil {

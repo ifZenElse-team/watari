@@ -16,14 +16,19 @@ func init() {
 		"rollout.phase.sts_converging":   "the StatefulSet controller has not processed the new template yet",
 		"rollout.phase.ds_converging":    "the DaemonSet is being updated to the StatefulSet template",
 		"rollout.phase.stopped":          "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or a revert in git",
+		"rollout.phase.stopped_egress":   "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or by returning the previous one",
 		"rollout.phase.verify_canary":    "rollout {version}: canary {instance} — {check}",
 		"rollout.phase.verify_promoting": "rollout {version}: promoting, {updated} of {total} updated; verifying {instance} — {check}",
 		"rollout.phase.verify":           "rollout {version}: verifying {instance} — {check}",
 		"rollout.phase.blocked":          "rollout {version}: {updated} of {total} updated; waiting for: {why}",
-		"rollout.phase.waiting":          "rollout {version}: canary {canary} healthy for {for}, awaiting promotion — rollout.promote: {promote} in the controller configuration (CI job promote)",
-		"rollout.phase.canary":           "rollout {version}: canary {instance}",
-		"rollout.phase.promoting":        "rollout {version}: promoting, {updated} of {total} updated, next {instance}",
-		"rollout.phase.with_wait":        "{phase} — waiting for: {why}",
+		"rollout.phase.waiting":          "rollout {version}: canary {canary} healthy for {for}, awaiting promotion — rollout.promote: {promote} in the controller configuration",
+		// Under the operator the person promotes on the Egress object: by the
+		// annotation, or by spec.rollout.promote while the annotation is not set.
+		"rollout.phase.waiting_egress":            "rollout {version}: canary {canary} healthy for {for}, awaiting promotion: annotate the Egress object with {annotation}={tag} (or set spec.rollout.promote: {promote})",
+		"rollout.phase.waiting_egress_annotation": "rollout {version}: canary {canary} healthy for {for}, awaiting promotion: set the annotation {annotation}={tag} on the Egress object (it is {current} now and overrides spec.rollout.promote)",
+		"rollout.phase.canary":                    "rollout {version}: canary {instance}",
+		"rollout.phase.promoting":                 "rollout {version}: promoting, {updated} of {total} updated, next {instance}",
+		"rollout.phase.with_wait":                 "{phase} — waiting for: {why}",
 
 		// Verification of an updated instance.
 		"rollout.verify.waiting":   "waiting for: {check} (deadline {deadline})",
@@ -34,21 +39,29 @@ func init() {
 		"rollout.proven_unhealthy": "{instance} (already on the new version) is unhealthy now: {why}",
 
 		// Canary selection rule (rollout.canary_rule).
-		"rollout.canary_rule.highest":    "the instance with the highest ordinal",
-		"rollout.canary_rule.last_node":  "the last one by node name",
-		"rollout.canary_rule.configured": "rollout.canary: {canary} (if it does not exist — {fallback})",
+		"rollout.canary_rule.highest":           "the instance with the highest ordinal",
+		"rollout.canary_rule.last_node":         "the last one by node name",
+		"rollout.canary_rule.configured":        "rollout.canary: {canary} (if it does not exist — {fallback})",
+		"rollout.canary_rule.configured_egress": "spec.rollout.canary: {canary} (if it does not exist — {fallback})",
 
 		// Who promoted the rollout (rollout.promoted_by).
 		"rollout.promoted_by.auto":   "automatically (rollout.promote: auto)",
 		"rollout.promoted_by.git":    "promoted in git: rollout.promote: {promote}",
 		"rollout.promoted_by.revert": "return to the last released version (revert in git) — no gate",
+		// The same under the operator ({source}: rollout.promote_source.*).
+		"rollout.promoted_by.auto_egress":   "automatically ({source})",
+		"rollout.promoted_by.egress":        "promoted on the Egress object: {source}",
+		"rollout.promoted_by.revert_egress": "return to the last released version — no gate",
+		"rollout.promote_source.spec":       "spec.rollout.promote: {value}",
+		"rollout.promote_source.annotation": "annotation {annotation}={value}",
 
 		// What the next step waits for (rollout.blocked_text).
-		"rollout.block.recreating":    "{instance} is already being recreated",
-		"rollout.block.verdict":       "verdict {verdict} — not touching instances",
-		"rollout.block.api":           "pod state from the API is unknown or stale",
-		"rollout.block.api_error":     "pod state from the API is unknown or stale: {error}",
-		"rollout.block.min_available": "healthy instances other than {instance}: {healthy}, at least {need} required (rollout.min_available)",
+		"rollout.block.recreating":           "{instance} is already being recreated",
+		"rollout.block.verdict":              "verdict {verdict} — not touching instances",
+		"rollout.block.api":                  "pod state from the API is unknown or stale",
+		"rollout.block.api_error":            "pod state from the API is unknown or stale: {error}",
+		"rollout.block.min_available":        "healthy instances other than {instance}: {healthy}, at least {need} required (rollout.min_available)",
+		"rollout.block.min_available_egress": "healthy instances other than {instance}: {healthy}, at least {need} required (spec.rollout.minAvailable)",
 		"rollout.block.pdb": "PodDisruptionBudget did not allow evicting pod {pod} ({ago} ago, retry in {retry}): {error} — " +
 			"check the instances' PDB: a DaemonSet needs an integer minAvailable (docs/reference.md, \"Controller permissions\", PDB)",
 		"rollout.block.dry_run": "dry run ({setting}: false): reporting only",
@@ -58,9 +71,10 @@ func init() {
 		"rollout.reason.promote": "update {instance} → {version} ({n} of {total})",
 
 		// Rollout history (rollout.history[].text).
-		"rollout.history.superseded": "superseded by the new version {version}",
-		"rollout.history.reverted":   "cancelled: version {version} restored in git",
-		"rollout.history.done":       "rollout {version} completed: {updated} of {total} updated in {took}",
+		"rollout.history.superseded":      "superseded by the new version {version}",
+		"rollout.history.reverted":        "cancelled: version {version} restored in git",
+		"rollout.history.reverted_egress": "cancelled: version {version} restored",
+		"rollout.history.done":            "rollout {version} completed: {updated} of {total} updated in {took}",
 
 		// Instance in a rollout (rollout.copies[].text).
 		"rollout.copy.updating": "being recreated",
@@ -69,8 +83,9 @@ func init() {
 		"rollout.copy.stopping": "stopping for the update",
 		"rollout.copy.outdated": "on the previous version",
 
-		"rollout.from_build":   "build {build}",
-		"rollout.promote_hint": "check the canary {canary} and promote the rollout: rollout.promote: \"{version}\" in the controller configuration; the other instances run the previous version",
+		"rollout.from_build":          "build {build}",
+		"rollout.promote_hint":        "check the canary {canary} and promote the rollout: rollout.promote: \"{version}\" in the controller configuration; the other instances run the previous version",
+		"rollout.promote_hint_egress": "check the canary {canary} and promote the rollout: annotate the Egress object with {annotation}={version}; the other instances run the previous version",
 
 		// Status line of the text view.
 		"rollout.status.idle":           "rollout: all instances on {version}",
@@ -79,16 +94,18 @@ func init() {
 		"rollout.status.trim":           "rollout ",
 
 		// Promotion gate in words (rollout.promote_text).
-		"rollout.promote.manual":  "after the canary — wait for promotion (rollout.promote: <version> in git)",
-		"rollout.promote.auto":    "after the canary — continue automatically once it has been healthy for {soak}",
-		"rollout.promote.version": "version {version} promoted; any other version awaits promotion",
+		"rollout.promote.manual":        "after the canary — wait for promotion (rollout.promote: <version> in git)",
+		"rollout.promote.manual_egress": "after the canary — wait for promotion (annotation {annotation}=<version> on the Egress object, or spec.rollout.promote)",
+		"rollout.promote.auto":          "after the canary — continue automatically once it has been healthy for {soak}",
+		"rollout.promote.version":       "version {version} promoted; any other version awaits promotion",
 
 		// Configuration errors.
-		"rollout.config.need_scaling":  "rollout: the scaling block is required — the rollout goes through the Kubernetes API",
-		"rollout.config.promote":       "rollout.promote: {value} — manual, auto or a version (image tag, digest)",
-		"rollout.config.range":         "rollout.{name}: from {min} to {max}",
-		"rollout.config.min_available": "rollout.min_available: 0 (all other instances) or more",
-		"rollout.config.canary":        "rollout.canary: {value} — an instance name",
+		"rollout.config.need_scaling":   "rollout: the scaling block is required — the rollout goes through the Kubernetes API",
+		"rollout.config.promote":        "rollout.promote: {value} — manual, auto or a version (image tag, digest)",
+		"rollout.config.promote_source": "rollout.promote_source: {value}: allowed are spec and annotation",
+		"rollout.config.range":          "rollout.{name}: from {min} to {max}",
+		"rollout.config.min_available":  "rollout.min_available: 0 (all other instances) or more",
+		"rollout.config.canary":         "rollout.canary: {value} — an instance name",
 
 		// controller -check.
 		"rollout.check.daemonset": "daemonset mode: the instances are DaemonSet {daemonset} (created and managed by the controller; " +
@@ -121,6 +138,7 @@ func init() {
 		"planned.cause.rollout_detail":      "rollout: {detail}",
 		"planned.cause.rollout_version":     "rollout of {version}",
 		"planned.cause.rollout_git":         "version {version} in git",
+		"planned.cause.rollout_egress":      "version {version} of the Egress object",
 		"planned.cause.stopped":             "{instance} stopped normally",
 		"planned.cause.config":              "controller configuration changed",
 		"planned.cause.ds_switch_away":      "mode switch to {mode} ({setting}): DaemonSet instances leave one by one",

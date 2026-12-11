@@ -229,6 +229,7 @@ func init() {
 		"fleet.cause.switch_to":        "переключение режима на {mode} ({setting})",
 		"fleet.cause.daemonset_mode":   "режим daemonset ({setting})",
 		"fleet.cause.template":         "шаблон пода StatefulSet в git",
+		"fleet.cause.template_egress":  "новый шаблон пода StatefulSet",
 		"fleet.gate.ds_unknown":        "список DaemonSet ещё не получен{err}",
 		"fleet.gate.ds_foreign":        "DaemonSet {name} создан не контроллером — переключение невозможно",
 		"fleet.gate.ds_missing":        "DaemonSet {name} ещё не создан",

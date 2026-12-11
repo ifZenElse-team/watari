@@ -948,7 +948,7 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 		if sw.Deadline != nil {
 			dl = *sw.Deadline
 		}
-		swG = group("switch", PlannedChange{Kind: PlanKindModeSwitch, Initiator: InitConfig}, i18n.Plain("scaling.mode: "+in.cfg.Scaling.Mode), since, dl)
+		swG = group("switch", PlannedChange{Kind: PlanKindModeSwitch, Initiator: InitConfig}, i18n.Plain(in.cfg.Scaling.setting("mode")+": "+in.cfg.Scaling.Mode), since, dl)
 		swG.text = i18n.Plain(sw.Text)
 		swG.ch.Overdue = sw.Overdue
 	}
@@ -960,8 +960,11 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 		if ro.Deadline != nil && ro.Phase != RolloutWaiting {
 			dl = *ro.Deadline
 		}
-		roG = group("rollout", PlannedChange{Kind: PlanKindRollout, Initiator: InitRollout},
-			i18n.M("planned.cause.rollout_git", "version", ro.Target.Version), since, dl)
+		cause := i18n.M("planned.cause.rollout_git", "version", ro.Target.Version)
+		if in.cfg.Scaling.fromEgress() {
+			cause = i18n.M("planned.cause.rollout_egress", "version", ro.Target.Version)
+		}
+		roG = group("rollout", PlannedChange{Kind: PlanKindRollout, Initiator: InitRollout}, cause, since, dl)
 		// The rollout block keeps its messages: its phase in the report language.
 		roG.text = i18n.Plain(ro.In(l).PhaseText)
 		roG.ch.Overdue = ro.Phase == RolloutStopped

@@ -682,7 +682,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.src.CurrentConfig()
 	rep := snap.rep
-	v := buildView(l, &rep, s.title(cfg), s.opt.Hostname, sanitizeConfig(l, cfg))
+	v := buildView(l, &rep, s.title(cfg), s.opt.Hostname, sanitizeConfig(l, cfg), cfg.SettingsFromEgress())
 	c, _ := s.creds.get(s.uiConfig(), s.now())
 	v.LogoutCSRF = logoutToken(c.key, sess)
 	v.Protocol = ProtocolVersion

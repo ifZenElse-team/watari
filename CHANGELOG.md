@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- **Rollout texts under the operator name the Egress object.** While a canary
+  awaited promotion, `status.rollout.message` (and the controller's
+  `/status`, the web UI, planned changes) told the person to write
+  `rollout.promote` "in the controller configuration (CI job promote)", a
+  file nobody edits under the operator, and a finished rollout was "promoted
+  in git". Now, when the configuration is generated from an Egress object:
+  - awaiting promotion reads "…awaiting promotion: annotate the Egress object
+    with watari.ifzenelse.space/promote=v1.6.0 (or set spec.rollout.promote:
+    "v1.6.0")"; while the annotation is already set to another value only the
+    annotation is named, since it overrides the field ("set the annotation
+    …=v1.6.0 on the Egress object (it is v1.5.0 now and overrides
+    spec.rollout.promote)");
+  - "promoted by" names the actual place: "promoted on the Egress object:
+    annotation watari.ifzenelse.space/promote=v1.6.0" or "…
+    spec.rollout.promote: v1.6.0"; "automatically (spec.rollout.promote:
+    auto)";
+  - the gate in words, the canary rule (`spec.rollout.canary`), the
+    `minAvailable` block, a stopped or reverted rollout and the causes of
+    planned changes no longer speak of git or of `rollout.*` keys, and the
+    cause of a mode switch says `spec.copies.mode`;
+  - the web UI labels say "Target version", "target version", "Egress
+    object" (initiator) instead of "Version in git", "version from git",
+    "configuration in git".
+
+  The operator tells the controller where the promotion is set with the new
+  key `rollout.promote_source` (`spec` or `annotation`; empty, the default,
+  means the configuration file) next to `scaling.setting_names: egress`. A
+  controller run from its own configuration file keeps its texts, except
+  that the awaiting-promotion text no longer mentions a "CI job promote".
+  Machine values (phases, reasons, issue kinds) and `/status` fields are
+  unchanged.
+
 - **An unreachable bannin agent: the retries are visible.** The controller
   retried with a backoff (30 s … `accounts.retry_max`, 5 min) but said so
   only at the first failure, so for minutes it looked as if it had stopped

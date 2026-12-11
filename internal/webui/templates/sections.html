@@ -126,7 +126,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
   <p>{{template "badge" $v.Plan}}{{if $v.Blocked}} <span class="badge s-{{$v.Plan.Class}}"><span aria-hidden="true">⏸</span> {{$v.Blocked}}</span>{{end}}</p>
   <dl class="kv">
     <dt>{{t "ui.scaling.plan"}}</dt><dd>{{dash $v.PlanHead}}{{if $s.Plan.Replacement}} <span class="sub">· {{t "ui.scaling.replacement"}}</span>{{end}}</dd>
-    {{if $s.Plan.Cause}}<dt>{{t "ui.scaling.why"}}</dt><dd>{{$s.Plan.Cause}} <span class="sub">· {{t "ui.planned.initiator" "who" (initiator $s.Plan.Initiator)}}</span></dd>{{end}}
+    {{if $s.Plan.Cause}}<dt>{{t "ui.scaling.why"}}</dt><dd>{{$s.Plan.Cause}} <span class="sub">· {{t "ui.planned.initiator" "who" (initiator $.Egress $s.Plan.Initiator)}}</span></dd>{{end}}
     {{if $s.Plan.ConfigWait}}<dt>{{t "ui.scaling.config"}}</dt><dd class="s-info">{{$s.Plan.ConfigWait}}</dd>{{end}}
     {{if $s.Plan.BlockedText}}<dt>{{t "ui.scaling.why_not"}}</dt><dd>{{$s.Plan.BlockedText}} <code class="code" title="{{t "ui.common.code_title" "field" "plan.blocked_by"}}">{{$s.Plan.BlockedBy}}</code></dd>{{end}}
     <dt>{{t "ui.scaling.interval"}}</dt><dd>{{t "ui.scaling.last_change" "at" (ago $s.Plan.LastChange)}}{{if $s.Plan.NextAllowed}} · {{t "ui.scaling.next_allowed" "at" (ago $s.Plan.NextAllowed)}}{{end}}</dd>
@@ -135,7 +135,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
   </dl>
   <h4>{{t "ui.scaling.actions"}}</h4>
   {{if $v.ActionsUnknown}}<p><span class="badge s-warn"><span aria-hidden="true">?</span> {{t "ui.common.unknown"}}</span> <span class="sub">{{$v.ActionsFrom}}</span></p>
-  {{else if $v.Actions}}{{if $v.ActionsFrom}}<p class="sub">{{$v.ActionsFrom}}</p>{{end}}<ol class="actions">{{range $v.Actions}}<li>{{template "badge" .State}} {{.Text}} <span class="sub">{{at .A.At}} · {{.A.By}}</span> <span class="sub">— {{if .A.Cause}}{{.A.Cause}} · {{initiator .A.Initiator}}{{else}}{{.A.Reason}}{{end}}</span>{{if .A.Error}} <span class="err">· {{.A.Error}}</span>{{end}}</li>{{end}}</ol>
+  {{else if $v.Actions}}{{if $v.ActionsFrom}}<p class="sub">{{$v.ActionsFrom}}</p>{{end}}<ol class="actions">{{range $v.Actions}}<li>{{template "badge" .State}} {{.Text}} <span class="sub">{{at .A.At}} · {{.A.By}}</span> <span class="sub">— {{if .A.Cause}}{{.A.Cause}} · {{initiator $.Egress .A.Initiator}}{{else}}{{.A.Reason}}{{end}}</span>{{if .A.Error}} <span class="err">· {{.A.Error}}</span>{{end}}</li>{{end}}</ol>
   {{else}}<p class="muted">{{if $v.ActionsFrom}}{{t "ui.scaling.actions_none_from" "from" $v.ActionsFrom}}{{else}}{{t "ui.scaling.actions_none"}}{{end}}</p>{{end}}
 </article>
 {{with .DS}}{{if .Show}}{{$d := .D}}<article class="card" aria-labelledby="sc-ds-h">
@@ -147,7 +147,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
     {{if $d.Exists}}<dt>{{t "ui.ds.state"}}</dt><dd>{{t "ui.ds.state_text" "desired" $d.DesiredScheduled "current" $d.CurrentScheduled "ready" $d.Ready "available" $d.Available "updated" $d.UpdatedScheduled}}{{if $d.Misscheduled}} · {{t "ui.ds.misscheduled" "n" $d.Misscheduled}}{{end}} <span class="sub">· {{t "ui.ds.strategy" "strategy" (dash $d.UpdateStrategy)}}</span></dd>{{end}}
     {{if $d.Excluded}}<dt>{{t "ui.ds.excluded"}}</dt><dd>{{join $d.Excluded}} <span class="sub">· {{t "ui.ds.excluded_note"}}</span></dd>{{end}}
     {{if $d.BadNames}}<dt>{{t "ui.ds.bad_names"}}</dt><dd>{{join $d.BadNames}} <span class="sub">· {{t "ui.ds.bad_names_note"}}</span></dd>{{end}}
-    <dt>{{t "ui.ds.template"}}</dt><dd>{{if $d.Synced}}{{t "ui.ds.template_synced"}}{{else if $d.Exists}}{{t "ui.ds.template_differs"}}{{else}}—{{end}} <span class="sub">· {{t "ui.ds.hashes" "hash" (dash $d.TemplateHash) "target" (dash $d.TargetHash)}}</span></dd>
+    <dt>{{t "ui.ds.template"}}</dt><dd>{{if $d.Synced}}{{t "ui.ds.template_synced"}}{{else if $d.Exists}}{{t "ui.ds.template_differs"}}{{else}}—{{end}} <span class="sub">· {{if $.Egress}}{{t "ui.ds.hashes_egress" "hash" (dash $d.TemplateHash) "target" (dash $d.TargetHash)}}{{else}}{{t "ui.ds.hashes" "hash" (dash $d.TemplateHash) "target" (dash $d.TargetHash)}}{{end}}</span></dd>
     {{if $d.Error}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{$d.Error}}</dd>{{end}}
     <dt>{{t "ui.ds.would"}}</dt><dd>{{template "badge" .Plan}}{{if .Blocked}} <span class="badge s-{{.Plan.Class}}"><span aria-hidden="true">⏸</span> {{.Blocked}}</span>{{end}} {{dash $d.Plan.Reason}}{{if $d.Plan.BlockedText}} <span class="sub">— {{t "ui.ds.not_doing" "why" $d.Plan.BlockedText}}</span> <code class="code" title="{{t "ui.common.code_title" "field" "daemonset.plan.blocked_by"}}">{{$d.Plan.BlockedBy}}</code>{{end}}</dd>
   </dl>
@@ -193,7 +193,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
     <td>{{if eq .P.Set "daemonset"}}DaemonSet{{else}}StatefulSet{{end}}</td>
     <td>{{dash .P.Node}}</td>
     <td>{{template "badge" .State}}{{if and .P.StatusText (ne .P.StatusText .State.Label)}} <span class="sub">{{.P.StatusText}}</span>{{end}}{{if .P.SchedulerMessage}}<details class="raw-msg"><summary class="sub">{{t "ui.pods.scheduler"}}</summary><code class="wrap">{{.P.SchedulerMessage}}</code></details>{{end}}</td>
-    <td>{{if .P.Version}}{{.P.Version}}{{else}}<code>{{dash .P.Revision}}</code>{{end}}{{if .P.OnTarget}} <span class="sub">· {{t "ui.pods.on_target"}}</span>{{end}}</td>
+    <td>{{if .P.Version}}{{.P.Version}}{{else}}<code>{{dash .P.Revision}}</code>{{end}}{{if .P.OnTarget}} <span class="sub">· {{if $.Egress}}{{t "ui.pods.on_target_egress"}}{{else}}{{t "ui.pods.on_target"}}{{end}}</span>{{end}}</td>
   </tr>{{end}}
   </tbody>
 </table>
@@ -213,7 +213,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
   <p>{{template "badge" $v.Phase}}</p>
   {{if $r.PhaseText}}<p>{{$r.PhaseText}}</p>{{end}}
   <dl class="kv">
-    <dt>{{t "ui.rollout.target"}}</dt><dd><strong>{{dash $r.Target.Version}}</strong>{{if $r.From}} <span class="sub">· {{t "ui.rollout.was" "version" $r.From}}</span>{{end}}{{if $r.Target.Image}}<br><code class="wrap small">{{$r.Target.Image}}</code>{{end}}</dd>
+    <dt>{{if $.Egress}}{{t "ui.rollout.target_egress"}}{{else}}{{t "ui.rollout.target"}}{{end}}</dt><dd><strong>{{dash $r.Target.Version}}</strong>{{if $r.From}} <span class="sub">· {{t "ui.rollout.was" "version" $r.From}}</span>{{end}}{{if $r.Target.Image}}<br><code class="wrap small">{{$r.Target.Image}}</code>{{end}}</dd>
     <dt>{{t "ui.rollout.updated"}}</dt><dd>{{t "ui.common.n_of" "a" $r.Updated "b" $r.Total}}</dd>
     <dt>{{t "ui.rollout.canary"}}</dt><dd>{{dash $r.Canary}} <span class="sub">· {{t "ui.rollout.rule" "rule" (dash $r.CanaryRule)}}</span></dd>
     {{if $r.Next}}<dt>{{t "ui.rollout.next"}}</dt><dd>{{$r.Next}}</dd>{{end}}

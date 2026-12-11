@@ -41,13 +41,16 @@ type rolloutView struct {
 // rolloutPhaseState is the rollout phase: colour and label. Waiting for a
 // person is neither a warning nor an error (info); stopped is warn (verdict
 // degraded).
-func rolloutPhaseState(l i18n.Lang, phase string) stateView {
+func rolloutPhaseState(l i18n.Lang, phase string, egress bool) stateView {
 	s := func(key, icon, class string) stateView { return stateView{phase, i18n.T(l, key), icon, class} } // i18n:dynamic
 	// i18n:keys ui.rollout.phase.idle ui.rollout.phase.done ui.rollout.phase.canary ui.rollout.phase.verify
 	// i18n:keys ui.rollout.phase.waiting ui.rollout.phase.promoting ui.rollout.phase.stopped ui.rollout.phase.blocked
-	// i18n:keys ui.rollout.phase.partition ui.rollout.phase.off
+	// i18n:keys ui.rollout.phase.partition ui.rollout.phase.off ui.rollout.phase.idle_egress
 	switch phase {
 	case controller.RolloutIdle:
+		if egress {
+			return s("ui.rollout.phase.idle_egress", "✓", "ok")
+		}
 		return s("ui.rollout.phase.idle", "✓", "ok")
 	case controller.RolloutDone:
 		return s("ui.rollout.phase.done", "✓", "ok")
@@ -69,9 +72,9 @@ func rolloutPhaseState(l i18n.Lang, phase string) stateView {
 	return s("ui.rollout.phase.off", "–", "muted")
 }
 
-func buildRolloutView(l i18n.Lang, rep *controller.Report) rolloutView {
+func buildRolloutView(l i18n.Lang, rep *controller.Report, egress bool) rolloutView {
 	r := &rep.Rollout
-	v := rolloutView{R: r, Show: r.Mode == "controller" || r.Mode == controller.RolloutPartition, Phase: rolloutPhaseState(l, r.Phase),
+	v := rolloutView{R: r, Show: r.Mode == "controller" || r.Mode == controller.RolloutPartition, Phase: rolloutPhaseState(l, r.Phase, egress),
 		Waiting: r.Phase == controller.RolloutWaiting}
 	for _, c := range r.Copies {
 		cv := rolloutCopyView{C: c}
