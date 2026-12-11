@@ -71,6 +71,7 @@ type engineReport struct {
 		PromoteHint string `json:"promote_hint"`
 		Target      *struct {
 			Version string `json:"version"`
+			Hash    string `json:"template_hash"` // hash of the pod template the instances are rolled out to
 		} `json:"target"`
 	} `json:"rollout"`
 	Versions []struct {

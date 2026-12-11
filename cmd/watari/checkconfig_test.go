@@ -74,6 +74,33 @@ proxy:
 	}
 }
 
+// The running services skip configuration keys they do not know (a file
+// written for a newer version), but the explicit checks stay strict: a typo
+// in a key is an error for -check-config, -check and `controller -check`.
+func TestChecksRefuseUnknownKeys(t *testing.T) {
+	instance := "upstreams: [{name: vpn-1}]\nhealht: {interval: 5s}\n"
+	controller := "listen: \":9090\"\nupstreams: [{name: vpn-1}]\ndiscovery: {static: [\"127.0.0.1:1\"]}\nexpected_instances: 1\npol: {interval: 5s}\n"
+	for name, c := range map[string]struct {
+		run  func(c *cli, path string) int
+		text string
+		want string
+	}{
+		"-check-config":     {(*cli).checkConfig, instance, "healht"},
+		"-check":            {(*cli).check, instance, "healht"},
+		"controller -check": {(*cli).controllerCheck, controller, "pol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if code := c.run(testCLI(&out, &errOut), writeFile(t, c.text)); code != 1 {
+				t.Fatalf("code %d, stdout:\n%s", code, out.String())
+			}
+			if !strings.Contains(errOut.String(), c.want) {
+				t.Fatalf("the unknown key is not named:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
 // Warnings do not change the exit code.
 func TestCheckConfigWarnings(t *testing.T) {
 	text := `

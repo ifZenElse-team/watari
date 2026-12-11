@@ -54,6 +54,25 @@ type renderInput struct {
 	appliedCluster string
 	clientSecret   string // Secret of the peers client key pair ("": no connection to agents)
 	uiSession      *v1.SecretKeyRef
+
+	// configGen is the configuration generation of this operator: the suffix
+	// of the ConfigMap names ("": the bare names). See configs.go.
+	configGen string
+	// controllerLiveConfig is the ConfigMap the live Deployment mounts.
+	controllerLiveConfig string
+	// prevCopiesConfigs and prevControllerConfigs are the ConfigMaps of
+	// earlier generations that are not deleted yet; oldCopies and
+	// oldControllers: pods that read them may still run.
+	prevCopiesConfigs, prevControllerConfigs []string
+	oldCopies, oldControllers                bool
+}
+
+// withPrevious records the superseded ConfigMaps on a workload.
+func withPrevious(meta obj, prev []string) obj {
+	if len(prev) > 0 {
+		meta["annotations"] = obj{AnnPreviousConfigs: strings.Join(prev, ",")}
+	}
+	return meta
 }
 
 func ownerRef(eg *v1.Egress) obj {
@@ -94,8 +113,11 @@ func render(in *renderInput) ([]desired, error) {
 		return nil, i18n.Wrap(err, "op.render.controller_config")
 	}
 	out := []desired{
-		configMap(in, in.n.copiesConfig(), copiesApp, "config.yaml", cc),
-		configMap(in, in.n.controllerConfig(), controllerApp, "controller.yaml", ctl),
+		// The configurations first: a pod of the new template must find its
+		// ConfigMap. The names belong to this operator's generation, so no
+		// running pod of an earlier one reads them (configs.go).
+		configMap(in, in.copiesCM(), copiesApp, "config.yaml", cc),
+		configMap(in, in.controllerCM(), controllerApp, "controller.yaml", ctl),
 		statefulSet(in),
 		proxyService(in),
 		headlessService(in, in.n.headless(), copiesApp, in.copiesSelector),
@@ -465,7 +487,7 @@ func statefulSet(in *renderInput) desired {
 		{"name": "state", "mountPath": stateDir},
 	}
 	vols := []obj{
-		{"name": "config", "configMap": obj{"name": n.copiesConfig()}},
+		{"name": "config", "configMap": obj{"name": in.copiesCM()}},
 		{"name": "state", "emptyDir": obj{"medium": "Memory", "sizeLimit": "1Mi"}},
 	}
 	if in.fileKeys() {
@@ -541,7 +563,7 @@ func statefulSet(in *renderInput) desired {
 	if len(ann) > 0 {
 		tmplMeta["annotations"] = ann
 	}
-	meta := in.meta(n.copies(), copiesApp, in.copiesSelector)
+	meta := withPrevious(in.meta(n.copies(), copiesApp, in.copiesSelector), in.prevCopiesConfigs)
 	return desired{group: "apps", version: "v1", resource: "statefulsets", name: n.copies(), body: obj{
 		"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": meta,
 		"spec": obj{
@@ -634,7 +656,7 @@ func deployment(in *renderInput) desired {
 	labels := n.commonLabels(controllerApp)
 	maps.Copy(labels, in.controllerSelector)
 	mounts := []obj{{"name": "config", "mountPath": ctlConfDir, "readOnly": true}}
-	vols := []obj{{"name": "config", "configMap": obj{"name": n.controllerConfig()}}}
+	vols := []obj{{"name": "config", "configMap": obj{"name": in.controllerCM()}}}
 	if in.managed() && in.clientSecret != "" {
 		mounts = append(mounts, obj{"name": "peers-tls", "mountPath": ctlPeersTLSDir, "readOnly": true})
 		vols = append(vols, secretVolume("peers-tls", in.clientSecret, []obj{{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}}))
@@ -717,7 +739,8 @@ func deployment(in *renderInput) desired {
 		tmplMeta["annotations"] = ann
 	}
 	return desired{group: "apps", version: "v1", resource: "deployments", name: n.controller(), body: obj{
-		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": in.meta(n.controller(), controllerApp, in.controllerSelector),
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": withPrevious(in.meta(n.controller(), controllerApp, in.controllerSelector), in.prevControllerConfigs),
 		"spec": obj{
 			"replicas": s.Controller.Replicas, "revisionHistoryLimit": 3,
 			"selector": obj{"matchLabels": in.controllerSelector},

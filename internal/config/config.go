@@ -505,10 +505,16 @@ func (c *Config) Lang() i18n.Lang { return i18n.ServiceLang(c.Language) }
 // Parse decodes YAML on top of the defaults and validates the result.
 // Lists (targets, allowed_clients, connect_ports…), if set, replace the
 // defaults entirely.
-func Parse(data []byte) (*Config, error) {
+//
+// An unknown key is an error here: this is the check of a file (-check,
+// -check-config, what the operator renders). The running service loads with
+// ParseTolerant.
+func Parse(data []byte) (*Config, error) { return parse(data, true) }
+
+func parse(data []byte, strict bool) (*Config, error) {
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
+	dec.KnownFields(strict)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, i18n.Wrap(err, "config.parse")
 	}

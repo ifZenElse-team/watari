@@ -41,7 +41,7 @@ func TestReconcileCreatesEverything(t *testing.T) {
 		t.Fatalf("finalizer: %v", got.Metadata.Finalizers)
 	}
 	for _, p := range []string{
-		path("", "configmaps", "egress-config"), path("", "configmaps", "egress-controller-config"),
+		path("", "configmaps", cmName("egress-config")), path("", "configmaps", cmName("egress-controller-config")),
 		path("apps", "statefulsets", "egress"), path("apps", "deployments", "egress-controller"),
 		path("", "services", "egress"), path("", "services", "egress-headless"), path("", "services", "egress-controller"),
 		path("", "services", "egress-controller-headless"), path("policy", "poddisruptionbudgets", "egress"),
@@ -146,7 +146,7 @@ func TestReconcileOwnedByOther(t *testing.T) {
 	if c == nil || c.Status != "False" || c.Reason != "OwnedByOther" || !strings.Contains(c.Message, "Egress/other") {
 		t.Fatalf("Reconciled: %+v", c)
 	}
-	if api.get(path("", "configmaps", "egress-config")) != nil {
+	if api.get(path("", "configmaps", cmName("egress-config"))) != nil {
 		t.Fatal("ConfigMap created although the StatefulSet belongs to someone else")
 	}
 }
@@ -171,7 +171,7 @@ func TestFinalizeReleasesSlots(t *testing.T) {
 	if err != nil || after == 0 {
 		t.Fatalf("expected to wait for slot release: %v %v", after, err)
 	}
-	cm := api.get(path("", "configmaps", "egress-controller-config"))
+	cm := api.get(path("", "configmaps", cmName("egress-controller-config")))
 	if !strings.Contains(cm["data"].(map[string]any)["controller.yaml"].(string), "decommission: true") {
 		t.Fatal("no decommission in the controller config")
 	}
@@ -227,7 +227,7 @@ func TestReconcilePromoteUIAndValidation(t *testing.T) {
 	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
 		t.Fatal(err)
 	}
-	cm := api.get(path("", "configmaps", "egress-controller-config"))["data"].(map[string]any)["controller.yaml"].(string)
+	cm := api.get(path("", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
 	if !strings.Contains(cm, "promote: v1.7.0") || !strings.Contains(cm, "promote_source: annotation") {
 		t.Fatalf("promote annotation not applied:\n%s", cm)
 	}

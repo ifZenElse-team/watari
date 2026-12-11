@@ -152,7 +152,15 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			delete(md, "resourceVersion")
 		}
+		// Like the API server: metadata.generation counts the changes of spec
+		// (status.observedGeneration is the workload controller's, see settle).
+		before, _ := json.Marshal(cur["spec"])
 		merge(cur, in)
+		if after, _ := json.Marshal(cur["spec"]); string(after) != string(before) {
+			md := cur["metadata"].(map[string]any)
+			g, _ := md["generation"].(float64)
+			md["generation"] = g + 1
+		}
 		f.put(path, cur)
 		reply(200, cur)
 	case http.MethodPut:
@@ -254,9 +262,15 @@ func (e *fakeEngine) set(body string) {
 	e.mu.Unlock()
 }
 
+// testImage is the image of the test operators; cmName is the name of a
+// ConfigMap of their configuration generation.
+const testImage = "example.com/egress:v1.6.0"
+
+func cmName(base string) string { return generationName(base, configGeneration(testImage, "")) }
+
 func newTestOperator(t *testing.T, api *fakeAPI, eng *fakeEngine) *Operator {
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: "example.com/egress:v1.6.0",
+	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: testImage,
 		ControllerRole: "egress-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
