@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed: a switch from fixed to daemonset briefly showed `degraded`.** The
+  controller creates the DaemonSet and Kubernetes starts its pods at once; a
+  poll cycle that saw the new instances ("<node> is not ready: no healthy
+  tunnels") before the next scaling evaluation had no planned transition for
+  them yet, so one report (and the Egress status for some seconds) said
+  `degraded` before "a planned change is in progress". The DaemonSet
+  instances of a mode switch are now part of the switch from their first
+  appearance in a report.
 - **Fixed: a raw value in a text for people** ("…; verifying n1 —
   {rollout.verify.healthy map[for:map[duration_ms:54643 style:0] …]}" in the
   `planned_change` note, the rollout phase, the web UI). A text that carries

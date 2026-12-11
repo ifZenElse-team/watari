@@ -860,7 +860,7 @@ func build(in buildInput) Report {
 	dupNames := map[string]bool{} // one name, several addresses in discovery (pod recreated)
 	var rows []row
 	ps := in.scale.planned
-	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions)
+	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created)
 	done := map[string]bool{}
 	for _, r := range in.rows {
 		name := r.t.displayName()
