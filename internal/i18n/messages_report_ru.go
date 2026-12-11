@@ -15,6 +15,7 @@ func init() {
 		// issues[] texts.
 		"report.issue.no_poll_yet":             "опрос экземпляров ещё не завершился ни разу (контроллер запущен {age} назад)",
 		"report.issue.poll_stalled":            "цикл опроса не завершался {age} (порог poll.unknown_after {limit}): состояние неизвестно, ниже — последнее известное",
+		"report.issue.no_answer_yet":           "контроллер только что запущен ({age} назад), и ни один экземпляр ему ещё не ответил: идёт первый опрос экземпляров (если за {limit} с запуска не ответит ни один, вердикт станет critical)",
 		"report.issue.duplicate_name":          "имя {name} отвечает с двух адресов: {first} и {second}",
 		"report.issue.name_mismatch":           "экземпляр по адресу {address} называет себя {name}, а в DNS это {dns}",
 		"report.issue.instance_gone":           "{name} пропал из обнаружения {age} назад",

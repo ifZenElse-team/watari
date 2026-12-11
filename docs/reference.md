@@ -1434,6 +1434,26 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   instances' breakage. `/healthz` answers 503 in this case — liveness restarts
   a stuck controller. The rest of the answer is the last known data (the
   freshness of instance data is judged at `last_poll_at`).
+- **The start of the controller.** A controller that has just started
+  (first installation, an upgrade or a restart of its Deployment) may fail
+  its very first poll of every instance although they are fine — for
+  example, the network has not yet admitted the new controller pod (a
+  NetworkPolicy that selects it by labels is applied to a new pod with a
+  small delay), and the connection is refused. That says nothing about the
+  instances, so while **no instance has answered since the start** and no
+  more than `poll.stale_after` (15 s) has passed since it, the verdict is
+  `unknown` with the issue `no_answer_yet` ("the controller has just started
+  … the first poll of the instances is in progress"), not `critical`. In
+  that window the poll is repeated 1 s and then 2 s after a cycle in which
+  nothing answered, instead of waiting for `poll.interval`, so the window
+  usually lasts about a second. As soon as any instance answers, the usual
+  rules apply; if none has answered by the end of the window, the verdict is
+  `critical` (`no_instances_reachable`) — a real total outage is reported,
+  only `poll.stale_after` later than before (the alert counts `alert.hold`
+  from that moment). `/readyz` is 200 after the first cycle as before;
+  `/check` treats `unknown` as "no" at any level; scaling, rollouts and mode
+  switches do nothing while the verdict is `unknown`. There is no setting
+  for the window.
 - From an instance's answer the controller takes: name, version, node,
   readiness, start time, reload, notifications, open connections and, per
   upstream, state, probes, errors, counters, server, exit and server
@@ -1458,6 +1478,7 @@ Checked top to bottom; the verdict follows the most important entry of
 |---|---|---|
 | no poll cycle has completed yet (seconds after start) | `unknown` | `no_poll_yet` |
 | the poll cycle has not completed for longer than `poll.unknown_after` | `unknown` | `poll_stalled` |
+| the controller started no more than `poll.stale_after` ago and no instance has answered it yet | `unknown` | `no_answer_yet` |
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
 | no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
@@ -1800,6 +1821,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 |---|---|---|
 | `no_poll_yet` | unknown | no poll cycle has completed |
 | `poll_stalled` | unknown | the poll cycle has not completed for longer than `poll.unknown_after` |
+| `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
 | `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels |

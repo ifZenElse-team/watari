@@ -235,6 +235,7 @@ func TestVerdictNoTunnelsCritical(t *testing.T) {
 
 func TestVerdictAllUnreachableCritical(t *testing.T) {
 	tc := newCtl(t, staticConfig(2, deadAddr(t), deadAddr(t)), nil)
+	tc.clk.Add(time.Minute) // past the startup window
 	r := tc.cycleNow(t)
 	wantVerdict(t, r, VerdictCritical, "no instance is answering")
 	if len(r.Instances) != 2 {

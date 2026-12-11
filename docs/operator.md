@@ -779,6 +779,23 @@ finalizer stays until it is back or is removed by hand). An object that never
 got a cluster (blocked by a conflict from the start) is deleted at once
 (`SlotsReleaseSkipped`).
 
+**A controller restart does not flip the object.** While the controller
+does not tell the state — it is not reachable (its Deployment is being
+upgraded or restarted) or it has just started and says `unknown` with
+`no_poll_yet` / `no_answer_yet` (see "The start of the controller" in
+[reference.md](reference.md)) — the object keeps its last known state for up
+to a minute: `status.verdict`, `reason`, `message`, READY and the `Ready` and
+`Degraded` conditions stay as they were, and no event is written. What is
+going on is in the `Progressing` condition (`Unknown`, reason
+`ControllerUnreachable` or `ControllerStarting`, with the controller's text)
+and in `status.controller.pollError`. A real outage is not hidden: when the
+controller says `critical` (a controller whose instances do not answer does
+so `poll.stale_after`, 15 s, after its start), it is shown at once with a
+Warning event, and a controller that stays silent for more than a minute is
+shown as before — `Ready` `Unknown` with reason `ControllerUnreachable` (or
+the controller's own). An object that has no known state yet (a first
+installation) shows `unknown` from the beginning.
+
 **What to watch:** `kubectl get egress`, `kubectl describe egress X`
 (conditions and events), `status.controller.pollError`; the operator log
 (JSON); the operator metrics `egress_operator_reconciles_total{result}`,
