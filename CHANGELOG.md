@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed: `watari -check` failed on every configuration with a managed
+  upstream.** It tried to read a key file for each upstream, also for
+  `key_source: managed`, which has none (the controller delivers the key).
+  Managed upstreams are now listed as such and not read; key file upstreams
+  are checked as before.
 - **Fixed (operator): the default peers cluster no longer moves when the
   cluster identifier stops being readable.** An object that held the default
   with the identifier (`<base>-<6 hex>`) lost it and got the identifier-less
