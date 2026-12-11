@@ -1233,12 +1233,14 @@ The agent installs nothing by itself. A release contains:
 and its signature `SHA256SUMS.sigstore.json`.
 
 ```
-install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-S] [-I IDENTITY] [-n]
+install.sh -v VERSION [-p] [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-S] [-I IDENTITY] [-n]
 ```
 
-- `-v` — version without "v" (required): a release version `X.Y.Z`.
-  Pre-release versions (`1.2.3-rc.1`) are refused by the script on purpose —
-  their files are published for testing and are installed by hand.
+- `-v` — version without "v" (required): a release version `X.Y.Z`, or a
+  pre-release version (`1.2.3-rc.1`) together with `-p`.
+- `-p` — allow a pre-release version (also `BANNIN_ALLOW_PRERELEASE=1`).
+  Without it a pre-release version is refused, so that a release candidate
+  is never installed by mistake.
 - `-u` — download URL template with the placeholders `{version}` (without
   "v") and `{file}`; also the environment variable `BANNIN_URL`. The default is
   the `DEFAULT_URL` variable at the top of `install.sh`: the project
@@ -1322,6 +1324,19 @@ sha256sum -c --ignore-missing SHA256SUMS
 `cosign` needs the network (the Sigstore trust root). `install.sh` itself is
 one of the files listed in the signed `SHA256SUMS`: check it the same way
 before running it. See also [SECURITY.md](SECURITY.md#release-integrity).
+
+**Trying a release candidate.** Every tag, a release candidate included,
+publishes the same files, `SHA256SUMS` and its signature. Install one with
+`-p` and the version without "v", on a test server first:
+
+```sh
+sh install.sh -p -v 1.2.3-rc.1
+```
+
+Everything else is the same as for a release: the files of the tag
+`v1.2.3-rc.1`, the checksums, the signature of the release workflow at that
+tag, the version reported by the binary (`bannin v1.2.3-rc.1`), idempotence.
+To go back, run `install.sh` with the previous version.
 
 ## Compatibility and upgrading
 

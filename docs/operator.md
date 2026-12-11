@@ -1334,6 +1334,11 @@ installation) shows `unknown` from the beginning.
 (JSON); the operator metrics `egress_operator_reconciles_total{result}`,
 `egress_operator_egresses`, `egress_operator_leader`, and everything the
 controller and the instances export (below).
+If the cluster has another CRD of kind `Egress` (plural `egresses`) in a
+different API group, such as Antrea's `egresses.crd.antrea.io`, `kubectl`
+may take `egress` for that one: use the full name
+`egresses.watari.ifzenelse.space` in the commands of this document instead
+(`kubectl get egresses.watari.ifzenelse.space -A`).
 
 ### Metrics
 

@@ -258,7 +258,85 @@ func TestInstallUsageIsTheHeader(t *testing.T) {
 	cmd := exec.Command("sh", e.script, "-x") // #nosec G204 -- the script under test; an unknown option exits before anything is done
 	out, _ := cmd.CombinedOutput()
 	s := string(out)
-	if !strings.Contains(s, "install.sh -v 1.2.3") || !strings.Contains(s, "makes the signature mandatory") || strings.Contains(s, "set -eu") {
+	if !strings.Contains(s, "install.sh -v 1.2.3 [-p]") || !strings.Contains(s, "BANNIN_ALLOW_PRERELEASE=1") ||
+		!strings.Contains(s, "makes the signature mandatory") || strings.Contains(s, "set -eu") {
 		t.Fatalf("usage:\n%s", s)
 	}
+}
+
+const rcIdentity = "https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v1.8.0-rc.9"
+
+// A pre-release version is refused unless -p (or BANNIN_ALLOW_PRERELEASE=1)
+// allows it; the refusal names the flag.
+func TestInstallPrereleaseNeedsOptIn(t *testing.T) {
+	shells(t, func(t *testing.T, shell string) {
+		e := newShEnv(t, shell, false)
+		const ok = `check_version; echo "accepted $VERSION"`
+		for _, v := range []string{"1.8.0-rc.9", "1.2.3-alpha", "1.2.3-beta.2.x-y"} {
+			out, code := e.run(`parse_args -v ` + v + `; ` + ok)
+			if code == 0 || !strings.Contains(out, "-v "+v+": a pre-release version is installed only with -p") ||
+				!strings.Contains(out, "BANNIN_ALLOW_PRERELEASE=1") {
+				t.Fatalf("%s without -p: exit %d\n%s", v, code, out)
+			}
+			for _, allow := range []struct {
+				args string
+				env  []string
+			}{{"-p -v " + v, nil}, {"-v " + v + " -p", nil}, {"-v " + v, []string{"BANNIN_ALLOW_PRERELEASE=1"}}} {
+				out, code := e.run(`parse_args `+allow.args+`; `+ok, allow.env...)
+				if code != 0 || !strings.Contains(out, "accepted "+v) {
+					t.Fatalf("%s %v: exit %d\n%s", allow.args, allow.env, code, out)
+				}
+			}
+		}
+		// A release version needs no flag; -p does not loosen the format.
+		if out, code := e.run(`parse_args -v 1.2.3; ` + ok); code != 0 || !strings.Contains(out, "accepted 1.2.3") {
+			t.Fatalf("a release: exit %d\n%s", code, out)
+		}
+		for _, v := range []string{"v1.2.3", "1.2", "1.2.3-", "1.2.3-rc..1", "1.2.3+build", "1.2.3-rc.1+build", "v1.8.0-rc.9"} {
+			if out, code := e.run(`parse_args -p -v '` + v + `'; ` + ok); code == 0 || !strings.Contains(out, "-v: a release version like 1.2.3") {
+				t.Fatalf("%q with -p: exit %d\n%s", v, code, out)
+			}
+		}
+		if out, code := e.run(`parse_args -v 1.2.3; `+ok, "BANNIN_ALLOW_PRERELEASE=yes"); code == 0 {
+			t.Fatalf("BANNIN_ALLOW_PRERELEASE=yes: accepted\n%s", out)
+		}
+	})
+}
+
+// A release candidate goes the way of a release: the files of the tag
+// v<version>, the signature of the release workflow at that tag, the
+// version the binary reports.
+func TestInstallPrereleaseLikeARelease(t *testing.T) {
+	shells(t, func(t *testing.T, shell string) {
+		e := newShEnv(t, shell, true)
+		const v = `parse_args -p -v 1.8.0-rc.9; check_version; `
+		out, code := e.run(v + `release_url bannin-linux-amd64; echo; release_url SHA256SUMS.sigstore.json; echo`)
+		if want := "https://github.com/ifZenElse-team/watari/releases/download/v1.8.0-rc.9/bannin-linux-amd64\n" +
+			"https://github.com/ifZenElse-team/watari/releases/download/v1.8.0-rc.9/SHA256SUMS.sigstore.json\n"; code != 0 || out != want {
+			t.Fatalf("URLs: exit %d\n%s", code, out)
+		}
+		out, code = e.run(v + `echo '{}' > "$PWD/SHA256SUMS.sigstore.json"; verify_signature "$PWD"`)
+		if args := e.read("cosign.log"); code != 0 || !strings.Contains(args, "--certificate-identity "+rcIdentity+" ") ||
+			!strings.Contains(out, "signed by "+rcIdentity) {
+			t.Fatalf("signature: exit %d\n%s\n%s", code, out, args)
+		}
+		// Without cosign the command to verify by hand names the same tag.
+		e = newShEnv(t, shell, false)
+		out, code = e.run(v + `echo '{}' > "$PWD/SHA256SUMS.sigstore.json"; verify_signature "$PWD"`)
+		if code != 0 || !strings.Contains(out, "--certificate-identity "+rcIdentity+" ") {
+			t.Fatalf("no cosign: exit %d\n%s", code, out)
+		}
+		// `bannin version` of the release candidate prints "bannin v1.8.0-rc.9 (…)".
+		if out, code := e.run(v + `check_binary_version 'bannin v1.8.0-rc.9 (go1.25.0, linux/amd64)'; echo same`); code != 0 || !strings.Contains(out, "same") {
+			t.Fatalf("the version of the binary: exit %d\n%s", code, out)
+		}
+		for _, got := range []string{"bannin v1.8.0 (go1.25.0, linux/amd64)", "bannin v1.8.0-rc.90 (go1.25.0, linux/amd64)", "bannin v1x8x0-rc.9 (go1.25.0, linux/amd64)"} {
+			if out, code := e.run(v + `check_binary_version '` + got + `'`); code == 0 || !strings.Contains(out, "reports another version") {
+				t.Fatalf("%q accepted for 1.8.0-rc.9: exit %d\n%s", got, code, out)
+			}
+		}
+		if out, code := e.run(`VERSION=1.8.0; check_binary_version 'bannin v1.8.0-rc.9 (go1.25.0, linux/amd64)'`); code == 0 {
+			t.Fatalf("a release candidate accepted for the release:\n%s", out)
+		}
+	})
 }

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **`install.sh -p` installs a release candidate of the agent.** The script
+  refused every pre-release version (`-v 1.8.0-rc.9`), although every tag
+  publishes the agent files, `SHA256SUMS` and its signature, so a release
+  candidate could not be tried on a server the documented way. `-p` (or
+  `BANNIN_ALLOW_PRERELEASE=1`) now lets a semver pre-release version
+  through: `sh install.sh -p -v 1.8.0-rc.9`. It is installed like a
+  release: the files of the tag `v1.8.0-rc.9`, the checksums, the signature
+  of the release workflow at that tag, the version the binary reports.
+  Without `-p` a pre-release version is still refused, and the message
+  names the flag. `bannin/README.md`, "Installation details", has a
+  "Trying a release candidate" paragraph.
+
 ## v1.8.0-rc.9 — 2026-12-12
 
 ### Fixed
