@@ -2281,6 +2281,7 @@ scaling:                       # число копий; нет блока — н
   # recent_keep, config_wait
 rollout:                       # выпуск версии силами контроллера («Выпуск версии»); нет блока — значения по умолчанию
   promote: manual              # manual | auto | "<версия>" — подтверждение этой версии (пишет задание CI promote)
+  promote_source: ""           # где человек задаёт promote, для текстов: "" — в этом файле; spec | annotation — в объекте Egress (spec.rollout.promote или аннотация <group>/promote), ставит оператор
   soak: 2m                     # сколько пробная копия должна быть исправна (10s … 24h)
   pause: 30s                   # сколько каждая следующая — перед очередной (0 … 1h)
   verify_timeout: 10m          # не стала исправной за этот срок — выпуск остановлен, degraded (1m … 2h)
@@ -3648,6 +3649,13 @@ Kubernetes сам поды не перезапускает. Ни `partition`, н
   без смены образа подтверждается тем же значением, если оно уже записано
   (пробная копия всё равно проверяется); чтобы такая правка ждала человека,
   в том же коммите поставьте `promote: manual`, а подтвердите хешем шаблона.
+  Под оператором этот файл собирается из объекта Egress, и человек
+  подтверждает выпуск в объекте: оператор ставит `rollout.promote_source`
+  (`annotation`, если значение пришло из аннотации `<group>/promote`, `spec` —
+  если из `spec.rollout.promote`), и тексты для людей (этап, ворота, «чем
+  подтверждено», история, плановые изменения, подписи веб-интерфейса)
+  называют аннотацию и поля объекта, а не этот файл и git
+  ([operator.ru.md](operator.ru.md), «Эксплуатация»).
 - **Сбой.** Обновлённая копия (пробная или очередная) не прошла проверку за
   `verify_timeout` — выпуск **остановлен** (`rollout.phase: stopped`):
   остальные копии работают на прежней версии и не трогаются; вердикт
@@ -3707,7 +3715,7 @@ Flux/CI, как раньше, — задание `promote` записывает 
 | `canary`, `canary_rule`, `next`, `focus` | строка | пробная копия (заранее — какая будет) и правило; следующая; что проверяется сейчас |
 | `checks[]` | объект | проверки копии `focus`: `name` (`pod`, `status`, `tunnels`, `accounts`), `ok`, `text` |
 | `healthy_for_seconds`, `need_seconds`, `deadline` | число / null, число / null, время / null | сколько копия исправна, сколько нужно (`soak`/`pause`), срок проверки |
-| `promote`, `promote_text`, `gate_needed`, `promoted`, `promoted_by`, `promote_hint` | | значение `rollout.promote` и словами; нужны ли ворота; пройдены ли и чем («подтверждено в git: rollout.promote: v1.5.0», «автоматически», «возврат к последней выпущенной версии»); что сделать, пока ждёт |
+| `promote`, `promote_text`, `gate_needed`, `promoted`, `promoted_by`, `promote_hint` | | значение `rollout.promote` и словами; нужны ли ворота; пройдены ли и чем («подтверждено в git: rollout.promote: v1.5.0», «автоматически», «возврат к последней выпущенной версии»; под оператором — «подтверждено в объекте Egress: аннотация watari.ifzenelse.space/promote=v1.5.0» или «… spec.rollout.promote: v1.5.0»); что сделать, пока ждёт |
 | `started_at`, `canary_at`, `proven_at`, `promoted_at`, `waiting_since` | время / null | этапы (по памяти ведущей) |
 | `stopped`, `blocked_by`, `blocked_text` | строка | причина остановки; что сейчас мешает следующему шагу (коды — как у `scaling.plan.blocked_by`) |
 | `min_available`, `soak_seconds`, `pause_seconds`, `verify_timeout_seconds` | число | действующие настройки |

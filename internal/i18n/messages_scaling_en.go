@@ -229,6 +229,7 @@ func init() {
 		"fleet.cause.switch_to":        "mode switch to {mode} ({setting})",
 		"fleet.cause.daemonset_mode":   "daemonset mode ({setting})",
 		"fleet.cause.template":         "StatefulSet pod template in git",
+		"fleet.cause.template_egress":  "new StatefulSet pod template",
 		"fleet.gate.ds_unknown":        "DaemonSet list not received yet{err}",
 		"fleet.gate.ds_foreign":        "DaemonSet {name} was not created by the controller: the switch is impossible",
 		"fleet.gate.ds_missing":        "DaemonSet {name} not created yet",

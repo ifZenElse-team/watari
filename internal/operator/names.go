@@ -13,6 +13,7 @@ package operator
 
 import (
 	"github.com/ifZenElse-team/watari/internal/apigroup"
+	"github.com/ifZenElse-team/watari/internal/controller"
 )
 
 // Labels and annotations of the operator (derived from the single group
@@ -22,7 +23,7 @@ var (
 	LabelEgress = apigroup.Key("egress")
 	// AnnPromote is the rollout promotion on the Egress object (overrides
 	// spec.rollout.promote).
-	AnnPromote = apigroup.Key("promote")
+	AnnPromote = controller.PromoteAnnotation
 	// Finalizer: release the slots at the bannin agents before deletion.
 	Finalizer = apigroup.Key("release-slots")
 	// AnnFingerprint is the client key fingerprint on the Secret the operator

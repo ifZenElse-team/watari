@@ -184,7 +184,7 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	}
 	in.promote = eg.Spec.Rollout.Promote
 	if v := strings.TrimSpace(eg.Metadata.Annotations[AnnPromote]); v != "" {
-		in.promote = v
+		in.promote, in.promoteAnnotated = v, true
 	}
 	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
 		return in, reason, m

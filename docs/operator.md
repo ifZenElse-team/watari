@@ -742,7 +742,15 @@ kubectl -n watari get egress watari -w        # ROLLOUT: promoting → done
 ```
 
 The annotation takes precedence over `spec.rollout.promote` (convenient when
-spec is managed by GitOps). `promote: auto` means no gates. Rollback: set the
+spec is managed by GitOps). `promote: auto` means no gates.
+`status.rollout.message`, the web UI and `/status` of the controller say the
+same in words, in terms of the object: "…awaiting promotion: annotate the
+Egress object with watari.ifzenelse.space/promote=v1.6.0 (or set
+spec.rollout.promote: "v1.6.0")"; while the annotation is set to another
+value, only the annotation is named, because it overrides the field. After
+the promotion the rollout history says how it was promoted: "promoted on
+the Egress object: annotation watari.ifzenelse.space/promote=v1.6.0" (or
+"… spec.rollout.promote: v1.6.0"). Rollback: set the
 previous tag back (instances return in the same order, without gates).
 Upgrading the operator itself (`helm upgrade`) updates the controllers and —
 if `spec.image` is not set — the instances (also as a rollout with gates).

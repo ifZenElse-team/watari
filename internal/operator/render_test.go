@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/apigroup"
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/controller"
 )
@@ -120,6 +121,33 @@ func TestRenderDecommissionAndPromote(t *testing.T) {
 	// The person edits the Egress object: the controller's texts name its fields.
 	if cfg.Scaling.SettingNames != controller.SettingNamesEgress {
 		t.Fatalf("scaling.setting_names: %q", cfg.Scaling.SettingNames)
+	}
+	// The same for the promotion: the texts say where on the object it is
+	// set. Here the value came from spec.rollout.promote.
+	if cfg.Rollout.PromoteSource != controller.PromoteSourceSpec {
+		t.Fatalf("rollout.promote_source: %q", cfg.Rollout.PromoteSource)
+	}
+	if want := "kubectl -n egress annotate egress egress " + AnnPromote + "={version} --overwrite"; cfg.Rollout.PromoteHint != want {
+		t.Fatalf("rollout.promote_hint: %q, want %q", cfg.Rollout.PromoteHint, want)
+	}
+	// The annotation the controller's texts name is the one the operator reads.
+	if AnnPromote != controller.PromoteAnnotation || AnnPromote != apigroup.Key("promote") {
+		t.Fatalf("promote annotation: operator %q, controller %q", AnnPromote, controller.PromoteAnnotation)
+	}
+	in.promoteAnnotated = true
+	if text, err = controllerConfig(in); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = controller.ParseConfig([]byte(text)); err != nil || cfg.Rollout.PromoteSource != controller.PromoteSourceAnnotation {
+		t.Fatalf("promoted by the annotation: %+v, %v", cfg, err)
+	}
+	// Nothing set on the object: the default gate, to be promoted on the object.
+	if text, err = controllerConfig(sampleInput(sampleEgress())); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = controller.ParseConfig([]byte(text)); err != nil || cfg.Rollout.Promote != controller.PromoteManual ||
+		cfg.Rollout.PromoteSource != controller.PromoteSourceSpec {
+		t.Fatalf("default gate: %+v, %v", cfg, err)
 	}
 }
 

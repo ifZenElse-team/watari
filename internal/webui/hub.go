@@ -121,7 +121,7 @@ func (h *hub) current(l i18n.Lang, maxAge time.Duration) (*snapshot, error) {
 func (h *hub) build(l i18n.Lang, now time.Time) (*snapshot, error) {
 	rep, next := h.s.src.ReportAndWait(l)
 	cfg := h.s.src.CurrentConfig()
-	v := buildView(l, &rep, h.s.title(cfg), h.s.opt.Hostname, sanitizeConfig(l, cfg))
+	v := buildView(l, &rep, h.s.title(cfg), h.s.opt.Hostname, sanitizeConfig(l, cfg), cfg.SettingsFromEgress())
 	secs, err := renderSections(h.s.tmpl.in(l), v)
 	if err != nil {
 		return nil, err
