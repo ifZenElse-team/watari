@@ -205,8 +205,6 @@ Fixes after the code and security review:
   host. With a token the script now follows redirects itself and sends the
   header only to the host and port of the download URL; redirects to
   non-HTTPS addresses are refused.
-- `install.sh` says clearly that pre-release versions (`1.2.3-rc.1`) are not
-  installed by it (the rule itself is unchanged).
 - Go package `client`: optional `TLSOptions.CheckEvery` — how often, at
   most, the certificate, CA and pins files are looked at for changes
   (default 2 s, as before).
@@ -221,6 +219,12 @@ Fixes after the code and security review:
 
 ### Added
 
+- `install.sh -p` (or `BANNIN_ALLOW_PRERELEASE=1`) installs a pre-release
+  version, e.g. a release candidate: `sh install.sh -p -v 1.8.0-rc.9`. It
+  goes the way of a release (the files of the tag `v<version>`, the
+  checksums, the signature of the release workflow at that tag, the version
+  the binary reports); without `-p` a pre-release version is still refused,
+  and the message names the flag.
 - `LICENSE`: the project is released under the MIT license.
 - Two languages for everything people read: English (default) and Russian.
   Command output, help and flag descriptions, configuration errors, and the

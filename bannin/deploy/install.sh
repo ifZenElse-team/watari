@@ -1,11 +1,13 @@
 #!/bin/sh
 # install.sh — install or upgrade the bannin agent on a VPN server (run as root).
 #
-#   install.sh -v 1.2.3 [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR]
-#              [-S] [-I IDENTITY] [-n]
+#   install.sh -v 1.2.3 [-p] [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER]
+#              [-d DIR] [-S] [-I IDENTITY] [-n]
 #
-#   -v  version without "v" (required); a release version X.Y.Z — pre-release
-#       versions (1.2.3-rc.1) are not installed by this script
+#   -v  version without "v" (required); a release version X.Y.Z, or a
+#       pre-release (1.2.3-rc.1) together with -p
+#   -p  allow a pre-release version (also BANNIN_ALLOW_PRERELEASE=1): a
+#       release candidate is downloaded and verified like a release
 #   -u  download URL template; {version} (without "v") and {file} are
 #       substituted, e.g. (a mirror of the releases)
 #         https://gitlab.example.com/api/v4/projects/group%2Fwatari/packages/generic/bannin/{version}/{file}
@@ -61,6 +63,7 @@ TOKEN_HEADER="Authorization"
 SRC_DIR=""
 CHECK=1
 REQUIRE_SIG="${BANNIN_REQUIRE_SIGNATURE:-0}"
+ALLOW_PRERELEASE="${BANNIN_ALLOW_PRERELEASE:-0}"
 SIGNER_IDENTITY="${BANNIN_SIGNER_IDENTITY:-}"
 SIGNER_ISSUER="${BANNIN_SIGNER_ISSUER:-$DEFAULT_ISSUER}"
 HDR=""
@@ -187,30 +190,58 @@ verify_signature() {
   echo "signature verified: SHA256SUMS is signed by $sig_id"
 }
 
+# parse_args ARGS — the options of the command line.
+parse_args() {
+  while getopts "v:pu:t:H:d:SI:n" opt; do
+    case "$opt" in
+      v) VERSION="$OPTARG" ;;
+      p) ALLOW_PRERELEASE=1 ;;
+      u) URL_TEMPLATE="$OPTARG" ;;
+      t) TOKEN_FILE="$OPTARG" ;;
+      H) TOKEN_HEADER="$OPTARG" ;;
+      d) SRC_DIR="$OPTARG" ;;
+      S) REQUIRE_SIG=1 ;;
+      I) SIGNER_IDENTITY="$OPTARG" ;;
+      n) CHECK=0 ;;
+      *) sed -n '2,46p' "$0"; exit 2 ;;
+    esac
+  done
+}
+
+# check_version — VERSION is a release version X.Y.Z, or a semver
+# pre-release X.Y.Z-<pre-release> (1.2.3-rc.1) when allowed by -p.
+check_version() {
+  case "$ALLOW_PRERELEASE" in 0|1) ;; *) die "BANNIN_ALLOW_PRERELEASE: 0 or 1" ;; esac
+  if echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*$'; then
+    [ "$ALLOW_PRERELEASE" = 1 ] || die "-v $VERSION: a pre-release version is installed only with -p (or BANNIN_ALLOW_PRERELEASE=1); a release version is like 1.2.3"
+    return 0
+  fi
+  echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "-v: a release version like 1.2.3 (or a pre-release like 1.2.3-rc.1 with -p), without \"v\""
+}
+
+# release_url FILE — the download URL of FILE of VERSION.
+release_url() {
+  printf '%s' "$URL_TEMPLATE" | sed -e "s|{version}|$VERSION|g" -e "s|{file}|$1|g"
+}
+
+# check_binary_version LINE — the output of `bannin version` names exactly
+# VERSION: "bannin v<version> (<go>, <os>/<arch>)".
+check_binary_version() {
+  case "$1" in
+    "bannin v$VERSION "*) ;;
+    *) die "the binary reports another version: $1" ;;
+  esac
+}
+
 # For the tests of the functions above: nothing below runs.
 if [ "${BANNIN_INSTALL_FUNCTIONS_ONLY:-}" = 1 ]; then
   return 0 2>/dev/null || exit 0
 fi
 
-while getopts "v:u:t:H:d:SI:n" opt; do
-  case "$opt" in
-    v) VERSION="$OPTARG" ;;
-    u) URL_TEMPLATE="$OPTARG" ;;
-    t) TOKEN_FILE="$OPTARG" ;;
-    H) TOKEN_HEADER="$OPTARG" ;;
-    d) SRC_DIR="$OPTARG" ;;
-    S) REQUIRE_SIG=1 ;;
-    I) SIGNER_IDENTITY="$OPTARG" ;;
-    n) CHECK=0 ;;
-    *) sed -n '2,44p' "$0"; exit 2 ;;
-  esac
-done
+parse_args "$@"
 
 [ "$(id -u)" = 0 ] || die "must be run as root"
-case "$VERSION" in
-  *-*) die "-v $VERSION: pre-release versions are not installed by this script (a release version like 1.2.3 is required); to try a pre-release, install its files by hand from the release page" ;;
-esac
-echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "-v: a release version like 1.2.3, without \"v\""
+check_version
 case "$REQUIRE_SIG" in 0|1) ;; *) die "BANNIN_REQUIRE_SIGNATURE: 0 or 1" ;; esac
 echo "$TOKEN_HEADER" | grep -Eq '^[A-Za-z0-9-]+$' || die "-H: a header name (letters, digits, dashes)"
 case "$(uname -m)" in
@@ -248,14 +279,12 @@ else
     fi
   fi
   for f in SHA256SUMS $FILES; do
-    url="$(printf '%s' "$URL_TEMPLATE" | sed -e "s|{version}|$VERSION|g" -e "s|{file}|$f|g")"
-    fetch "$url" "$TMP/$f" || die "failed to download $f of version $VERSION"
+    fetch "$(release_url "$f")" "$TMP/$f" || die "failed to download $f of version $VERSION"
   done
   # The signature bundle, when there is an identity to check it against. Its
   # absence is judged by verify_signature.
   if [ -n "$(signer_identity)" ]; then
-    url="$(printf '%s' "$URL_TEMPLATE" | sed -e "s|{version}|$VERSION|g" -e "s|{file}|$SIG_BUNDLE|g")"
-    fetch "$url" "$TMP/$SIG_BUNDLE" 2>/dev/null || rm -f "$TMP/$SIG_BUNDLE"
+    fetch "$(release_url "$SIG_BUNDLE")" "$TMP/$SIG_BUNDLE" 2>/dev/null || rm -f "$TMP/$SIG_BUNDLE"
   fi
   [ -z "$HDR" ] || rm -f "$HDR"
 fi
@@ -272,7 +301,7 @@ echo "checksums match"
 
 chmod 0755 "$TMP/$BIN"
 GOT="$("$TMP/$BIN" version)" || die "the binary does not run"
-echo "$GOT" | grep -q "^bannin v$VERSION " || die "the binary reports another version: $GOT"
+check_binary_version "$GOT"
 
 # Service user: system account, no login, in the docker group (= root on the host — see README).
 if ! getent passwd bannin >/dev/null; then
