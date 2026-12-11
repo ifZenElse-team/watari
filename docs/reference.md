@@ -2625,6 +2625,7 @@ ui:
   session_ttl: 12h             # absolute session lifetime (5m … 168h)
   idle_timeout: 30m            # no open page and no requests: logout (1m … session_ttl)
   trusted_proxies: []          # gateway addresses/CIDRs: trust X-Forwarded-For/-Proto/-Host
+  secure_cookies: auto         # Secure on the cookies: auto = HTTPS per a trusted proxy | always | never
   max_connections: 16          # concurrent WebSockets per replica (1 … 256)
 ```
 
@@ -2841,11 +2842,30 @@ other service pages: Service `egress-controller-ui` (port 8080,
 the VPN. Do not expose it directly (NodePort, LoadBalancer, a public
 Ingress). The gateway passes `Host` (or `X-Forwarded-Host`),
 `X-Forwarded-Proto: https`, `X-Forwarded-For` and does not strip `Upgrade`
-on `/ws`; the gateway addresses go into `ui.trusted_proxies` (otherwise the
-cookie has no `Secure`, and the attempt limit treats the gateway as one
-client). NetworkPolicy: port 8080 only from the gateway pods (a rule in the
+on `/ws`; the gateway addresses **must** go into `ui.trusted_proxies`:
+otherwise the cookie has no `Secure`, and the attempt limit treats the
+gateway as one client — four wrong passwords from anyone lock everybody out.
+The first login that arrives with `X-Forwarded-Proto: https` from an address
+outside `ui.trusted_proxies` is logged as a warning with that address.
+`ui.secure_cookies: always` sets `Secure` whatever the proxy says (for a
+gateway whose addresses are not known in advance; it does not fix the
+attempt limit); `never` leaves it out; the default `auto` follows the
+trusted proxy. NetworkPolicy: port 8080 only from the gateway pods (a rule in the
 controller's common policy). `kubectl port-forward` to the pod on 8080 also
-works (a cookie without `Secure` is fine for `localhost`).
+works (a cookie without `Secure` is fine for `localhost`; with
+`secure_cookies: always` a login over `http://localhost` works in Chrome and
+Firefox, which treat it as secure, and not in Safari).
+
+**Logout on every replica.** A session is a signed cookie both replicas
+accept, and a logout is remembered in the memory of the replica that served
+it. That replica passes it on: `POST /internal/revoke` on the UI port of
+every address behind `replicas.dns`, signed with the session key (whoever
+does not hold the key cannot end a session, so the endpoint needs no login).
+A cookie copied before the logout is then refused by the other replica too,
+and pages open there are closed. Not covered: a replica that could not be
+reached in three attempts (a warning in the log) and a replica started after
+the logout — there the copied cookie works until `session_ttl`. Changing the
+password or the session key ends every session everywhere at once.
 
 **What a logged-in user sees.** Service information: addresses and names of
 VPN servers and agents, exit addresses, node names and pod addresses,

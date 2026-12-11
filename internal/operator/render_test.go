@@ -450,3 +450,26 @@ func TestRenderTunnelsDNSPinned(t *testing.T) {
 		t.Errorf("key files only: tunnels.dns %v, want none (the DNS line of the key file)", got)
 	}
 }
+
+// spec.ui.secureCookies reaches the controller config; the default (auto) is
+// not written.
+func TestRenderUISecureCookies(t *testing.T) {
+	for mode, want := range map[string]string{"": "", "auto": "", "always": "always", "never": "never"} {
+		eg := sampleEgress()
+		eg.Spec.UI.Enabled = true
+		eg.Spec.UI.PasswordSecretRef = &v1.SecretKeyRef{Name: "ui", Key: "password"}
+		eg.Spec.UI.SecureCookies = mode
+		v1.Default(&eg.Spec)
+		text, err := controllerConfig(sampleInput(eg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := controller.ParseConfig([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.UI.SecureCookies != want || strings.Contains(text, "secure_cookies") != (want != "") {
+			t.Errorf("%q: secure_cookies %q, want %q\n%s", mode, cfg.UI.SecureCookies, want, text)
+		}
+	}
+}

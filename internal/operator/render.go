@@ -355,6 +355,10 @@ func controllerConfig(in *renderInput) (string, error) {
 		if len(s.UI.TrustedProxies) > 0 {
 			ui["trusted_proxies"] = s.UI.TrustedProxies
 		}
+		// auto is the controller's default: written only when it differs.
+		if m := s.UI.SecureCookies; m != "" && m != "auto" {
+			ui["secure_cookies"] = m
+		}
 		cfg["ui"] = ui
 	}
 	c := s.Copies

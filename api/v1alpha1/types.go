@@ -406,8 +406,10 @@ type UISpec struct {
 	Title string `json:"title,omitempty" egress:"maxLength=64"`
 	// Session lifetime.
 	SessionTTL Duration `json:"sessionTTL,omitempty" egress:"duration;default=\"12h\""`
-	// Networks of reverse proxies trusted for X-Forwarded-For.
+	// Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy's address.
 	TrustedProxies []string `json:"trustedProxies,omitempty" egress:"maxItems=16"`
+	// Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.
+	SecureCookies string `json:"secureCookies,omitempty" egress:"enum=auto|always|never;default=\"auto\""`
 	// Service of the UI (<name>-ui).
 	Service ServiceSpec `json:"service,omitempty"`
 }

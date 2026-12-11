@@ -57,6 +57,27 @@
   is denied at apply time (`ApplyFailed`) even when the operator runs with
   `allowUnsafeSecurityContext`. The "what remains" paragraph of
   `docs/operator.md` says what a stolen controller token can still do.
+- **Security: web UI cookies behind a TLS gateway.** New setting
+  `ui.secure_cookies` (`spec.ui.secureCookies`): `auto` (the default, as
+  before: `Secure` when a trusted proxy says the request is HTTPS), `always`,
+  `never`. In `auto`, the first login that arrives with `X-Forwarded-Proto:
+  https` from an address outside `ui.trusted_proxies` is logged as a warning
+  naming the address: without that setting the cookie has no `Secure` and
+  the login attempt limit counts every client as the gateway. The
+  documentation now requires `trustedProxies` whenever the UI is published
+  through an Ingress or Gateway.
+- **Security: a web UI logout ends the session on every controller
+  replica.** A logout was remembered only by the replica that served it, so
+  a copied cookie stayed valid on the other replica until `session_ttl`. The
+  replica now passes the logout to the addresses behind `replicas.dns`
+  (`POST /internal/revoke` on the UI port, signed with the session key; the
+  endpoint accepts nothing without the signature). Not covered: a replica
+  unreachable for three attempts (a warning in the log) or started after the
+  logout.
+- **Fixed: a reload that removed the `ui` block while a web UI request was
+  being served crashed the handler** (the handlers read the configuration
+  again after the "UI enabled" check). A request is now served with the
+  configuration it started with.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

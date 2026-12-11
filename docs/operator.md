@@ -241,7 +241,9 @@ API server (CRD schema) and by the operator, identically.
 | `notifications.language` | `spec.language` | language of the instances' Telegram notifications and the controller alert; written to `notify.telegram.language` and `alert.language` |
 | `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
 | `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash |
-| `ui.sessionSecretRef`, `title`, `sessionTTL`, `trustedProxies`, `service` | created, object name, `12h` | |
+| `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | created, object name, `12h` | |
+| `ui.trustedProxies` | — | addresses or networks of the Ingress/Gateway pods whose `X-Forwarded-For`/`-Proto`/`-Host` are trusted. **Set it whenever the UI is published through a TLS-terminating Ingress or Gateway** (chart values `uiIngress`, `uiHTTPRoute`): without it the session cookie has no `Secure` attribute and the login attempt limit counts all clients as the proxy's one address (four wrong passwords lock everyone out). The controller logs a warning naming the proxy address at the first such login |
+| `ui.secureCookies` | `auto` | `Secure` on the UI cookies: `auto` — when the request is HTTPS according to a trusted proxy; `always` — on every request (a gateway whose addresses are not known in advance; a login over plain `http://localhost`, as with `kubectl port-forward`, then works in Chrome and Firefox but not in Safari); `never` |
 | `metrics.enabled` | `false` | Prometheus `/metrics` of the instances and the controller on a separate read-only port 9091 (container port `metrics`); see [Metrics](#metrics). Changing it recreates the pods (the instances as a rollout) |
 | `metrics.from[]` | — (everyone) | who may read the metrics port (NetworkPolicyPeer) |
 | `metrics.podAnnotations` | `true` | add `prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path` to the instance and controller pods |
@@ -717,7 +719,10 @@ default pods of an Egress pass that level.
   are listed in `proxy.networkPolicy.from`. `allowedClients` is a second line
   of defence by address.
 - **The web UI** listens on HTTP — expose it only through an Ingress/Gateway
-  with TLS (`SECURITY.md`).
+  with TLS (`SECURITY.md`), and list that proxy in `ui.trustedProxies`
+  (cookie `Secure`, per-client login limit). A logout is shared between the
+  controller replicas; a replica that was unreachable or started later still
+  accepts a copied cookie until `ui.sessionTTL`.
 
 ### Admission policies (optional)
 

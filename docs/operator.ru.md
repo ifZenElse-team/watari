@@ -240,7 +240,9 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `notifications.language` | `spec.language` | язык оповещений Telegram копий и аварийного оповещения контроллера; переносится в `notify.telegram.language` и `alert.language` |
 | `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` или `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
 | `ui.enabled`, `passwordSecretRef` | `false` | веб-интерфейс контроллера (только просмотр); пароль — открытый или хеш bcrypt |
-| `ui.sessionSecretRef`, `title`, `sessionTTL`, `trustedProxies`, `service` | создаётся, имя объекта, `12h` | |
+| `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | создаётся, имя объекта, `12h` | |
+| `ui.trustedProxies` | — | адреса или сети подов Ingress/Gateway, чьим `X-Forwarded-For`/`-Proto`/`-Host` верить. **Задавайте всегда, когда интерфейс опубликован через Ingress или Gateway, завершающий TLS** (значения чарта `uiIngress`, `uiHTTPRoute`): без этого у cookie сессии нет атрибута `Secure`, а предел попыток входа считает всех клиентов одним адресом прокси (четыре неверных пароля закрывают вход всем). При первом таком входе контроллер пишет в лог предупреждение с адресом прокси |
+| `ui.secureCookies` | `auto` | `Secure` у cookie интерфейса: `auto` — когда запрос пришёл по HTTPS по словам доверенного прокси; `always` — всегда (шлюз, адреса которого заранее неизвестны; вход по простому `http://localhost`, как при `kubectl port-forward`, тогда работает в Chrome и Firefox, но не в Safari); `never` |
 | `metrics.enabled` | `false` | `/metrics` для Prometheus у копий и контроллера на отдельном порту 9091 только для чтения (порт контейнера `metrics`); см. [Метрики](#метрики). Смена значения пересоздаёт поды (копии — выпуском версии) |
 | `metrics.from[]` | — (все) | кто может читать порт метрик (NetworkPolicyPeer) |
 | `metrics.podAnnotations` | `true` | добавить `prometheus.io/scrape`, `prometheus.io/port`, `prometheus.io/path` подам копий и контроллера |
@@ -710,7 +712,10 @@ Egress `pod-security.kubernetes.io/enforce: restricted`; поды Egress по
   перечисляют в `proxy.networkPolicy.from`. `allowedClients` — второй рубеж
   по адресам.
 - **Интерфейс** слушает HTTP — снаружи только через Ingress/Gateway с TLS
-  (`SECURITY.md`).
+  (`SECURITY.md`), и этот прокси вносят в `ui.trustedProxies` (`Secure` у
+  cookie, предел попыток входа по клиентам). Выход передаётся между
+  репликами контроллера; реплика, которая была недоступна или запущена
+  позже, принимает скопированную cookie до `ui.sessionTTL`.
 
 ### Политики допуска (необязательно)
 

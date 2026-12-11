@@ -32,7 +32,14 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`
   alone on a separate read-only port (9091), opened to `spec.metrics.from`.
 - **The web UI** is read-only with password login, and itself listens on
-  **HTTP**: expose it only through an Ingress/Gateway with TLS. Store the
+  **HTTP**: expose it only through an Ingress/Gateway with TLS, and list
+  that proxy in `ui.trusted_proxies` (`spec.ui.trustedProxies`): otherwise
+  the session cookie has no `Secure` attribute (`ui.secure_cookies: always`
+  forces it) and the login attempt limit sees every client as the proxy's
+  one address. A logout is passed to the other controller replica (signed
+  with the session key); a replica that was unreachable or started after the
+  logout accepts a copied cookie until `session_ttl` — change the password
+  to end all sessions at once. Store the
   password as a bcrypt hash (`watari controller ui-password`); a plain-text
   password in a Secret is accepted, but worse.
 - **Secrets** come only from files mounted from Secrets; they never reach

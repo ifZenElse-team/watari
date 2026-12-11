@@ -900,11 +900,19 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 12h
                     trustedProxies:
-                      description: Networks of reverse proxies trusted for X-Forwarded-For.
+                      description: 'Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy''s address.'
                       type: array
                       items:
                         type: string
                       maxItems: 16
+                    secureCookies:
+                      description: 'Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.'
+                      type: string
+                      enum:
+                        - auto
+                        - always
+                        - never
+                      default: auto
                     service:
                       description: Service of the UI (<name>-ui).
                       type: object
