@@ -31,6 +31,15 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   reachable by every pod in the cluster — close them some other way.
   Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`
   alone on a separate read-only port (9091), opened to `spec.metrics.from`.
+- **The controller replicas do not authenticate each other.** The leader is
+  the replica with the lowest address behind the headless Service that
+  answers `/healthz`, and the NetworkPolicies tell the controller by its pod
+  labels. Whoever can create a pod in the namespace of an Egress can give
+  it the controller's labels, pose as the leader (the real replicas stop
+  renewing slots at the VPN servers, delivering parameters and alerting)
+  and reach the service port of the instances: denial of service, no
+  diversion of traffic and no access to keys by this alone. Keep an Egress
+  in a namespace where only its administrators create pods.
 - **The web UI** is read-only with password login, and itself listens on
   **HTTP**: expose it only through an Ingress/Gateway with TLS, and list
   that proxy in `ui.trusted_proxies` (`spec.ui.trustedProxies`): otherwise

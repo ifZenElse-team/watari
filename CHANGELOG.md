@@ -132,6 +132,17 @@
   WARN (once per changed value) and the instance `/status` shows
   `notify.restart_needed: true` until the instance is restarted or the
   block is back to what runs.
+- **Fixed: one address that does not answer used up the whole connect
+  timeout.** When a name resolves to several addresses,
+  `proxy.connect_timeout` is now split between them (an equal share of the
+  time left, at least 1 s; the last address gets all that is left), so the
+  next address is still tried. A single address has the whole timeout, as
+  before.
+- **Security (documentation): the controller replicas do not authenticate
+  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
+  says what a pod with the controller's labels in the namespace of an
+  Egress can do (pose as the leader, reach the service port of the
+  instances: denial of service) and what it cannot. No change in behaviour.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

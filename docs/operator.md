@@ -710,6 +710,25 @@ default pods of an Egress pass that level.
   service. For a CNI without NetworkPolicy, set
   `proxy.networkPolicy.enabled: false`; the ports are then open to all pods
   in the cluster: this is a conscious risk.
+- **A pod with the controller's labels.** The controller replicas do not
+  authenticate each other. They find one another through the headless
+  Service (selected by pod labels), and the leader is the replica with the
+  lowest address that answers `/healthz`; the NetworkPolicies also tell the
+  controller by its labels. So whoever can create a pod in the namespace of
+  an Egress can give it the controller's labels and (a) pose as the leader:
+  the real replicas become followers and stop what only the leader does —
+  registering and renewing slots at the VPN servers (after
+  `peers.lease_ttl` without renewal the agents delete them: the tunnels to
+  those servers are lost), delivering parameters, the "no healthy
+  instances" alert; (b) reach the service port of the instances as "the
+  controller" (see the previous item: denial of service, no diversion of
+  traffic). It cannot make the instances use another server or read keys
+  this way. The right to create pods in that namespace is therefore the
+  right to stop this egress — it already is, such a pod can mount the key
+  Secret; keep an Egress in a namespace where only its administrators
+  create pods (`watch.mode: own`: the operator's namespace). A Lease in the
+  Kubernetes API would close (a), at the price of the controller depending
+  on the API for its main job; this is not done.
 - **Metrics port.** Prometheus does not get the service port: with
   `metrics.enabled` the instances and the controller serve `GET /metrics`
   (and nothing else, read-only) on port 9091, and the NetworkPolicies open
