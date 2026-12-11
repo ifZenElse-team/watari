@@ -145,6 +145,11 @@ Fixes after the code and security review:
   got `address_pool_exhausted`. The allocation now wraps around and takes the
   lowest free address; the section with the highest address still stays last
   in `awg0.conf`.
+- **Fixed: rewriting an own `[Peer]` section dropped a hand-written comment
+  above the next section** (for the parser the comment is the tail of the
+  agent's section). A replaced section — a key replacement, a repaired
+  mismatch — now keeps the lines after its last key. A deleted section still
+  takes them with it.
 
 ### Added
 
