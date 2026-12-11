@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- **Wording under the operator:**
+  - The web UI warning "N instances requested, M can be placed" named both
+    `spec.copies.count` and `scaling.count`; it now names only the setting
+    the reader edits: `spec.copies.count` of the Egress object under the
+    operator (`scaling.setting_names: egress`), `scaling.count` otherwise —
+    as the other scaling texts do.
+  - `/check?release=` said "git has version …" for an operator-managed
+    installation, where the target version comes from the Egress object; it
+    now says "the Egress object has version …, … required" there.
+  - `status.message` of an Egress said "3 of 3 instances ready" while
+    `READY` showed `3/4` (ready of requested); when the requested number
+    differs from the number the controller keeps, the message now names it:
+    "3 of 3 instances ready (4 requested)".
+  - docs/operator.md: the two overlapping sections "Who may create Egress
+    objects" and "Who may write Egress objects" are one, "Who may create and
+    change Egress objects", in "Permissions and threat model"; the chart
+    README, `values.yaml` and SECURITY.md link to it.
+- **Tests: no timing-sensitive tests.** Tests of the notifier, the tunnel
+  pool, the proxy, the controller and the bannin API that depended on
+  narrow real-time windows (a sleep, a 200–500 ms Redis, probe or poll
+  timeout, a fixed 5 s wait) failed now and then on slow CI runners and on
+  loaded machines; they now wait for the condition itself with a generous
+  deadline (`internal/testwait`, scalable with
+  `WATARI_TEST_TIMEOUT_SCALE`), drive timers themselves, or use generous
+  timeouts where the timeout is not what is tested.
+
 - **Fixed: a switch from fixed to daemonset briefly showed `degraded`.** The
   controller creates the DaemonSet and Kubernetes starts its pods at once; a
   poll cycle that saw the new instances ("<node> is not ready: no healthy
