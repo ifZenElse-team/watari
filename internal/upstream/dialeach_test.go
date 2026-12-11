@@ -22,7 +22,7 @@ func TestDialEachSharesTheTimeout(t *testing.T) {
 		addr netip.Addr
 		took time.Duration
 	}
-	run := func(timeout time.Duration, addrs ...netip.Addr) (ok bool, err error, allRefused bool, log []attempt, total time.Duration) {
+	run := func(timeout time.Duration, addrs ...netip.Addr) (ok, allRefused bool, log []attempt, total time.Duration, err error) {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
@@ -41,7 +41,7 @@ func TestDialEachSharesTheTimeout(t *testing.T) {
 				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: ctx.Err()}
 			}
 			var c net.Conn
-			c, err, allRefused = dialEach(ctx, addrs, 443, dial)
+			c, allRefused, err = dialEach(ctx, addrs, 443, dial)
 			total = time.Since(start)
 			if ok = c != nil; ok {
 				_ = c.Close()
@@ -51,42 +51,42 @@ func TestDialEachSharesTheTimeout(t *testing.T) {
 	}
 
 	// One dead address before a live one: half of the timeout, then success.
-	ok, err, _, log, total := run(6*time.Second, dead, live)
+	ok, _, log, total, err := run(6*time.Second, dead, live)
 	if !ok || err != nil || len(log) != 2 || log[0].took != 3*time.Second || total != 3*time.Second {
 		t.Fatalf("dead, live: ok=%v err=%v attempts=%v total=%v", ok, err, log, total)
 	}
 	// Two dead ones before a live one: a third each (what is left is split again).
-	ok, _, _, log, total = run(6*time.Second, dead, dead2, live)
+	ok, _, log, total, _ = run(6*time.Second, dead, dead2, live)
 	if !ok || len(log) != 3 || log[0].took != 2*time.Second || log[1].took != 2*time.Second || total != 4*time.Second {
 		t.Fatalf("dead, dead, live: ok=%v attempts=%v total=%v", ok, log, total)
 	}
 	// A single address has the whole timeout, as before.
-	ok, err, allRefused, log, total := run(6*time.Second, dead)
+	ok, allRefused, log, total, err := run(6*time.Second, dead)
 	if ok || err == nil || allRefused || len(log) != 1 || total != 6*time.Second {
 		t.Fatalf("one dead: ok=%v err=%v attempts=%v total=%v", ok, err, log, total)
 	}
 	// All dead: the whole timeout is used, every address was tried, the last
 	// one with all that was left.
-	ok, _, allRefused, log, total = run(6*time.Second, dead, dead2)
+	ok, allRefused, log, total, _ = run(6*time.Second, dead, dead2)
 	if ok || allRefused || len(log) != 2 || log[1].took != 3*time.Second || total != 6*time.Second {
 		t.Fatalf("all dead: ok=%v attempts=%v total=%v", ok, log, total)
 	}
 	// A short timeout: a share is not cut below a second while that much is
 	// left; the addresses the time does not reach are not tried.
-	ok, _, _, log, total = run(1500*time.Millisecond, dead, dead2, live)
+	ok, _, log, total, _ = run(1500*time.Millisecond, dead, dead2, live)
 	if ok || len(log) != 2 || log[0].took != time.Second || log[1].took != 500*time.Millisecond || total != 1500*time.Millisecond {
 		t.Fatalf("short timeout: ok=%v attempts=%v total=%v", ok, log, total)
 	}
 	// Refusals come at once and do not use the time up; "all refused" only
 	// when every address refused.
-	ok, _, allRefused, log, total = run(6*time.Second, refusing, refusing)
+	ok, allRefused, log, total, _ = run(6*time.Second, refusing, refusing)
 	if ok || !allRefused || len(log) != 2 || total != 0 {
 		t.Fatalf("all refusing: ok=%v allRefused=%v attempts=%v total=%v", ok, allRefused, log, total)
 	}
-	if ok, _, allRefused, _, _ = run(6*time.Second, refusing, dead); ok || allRefused {
+	if ok, allRefused, _, _, _ = run(6*time.Second, refusing, dead); ok || allRefused {
 		t.Fatalf("refusing, dead: ok=%v allRefused=%v", ok, allRefused)
 	}
-	if ok, _, _, log, total = run(6*time.Second, refusing, live); !ok || len(log) != 2 || total != 0 {
+	if ok, _, log, total, _ = run(6*time.Second, refusing, live); !ok || len(log) != 2 || total != 0 {
 		t.Fatalf("refusing, live: ok=%v attempts=%v total=%v", ok, log, total)
 	}
 }

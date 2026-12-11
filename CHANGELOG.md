@@ -74,10 +74,6 @@
   endpoint accepts nothing without the signature). Not covered: a replica
   unreachable for three attempts (a warning in the log) or started after the
   logout.
-- **Fixed: a reload that removed the `ui` block while a web UI request was
-  being served crashed the handler** (the handlers read the configuration
-  again after the "UI enabled" check). A request is now served with the
-  configuration it started with.
 - **Security: proxy limits against one client taking the whole instance.**
   - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
     concurrent connections of one client address (IPv6: a /64). **Behaviour
@@ -94,26 +90,25 @@
     answers used to hang until the client gave up; it now ends with 504.
   - SOCKS5 clients refused over `max_connections` also get a failure reply
     instead of a closed connection.
-- **Fixed: `proxy.idle_timeout` and keep-alive connections of the HTTP
-  proxy.** The idle timeout of a keep-alive connection between requests was
-  the value the instance started with; a reload now applies to it as it does
-  to tunnelled connections.
 - **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile
   frontend (`docker/dockerfile:1`) and the builder image
   (`golang:1.27.5-alpine`) by digest, so a moved tag cannot change what is
   built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
   older Go 1.27.x switches to the release CI uses instead of carrying the
   standard library advisories fixed since.
-- **Added: TLS to the Redis of the notification queue.**
-  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
-  `insecure_skip_verify`, off by default) and
-  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
-  `insecureSkipVerify`; the block present means TLS on). The server
-  certificate is verified against the CA file (or the system roots) and the
-  host of the address unless `insecure_skip_verify` is set explicitly; TLS
-  settings without `enabled: true` are a configuration error. Without TLS
-  the Redis password and the notification texts cross the cluster network
-  in the clear, as before.
+- **Security (documentation): the controller replicas do not authenticate
+  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
+  says what a pod with the controller's labels in the namespace of an
+  Egress can do (pose as the leader, reach the service port of the
+  instances: denial of service) and what it cannot. No change in behaviour.
+- **Fixed: a reload that removed the `ui` block while a web UI request was
+  being served crashed the handler** (the handlers read the configuration
+  again after the "UI enabled" check). A request is now served with the
+  configuration it started with.
+- **Fixed: `proxy.idle_timeout` and keep-alive connections of the HTTP
+  proxy.** The idle timeout of a keep-alive connection between requests was
+  the value the instance started with; a reload now applies to it as it does
+  to tunnelled connections.
 - **Fixed: notifications after Telegram was switched off and on.** Health
   changes that happened while `notify.telegram.enabled` was `false` were
   dropped, and the notifier went on from the state it had before: an
@@ -138,12 +133,16 @@
   time left, at least 1 s; the last address gets all that is left), so the
   next address is still tried. A single address has the whole timeout, as
   before.
-- **Security (documentation): the controller replicas do not authenticate
-  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
-  says what a pod with the controller's labels in the namespace of an
-  Egress can do (pose as the leader, reach the service port of the
-  instances: denial of service) and what it cannot. No change in behaviour.
-<!-- security-review-block-end -->
+- **Added: TLS to the Redis of the notification queue.**
+  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
+  `insecure_skip_verify`, off by default) and
+  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
+  `insecureSkipVerify`; the block present means TLS on). The server
+  certificate is verified against the CA file (or the system roots) and the
+  host of the address unless `insecure_skip_verify` is set explicitly; TLS
+  settings without `enabled: true` are a configuration error. Without TLS
+  the Redis password and the notification texts cross the cluster network
+  in the clear, as before.
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write

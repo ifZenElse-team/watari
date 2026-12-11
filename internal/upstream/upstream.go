@@ -701,7 +701,7 @@ func (u *Upstream) dial(ctx context.Context, host string, port uint16, s Setting
 	if len(allowed) == 0 {
 		return nil, fmt.Errorf("%w: %s resolves only to internal networks", ErrForbidden, host)
 	}
-	c, lastErr, allRefused := dialEach(ctx, allowed, port, t.DialContext)
+	c, allRefused, lastErr := dialEach(ctx, allowed, port, t.DialContext)
 	if c != nil {
 		u.total.Add(1)
 		u.active.Add(1)
@@ -728,7 +728,7 @@ const minDialShare = time.Second
 // returns the connection, or the last error and whether every address that
 // was tried refused the connection.
 func dialEach(ctx context.Context, addrs []netip.Addr, port uint16,
-	dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, error, bool) {
+	dial func(context.Context, netip.AddrPort) (net.Conn, error)) (net.Conn, bool, error) {
 	var lastErr error
 	allRefused := true
 	deadline, limited := ctx.Deadline()
@@ -742,15 +742,17 @@ func dialEach(ctx context.Context, addrs []netip.Addr, port uint16,
 		c, err := dial(actx, netip.AddrPortFrom(a, port))
 		cancel()
 		if err == nil {
-			return c, nil, false
+			return c, false, nil
 		}
 		lastErr = err
 		allRefused = allRefused && IsRefused(err)
-		if ctx.Err() != nil {
+		// The deadline is compared too: a share that ends together with the
+		// whole timeout may be noticed before ctx itself is.
+		if ctx.Err() != nil || (limited && !time.Now().Before(deadline)) {
 			break
 		}
 	}
-	return nil, lastErr, allRefused
+	return nil, allRefused, lastErr
 }
 
 func (u *Upstream) noteFailure(err error) {
