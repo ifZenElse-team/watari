@@ -66,12 +66,16 @@ func writeFile(t *testing.T, path, data string) {
 	}
 }
 
-func startApp(t *testing.T) *testApp {
+func startApp(t *testing.T) *testApp { t.Helper(); return startAppWith(t, "", nil) }
+
+// startAppWith starts an instance whose configuration file ends with extra
+// and whose log goes to logTo (nil: discarded).
+func startAppWith(t *testing.T, extra string, logTo io.Writer) *testApp {
 	t.Helper()
 	dir := t.TempDir()
 	probe := probeServer(t)
 	cfg := filepath.Join(dir, "config.yaml")
-	writeFile(t, cfg, configText(dir, probe, "round_robin"))
+	writeFile(t, cfg, configText(dir, probe, "round_robin")+extra)
 	writeFile(t, filepath.Join(dir, "egress-0.a.conf"), "fake:a")
 	writeFile(t, filepath.Join(dir, "egress-0.b.conf"), "fake:b")
 	// The key of another instance must not be used.
@@ -81,6 +85,9 @@ func startApp(t *testing.T) *testApp {
 	logOut := io.Discard
 	if os.Getenv("EGRESS_TEST_LOG") != "" {
 		logOut = os.Stderr
+	}
+	if logTo != nil {
+		logOut = logTo
 	}
 	a, err := New(Options{
 		ConfigPath: cfg,
@@ -187,7 +194,7 @@ func TestReloadKeysAndConfig(t *testing.T) {
 	}
 
 	// 2. A broken configuration is not applied; the error is in the metric and /status.
-	writeFile(t, ta.cfg, configText(ta.dir, 1, "round_robin")+"bogus_key: 1\n")
+	writeFile(t, ta.cfg, configText(ta.dir, 1, "bogus_key"))
 	waitFor(t, "reload error", func() bool { return !ta.status(t).Reload.OK })
 	r := ta.status(t)
 	if !strings.Contains(r.Reload.LastError, "bogus_key") {

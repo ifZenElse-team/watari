@@ -34,7 +34,7 @@ func TestStatusLanguage(t *testing.T) {
 	ta := startApp(t)
 	waitFor(t, "both healthy", func() bool { return ta.pool.HealthyCount() == 2 })
 	base, _ := readFile(ta.cfg)
-	writeFile(t, ta.cfg, managedConfig(base, pubKey(t))+"bogus: 1\n")
+	writeFile(t, ta.cfg, managedConfig(base, pubKey(t))+"log_level: bogus\n")
 	waitFor(t, "reload error", func() bool { return !ta.status(t).Reload.OK })
 
 	for _, c := range []struct {
