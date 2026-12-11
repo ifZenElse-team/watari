@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
 	"github.com/ifZenElse-team/watari/internal/apigroup"
@@ -547,5 +548,32 @@ func TestRenderRedisTLS(t *testing.T) {
 	}
 	if b, _ := json.Marshal(statefulSet(sampleInput(eg)).body); strings.Contains(text, "tls") || strings.Contains(string(b), "redis-ca") {
 		t.Fatalf("TLS disabled but written:\n%s", text)
+	}
+}
+
+// The instance shutdown timeout follows the pod's grace period: grace minus
+// the preStop sleep and a margin, never less than the 25s of the default 35.
+func TestRenderShutdownFollowsGrace(t *testing.T) {
+	ptr := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		grace *int64
+		want  time.Duration
+	}{{nil, 25 * time.Second}, {ptr(35), 25 * time.Second}, {ptr(20), 25 * time.Second},
+		{ptr(120), 110 * time.Second}, {ptr(600), 590 * time.Second}} {
+		eg := sampleEgress()
+		if tc.grace != nil {
+			eg.Spec.Copies.TerminationGracePeriodSeconds = tc.grace
+		}
+		text, err := copiesConfig(sampleInput(eg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Shutdown.Timeout.D(); got != tc.want {
+			t.Errorf("grace %v: shutdown.timeout %v, want %v", tc.grace, got, tc.want)
+		}
 	}
 }

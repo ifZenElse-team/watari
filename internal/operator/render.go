@@ -76,6 +76,27 @@ func withPrevious(meta obj, prev []string) obj {
 	return meta
 }
 
+// Instance draining: the pod sleeps preStopSeconds while it leaves the
+// Service, then gets SIGTERM and lets the open connections run for the
+// shutdown timeout. The timeout is the grace period minus the preStop sleep
+// and shutdownMargin (time to close and exit before SIGKILL), and never less
+// than minShutdownSeconds, which the default grace period of 35 s gives.
+const (
+	preStopSeconds     = 5
+	shutdownMargin     = 5
+	minShutdownSeconds = 25
+)
+
+// shutdownTimeout is shutdown.timeout of the instances for the pod's
+// terminationGracePeriodSeconds (nil: the CRD default, 35).
+func shutdownTimeout(grace *int64) string {
+	g := int64(35)
+	if grace != nil {
+		g = *grace
+	}
+	return fmt.Sprintf("%ds", max(g-preStopSeconds-shutdownMargin, minShutdownSeconds))
+}
+
 func ownerRef(eg *v1.Egress) obj {
 	return obj{"apiVersion": v1.APIVersion, "kind": v1.Kind, "name": eg.Metadata.Name, "uid": eg.Metadata.UID,
 		"controller": true, "blockOwnerDeletion": true}
@@ -261,7 +282,7 @@ func copiesConfig(in *renderInput) (string, error) {
 		"selection": obj{"policy": s.Proxy.Selection},
 		"health":    health, "exit_detection": exit, "proxy": proxy,
 		"managed":  obj{"state_dir": stateDir},
-		"shutdown": obj{"timeout": "25s"},
+		"shutdown": obj{"timeout": shutdownTimeout(s.Copies.TerminationGracePeriodSeconds)},
 	}
 	notify := obj{}
 	if tg := s.Notifications.Telegram; tg != nil {
@@ -579,7 +600,7 @@ func statefulSet(in *renderInput) desired {
 		"startupProbe":   obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 1, "failureThreshold": 30},
 		"readinessProbe": obj{"httpGet": obj{"path": "/readyz", "port": "admin"}, "periodSeconds": 5, "failureThreshold": 2},
 		"livenessProbe":  obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 20, "failureThreshold": 3},
-		"lifecycle":      obj{"preStop": obj{"sleep": obj{"seconds": 5}}},
+		"lifecycle":      obj{"preStop": obj{"sleep": obj{"seconds": preStopSeconds}}},
 		"volumeMounts":   mounts,
 	}
 	podSpec := obj{

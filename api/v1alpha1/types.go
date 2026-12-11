@@ -152,7 +152,7 @@ type CopiesSpec struct {
 	PodSecurityContext Object `json:"podSecurityContext,omitempty" egress:"preserve"`
 	// Container securityContext. Not set: strict; no privilege escalation, read-only root filesystem, all capabilities dropped.
 	SecurityContext Object `json:"securityContext,omitempty" egress:"preserve"`
-	// terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.
+	// terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty" egress:"min=1;max=600;default=35"`
 	// minReadySeconds: an instance counts as updated after being ready continuously for this many seconds.
 	MinReadySeconds int32 `json:"minReadySeconds,omitempty" egress:"min=0;max=3600;default=60"`

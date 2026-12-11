@@ -1272,8 +1272,11 @@ they are closed (the pod's grace period is 35 s,
 `copies.terminationGracePeriodSeconds`). A long-lived CONNECT stream (a
 download, a WebSocket) through that instance is therefore cut about 30 s
 after the pod was told to stop, and the client has to reconnect; it then
-lands on another instance. The 25 s are fixed: a larger grace period does
-not extend them. A rollout touches one instance at a time, so with two or
+lands on another instance. A larger grace period extends the draining: the
+instance waits for the connections the grace period minus 10 s (the 5 s of
+`preStop` and 5 s to exit), so `terminationGracePeriodSeconds: 315` lets
+them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
+(Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
 
 **Deletion.** `kubectl delete egress X`: the finalizer

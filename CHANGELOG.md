@@ -387,6 +387,11 @@
   settings without `enabled: true` are a configuration error. Without TLS
   the Redis password and the notification texts cross the cluster network
   in the clear, as before.
+- **Instance draining follows `spec.copies.terminationGracePeriodSeconds`.**
+  The operator wrote `shutdown.timeout: 25s` whatever the grace period, so
+  raising it did not give open connections more time. The timeout is now
+  the grace period minus the 5 s `preStop` sleep and 5 s to exit, at least
+  25 s (the default 35 s gives 25 s as before).
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write

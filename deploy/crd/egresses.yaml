@@ -193,7 +193,7 @@ spec:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     terminationGracePeriodSeconds:
-                      description: 'terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.'
+                      description: terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
                       type: integer
                       format: int64
                       default: 35
