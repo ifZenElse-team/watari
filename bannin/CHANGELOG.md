@@ -164,6 +164,9 @@ Fixes after the code and security review:
   the local port; up to 22 s, no wait when the service is not running) and
   then deletes the slots. A failed deletion no longer keeps the file: the
   message names the clusters and the `bannin delete -cluster … -yes` to run.
+- The rate limiters (per client, and per address for join attempts) no
+  longer forget every bucket once they hold 1000 of them — which gave every
+  caller a fresh burst; the bucket used longest ago is evicted instead.
 
 ### Added
 
