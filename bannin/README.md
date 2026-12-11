@@ -1228,13 +1228,16 @@ more).
 
 The agent installs nothing by itself. A release contains:
 `bannin-linux-amd64`, `bannin-linux-arm64`, `bannin.service`,
-`config.example.yaml`, `config.example.ru.yaml`, `install.sh`, `SHA256SUMS`.
+`config.example.yaml`, `config.example.ru.yaml`, `install.sh`, `SHA256SUMS`
+and its signature `SHA256SUMS.sigstore.json`.
 
 ```
-install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-n]
+install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-S] [-I IDENTITY] [-n]
 ```
 
-- `-v` — version without "v" (required).
+- `-v` — version without "v" (required): a release version `X.Y.Z`.
+  Pre-release versions (`1.2.3-rc.1`) are refused by the script on purpose —
+  their files are published for testing and are installed by hand.
 - `-u` — download URL template with the placeholders `{version}` (without
   "v") and `{file}`; also the environment variable `BANNIN_URL`. The default is
   the `DEFAULT_URL` variable at the top of `install.sh`: the project
@@ -1245,10 +1248,21 @@ install.sh -v VERSION [-u URL_TEMPLATE] [-t TOKEN_FILE] [-H HEADER] [-d DIR] [-n
   name for the token (default `Authorization`, sent as
   `Authorization: Bearer <token>`; any other name sends the raw token, e.g.
   GitLab `-H DEPLOY-TOKEN` or `-H PRIVATE-TOKEN`). The token is sent only when
-  `-t` is given.
+  `-t` is given, and only to the host (and port) of the download URL: with a
+  token the script follows redirects itself, one request at a time, and a
+  redirect to another host is fetched **without** the token (curl on its own
+  drops only `Authorization` there; a header with another name would travel
+  to the other host). Redirects to anything but `https://` are refused.
 - `-d DIR` — take the files from a local directory instead of downloading
   (when the server cannot reach the download host: download the release on
-  your machine, `scp` it, then `-d`).
+  your machine, `scp` it, then `-d`). Put `SHA256SUMS.sigstore.json` there
+  too to have the signature verified.
+- `-S` — require a verified release signature (also
+  `BANNIN_REQUIRE_SIGNATURE=1`): the installation fails when `cosign` is not
+  installed or the signature cannot be checked.
+- `-I IDENTITY` — the expected signer for a source other than the project
+  releases (also `BANNIN_SIGNER_IDENTITY`; `{version}` is substituted;
+  the issuer is `BANNIN_SIGNER_ISSUER`, by default GitHub Actions).
 - `-n` — do not run `bannin check` before the restart.
 
 Examples:
@@ -1280,9 +1294,33 @@ from an earlier version keeps working unchanged, and if it has no `include`
 line the installer prints the line that `bannin client add` needs. If a
 config exists, it runs `bannin check` and only then restarts the service.
 
-`SHA256SUMS` comes from the same source as the files: it detects corrupted
-downloads, not a compromised source. Releases are not signed yet — see
-[SECURITY.md](SECURITY.md#known-limitations).
+**Release signature.** `SHA256SUMS` comes from the same source as the
+files, so on its own it detects corrupted downloads, not a compromised
+source. The release workflow therefore signs `SHA256SUMS` with cosign
+(keyless: a short-lived certificate issued to the workflow, recorded in the
+public transparency log); the signature is the release file
+`SHA256SUMS.sigstore.json`. What `install.sh` does with it:
+
+| Situation | Result |
+|---|---|
+| `cosign` is installed, project releases (the default URL) or `-d DIR` with the bundle | `cosign verify-blob` against the release workflow of this repository at the tag `v<version>`; a signature that does not verify **stops the installation** |
+| `cosign` is installed, the release was downloaded and has no bundle | stops (removing the bundle must not be a way around the check); for a release from before signing use `-d DIR` |
+| `cosign` is not installed | a loud warning with the command to verify by hand, the installation goes on; with `-S` it stops |
+| another download source (`-u`, `BANNIN_URL`) without `-I` | a warning (the signer of a mirror cannot be guessed), the installation goes on; with `-S` it stops. With `-I` the bundle of the mirror is verified against that identity |
+
+By hand, next to the downloaded `SHA256SUMS` and `SHA256SUMS.sigstore.json`
+(cosign 2.4 or newer):
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v1.2.3 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`cosign` needs the network (the Sigstore trust root). `install.sh` itself is
+one of the files listed in the signed `SHA256SUMS`: check it the same way
+before running it. See also [SECURITY.md](SECURITY.md#release-integrity).
 
 ## Compatibility and upgrading
 
@@ -1446,7 +1484,8 @@ CI artifact). A tag `vX.Y.Z` on the main branch, after all checks, builds
 static binaries for `linux/amd64` and `linux/arm64` (`CGO_ENABLED=0`,
 `-trimpath`, version embedded via `-ldflags`, shown by `bannin version`) and
 publishes them together with the unit, both example configs, `install.sh`
-and `SHA256SUMS`. Re-publishing the same version is refused. Installation on
+and `SHA256SUMS`, signed with cosign (`SHA256SUMS.sigstore.json`).
+Re-publishing the same version is refused. Installation on
 servers is done with `install.sh`, manually. Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License

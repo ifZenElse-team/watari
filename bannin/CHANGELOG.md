@@ -187,6 +187,29 @@ Fixes after the code and security review:
 - `bannin check` and the service log at start warn when several clients
   share the server and some have no `max_slots` (one of them can take every
   slot of `peers.max_slots`). The default is unchanged.
+- **`install.sh` verifies the release signature.** `SHA256SUMS` of a release
+  is signed with cosign (keyless) by the release workflow;
+  `SHA256SUMS.sigstore.json` is the signature. With `cosign` installed the
+  script runs `cosign verify-blob` against the workflow identity at the tag
+  of the version and stops on a signature that does not verify or on a
+  downloaded release without the signature file. Without `cosign` it prints
+  a loud warning with the command to verify by hand and goes on; `-S`
+  (`BANNIN_REQUIRE_SIGNATURE=1`) makes the signature mandatory. For another
+  download source the signer is given with `-I` (`BANNIN_SIGNER_IDENTITY`,
+  `BANNIN_SIGNER_ISSUER`); without it the script warns that nothing was
+  verified. `-d DIR` takes `SHA256SUMS.sigstore.json` from the directory
+  when it is there.
+- **Fixed: `install.sh` could send a download token to another host.** With
+  `-t` and a header other than `Authorization` (`-H PRIVATE-TOKEN`,
+  `-H DEPLOY-TOKEN`) curl carried the header along a redirect to a different
+  host. With a token the script now follows redirects itself and sends the
+  header only to the host and port of the download URL; redirects to
+  non-HTTPS addresses are refused.
+- `install.sh` says clearly that pre-release versions (`1.2.3-rc.1`) are not
+  installed by it (the rule itself is unchanged).
+- SECURITY.md: vulnerabilities are reported through GitHub private
+  vulnerability reporting of the repository; the section about release
+  integrity describes the signature and how to verify it.
 
 ### Added
 
