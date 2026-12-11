@@ -834,6 +834,11 @@ HTTPS на `listen.api` (по умолчанию `:7443`), **только mTLS**
 `cli`), `remote`, `slot`, `result`, `address`, `key_id` (короткий отпечаток
 ключа `k:…`, сам ключ не пишется), `applied`, `problem`, при ошибке — `code`.
 Ключи и PSK в журнал не попадают (проверяется тестами).
+Соединения с адресов вне `allowed_sources` пишутся скупо (порт открыт в
+интернет): первое соединение адреса за минуту — запись
+`rejected: source address not allowed` (не больше 10 адресов в минуту),
+остальное — одна сводная запись в минуту со счётчиками `connections` и
+`sources`; метрика считает каждое соединение.
 
 **Метрики** (`/metrics`): `bannin_slots`, `bannin_slots_limit`, `bannin_read_only`,
 `bannin_operations_total{op,result}`, `bannin_reconcile_total{result}`,

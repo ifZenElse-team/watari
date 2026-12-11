@@ -844,6 +844,11 @@ record with `"msg":"audit"`: `op`, `actor` (identity from the certificate or
 `cli`), `remote`, `slot`, `result`, `address`, `key_id` (a short key
 fingerprint `k:…`; the key itself is never logged), `applied`, `problem`, on
 error — `code`. Keys and PSKs never appear in the log (checked by tests).
+Connections from addresses outside `allowed_sources` are logged sparingly
+(the port is public): the first connection of an address within a minute is
+a record `rejected: source address not allowed` (at most 10 addresses a
+minute), the rest is one summary record a minute with the counts
+`connections` and `sources`; the metric counts every connection.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,

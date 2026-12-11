@@ -150,6 +150,13 @@ Fixes after the code and security review:
   agent's section). A replaced section — a key replacement, a repaired
   mismatch — now keeps the lines after its last key. A deleted section still
   takes them with it.
+- **The log of connections from addresses outside `allowed_sources` is
+  bounded.** It was one `WARN` per TCP connection on a public port. Now the
+  first connection of an address within a minute is a record
+  (`rejected: source address not allowed`, at most 10 addresses a minute),
+  and the rest is one summary record a minute with `connections` and
+  `sources` counts. `bannin_rejected_total{reason="source"}` still counts
+  every connection.
 
 ### Added
 

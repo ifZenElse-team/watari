@@ -40,6 +40,8 @@ type Server struct {
 	lim   atomic.Pointer[limiter]
 	// join is set by EnableJoin; nil — no join endpoint for unknown clients.
 	join atomic.Pointer[joiner]
+	// rejects is the bounded log of connections closed by the source filter.
+	rejects *rejectLog
 }
 
 // New creates the API (reads the certificates — an error if they are missing or invalid).
@@ -48,7 +50,7 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log)}
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)
 	srv.lim.Store(newLimiter(cfg.Limits.RequestsPerMinute, cfg.Limits.Burst))
@@ -103,7 +105,7 @@ func (l sourceListener) Accept() (net.Conn, error) {
 			return c, nil
 		}
 		l.srv.m.Rejected("source")
-		l.srv.log.Warn("rejected: source address not allowed", "remote", c.RemoteAddr().String())
+		l.srv.rejects.reject(c.RemoteAddr().String(), ap.Addr())
 		_ = c.Close()
 	}
 }
