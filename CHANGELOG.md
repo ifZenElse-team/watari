@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.9 — 2026-12-12
+
 ### Fixed
 
 - **Fixed: `helm upgrade --reuse-values` from an earlier chart failed.** An
