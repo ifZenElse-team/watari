@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed: the controller could hang for good (deadlock).** A report (the
+  poll loop, `/status`, `/healthz`, metrics) took the controller lock and then
+  the scaler's, a scaling evaluation took them in the opposite order; when the
+  two overlapped, the poll loop, `/status` and `/healthz` stopped answering
+  until the pod was restarted. The two locks are no longer held together.
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write

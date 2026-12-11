@@ -965,6 +965,11 @@ func podStateOf(in scaleInput, pod *kPod, instance string, minReadySec int, nk n
 func (s *scaler) step(ctx context.Context) {
 	cfg := s.c.cfg.Load()
 	sc := cfg.Scaling
+	// Read from the controller before taking s.mu: the two locks are never
+	// held together (a report takes them one after the other as well).
+	s.c.mu.Lock()
+	verdict := s.c.verdict
+	s.c.mu.Unlock()
 	s.mu.Lock()
 	if sc == nil {
 		if s.enabled || s.key != "" {
@@ -978,6 +983,7 @@ func (s *scaler) step(ctx context.Context) {
 	s.ensure(sc)
 	in := s.inputLocked(cfg)
 	s.mu.Unlock()
+	in.verdict = verdict
 
 	plan := decide(in)
 	lead := s.c.leader(ctx)
@@ -1110,9 +1116,6 @@ func (s *scaler) inputLocked(cfg *Config) scaleInput {
 			in.tracks[k] = *v
 		}
 	}
-	s.c.mu.Lock()
-	in.verdict = s.c.verdict
-	s.c.mu.Unlock()
 	return in
 }
 

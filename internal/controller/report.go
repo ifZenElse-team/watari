@@ -605,8 +605,10 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 		cfg = &cc
 	}
 	now := c.now()
-	c.mu.Lock()
+	// Lock order: c.mu and the scaler's lock are never held together (the
+	// scaler's evaluation reads the controller under its own lock released).
 	ipNames := c.scale.ipNames(cfg)
+	c.mu.Lock()
 	rows := make([]row, 0, len(c.targets))
 	for _, t := range c.targets {
 		cp := *t
