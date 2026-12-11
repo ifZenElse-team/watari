@@ -1,0 +1,413 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	iofs "io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/ifZenElse-team/watari/bannin/client"
+	"github.com/ifZenElse-team/watari/bannin/internal/agent"
+	"github.com/ifZenElse-team/watari/bannin/internal/config"
+	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/state"
+)
+
+// `bannin client` registers the clients (controllers) of the agent without
+// editing YAML by hand: one file per client in clients.d next to the main
+// config. The commands only work on files; the running service picks a
+// change up by its own reload (see config.Stamp).
+
+// clientNameRe: the client name is also the file name.
+var clientNameRe = config.ClientNameRe
+
+func (c *cli) client(args []string) int {
+	if len(args) == 0 {
+		c.say(c.stderr, "client.usage")
+		return 2
+	}
+	switch args[0] {
+	case "add":
+		return c.clientAdd(args[1:])
+	case "list":
+		return c.clientList(args[1:])
+	case "remove":
+		return c.clientRemove(args[1:])
+	default:
+		c.say(c.stderr, "cli.unknown_command", "cmd", fmt.Sprintf("%q", "client "+args[0]))
+		c.say(c.stderr, "client.usage")
+		return 2
+	}
+}
+
+// clientPath is the file of a client: <config dir>/clients.d/NAME.yaml.
+func clientPath(configPath, name string) string { return config.ClientPath(configPath, name) }
+
+// includeLine is the line of the main config that makes it read clients.d.
+const includeLine = "include: [" + config.DefaultInclude + "]"
+
+func (c *cli) clientAdd(args []string) int {
+	fs := c.flags("client add")
+	path := c.configFlag(fs)
+	name := fs.String("name", "", i18n.T(c.lang, "flag.client_name"))
+	var keys, clusters, sources multiFlag
+	fs.Var(&keys, "key", i18n.T(c.lang, "flag.client_key"))
+	uri := fs.String("uri", "", i18n.T(c.lang, "flag.client_uri"))
+	cn := fs.String("cn", "", i18n.T(c.lang, "flag.client_cn"))
+	fs.Var(&clusters, "cluster", i18n.T(c.lang, "flag.client_cluster"))
+	maxSlots := fs.Int("max-slots", 0, i18n.T(c.lang, "flag.client_max_slots"))
+	fs.Var(&sources, "source", i18n.T(c.lang, "flag.client_source"))
+	update := fs.Bool("update", false, i18n.T(c.lang, "flag.client_update"))
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	switch {
+	case fs.NArg() != 0:
+		c.say(c.stderr, "client.add.usage")
+		return 2
+	case !clientNameRe.MatchString(*name):
+		c.say(c.stderr, "client.invalid_name", "name", fmt.Sprintf("%q", *name))
+		return 2
+	case len(clusters) == 0 || (len(keys) == 0 && *uri == "" && *cn == ""):
+		c.say(c.stderr, "client.add.usage")
+		return 2
+	}
+	// The whole configuration with the new file in place must be valid;
+	// otherwise nothing is written.
+	res, err := config.AddClient(*path, config.Client{Name: *name, URI: *uri, CN: *cn, PublicKeySHA256: keys,
+		Clusters: clusters, MaxSlots: *maxSlots}, sources, config.AddOptions{Update: *update})
+	if err != nil {
+		c.addClientError(*path, clientPath(*path, *name), err)
+		return 1
+	}
+	if res.Replaced {
+		c.say(c.stdout, "client.add.updated", "path", res.Path)
+	} else {
+		c.say(c.stdout, "client.add.written", "path", res.Path)
+	}
+	fmt.Fprint(c.stdout, indent(res.Body))
+	c.say(c.stdout, "client.applies", "interval", configPollInterval)
+	return 0
+}
+
+// addClientError reports why config.AddClient registered nothing.
+func (c *cli) addClientError(configPath, file string, err error) {
+	var exists *config.ClientExistsError
+	var invalid *config.InvalidError
+	var notIncluded *config.NotIncludedError
+	switch {
+	case errors.As(err, &exists):
+		c.say(c.stderr, "client.add.exists", "path", exists.Path)
+	case errors.As(err, &invalid):
+		fmt.Fprintln(c.stderr, c.errText(invalid.Err))
+		c.say(c.stderr, "client.nothing_changed")
+	case errors.As(err, &notIncluded):
+		c.say(c.stderr, "client.add.not_included", "config", configPath, "path", notIncluded.Path, "line", includeLine)
+	default:
+		c.fileError(file, err)
+	}
+}
+
+// indent shows a written file in the output, without its comment lines.
+func indent(b []byte) string {
+	var out strings.Builder
+	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		out.WriteString("  " + l + "\n")
+	}
+	return out.String()
+}
+
+// fileError reports a failed write or removal; a permission problem gets a
+// message that says what to do.
+func (c *cli) fileError(path string, err error) {
+	if errors.Is(err, iofs.ErrPermission) {
+		c.say(c.stderr, "client.permission", "path", path)
+		return
+	}
+	fmt.Fprintln(c.stderr, c.errText(err))
+}
+
+// clientView is one client of the effective configuration.
+type clientView struct {
+	Name     string   `json:"name,omitempty"`
+	URI      string   `json:"uri,omitempty"`
+	CN       string   `json:"cn,omitempty"`
+	Keys     []string `json:"public_key_sha256,omitempty"`
+	Clusters []string `json:"clusters"`
+	MaxSlots int      `json:"max_slots"`
+	// Slots — own slots in the clusters of the client by the state file;
+	// null when the state cannot be read.
+	Slots *int `json:"slots"`
+	// File — where the client is defined; Managed — in a file of its own in
+	// clients.d (`bannin client remove` can remove it).
+	File    string `json:"file"`
+	Managed bool   `json:"managed"`
+}
+
+// slotCount counts the own slots of the clusters by the state file; nil
+// state — unknown.
+func slotCount(st *state.State, clusters []string) *int {
+	if st == nil {
+		return nil
+	}
+	n := 0
+	for _, k := range clusters {
+		n += len(slotsOf(st, k))
+	}
+	return &n
+}
+
+// managedName returns the client name if file (as in Client.File) is a
+// client file of clients.d: clients.d/NAME.yaml next to the main config.
+func managedName(file string) (string, bool) {
+	if file == "" {
+		return "", false
+	}
+	name := strings.TrimSuffix(filepath.Base(file), ".yaml")
+	if !clientNameRe.MatchString(name) || file != filepath.Join(config.ClientsDir, name+".yaml") {
+		return "", false
+	}
+	return name, true
+}
+
+func (c *cli) clientList(args []string) int {
+	fs := c.flags("client list")
+	path := c.configFlag(fs)
+	asJSON := fs.Bool("json", false, i18n.T(c.lang, "flag.json"))
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	if fs.NArg() != 0 {
+		c.say(c.stderr, "client.usage")
+		return 2
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		fmt.Fprintln(c.stderr, c.errText(err))
+		return 1
+	}
+	// The state is read without the live server; unreadable (another user,
+	// no directory yet) — the slot numbers are simply unknown.
+	st, stErr := (&state.Store{Dir: cfg.State.Dir}).Load()
+	if stErr != nil {
+		st = nil
+	}
+	views := make([]clientView, 0, len(cfg.Clients))
+	for _, cl := range cfg.Clients {
+		v := clientView{Name: cl.Name, URI: cl.URI, CN: cl.CN, Keys: cl.PublicKeySHA256, Clusters: cl.Clusters,
+			MaxSlots: cl.MaxSlots, Slots: slotCount(st, cl.Clusters), File: cl.File()}
+		_, v.Managed = managedName(cl.File())
+		if v.File == "" {
+			v.File = filepath.Base(*path)
+		}
+		views = append(views, v)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(c.stdout)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(map[string]any{"config": *path, "clients": views})
+		return 0
+	}
+	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, i18n.T(c.lang, "client.list.header"))
+	for _, v := range views {
+		name := v.Name
+		if name == "" {
+			name = "-"
+		}
+		var id []string
+		if v.URI != "" {
+			id = append(id, v.URI)
+		}
+		if v.CN != "" {
+			id = append(id, "cn="+v.CN)
+		}
+		id = append(id, v.Keys...)
+		limit, slots := "-", "?"
+		if v.MaxSlots > 0 {
+			limit = fmt.Sprint(v.MaxSlots)
+		}
+		if v.Slots != nil {
+			slots = fmt.Sprint(*v.Slots)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, strings.Join(v.Clusters, ","), slots, limit, v.File, strings.Join(id, ","))
+	}
+	_ = tw.Flush()
+	if stErr != nil {
+		c.say(c.stderr, "client.list.state_unreadable", "error", c.errText(stErr))
+	}
+	return 0
+}
+
+// parseMixed parses flags that may come before and after positional
+// arguments (bannin client remove NAME -yes) and returns the positionals.
+func parseMixed(fs *flag.FlagSet, args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return pos, nil
+		}
+		pos = append(pos, fs.Arg(0))
+		args = fs.Args()[1:]
+	}
+}
+
+func (c *cli) clientRemove(args []string) int {
+	fs := c.flags("client remove")
+	path := c.configFlag(fs)
+	deleteSlots := fs.Bool("delete-slots", false, i18n.T(c.lang, "flag.client_delete_slots"))
+	yes := fs.Bool("yes", false, i18n.T(c.lang, "flag.client_yes"))
+	pos, err := parseMixed(fs, args)
+	if err != nil {
+		return 2
+	}
+	if len(pos) != 1 {
+		c.say(c.stderr, "client.remove.usage")
+		return 2
+	}
+	name := pos[0]
+	if !clientNameRe.MatchString(name) {
+		c.say(c.stderr, "client.invalid_name", "name", fmt.Sprintf("%q", name))
+		return 2
+	}
+	if *deleteSlots && !*yes {
+		c.say(c.stderr, "client.remove.needs_yes", "name", name)
+		return 2
+	}
+	cfg, err := config.Load(*path)
+	if err != nil {
+		fmt.Fprintln(c.stderr, c.errText(err))
+		return 1
+	}
+	file := clientPath(*path, name)
+	rel := filepath.Join(config.ClientsDir, name+".yaml")
+	if _, err := os.Stat(file); err != nil { // #nosec G703 -- the name is checked against clientNameRe, the directory comes from the config path
+		// No file of its own: say where the client is, if it exists at all.
+		for _, cl := range cfg.Clients {
+			if cl.Name != name {
+				continue
+			}
+			where := cl.File()
+			if where == "" {
+				where = *path
+			} else {
+				where = cfg.Abs(where)
+			}
+			c.say(c.stderr, "client.remove.not_managed", "name", name, "file", where)
+			return 1
+		}
+		c.say(c.stderr, "client.remove.not_found", "name", name, "path", file)
+		return 1
+	}
+	if !cfg.Includes(file) {
+		c.say(c.stderr, "client.remove.not_included", "path", file, "config", *path)
+		return 1
+	}
+	// The clusters of the file (normally one client).
+	var clusters []string
+	seen := map[string]bool{}
+	for _, cl := range cfg.Clients {
+		if cl.File() != rel {
+			continue
+		}
+		for _, k := range cl.Clusters {
+			if !seen[k] {
+				seen[k] = true
+				clusters = append(clusters, k)
+			}
+		}
+	}
+	// The configuration without the file must stay valid (the last client
+	// or the only allowed_sources cannot go this way): a broken config would
+	// not be applied by the service and would not start after a restart.
+	if _, err := config.LoadOverlay(*path, config.Overlay{file: nil}); err != nil {
+		fmt.Fprintln(c.stderr, c.errText(err))
+		c.say(c.stderr, "client.remove.would_break", "path", file)
+		return 1
+	}
+	if *deleteSlots {
+		e, err := setup(*path, false, c.stderr)
+		if err != nil {
+			fmt.Fprintln(c.stderr, c.errText(err))
+			return 1
+		}
+		st, err := e.store.Load()
+		if err != nil {
+			fmt.Fprintln(c.stderr, c.errText(err))
+			return 1
+		}
+		var slots []client.Slot
+		for _, k := range clusters {
+			slots = append(slots, slotsOf(st, k)...)
+		}
+		ctx, cancel := context.WithTimeout(c.ctx(context.Background()), 5*time.Minute)
+		defer cancel()
+		if code := c.deleteSlots(ctx, e, slots, true); code != 0 {
+			c.say(c.stderr, "client.remove.slots_failed", "path", file)
+			return code
+		}
+	}
+	if err := os.Remove(file); err != nil { // #nosec G703 -- as above: clients.d/<validated name>.yaml
+		c.fileError(file, err)
+		return 1
+	}
+	c.say(c.stdout, "client.remove.removed", "path", file)
+	c.say(c.stdout, "client.applies", "interval", configPollInterval)
+	if !*deleteSlots {
+		st, err := (&state.Store{Dir: cfg.State.Dir}).Load()
+		if err != nil {
+			st = nil
+		}
+		for _, k := range clusters {
+			n := slotCount(st, []string{k})
+			switch {
+			case n == nil:
+				c.say(c.stdout, "client.remove.slots_unknown", "cluster", k)
+			case *n > 0:
+				c.say(c.stdout, "client.remove.slots_stay", "cluster", k, "n", *n, "ttl", cfg.Peers.LeaseTTL)
+			}
+		}
+	}
+	return 0
+}
+
+// deleteSlots deletes own slots through the agent (the path of `bannin
+// delete`) and prints one line per slot; reconcile finishes removing
+// retired keys after a bulk deletion.
+func (c *cli) deleteSlots(ctx context.Context, e *env, slots []client.Slot, reconcile bool) int {
+	code := 0
+	for _, s := range slots {
+		res, err := e.ag.Delete(ctx, agent.Actor{Identity: "cli", Remote: "local"}, s)
+		if err != nil {
+			c.say(c.stdout, "delete.error", "slot", s, "error", c.errText(err))
+			code = 1
+			continue
+		}
+		out := fmt.Sprintf("%s: %s", s, res.Result)
+		if !res.Applied {
+			out += " (" + res.Problem.In(c.lang) + ")"
+		}
+		fmt.Fprintln(c.stdout, out)
+	}
+	if reconcile {
+		if _, err := e.ag.Reconcile(ctx, false); err != nil {
+			c.say(c.stderr, "reconcile.failed", "error", c.errText(err))
+			code = 1
+		}
+	}
+	return code
+}

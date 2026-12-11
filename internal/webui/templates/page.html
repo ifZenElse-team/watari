@@ -1,0 +1,95 @@
+{{define "langswitch" -}}
+<nav class="langs" aria-label="{{t "ui.lang.switch"}}">{{range .Langs}}<a href="?lang={{.Code}}" hreflang="{{.Code}}" lang="{{.Code}}" title="{{.Name}}"{{if .Current}} aria-current="true" class="cur"{{end}}>{{.Short}}</a>{{end}}</nav>
+{{- end}}
+
+{{define "login" -}}
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>{{t "ui.login.title"}} · {{.Title}} · watari</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="login-body">
+<main class="login">
+  {{template "langswitch" .}}
+  <h1><span class="login-mark" aria-hidden="true">⇄</span> {{.Title}} · watari</h1>
+  <p class="muted">{{t "ui.login.lead"}}</p>
+  <form method="post" action="/login" class="login-form">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label for="password">{{t "ui.login.password"}}</label>
+    <input id="password" name="password" type="password" autocomplete="current-password"
+           required maxlength="256" {{if .Disabled}}disabled{{else}}autofocus{{end}}
+           {{if .Error}}aria-describedby="login-error" aria-invalid="true"{{end}}>
+    {{if .Error}}<p id="login-error" class="form-error" role="alert">{{.Error}}</p>{{end}}
+    <button type="submit" {{if .Disabled}}disabled{{end}}>{{t "ui.login.submit"}}</button>
+  </form>
+</main>
+</body>
+</html>
+{{- end}}
+
+{{define "page" -}}
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex, nofollow">
+<title>{{.Verdict.Icon}} {{.Rep.Verdict}} · {{.Title}} · watari</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-protocol="{{.Protocol}}">
+<a class="skip" href="#main">{{t "ui.page.skip"}}</a>
+<header class="bar">
+  <div class="bar-title"><span class="login-mark" aria-hidden="true">⇄</span> <strong>{{.Title}}</strong> <span class="muted">{{t "ui.page.readonly"}}</span></div>
+  <p id="live" class="live" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span> <span id="live-text">{{t "ui.page.live_initial"}}</span></p>
+  {{template "langswitch" .}}
+  <form method="post" action="/logout" class="logout" id="logout">
+    <input type="hidden" name="csrf" value="{{.LogoutCSRF}}">
+    <button type="submit" class="link">{{t "ui.page.logout"}}</button>
+  </form>
+</header>
+<nav class="toc" aria-label="{{t "ui.toc.label"}}">
+  <a href="#s-matrix">{{t "ui.toc.matrix"}}</a><a href="#s-planned">{{t "ui.toc.planned"}}</a><a href="#s-issues">{{t "ui.toc.issues"}}</a><a href="#s-scaling">{{t "ui.toc.scaling"}}</a><a href="#s-rollout">{{t "ui.toc.rollout"}}</a><a href="#history">{{t "ui.toc.history"}}</a><a href="#s-servers">{{t "ui.toc.servers"}}</a><a href="#s-instances">{{t "ui.toc.instances"}}</a><a href="#s-tunnels">{{t "ui.toc.tunnels"}}</a><a href="#s-ctl">{{t "ui.toc.controller"}}</a><a href="#s-config">{{t "ui.toc.config"}}</a><a href="#raw">JSON</a>
+</nav>
+<main id="main">
+<section id="s-warnings" class="sec sec-warnings" data-section="warnings" aria-label="{{t "ui.warnings.region"}}">{{template "sec-warnings" .}}</section>
+<section id="s-head" class="sec" data-section="head" aria-label="{{t "ui.head.region"}}">{{template "sec-head" .}}</section>
+<section id="s-summary" class="sec" data-section="summary" aria-label="{{t "ui.summary.region"}}">{{template "sec-summary" .}}</section>
+<section id="s-planned" class="sec" data-section="planned" aria-labelledby="h-planned">{{template "sec-planned" .}}</section>
+<section id="s-matrix" class="sec" data-section="matrix" aria-labelledby="h-matrix">{{template "sec-matrix" .}}</section>
+<section id="s-issues" class="sec" data-section="issues" aria-labelledby="h-issues">{{template "sec-issues" .}}</section>
+<section id="s-scaling" class="sec" data-section="scaling" aria-labelledby="h-scaling">{{template "sec-scaling" .}}</section>
+<section id="s-rollout" class="sec" data-section="rollout" aria-labelledby="h-rollout">{{template "sec-rollout" .}}</section>
+<section id="history" class="sec" aria-labelledby="h-history">
+  <h2 id="h-history">{{t "ui.history.title"}}</h2>
+  <p class="muted small">{{t "ui.history.lead"}}</p>
+  <div id="spark" class="spark-grid"><p class="muted">{{t "ui.history.need_js"}}</p></div>
+  <h3>{{t "ui.history.events"}}</h3>
+  <ol id="events" class="events" reversed><li class="muted">{{t "ui.js.events_none"}}</li></ol>
+</section>
+<section id="s-servers" class="sec" data-section="servers" aria-labelledby="h-servers">{{template "sec-servers" .}}</section>
+<section id="s-instances" class="sec" data-section="instances" aria-labelledby="h-instances">{{template "sec-instances" .}}</section>
+<section id="s-tunnels" class="sec" data-section="tunnels" aria-labelledby="h-tunnels">{{template "sec-tunnels" .}}</section>
+<section id="s-ctl" class="sec" data-section="ctl" aria-labelledby="h-ctl">{{template "sec-ctl" .}}</section>
+<section id="s-config" class="sec" data-section="config" aria-labelledby="h-config">{{template "sec-config" .}}</section>
+<section id="raw" class="sec" aria-labelledby="h-raw">
+  <h2 id="h-raw">{{t "ui.raw.title"}}</h2>
+  <p class="muted small">{{t "ui.raw.lead"}}</p>
+  <details id="raw-box"><summary>{{t "ui.raw.show"}}</summary><div id="raw-tree" class="tree"></div></details>
+</section>
+</main>
+<footer class="foot muted small">{{t "ui.page.footer" "replica" .Server.Replica "version" .Server.Version "protocol" .Protocol}}</footer>
+<script type="application/json" id="i18n">{{.Dict}}</script>
+<script type="application/json" id="initial">{{.Initial}}</script>
+</body>
+</html>
+{{- end}}

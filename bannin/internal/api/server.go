@@ -1,0 +1,543 @@
+// Package api is the agent HTTPS API (mTLS only) and the local service port.
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/ifZenElse-team/watari/bannin/client"
+	"github.com/ifZenElse-team/watari/bannin/internal/agent"
+	"github.com/ifZenElse-team/watari/bannin/internal/config"
+	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+)
+
+// Server is the agent API. The config, certificates and rate limiter are
+// replaced live (PrepareConfig) — every handshake and request takes the
+// current ones.
+type Server struct {
+	cfg   atomic.Pointer[config.Config]
+	ag    *agent.Agent
+	log   *slog.Logger
+	m     *metrics.Metrics
+	certs atomic.Pointer[certStore]
+	lim   atomic.Pointer[limiter]
+	// join is set by EnableJoin; nil — no join endpoint for unknown clients.
+	join atomic.Pointer[joiner]
+}
+
+// New creates the API (reads the certificates — an error if they are missing or invalid).
+func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metrics) (*Server, error) {
+	certs, err := newCertStore(cfg.TLS, log, m)
+	if err != nil {
+		return nil, err
+	}
+	srv := &Server{ag: ag, log: log, m: m}
+	srv.cfg.Store(cfg)
+	srv.certs.Store(certs)
+	srv.lim.Store(newLimiter(cfg.Limits.RequestsPerMinute, cfg.Limits.Burst))
+	m.SetTLSMode(cfg.TLS.Mode)
+	return srv, nil
+}
+
+func (srv *Server) conf() *config.Config { return srv.cfg.Load() }
+
+// PrepareConfig checks a new config from the API side (when the tls section
+// changes — reads the new certificate files) and returns a function that
+// applies it. On error nothing changes.
+func (srv *Server) PrepareConfig(next *config.Config) (apply func(), err error) {
+	old := srv.conf()
+	certs := srv.certs.Load()
+	if next.TLS != old.TLS {
+		if certs, err = newCertStore(next.TLS, srv.log, nil); err != nil {
+			return nil, err
+		}
+		certs.m = srv.m
+	}
+	lim := srv.lim.Load()
+	if next.Limits.RequestsPerMinute != old.Limits.RequestsPerMinute || next.Limits.Burst != old.Limits.Burst {
+		lim = newLimiter(next.Limits.RequestsPerMinute, next.Limits.Burst)
+	}
+	return func() {
+		srv.certs.Store(certs)
+		srv.lim.Store(lim)
+		srv.cfg.Store(next)
+		srv.m.SetTLSMode(next.TLS.Mode)
+		if c, _ := certs.current(); c != nil && c.Leaf != nil {
+			srv.m.SetCert(c.Leaf.NotAfter, "")
+		}
+	}, nil
+}
+
+// sourceListener closes connections not from allowed_sources before TLS.
+// While a join token is active, its sources are accepted too (joinAdmits).
+type sourceListener struct {
+	net.Listener
+	srv *Server
+}
+
+func (l sourceListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		ap, perr := netip.ParseAddrPort(c.RemoteAddr().String())
+		if perr == nil && (l.srv.conf().SourceAllowed(ap.Addr()) || l.srv.joinAdmits(ap.Addr())) {
+			return c, nil
+		}
+		l.srv.m.Rejected("source")
+		l.srv.log.Warn("rejected: source address not allowed", "remote", c.RemoteAddr().String())
+		_ = c.Close()
+	}
+}
+
+// Listen opens the API port (TCP → source filter → TLS).
+func (srv *Server) Listen() (net.Listener, error) {
+	ln, err := net.Listen("tcp", srv.conf().Listen.API)
+	if err != nil {
+		return nil, err
+	}
+	return srv.Wrap(ln), nil
+}
+
+// Wrap wraps a ready listener with the source filter and TLS (tests).
+func (srv *Server) Wrap(ln net.Listener) net.Listener {
+	return tls.NewListener(sourceListener{Listener: ln, srv: srv}, srv.tlsConfig())
+}
+
+// HTTPServer returns an http.Server with limits.
+func (srv *Server) HTTPServer() *http.Server {
+	return &http.Server{
+		Handler: srv,
+		// Connection accept time ≈ handshake time: the client certificate
+		// validity is checked against it when re-verified per request (mixed).
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+			return context.WithValue(ctx, keyConnTime, time.Now())
+		},
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      90 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    8 << 10,
+		ErrorLog:          log.New(&slogWriter{log: srv.log, m: srv.m}, "", 0),
+	}
+}
+
+// slogWriter sends http.Server errors (failed TLS handshakes) to the log.
+type slogWriter struct {
+	log *slog.Logger
+	m   *metrics.Metrics
+}
+
+func (w *slogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimSpace(string(p))
+	if strings.Contains(msg, "TLS handshake error") {
+		w.m.Rejected("tls")
+	}
+	w.log.Warn("http", "message", msg)
+	return len(p), nil
+}
+
+type ctxKey int
+
+const (
+	keyActor ctxKey = iota
+	keyConnTime
+)
+
+type reqInfo struct {
+	client config.Client
+	actor  agent.Actor
+	id     string
+	lang   i18n.Lang // language of human-readable response fields
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// LangOf returns the language of human-readable response fields: the
+// Accept-Language header, otherwise the configured language, otherwise English.
+func LangOf(r *http.Request, cfg *config.Config) i18n.Lang {
+	return i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"), cfg.Lang())
+}
+
+// ServeHTTP is the entry: source, certificate, identity, rate limit, body size, route.
+func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	cfg := srv.conf()
+	lang := LangOf(r, cfg)
+	w.Header().Set("Content-Language", string(lang))
+	w.Header().Add("Vary", "Accept-Language")
+	defer func() {
+		if v := recover(); v != nil {
+			srv.log.Error("panic in handler", "panic", fmt.Sprint(v))
+			writeErr(w, lang, http.StatusInternalServerError, client.CodeInternal, i18n.M("agent.internal"))
+		}
+	}()
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
+	// The join path is also open to the sources of an active join token.
+	isJoin := r.URL.Path == joinPath && r.URL.RawPath == ""
+	admitted := err == nil && (cfg.SourceAllowed(ap.Addr()) || isJoin && srv.joinAdmits(ap.Addr()))
+	if !admitted {
+		srv.m.Rejected("source")
+		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
+		return
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		srv.m.Rejected("no_certificate")
+		writeErr(w, lang, http.StatusUnauthorized, client.CodeUnauthenticated, i18n.M("api.no_certificate"))
+		return
+	}
+	// The client is identified anew on every request from the current config:
+	// a client removed from clients (or its fingerprint) loses access on
+	// already open connections too.
+	at, _ := r.Context().Value(keyConnTime).(time.Time)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, pool := srv.certs.Load().current()
+	cl, actor, reason := authenticate(cfg, pool, *r.TLS, at)
+	if reason != "" {
+		// A client the agent does not know may do one thing, and only while a
+		// join token for its address is active: present the token.
+		if isJoin && srv.joinAdmits(ap.Addr()) {
+			srv.serveJoin(w, r, cfg, lang, ap.Addr().Unmap(), r.TLS.PeerCertificates[0])
+			return
+		}
+		srv.m.Rejected(reason)
+		// It got this far only because a join token let its handshake through
+		// (or its rule was removed a moment ago): do not keep the connection.
+		w.Header().Set("Connection", "close")
+		writeErr(w, lang, http.StatusForbidden, client.CodeUnauthenticated, i18n.M("api.client_not_allowed"))
+		return
+	}
+	info := &reqInfo{client: cl, actor: agent.Actor{Identity: actor, Remote: ap.Addr().String(),
+		Clusters: cl.Clusters, MaxSlots: cl.MaxSlots}, id: newID(), lang: lang}
+	if !srv.lim.Load().allow(cl.Identity()) {
+		srv.m.Rejected("rate_limit")
+		w.Header().Set("Retry-After", "10")
+		writeErr(w, lang, http.StatusTooManyRequests, client.CodeRateLimited, i18n.M("api.rate_limited"))
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, cfg.Limits.MaxBodyBytes)
+	ctx := i18n.WithLang(context.WithValue(r.Context(), keyActor, info), lang)
+	r = r.WithContext(ctx)
+	srv.route(w, r, info)
+}
+
+// route dispatches /v1. The path is compared unescaped: "%2F" and the like
+// give 404, not another slot.
+func (srv *Server) route(w http.ResponseWriter, r *http.Request, info *reqInfo) {
+	if r.URL.RawPath != "" || r.URL.RawQuery != "" && r.Method != http.MethodGet {
+		writeErr(w, info.lang, http.StatusNotFound, client.CodeNotFound, i18n.M("api.no_route"))
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if len(parts) < 2 || parts[0] != client.APIVersion {
+		writeErr(w, info.lang, http.StatusNotFound, client.CodeNotFound, i18n.M("api.no_route"))
+		return
+	}
+	switch {
+	case len(parts) == 2 && parts[1] == "server":
+		srv.only(w, r, http.MethodGet, srv.getServer)
+	case len(parts) == 2 && parts[1] == "peers":
+		srv.only(w, r, http.MethodGet, srv.listPeers)
+	case len(parts) == 2 && parts[1] == "renew":
+		srv.only(w, r, http.MethodPost, srv.renewMany)
+	case len(parts) == 2 && parts[1] == "join":
+		// A registered client has nothing to join; an unknown one never gets
+		// here (ServeHTTP, serveJoin).
+		srv.only(w, r, http.MethodPost, srv.joinKnown)
+	case len(parts) == 4 && parts[1] == "peers":
+		slot, ok := srv.slotFrom(w, parts[2], parts[3], info)
+		if !ok {
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			srv.getPeer(w, r, slot)
+		case http.MethodPut:
+			srv.putPeer(w, r, slot, info)
+		case http.MethodDelete:
+			srv.deletePeer(w, r, slot, info)
+		default:
+			w.Header().Set("Allow", "GET, PUT, DELETE")
+			writeErr(w, info.lang, http.StatusMethodNotAllowed, client.CodeMethodNotAllowed, i18n.M("api.method_not_allowed"))
+		}
+	case len(parts) == 5 && parts[1] == "peers" && parts[4] == "renew":
+		slot, ok := srv.slotFrom(w, parts[2], parts[3], info)
+		if !ok {
+			return
+		}
+		srv.only(w, r, http.MethodPost, func(w http.ResponseWriter, r *http.Request) {
+			srv.renew(w, r, []client.Slot{slot}, info, true)
+		})
+	default:
+		writeErr(w, info.lang, http.StatusNotFound, client.CodeNotFound, i18n.M("api.no_route"))
+	}
+}
+
+func (srv *Server) only(w http.ResponseWriter, r *http.Request, method string, h http.HandlerFunc) {
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		writeErr(w, i18n.FromContext(r.Context()), http.StatusMethodNotAllowed, client.CodeMethodNotAllowed, i18n.M("api.method_not_allowed"))
+		return
+	}
+	h(w, r)
+}
+
+// slotFrom checks the slot and the client's right to its cluster.
+func (srv *Server) slotFrom(w http.ResponseWriter, cluster, instance string, info *reqInfo) (client.Slot, bool) {
+	slot, err := client.MakeSlot(cluster, instance)
+	if err != nil {
+		writeErr(w, info.lang, http.StatusBadRequest, client.CodeInvalidSlot, i18n.M("api.invalid_slot"))
+		return client.Slot{}, false
+	}
+	if !slices.Contains(info.client.Clusters, slot.Cluster) {
+		srv.m.Rejected("cluster")
+		srv.log.Warn("audit", "op", "access", "actor", info.actor.Identity, "remote", info.actor.Remote,
+			"slot", slot.String(), "result", "error", "code", client.CodeForbiddenCluster)
+		writeErr(w, info.lang, http.StatusForbidden, client.CodeForbiddenCluster, i18n.M("api.forbidden_cluster", "cluster", slot.Cluster))
+		return client.Slot{}, false
+	}
+	return slot, true
+}
+
+func (info *reqInfo) allowed(s client.Slot) bool {
+	return slices.Contains(info.client.Clusters, s.Cluster)
+}
+
+func (srv *Server) getServer(w http.ResponseWriter, r *http.Request) {
+	si, err := srv.ag.Server(r.Context())
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, si)
+}
+
+// liveParam parses ?live=: 1/true (default) — with the live interface,
+// 0/false — without it (`awg show` is not called). Anything else — 400.
+func liveParam(w http.ResponseWriter, r *http.Request) (live, ok bool) {
+	switch r.URL.Query().Get("live") {
+	case "", "1", "true":
+		return true, true
+	case "0", "false":
+		return false, true
+	default:
+		writeErr(w, i18n.FromContext(r.Context()), http.StatusBadRequest, client.CodeBadRequest, i18n.M("api.live_param"))
+		return false, false
+	}
+}
+
+func (srv *Server) listPeers(w http.ResponseWriter, r *http.Request) {
+	info := r.Context().Value(keyActor).(*reqInfo)
+	live, ok := liveParam(w, r)
+	if !ok {
+		return
+	}
+	l, err := srv.ag.ListOpts(r.Context(), info.allowed, live)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+func (srv *Server) getPeer(w http.ResponseWriter, r *http.Request, slot client.Slot) {
+	live, ok := liveParam(w, r)
+	if !ok {
+		return
+	}
+	p, err := srv.ag.GetOpts(r.Context(), slot, live)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	if p == nil {
+		writeErr(w, i18n.FromContext(r.Context()), http.StatusNotFound, client.CodeNotFound, i18n.M("api.slot_not_found"))
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (srv *Server) putPeer(w http.ResponseWriter, r *http.Request, slot client.Slot, info *reqInfo) {
+	var req client.PutRequest
+	if !srv.decode(w, r, &req) {
+		return
+	}
+	res, err := srv.ag.Put(r.Context(), info.actor, slot, req)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	status := http.StatusOK
+	if res.Result == client.ResultCreated {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, client.PutResponse{Result: res.Result, Peer: res.Peer, Applied: res.Applied,
+		Problem: res.Problem.In(info.lang), Server: res.Server})
+}
+
+func (srv *Server) deletePeer(w http.ResponseWriter, r *http.Request, slot client.Slot, info *reqInfo) {
+	res, err := srv.ag.Delete(r.Context(), info.actor, slot)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, client.DeleteResponse{Slot: slot, Result: res.Result, Applied: res.Applied, Problem: res.Problem.In(info.lang)})
+}
+
+func (srv *Server) renewMany(w http.ResponseWriter, r *http.Request) {
+	info := r.Context().Value(keyActor).(*reqInfo)
+	var req client.RenewRequest
+	if !srv.decode(w, r, &req) {
+		return
+	}
+	if maxSlots := srv.conf().Limits.MaxRenewSlots; len(req.Slots) == 0 || len(req.Slots) > maxSlots {
+		writeErr(w, info.lang, http.StatusBadRequest, client.CodeBadRequest, i18n.M("api.renew_slots", "max", maxSlots))
+		return
+	}
+	srv.renew(w, r, req.Slots, info, false)
+}
+
+func (srv *Server) renew(w http.ResponseWriter, r *http.Request, slots []client.Slot, info *reqInfo, single bool) {
+	res, err := srv.ag.Renew(r.Context(), info.actor, slots, info.allowed)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	if single { // POST /v1/peers/{c}/{i}/renew
+		if res.Results[0].Result == client.ResultNotFound {
+			writeErr(w, info.lang, http.StatusNotFound, client.CodeNotFound, i18n.M("api.slot_not_found"))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// decode parses JSON strictly: one object, no unknown fields.
+func (srv *Server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	lang := i18n.FromContext(r.Context())
+	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
+		writeErr(w, lang, http.StatusUnsupportedMediaType, client.CodeBadRequest, i18n.M("api.content_type"))
+		return false
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeErr(w, lang, http.StatusRequestEntityTooLarge, client.CodeBodyTooLarge, i18n.M("api.body_too_large", "max", mbe.Limit))
+			return false
+		}
+		writeErr(w, lang, http.StatusBadRequest, client.CodeBadRequest, i18n.M("api.body_unreadable"))
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		code, msg := client.CodeBadRequest, i18n.M("api.body_schema")
+		var se *json.SyntaxError
+		if errors.As(err, &se) {
+			msg = i18n.M("api.body_invalid_json")
+		} else if strings.HasPrefix(err.Error(), "json: unknown field") {
+			msg = i18n.M("api.body_unknown_field")
+		} else if errors.Is(err, client.ErrInvalidSlot) {
+			code, msg = client.CodeInvalidSlot, i18n.M("api.invalid_slot")
+		}
+		writeErr(w, lang, http.StatusBadRequest, code, msg)
+		return false
+	}
+	if dec.More() {
+		writeErr(w, lang, http.StatusBadRequest, client.CodeBadRequest, i18n.M("api.body_trailing"))
+		return false
+	}
+	return true
+}
+
+// statusOf maps a machine code to an HTTP status.
+func statusOf(code string) int {
+	switch code {
+	case client.CodeInvalidSlot, client.CodeInvalidPublicKey, client.CodeInvalidPSK, client.CodeInvalidLabel, client.CodeBadRequest:
+		return http.StatusBadRequest
+	case client.CodePublicKeyInUse, client.CodeSlotLimit, client.CodeAddressExhausted,
+		client.CodeAlreadyRegistered, client.CodeJoinConflict:
+		return http.StatusConflict
+	case client.CodeNotFound:
+		return http.StatusNotFound
+	case client.CodeReadOnly, client.CodeServerUnavailable, client.CodeBusy:
+		return http.StatusServiceUnavailable
+	case client.CodeServerState:
+		return http.StatusBadGateway
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func (srv *Server) agentErr(w http.ResponseWriter, r *http.Request, err error) {
+	code := agent.CodeOf(err)
+	if code == client.CodeInternal {
+		srv.log.Error("internal error", "error", err.Error())
+	}
+	if code == client.CodeServerUnavailable || code == client.CodeBusy {
+		w.Header().Set("Retry-After", "30")
+	}
+	writeErr(w, i18n.FromContext(r.Context()), statusOf(code), code, agent.MessageOf(err))
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+}
+
+// writeErr writes the error body: the machine code is always English, the
+// message is rendered in lang.
+func writeErr(w http.ResponseWriter, lang i18n.Lang, status int, code string, msg i18n.Message) {
+	writeJSON(w, status, client.ErrorBody{Error: client.ErrorInfo{Code: code, Message: msg.In(lang)}})
+}
+
+// LocalHandler serves the local port: /healthz and /metrics (127.0.0.1/::1 only).
+func LocalHandler(ag *agent.Agent, m *metrics.Metrics) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		ok, reason := ag.Health()
+		if !ok {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "fail", "reason": reason})
+			return
+		}
+		body := map[string]string{"status": "ok"}
+		if reason != "" {
+			body["note"] = reason
+		}
+		writeJSON(w, http.StatusOK, body)
+	})
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = m.WriteTo(w)
+	})
+	return mux
+}

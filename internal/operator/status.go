@@ -1,0 +1,293 @@
+package operator
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/i18n"
+)
+
+// engineReport is the part of the controller's GET /status that the operator
+// needs (contract schema_version 3, docs/reference.md, "The GET /status
+// contract"). Its texts are in the language the operator asked for (?lang=).
+type engineReport struct {
+	Verdict  string `json:"verdict"`
+	Reason   string `json:"reason"`
+	Changing bool   `json:"changing"`
+	Issues   []struct {
+		Severity string `json:"severity"`
+		Kind     string `json:"kind"`
+		Text     string `json:"text"`
+	} `json:"issues"`
+	Summary struct {
+		InstancesExpected int `json:"instances_expected"`
+		InstancesVisible  int `json:"instances_visible"`
+		InstancesReady    int `json:"instances_ready"`
+	} `json:"summary"`
+	Upstreams []struct {
+		Name             string `json:"name"`
+		State            string `json:"state"`
+		HealthyInstances int    `json:"healthy_instances"`
+		TotalInstances   int    `json:"total_instances"`
+		Exit             struct {
+			IP      string `json:"ip"`
+			Country string `json:"country"`
+		} `json:"exit"`
+		Agent *struct {
+			Reachable bool `json:"reachable"`
+			Join      *struct {
+				State string `json:"state"`
+				Error string `json:"error"`
+			} `json:"join"`
+		} `json:"agent"`
+	} `json:"upstreams"`
+	Accounts struct {
+		Enabled               bool   `json:"enabled"`
+		Servers               int    `json:"servers"`
+		ServersReachable      int    `json:"servers_reachable"`
+		ClientKeyFingerprint  string `json:"client_key_fingerprint"`
+		Decommission          bool   `json:"decommission"`
+		Decommissioned        bool   `json:"decommissioned"`
+		DecommissionRemaining int    `json:"decommission_remaining"`
+		DecommissionText      string `json:"decommission_text"`
+	} `json:"accounts"`
+	Scaling struct {
+		Mode string `json:"mode"`
+	} `json:"scaling"`
+	Planned struct {
+		Changes []struct {
+			Text string `json:"text"`
+		} `json:"changes"`
+	} `json:"planned"`
+	Rollout struct {
+		Phase       string `json:"phase"`
+		PhaseText   string `json:"phase_text"`
+		Canary      string `json:"canary"`
+		Updated     int    `json:"updated"`
+		Total       int    `json:"total"`
+		PromoteHint string `json:"promote_hint"`
+		Target      *struct {
+			Version string `json:"version"`
+		} `json:"target"`
+	} `json:"rollout"`
+	Versions []struct {
+		Version string `json:"version"`
+	} `json:"versions"`
+}
+
+// issueScalingCapacity is the controller issue kind "more instances requested
+// than can be placed" (controller.IssueScalingCapacity; a test keeps them equal).
+const issueScalingCapacity = "scaling_capacity"
+
+// camel turns a controller issue kind (snake_case) into a machine-readable
+// CamelCase reason.
+func camel(kind string) string {
+	var b strings.Builder
+	for p := range strings.SplitSeq(kind, "_") {
+		if p == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(p[:1]) + p[1:])
+	}
+	return b.String()
+}
+
+// statusInput is what the status is built from.
+type statusInput struct {
+	eg          *v1.Egress
+	rep         *engineReport // nil: the controller state was not received
+	pollErr     string
+	ctlReady    int32
+	statusURL   string
+	applyReason string       // Reconciled or the reason of the apply error
+	applyMsg    i18n.Message // its message
+	peers       *v1.PeersStatus
+	now         time.Time
+	prev        *v1.EgressStatus
+	lang        i18n.Lang // operator language of the messages
+	// msgs, when not nil, receives the message of every condition set (by
+	// condition type), for callers that need it in another language.
+	msgs map[string]i18n.Message
+}
+
+// buildStatus builds the object status from the controller state and the
+// result of applying the objects.
+func buildStatus(in statusInput) *v1.EgressStatus {
+	st := &v1.EgressStatus{ObservedGeneration: in.eg.Metadata.Generation, Peers: in.peers}
+	st.Controller = v1.ControllerStatus{ReadyReplicas: in.ctlReady, StatusURL: in.statusURL, PollError: in.pollErr}
+	var prevConds []v1.Condition
+	if in.prev != nil {
+		prevConds = in.prev.Conditions
+		st.Controller.LastPollTime = in.prev.Controller.LastPollTime
+	}
+	conds := prevConds
+	set := func(typ, status, reason string, m i18n.Message) {
+		conds = setCondition(conds, v1.Condition{Type: typ, Status: status, Reason: reason, Message: m.In(in.lang),
+			ObservedGeneration: in.eg.Metadata.Generation}, in.now)
+		if in.msgs != nil {
+			in.msgs[typ] = m
+		}
+	}
+	if in.applyReason == ReasonReconciled {
+		set(v1.CondReconciled, "True", in.applyReason, in.applyMsg)
+	} else {
+		set(v1.CondReconciled, "False", in.applyReason, in.applyMsg)
+	}
+	r := in.rep
+	if r == nil {
+		st.Verdict = "unknown"
+		reason, m := ReasonControllerStarting, i18n.M("op.controller_starting")
+		if in.pollErr != "" {
+			reason, m = ReasonControllerUnreachable, i18n.M("op.controller_unreachable", "error", in.pollErr)
+		}
+		st.Reason, st.Message = reason, m.In(in.lang)
+		set(v1.CondReady, "Unknown", reason, m)
+		set(v1.CondDegraded, "Unknown", reason, m)
+		set(v1.CondProgressing, "Unknown", reason, m)
+		if in.prev != nil { // keep the last known state
+			st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = in.prev.Copies, in.prev.Ready, in.prev.Version, in.prev.Rollout, in.prev.Servers
+		}
+		st.Conditions = conds
+		return st
+	}
+	st.Controller.LastPollTime = in.now.UTC().Format(time.RFC3339)
+	st.Verdict, st.Changing = r.Verdict, r.Changing
+	st.Copies = v1.CopiesStatus{Mode: r.Scaling.Mode, Desired: int32(r.Summary.InstancesExpected),
+		Total: int32(r.Summary.InstancesVisible), Ready: int32(r.Summary.InstancesReady)}
+	if st.Copies.Mode == "" {
+		st.Copies.Mode = in.eg.Spec.Copies.Mode
+	}
+	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, st.Copies.Desired)
+	if r.Rollout.Target != nil {
+		st.Version = r.Rollout.Target.Version
+	}
+	if st.Version == "" && len(r.Versions) == 1 {
+		st.Version = r.Versions[0].Version
+	}
+	st.Rollout = v1.RolloutStatus{Phase: r.Rollout.Phase, Canary: r.Rollout.Canary, Updated: int32(r.Rollout.Updated),
+		Total: int32(r.Rollout.Total), Hint: r.Rollout.PromoteHint, Message: r.Rollout.PhaseText}
+	if r.Rollout.Target != nil {
+		st.Rollout.Target = r.Rollout.Target.Version
+	}
+	for _, u := range r.Upstreams {
+		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances)}
+		ss.ExitIP, ss.ExitCountry = u.Exit.IP, u.Exit.Country
+		if u.Agent != nil && r.Accounts.Enabled {
+			ok := u.Agent.Reachable
+			ss.AgentReachable = &ok
+			if j := u.Agent.Join; j != nil {
+				ss.AgentJoin = j.State
+				if j.State == joinFailed {
+					ss.AgentJoinMessage = j.Error
+				}
+			}
+		}
+		st.Servers = append(st.Servers, ss)
+	}
+	if st.Peers != nil && r.Accounts.Enabled {
+		st.Peers.Servers, st.Peers.ServersReachable = int32(r.Accounts.Servers), int32(r.Accounts.ServersReachable)
+		if r.Accounts.ClientKeyFingerprint != "" {
+			st.Peers.ClientKeyFingerprint = r.Accounts.ClientKeyFingerprint
+		}
+	}
+	// Ready / Degraded follow the verdict; the reason is the most important
+	// issue. Its text comes from the controller, already in the operator
+	// language.
+	top := ""
+	text := r.Reason
+	for _, is := range r.Issues {
+		if is.Severity == "critical" || is.Severity == "degraded" || is.Severity == "unknown" {
+			top, text = is.Kind, is.Text
+			break
+		}
+	}
+	switch r.Verdict {
+	case "ok":
+		m := i18n.M("op.all_healthy", "ready", st.Copies.Ready, "desired", st.Copies.Desired)
+		st.Reason, st.Message = ReasonAllHealthy, m.In(in.lang)
+		set(v1.CondReady, "True", ReasonAllHealthy, m)
+		set(v1.CondDegraded, "False", ReasonAllHealthy, m)
+	default:
+		reason := camel(top)
+		if reason == "" {
+			reason = ReasonVerdictDegraded
+		}
+		st.Reason, st.Message = reason, text
+		status := "False"
+		if r.Verdict == "unknown" {
+			status = "Unknown"
+		}
+		set(v1.CondReady, status, reason, i18n.Plain(text))
+		set(v1.CondDegraded, map[bool]string{true: "Unknown", false: "True"}[r.Verdict == "unknown"], reason, i18n.Plain(text))
+	}
+	// CapacityLimited: a warning of the controller that does not change the
+	// verdict (the egress works with fewer instances than requested), so
+	// without a condition of its own it would be invisible in the object.
+	capText := ""
+	for _, is := range r.Issues {
+		if is.Kind == issueScalingCapacity {
+			capText = is.Text
+			break
+		}
+	}
+	if capText != "" {
+		set(v1.CondCapacityLimited, "True", ReasonScalingCapacity, i18n.Plain(capText))
+	} else {
+		set(v1.CondCapacityLimited, "False", ReasonCapacityFits, i18n.M("op.capacity_fits"))
+	}
+	// Progressing: a rollout or a planned change.
+	switch ph := r.Rollout.Phase; {
+	case ph == "waiting_promotion":
+		set(v1.CondProgressing, "True", ReasonRolloutWaiting, i18n.M("op.rollout_waiting", "version", st.Rollout.Target, "canary", st.Rollout.Canary, "hint", st.Rollout.Hint))
+	case ph == "canary" || ph == "verify" || ph == "promoting" || ph == "blocked":
+		set(v1.CondProgressing, "True", ReasonRolloutInProgress, i18n.M("op.rollout_in_progress", "version", st.Rollout.Target, "phase", st.Rollout.Message))
+	case r.Changing:
+		t := ""
+		if len(r.Planned.Changes) > 0 {
+			t = r.Planned.Changes[0].Text
+		}
+		set(v1.CondProgressing, "True", ReasonChangeInProgress, i18n.M("op.change_in_progress", "text", t))
+	default:
+		set(v1.CondProgressing, "False", ReasonStable, i18n.M("op.stable"))
+	}
+	st.Conditions = conds
+	return st
+}
+
+// setCondition sets a condition, keeping the transition time if the status
+// has not changed.
+func setCondition(conds []v1.Condition, c v1.Condition, now time.Time) []v1.Condition {
+	c.LastTransitionTime = now.UTC().Format(time.RFC3339)
+	out := make([]v1.Condition, 0, len(conds)+1)
+	found := false
+	for _, old := range conds {
+		if old.Type != c.Type {
+			out = append(out, old)
+			continue
+		}
+		found = true
+		if old.Status == c.Status {
+			c.LastTransitionTime = old.LastTransitionTime
+		}
+		out = append(out, c)
+	}
+	if !found {
+		out = append(out, c)
+	}
+	return out
+}
+
+// condition returns the condition of the given type (nil if none).
+func condition(st *v1.EgressStatus, typ string) *v1.Condition {
+	if st == nil {
+		return nil
+	}
+	for i := range st.Conditions {
+		if st.Conditions[i].Type == typ {
+			return &st.Conditions[i]
+		}
+	}
+	return nil
+}

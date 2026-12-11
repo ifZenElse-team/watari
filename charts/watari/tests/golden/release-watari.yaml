@@ -1,0 +1,358 @@
+---
+# Source: watari/templates/deployment.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: egress-operator
+      app.kubernetes.io/instance: watari
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+automountServiceAccountToken: true
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: watari-operator
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+rules:
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses]
+    verbs: [get, list, watch, patch]
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses/status, egresses/finalizers]
+    verbs: [update]
+  # update: only when taking over an object of a previous installation (full replacement).
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, patch, update]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [statefulsets, deployments]
+    verbs: [get, create, patch, update]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, update, delete]
+  # The controller of every Egress: its ServiceAccount and a RoleBinding to the controller role.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind]
+    resourceNames: ["watari-operator-controller"]
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+    resourceNames: [kube-system]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [get, update]
+    resourceNames: ["watari-operator-controller-nodes"]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind]
+    resourceNames: ["watari-operator-controller-nodes"]
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: watari-operator-controller
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+rules:
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    verbs: [get, update]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list, watch, create, update, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: watari-operator-controller-nodes
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list, watch]
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: watari-operator
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: watari-operator
+subjects:
+  - kind: ServiceAccount
+    name: watari-operator
+    namespace: watari-system
+---
+# Source: watari/templates/rbac.yaml
+# The operator keeps the subjects equal to the controllers of the Egress
+# objects it sees (ServiceAccount egress-controller-<name> in the object's
+# namespace): added with the object, removed with it. The chart leaves the
+# subjects field out on purpose: the list belongs to the operator, and a field
+# the chart does not set is not contested on helm upgrade (with server-side
+# apply an empty list here was a conflict that needed --force-conflicts).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: watari-operator-controller-nodes
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: watari-operator-controller-nodes
+---
+# Source: watari/templates/rbac.yaml
+# Lease of the operator leader: always in its own namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: watari-operator-lease
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, update]
+    resourceNames: [watari-operator]
+---
+# Source: watari/templates/rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: watari-operator-lease
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: watari-operator-lease
+subjects:
+  - kind: ServiceAccount
+    name: watari-operator
+    namespace: watari-system
+---
+# Source: watari/templates/deployment.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  selector:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+---
+# Source: watari/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: egress-operator
+      app.kubernetes.io/instance: watari
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: egress-operator
+        app.kubernetes.io/instance: watari
+    spec:
+      serviceAccountName: watari-operator
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: egress-operator
+                    app.kubernetes.io/instance: watari
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: "registry.example.com/watari:dev"
+          imagePullPolicy: IfNotPresent
+          args: ["operator"]
+          env:
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: EGRESS_IMAGE
+              value: "registry.example.com/watari:dev"
+            # Empty: all namespaces (watch.mode all).
+            - name: EGRESS_WATCH_NAMESPACE
+              value: ""
+            - name: EGRESS_CONTROLLER_ROLE
+              value: "watari-operator-controller"
+            - name: EGRESS_CONTROLLER_ROLE_KIND
+              value: "ClusterRole"
+            - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
+              value: "watari-operator-controller-nodes"
+            - name: EGRESS_LEASE
+              value: watari-operator
+            - name: EGRESS_LANG
+              value: "en"
+            - name: EGRESS_LOG_LEVEL
+              value: "info"
+            - name: GOMEMLIMIT
+              valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}
+          ports:
+            - name: metrics
+              containerPort: 9090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            limits:
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 32Mi
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 20
+            failureThreshold: 3
+---
+# Source: watari/templates/crd.yaml
+# Generated by hack/gen from api/v1alpha1. Do not edit by hand (`go generate ./...`).

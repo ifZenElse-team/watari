@@ -1,0 +1,172 @@
+# Full Egress: every spec block with explanations. Values equal to the
+# defaults are marked "(default)". Addresses and keys are placeholders
+# (example.com, RFC 5737). Reference: docs/operator.md. A Russian variant:
+# examples/full.ru.yaml.
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+  namespace: watari
+  annotations:
+    # Rollout promotion (overrides spec.rollout.promote), set by a person:
+    #   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
+    # watari.ifzenelse.space/promote: v1.6.0
+spec:
+  image:
+    repository: ""                # empty: the operator image (default)
+    tag: ""                       # another instance version: a rollout with a canary and a promotion gate
+    pullPolicy: IfNotPresent
+  imagePullSecrets: []            # [{name: registry-credentials}]
+  logLevel: info
+  language: en                    # language of the instances and the controller: en | ru; empty: the operator language (chart value lang)
+
+  copies:
+    mode: daemonset               # fixed: count instances; daemonset: one instance per node
+    count: 3                      # for fixed
+    min: 1
+    manage: true                  # false: dry run, only shows what it would do
+    nodeSelector:
+      node-role.example.com/egress: "true"
+    tolerations: []
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {memory: 256Mi}
+    priorityClassName: ""
+    podLabels: {}
+    podAnnotations: {}
+    terminationGracePeriodSeconds: 35
+    minReadySeconds: 60
+    changeInterval: 2m
+    switchGrace: 20m
+    startGrace: 3m
+    maintenanceGrace: 30m
+
+  servers:
+    - name: vpn-1                 # keySource: managed, the key is generated in the instance
+      endpoint: vpn-1.example.com:51820
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      agent:
+        url: https://vpn-1.example.com:7443
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
+        joinTokenSecretRef:       # optional: one-time join token (`bannin token create` on the server),
+          name: vpn-1-join        # the agent registers this cluster by itself; the Secret may be deleted afterwards
+          key: token
+      title: VPN-01
+      hosting: HostCo
+      city: Amsterdam
+      country: NL
+    - name: vpn-2                 # keySource: file, keys from the Secret tunnels.keysSecretName
+      keySource: file
+      endpoint: 198.51.100.20:51820
+      title: VPN-02
+      country: SE
+
+  tunnels:
+    dns: [1.1.1.1, 1.0.0.1]
+    mtu: 0
+    keysSecretName: watari-tunnels   # keys "<instance>.vpn-2.conf" (raw AmneziaVPN export)
+    endpointResolveInterval: 5m
+
+  peers:
+    cluster: my-cluster           # empty: made by the operator ("<name>-<id>", see status.peers.cluster); different for Egress objects sharing an agent
+    clientSecretName: ""          # empty: the operator creates the pair in the Secret watari-peers-client
+    caSecretRef: null             # {name: agents-ca, key: ca.crt}: verify the agents against a CA
+    interval: 30s
+    renewInterval: 1h
+    orphanAfter: 30m
+    activeHandshake: 3m
+    pendingGrace: 2m
+    requestTimeout: 15s
+    label: ""
+
+  health:
+    targets:
+      - https://www.cloudflare.com/cdn-cgi/trace
+      - https://www.gstatic.com/generate_204
+    interval: 15s
+    timeout: 5s
+    fall: 2
+    rise: 2
+
+  exitDetection:
+    enabled: true
+    url: https://www.cloudflare.com/cdn-cgi/trace
+    format: cloudflare-trace
+    interval: 5m
+
+  proxy:
+    httpPort: 8888
+    socks5Port: 1080              # 0: disabled
+    maxConnections: 1024
+    connectTimeout: 5s
+    idleTimeout: 10m
+    allowedClients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7]
+    connectPorts: [443, 563]
+    allowedDestinations: []
+    selection: round_robin
+    service:
+      type: ClusterIP
+      annotations: {}
+    networkPolicy:
+      enabled: true               # (default) turn off only if the CNI does not support NetworkPolicy
+      from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: apps}
+
+  rollout:
+    promote: manual               # manual | auto | <version>
+    soak: 2m
+    pause: 30s
+    verifyTimeout: 10m
+    minAvailable: 0
+    canary: ""
+
+  notifications:
+    language: ""                  # language of the Telegram notifications and the alert; empty: spec.language
+    telegram:
+      tokenSecretRef: {name: watari-telegram, key: token}
+      chatID: "-1000000000000"
+      threadID: 0
+      prefix: my-cluster
+      hold: 45s
+      minInterval: 10m
+      alert: true                 # the controller alert (no tunnels on any instance)
+      alertHold: 60s
+      alertRepeat: 30m
+    queue:
+      store: redis                # memory (default) | redis: deduplication across instances
+      redis:
+        addr: redis.redis.svc.cluster.local:6379
+        passwordSecretRef: {name: watari-redis, key: password}
+        keyPrefix: "egress:"
+
+  ui:
+    enabled: true
+    passwordSecretRef: {name: watari-ui, key: password}   # hash: `watari controller ui-password`
+    sessionSecretRef: null        # empty: the operator creates watari-controller-ui-session
+    title: my-cluster
+    sessionTTL: 12h
+    trustedProxies: [10.42.0.0/16]
+    service:
+      type: ClusterIP
+
+  metrics:
+    enabled: true                 # off by default: Prometheus /metrics on a separate read-only port (9091)
+    from:                         # who may read it (NetworkPolicyPeer); empty: everyone who can reach the pods
+      - namespaceSelector:
+          matchLabels: {kubernetes.io/metadata.name: monitoring}
+        podSelector:
+          matchLabels: {app.kubernetes.io/name: prometheus}
+    podAnnotations: true          # (default) prometheus.io/scrape, port and path on the instance and controller pods
+
+  controller:
+    replicas: 2
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+    pollInterval: 5s
+    degradeOn: []                 # [country_mismatch]
+
+  deletion:
+    releaseSlots: true            # release the slots at the agents before deletion
+    timeout: 5m

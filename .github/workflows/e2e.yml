@@ -1,0 +1,57 @@
+# The end-to-end run on a clean k3d cluster (hack/e2e-k3d.sh, docs/operator.md).
+# Started manually: it is long and needs Docker with /dev/net/tun and NET_ADMIN
+# for the AmneziaWG container (GitHub-hosted runners have them).
+name: e2e
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        # Without "layout": that step builds an earlier version from the history,
+        # which may need access the runner does not have (E2E_NETRC, E2E_OLD_REF).
+        description: Steps to run (E2E_STEPS of hack/e2e-k3d.sh); empty runs all of them
+        required: false
+        default: install managed multi rollout daemonset conflict security delete nsdelete migrate modes
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.5" # as in ci.yml
+  HELM_VERSION: v3.17.3 # as in ci.yml
+  K3D_VERSION: v5.8.3
+  K3D_SHA256: dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e # k3d-linux-amd64
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The "layout" step builds an earlier version from the history.
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install k3d
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSLo k3d "https://github.com/k3d-io/k3d/releases/download/${K3D_VERSION}/k3d-linux-amd64"
+          echo "${K3D_SHA256}  k3d" | sha256sum -c -
+          sudo install -m 0755 k3d /usr/local/bin/k3d
+      - name: Run
+        env:
+          STEPS: ${{ inputs.steps }}
+        run: |
+          if [ -n "$STEPS" ]; then export E2E_STEPS="$STEPS"; fi
+          hack/e2e-k3d.sh

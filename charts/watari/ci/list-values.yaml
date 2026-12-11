@@ -1,0 +1,4 @@
+# Watching a list of namespaces: a Role for the operator and one for the
+# controllers in each of them; node access through the operator-maintained
+# ClusterRoleBinding.
+watch: {mode: list, namespaces: [team-a, team-b]}

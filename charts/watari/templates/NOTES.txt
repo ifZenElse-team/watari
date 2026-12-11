@@ -1,0 +1,50 @@
+{{- $mode := include "egress.watchMode" . -}}
+watari operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}
+{{- if eq $mode "all" }}
+(watching Egress objects in all namespaces).
+{{- else if eq $mode "own" }}
+(watching Egress objects in namespace {{ .Release.Namespace }} only).
+{{- else }}
+(watching Egress objects in namespaces: {{ include "egress.watchNamespaces" . }}).
+{{- end }}
+
+Next steps (<ns> is the namespace of your Egress object; its instances and controller are created there):
+
+1. Describe your VPN servers in an Egress object (examples: examples/minimal.yaml, examples/full.yaml):
+
+     kubectl -n <ns> apply -f egress.yaml
+
+2. Watch it converge:
+
+     kubectl get egress -A
+     kubectl -n <ns> describe egress <name>
+     kubectl -n <ns> port-forward svc/<name>-controller 9090   # full state: http://127.0.0.1:9090/
+
+   With keySource: managed and no peers.clientSecretName, the operator creates a client key pair;
+   add its fingerprint and the slot cluster to every bannin agent (clients[].public_key_sha256, clients[].clusters):
+
+     kubectl -n <ns> get egress <name> -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
+{{ if .Values.clusterName }}
+   The slot cluster is spec.peers.cluster; by default "{{ .Values.clusterName }}-<name>" when the namespace is named
+   as the object, otherwise "{{ .Values.clusterName }}-<ns>-<name>" ({{ .Values.clusterName }} is the chart value clusterName).
+{{- else }}
+   The slot cluster is spec.peers.cluster; by default "<name>-<id>" when the namespace is named as the
+   object, otherwise "<ns>-<name>-<id>", where <id> (6 hex characters) identifies this Kubernetes cluster:
+   the same names in another cluster give another value. Always copy it from the status. An object
+   that already had its cluster before this version keeps it.
+{{- end }}
+   Egress objects sharing an agent need different clusters (otherwise the newer one is not applied:
+   reason PeersClusterConflict).
+
+3. Use the proxy: http://<name>.<ns>.svc:8888 (HTTP CONNECT) or socks5://<name>.<ns>.svc:1080.
+   By default a NetworkPolicy lets in only pods of the Egress namespace; list client namespaces in
+   spec.proxy.networkPolicy.from.
+
+4. A new version of the instances awaits promotion once the canary instance is verified
+   (the ready command is in status.rollout.hint):
+
+     kubectl -n <ns> annotate egress <name> {{ include "egress.apiGroup" . }}/promote=<version> --overwrite
+
+5. Language: conditions, events and status.message are in {{ ternary "Russian" "English" (eq .Values.lang "ru") }} (chart value lang).
+   Instances and the controller use spec.language of each Egress (empty: the same language);
+   set spec.language: ru to keep Russian texts.

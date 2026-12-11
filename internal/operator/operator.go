@@ -1,0 +1,614 @@
+package operator
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/kube"
+)
+
+// Options are the operator parameters (flags of `watari operator`).
+type Options struct {
+	// WatchNamespaces are the namespaces of the Egress objects; empty means
+	// all of them (the default layout: the operator in its own namespace, the
+	// objects anywhere).
+	WatchNamespaces []string
+	// OperatorNamespace is the operator's own namespace (Lease; the
+	// controller's NetworkPolicy lets the operator pods of this namespace in).
+	OperatorNamespace string
+	// Image is the operator's own image: the image of the controller and the
+	// default image of the instances.
+	Image string
+	// ControllerRole is the role the operator binds the controller of every
+	// Egress to (a RoleBinding in the object's namespace); ControllerRoleKind
+	// is ClusterRole (any namespace) or Role (it must exist in every watched
+	// namespace). The operator may bind only this role (RBAC bind with
+	// resourceNames).
+	ControllerRole     string
+	ControllerRoleKind string
+	// NodesClusterRoleBinding is the ClusterRoleBinding for reading nodes
+	// whose subjects the operator keeps equal to the controllers of the
+	// Egress objects it sees ("": the controllers do not read nodes).
+	NodesClusterRoleBinding string
+	// ClusterName is the name of this Kubernetes cluster ([a-z0-9-]{1,20},
+	// ValidClusterName) for the default peers cluster (defaultPeersCluster):
+	// "<ClusterName>-<name>" (or "<ClusterName>-<namespace>-<name>") instead
+	// of the same with the identifier the operator derives from the cluster
+	// at the end. "": the identifier. An explicit spec.peers.cluster is taken
+	// as is.
+	ClusterName string
+	LeaseName   string
+	Identity    string
+	Listen      string
+	Resync      time.Duration
+	Workers     int
+	Log         *slog.Logger
+	// Lang is the operator language: condition and event messages,
+	// status.message, and the default spec.language of the rendered configs.
+	// "" means English.
+	Lang i18n.Lang
+	// StatusURL returns the URL of the controller's /status (tests); nil means
+	// the Service in the cluster.
+	StatusURL func(ns, name string) string
+	Now       func() time.Time
+}
+
+// Operator is a running operator.
+type Operator struct {
+	opt  Options
+	kc   *kube.Client
+	http *http.Client
+	log  *slog.Logger
+	now  func() time.Time
+
+	mu    sync.Mutex
+	state map[string]*egState // ns/name
+	// cache holds the Egress objects seen by the watch (ns/name): the
+	// peers.cluster conflict check and the node-reader subjects are computed
+	// from it. synced: the watch scopes ("" = all namespaces) listed at least
+	// once by this leader.
+	cache  map[string]*v1.Egress
+	synced map[string]bool
+	// nodesDirty: the set of cached objects changed since the node-reader
+	// binding was last synced.
+	nodesDirty bool
+
+	// id is the identifier of the Kubernetes cluster in the default peers
+	// cluster (resolveKubeID); idKnown: resolved, with or without a value.
+	idMu    sync.Mutex
+	id      string
+	idKnown bool
+
+	queue   chan string
+	pending map[string]bool
+	running map[string]bool
+
+	metrics *metrics
+	ready   chan struct{}
+	elector *kube.Elector
+}
+
+// egState is what the operator remembers about an object between
+// reconciliations (in memory only).
+type egState struct {
+	rep      *engineReport
+	repErr   string
+	ctlReady int32
+	flags    map[string]bool
+	// claim is the peers cluster this leader decided to apply for the object
+	// (before its status shows it): the conflict check sees it at once.
+	claim string
+}
+
+type metrics struct {
+	reg        *prometheus.Registry
+	reconciles *prometheus.CounterVec
+	objects    prometheus.Gauge
+	leader     prometheus.Gauge
+}
+
+// New returns an operator.
+func New(kc *kube.Client, opt Options) *Operator {
+	if opt.Log == nil {
+		opt.Log = slog.Default()
+	}
+	if opt.Now == nil {
+		opt.Now = time.Now
+	}
+	if opt.Resync == 0 {
+		opt.Resync = 15 * time.Second
+	}
+	if opt.Workers == 0 {
+		opt.Workers = 2
+	}
+	if opt.Lang == "" {
+		opt.Lang = i18n.Default
+	}
+	if opt.ControllerRoleKind == "" {
+		opt.ControllerRoleKind = "ClusterRole"
+	}
+	m := &metrics{reg: prometheus.NewRegistry(),
+		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "egress_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
+		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "egress_operator_egresses", Help: "Egress objects under management."}),
+		leader:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "egress_operator_leader", Help: "1 if this operator replica is the leader."}),
+	}
+	m.reg.MustRegister(m.reconciles, m.objects, m.leader, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	return &Operator{opt: opt, kc: kc, log: opt.Log, now: opt.Now,
+		http:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second},
+		state: map[string]*egState{}, cache: map[string]*v1.Egress{}, synced: map[string]bool{},
+		queue: make(chan string, 1024), pending: map[string]bool{}, running: map[string]bool{},
+		metrics: m, ready: make(chan struct{})}
+}
+
+func key(ns, name string) string { return ns + "/" + name }
+
+func (o *Operator) st(n names) *egState {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	k := key(n.ns, n.egress)
+	s := o.state[k]
+	if s == nil {
+		s = &egState{flags: map[string]bool{}}
+		o.state[k] = s
+	}
+	return s
+}
+
+func (o *Operator) forget(ns, name string) {
+	o.mu.Lock()
+	delete(o.state, key(ns, name))
+	o.mu.Unlock()
+}
+
+func (o *Operator) known(n names, f string) bool {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return s.flags[f]
+}
+
+func (o *Operator) remember(n names, f string) {
+	s := o.st(n)
+	o.mu.Lock()
+	s.flags[f] = true
+	o.mu.Unlock()
+}
+
+// once reports true on the first call with this flag.
+func (o *Operator) once(n names, f string) bool {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.flags[f] {
+		return false
+	}
+	s.flags[f] = true
+	return true
+}
+
+func (o *Operator) setReport(n names, rep *engineReport, err error) {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err != nil {
+		s.repErr = err.Error()
+		s.rep = nil
+		return
+	}
+	s.rep, s.repErr = rep, ""
+}
+
+func (o *Operator) report(n names) (*engineReport, string) {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return s.rep, s.repErr
+}
+
+func (o *Operator) setCtlReady(n names, v int32) {
+	s := o.st(n)
+	o.mu.Lock()
+	s.ctlReady = v
+	o.mu.Unlock()
+}
+
+func (o *Operator) ctlReady(n names) int32 {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return s.ctlReady
+}
+
+// event writes a Kubernetes event about an Egress object: reason is a
+// machine value (CamelCase), the message is rendered in the operator
+// language. The log line carries the same event with the message in English.
+func (o *Operator) event(ctx context.Context, eg *v1.Egress, typ, reason string, m i18n.Message) {
+	o.eventText(ctx, eg, typ, reason, m.In(o.opt.Lang), m.In(i18n.EN))
+}
+
+func (o *Operator) eventText(ctx context.Context, eg *v1.Egress, typ, reason, text, logText string) {
+	now := o.now().UTC().Format(time.RFC3339)
+	ev := obj{"apiVersion": "v1", "kind": "Event",
+		"metadata": obj{"generateName": eg.Metadata.Name + ".", "namespace": eg.Metadata.Namespace},
+		"involvedObject": obj{"apiVersion": v1.APIVersion, "kind": v1.Kind, "name": eg.Metadata.Name,
+			"namespace": eg.Metadata.Namespace, "uid": eg.Metadata.UID},
+		"reason": reason, "message": truncate(text, 1024), "type": typ,
+		"source": obj{"component": managedBy}, "firstTimestamp": now, "lastTimestamp": now, "count": 1,
+		"reportingComponent": managedBy, "reportingInstance": o.opt.Identity}
+	if err := o.kc.Create(ctx, kube.Path("", "v1", eg.Metadata.Namespace, "events", ""), ev, nil); err != nil {
+		o.log.Debug("event not recorded", "error", err)
+	}
+	level := slog.LevelInfo
+	if typ == "Warning" {
+		level = slog.LevelWarn
+	}
+	o.log.Log(ctx, level, "event", "egress", eg.Metadata.Namespace+"/"+eg.Metadata.Name, "type", typ, "reason", reason, "message", logText)
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-3] + "..."
+}
+
+// Run runs until ctx is cancelled: the service port, leader election and, on
+// the leader, watching and reconciling.
+func (o *Operator) Run(ctx context.Context) error {
+	srv := &http.Server{Addr: o.opt.Listen, Handler: o.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			o.log.Error("service port failed", "error", err)
+		}
+	}()
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	close(o.ready)
+	o.elector = &kube.Elector{Client: o.kc, Namespace: o.opt.OperatorNamespace, Name: o.opt.LeaseName, Identity: o.opt.Identity, Log: o.log}
+	o.elector.Run(ctx, func(lctx context.Context) {
+		o.metrics.leader.Set(1)
+		defer o.metrics.leader.Set(0)
+		o.lead(lctx)
+	})
+	return nil
+}
+
+// Handler serves /healthz, /readyz and /metrics.
+func (o *Operator) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-o.ready:
+			_, _ = w.Write([]byte("ok\n"))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	mux.Handle("GET /metrics", promhttp.HandlerFor(o.metrics.reg, promhttp.HandlerOpts{}))
+	return mux
+}
+
+// lead is the leader's work: watching Egress objects and reconciling them.
+func (o *Operator) lead(ctx context.Context) {
+	// The cluster identifier is read before the first object is reconciled
+	// (every reconciliation makes sure of it again, so a failure here only
+	// delays them).
+	if err := o.resolveKubeID(ctx); err != nil && ctx.Err() == nil {
+		o.log.Warn("cluster identifier not read yet, will retry", "error", err)
+	}
+	var wg sync.WaitGroup
+	for range o.opt.Workers {
+		wg.Go(func() { o.worker(ctx) })
+	}
+	o.mu.Lock()
+	o.cache, o.synced = map[string]*v1.Egress{}, map[string]bool{}
+	o.mu.Unlock()
+	for _, ns := range o.scopes() {
+		wg.Go(func() { o.watch(ctx, ns) })
+	}
+	wg.Go(func() {
+		t := time.NewTicker(o.opt.Resync)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				o.mu.Lock()
+				keys := make([]string, 0, len(o.state))
+				for k := range o.state {
+					keys = append(keys, k)
+				}
+				o.metrics.objects.Set(float64(len(keys)))
+				o.mu.Unlock()
+				for _, k := range keys {
+					o.enqueue(k)
+				}
+				o.mu.Lock()
+				o.nodesDirty = true // also repairs manual edits of the binding
+				o.mu.Unlock()
+			}
+		}
+	})
+	// The node-reader binding follows the set of objects within seconds: a new
+	// controller can read nodes almost at once.
+	wg.Go(func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				o.mu.Lock()
+				dirty := o.nodesDirty
+				o.nodesDirty = false
+				o.mu.Unlock()
+				if !dirty {
+					continue
+				}
+				if err := o.syncNodeReaders(ctx); err != nil && ctx.Err() == nil {
+					o.log.Warn("node reader binding not updated", "binding", o.opt.NodesClusterRoleBinding, "error", err)
+					o.mu.Lock()
+					o.nodesDirty = true
+					o.mu.Unlock()
+				}
+			}
+		}
+	})
+	wg.Wait()
+}
+
+// scopes are the watch scopes: the namespaces, or "" for all of them.
+func (o *Operator) scopes() []string {
+	if len(o.opt.WatchNamespaces) == 0 {
+		return []string{""}
+	}
+	return o.opt.WatchNamespaces
+}
+
+// cached updates the cache with an object from the watch (nil: deleted).
+func (o *Operator) cached(k string, eg *v1.Egress) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, had := o.cache[k]
+	if eg == nil {
+		delete(o.cache, k)
+	} else {
+		o.cache[k] = eg
+	}
+	if had != (eg != nil) {
+		o.nodesDirty = true
+	}
+}
+
+// relisted replaces the cache of a scope with a fresh list.
+func (o *Operator) relisted(scope string, items []v1.Egress) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for k, e := range o.cache {
+		if scope == "" || e.Metadata.Namespace == scope {
+			delete(o.cache, k)
+		}
+	}
+	for i := range items {
+		e := items[i]
+		o.cache[key(e.Metadata.Namespace, e.Metadata.Name)] = &e
+	}
+	o.synced[scope] = true
+	o.nodesDirty = true
+}
+
+// allSynced reports whether every watch scope has been listed.
+func (o *Operator) allSynced() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, s := range o.scopes() {
+		if !o.synced[s] {
+			return false
+		}
+	}
+	return true
+}
+
+// syncNodeReaders keeps the subjects of the node-reader ClusterRoleBinding
+// equal to the controller ServiceAccounts of the Egress objects in the cache:
+// an entry appears with the object and disappears with it (also when its
+// namespace was deleted). The binding is a single object of the chart, so
+// objects with the same name in different namespaces do not clash (a subject
+// is namespace + name). The operator may only get and update this binding
+// (resourceNames) and bind only the node-reader role.
+func (o *Operator) syncNodeReaders(ctx context.Context) error {
+	crb := o.opt.NodesClusterRoleBinding
+	if crb == "" || !o.allSynced() {
+		return nil
+	}
+	want := map[string]obj{}
+	o.mu.Lock()
+	for _, e := range o.cache {
+		n := names{ns: e.Metadata.Namespace, egress: e.Metadata.Name}
+		want[n.ns+"/"+n.controllerSA()] = obj{"kind": "ServiceAccount", "name": n.controllerSA(), "namespace": n.ns}
+	}
+	o.mu.Unlock()
+	path := kube.Path("rbac.authorization.k8s.io", "v1", "", "clusterrolebindings", crb)
+	var cur struct {
+		Metadata json.RawMessage `json:"metadata"`
+		RoleRef  json.RawMessage `json:"roleRef"`
+		Subjects []struct {
+			Kind      string `json:"kind"`
+			Name      string `json:"name"`
+			Namespace string `json:"namespace"`
+		} `json:"subjects"`
+	}
+	if err := o.kc.Get(ctx, path, &cur); err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	same := true
+	for _, s := range cur.Subjects {
+		k := s.Namespace + "/" + s.Name
+		if s.Kind != "ServiceAccount" || want[k] == nil || have[k] {
+			same = false
+		}
+		have[k] = true
+	}
+	if same && len(have) == len(want) {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(want))
+	subjects := make([]obj, 0, len(keys))
+	for _, k := range keys {
+		subjects = append(subjects, want[k])
+	}
+	upd := obj{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": cur.Metadata, "roleRef": cur.RoleRef, "subjects": subjects}
+	if err := o.kc.Request(ctx, http.MethodPut, path, nil, "", upd, nil); err != nil {
+		return err
+	}
+	o.log.Info("node reader binding updated", "binding", crb, "subjects", len(subjects))
+	return nil
+}
+
+func (o *Operator) enqueue(k string) {
+	o.mu.Lock()
+	if o.pending[k] {
+		o.mu.Unlock()
+		return
+	}
+	o.pending[k] = true
+	o.mu.Unlock()
+	select {
+	case o.queue <- k:
+	default:
+		o.mu.Lock()
+		delete(o.pending, k)
+		o.mu.Unlock()
+	}
+}
+
+func (o *Operator) worker(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case k := <-o.queue:
+			o.mu.Lock()
+			delete(o.pending, k)
+			if o.running[k] {
+				o.mu.Unlock()
+				time.AfterFunc(time.Second, func() { o.enqueue(k) })
+				continue
+			}
+			o.running[k] = true
+			o.mu.Unlock()
+			ns, name, _ := strings.Cut(k, "/")
+			after, err := o.reconcile(ctx, ns, name)
+			o.mu.Lock()
+			delete(o.running, k)
+			o.mu.Unlock()
+			if err != nil {
+				o.metrics.reconciles.WithLabelValues("error").Inc()
+				if ctx.Err() == nil {
+					o.log.Warn("reconcile failed", "egress", k, "error", err)
+				}
+				after = 5 * time.Second
+			} else {
+				o.metrics.reconciles.WithLabelValues("ok").Inc()
+			}
+			if after > 0 {
+				time.AfterFunc(after, func() {
+					if ctx.Err() == nil {
+						o.enqueue(k)
+					}
+				})
+			}
+		}
+	}
+}
+
+// watch lists and watches Egress objects of one scope (a namespace, or ""
+// for all namespaces); every event queues the object and updates the cache.
+func (o *Operator) watch(ctx context.Context, scope string) {
+	coll := kube.Path(v1.Group, v1.Version, scope, v1.Plural, "")
+	backoff := time.Second
+	for ctx.Err() == nil {
+		var list v1.EgressList
+		if err := o.kc.Get(ctx, coll, &list); err != nil {
+			o.log.Warn("listing Egress objects failed", "namespace", cmp.Or(scope, "*"), "error", err)
+			sleep(ctx, backoff)
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		backoff = time.Second
+		o.relisted(scope, list.Items)
+		for _, e := range list.Items {
+			o.st(names{ns: e.Metadata.Namespace, egress: e.Metadata.Name})
+			o.enqueue(key(e.Metadata.Namespace, e.Metadata.Name))
+		}
+		rv := list.Metadata.ResourceVersion
+		for ctx.Err() == nil {
+			err := o.kc.Watch(ctx, coll, rv, 5*time.Minute, func(ev kube.Event) {
+				var e v1.Egress
+				if json.Unmarshal(ev.Object, &e) != nil {
+					return
+				}
+				if e.Metadata.ResourceVersion != "" {
+					rv = e.Metadata.ResourceVersion
+				}
+				if ev.Type == "BOOKMARK" {
+					return
+				}
+				k := key(e.Metadata.Namespace, e.Metadata.Name)
+				if ev.Type == "DELETED" {
+					o.cached(k, nil)
+				} else {
+					o.cached(k, &e)
+				}
+				o.st(names{ns: e.Metadata.Namespace, egress: e.Metadata.Name})
+				o.enqueue(k)
+			})
+			if err != nil {
+				if !kube.IsGone(err) && ctx.Err() == nil {
+					o.log.Warn("watching Egress objects interrupted", "namespace", cmp.Or(scope, "*"), "error", err)
+					sleep(ctx, time.Second)
+				}
+				break // 410 and errors: list again
+			}
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+}
+
+// Identity is the name of this operator replica (the pod name).
+func Identity() string {
+	if v := os.Getenv("POD_NAME"); v != "" {
+		return v
+	}
+	h, _ := os.Hostname()
+	return h
+}

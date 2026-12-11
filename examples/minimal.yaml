@@ -1,0 +1,31 @@
+# Minimal Egress: two proxy instances, one AmneziaWG VPN server with a peers
+# agent. Tunnel keys are generated in the instances; the controller registers
+# the slots on the server. Addresses and keys are placeholders (example.com,
+# RFC 5737). A Russian variant: examples/minimal.ru.yaml.
+#
+# Create it in the namespace where the egress should live (kubectl -n <ns>
+# apply -f ...; the operator itself lives in its own namespace). Then take
+# the controller's client fingerprint and the slot cluster (by default the
+# operator makes it up: "<name>-<id>" or "<namespace>-<name>-<id>", where
+# <id> identifies your Kubernetes cluster, for example "watari-3fa9c1")
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
+# and add them to the bannin agent: clients[].public_key_sha256 and clients[].clusters.
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+spec:
+  copies:
+    count: 2
+  servers:
+    - name: vpn-1
+      endpoint: vpn-1.example.com:51820     # AmneziaWG server address
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # `bannin check` or [Peer] PublicKey
+      agent:
+        url: https://vpn-1.example.com:7443
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # `bannin fingerprint` on the server
+  proxy:
+    networkPolicy:
+      from:                                 # who may use the proxy (besides its own namespace)
+        - namespaceSelector:
+            matchLabels: {egress-access: "true"}

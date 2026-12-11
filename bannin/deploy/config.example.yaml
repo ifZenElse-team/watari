@@ -1,0 +1,121 @@
+# bannin agent configuration — annotated example (/etc/bannin/config.yaml).
+# Russian comments: config.example.ru.yaml (same values; a test keeps them in sync).
+# An unknown key is an error. No secrets here — only file paths and public key
+# fingerprints.
+# Check: runuser -u bannin -- bannin check -config /etc/bannin/config.yaml
+#
+# Changes apply without a restart (systemctl reload bannin, or by themselves:
+# this file and the included ones are polled every 10 s) — everything except listen, state.dir,
+# amnezia, peers.reconcile_interval and peers.lease_check_interval, which need
+# systemctl restart bannin. A broken file is not applied (the previous one
+# keeps working; the error is in the log).
+
+server:
+  name: vpn1                                    # server name in API responses and the log (required)
+  endpoint: vpn1.example.com                    # address for replicas (host[:port]); no port — the interface ListenPort
+  dns: [1.1.1.1, 1.0.0.1]                       # DNS for the replica config
+  mtu: 0                                        # 0 — from the interface config (if set there), otherwise omitted
+  client_allowed_ips: "0.0.0.0/0, ::/0"         # AllowedIPs for the replica config
+  persistent_keepalive: "25"                    # seconds or a range "25-35" (as in Amnezia exports)
+
+amnezia:
+  docker: /usr/bin/docker
+  container: ""                 # empty — the only running container matching container_pattern
+  container_pattern: "^amnezia-awg"
+  interface: ""                 # empty — the only interface from `awg show interfaces` in the container
+  dir: /opt/amnezia/awg         # directory of Amnezia files inside the container
+  config_file: ""               # empty — {dir}/{interface}.conf
+  clients_table: ""             # empty — {dir}/clientsTable
+  awg: awg                      # awg command inside the container
+  exec_timeout: 15s             # timeout of one docker exec
+
+peers:
+  max_slots: 32                 # limit of own slots
+  lease_ttl: 24h                # a slot not renewed for longer is deleted
+  startup_grace: 1h             # after the agent starts, slots do not expire before this
+  name_template: "egress · {cluster} · {instance}"   # entry name in the clients table; {label} is also available
+  allocation: after_last        # after_last (compatible with the Amnezia app) | lowest_free
+  exclude: []                   # addresses never to assign
+  reconcile_interval: 1m
+  lease_check_interval: 1m
+
+state:
+  dir: /var/lib/bannin           # state (the truth about own entries), backups of server files before writes
+  backups: 20                   # how many copies of each file to keep
+
+listen:
+  api: ":7443"                  # HTTPS, mTLS only
+  local: "127.0.0.1:9201"       # /healthz and /metrics — loopback only
+
+# Pinned mode (no CA): trust is a pre-exchanged public key fingerprint.
+# Key pair of the agent: bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key
+# (self-signed, no expiry); hand its fingerprint to the controller.
+tls:                            # files are re-read live when replaced
+  mode: pinned                  # ca (default when omitted) | pinned (no CA) | mixed (both — during a migration)
+  cert_file: /etc/bannin/tls/agent.crt
+  key_file: /etc/bannin/tls/agent.key   # secret: root:bannin 0640
+
+# Allowed clients and the clusters whose slots they manage. A client cannot
+# touch slots of another cluster (403 forbidden_cluster). A cluster belongs
+# to one client: the same value under two clients is a config error.
+clients:
+  - name: demo-controller                # label in the log: "demo-controller@sha256:…"
+    public_key_sha256:                   # controller key fingerprint (bannin keygen -client, or the operator's keygen);
+      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # two — while rotating the key
+    clusters: [demo]
+    # max_slots: 16                      # limit of slots in the clusters of this client (absent or 0: only peers.max_slots)
+
+# More files: glob patterns, absolute or relative to the directory of this
+# file; the files are read in the order of their names. An included file may
+# hold only clients and allowed_sources — they are added to the lists of
+# this file and checked together with them (problems name the file). No
+# matching files is fine; a broken file is not applied, like a broken main
+# file.
+include: [clients.d/*.yaml]
+
+# Several Kubernetes clusters on this server: one client per cluster — one
+# file per cluster in clients.d, each with its own key, its own cluster
+# values and its own limit (the limits together should fit into
+# peers.max_slots and into the free addresses). The files are written by
+#
+#   bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
+#   bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+#
+# (as root; bannin client list, bannin client remove) or by hand:
+#
+#   # /etc/bannin/clients.d/east.yaml (root:bannin 0640)
+#   clients:
+#     - name: east
+#       public_key_sha256: ["sha256:…"]
+#       clusters: [east-watari]
+#       max_slots: 12
+#   allowed_sources: [198.51.100.7/32]   # optional: where this controller connects from
+
+# CA mode — instead of the tls and clients sections above:
+#
+# tls:
+#   mode: ca
+#   cert_file: /etc/bannin/tls/server.crt          # server certificate issued by your CA (extKeyUsage serverAuth)
+#   key_file: /etc/bannin/tls/server.key
+#   client_ca_file: /etc/bannin/tls/client-ca.crt  # CA that issues controller certificates (ca and mixed modes)
+# clients:
+#   - uri: spiffe://example/demo/egress-controller   # exact URI SAN (preferred) — or cn: <Common Name>
+#     clusters: [demo]
+#
+# Mixed mode — client_ca_file is required; clients may use uri/cn and public_key_sha256.
+
+# Addresses connections are accepted from (the controller's egress addresses,
+# e.g. public addresses of the cluster nodes). Other connections are closed
+# before TLS.
+allowed_sources:
+  - 203.0.113.0/24
+
+limits:
+  requests_per_minute: 120      # per client
+  burst: 30
+  max_body_bytes: 4096
+  max_renew_slots: 256
+
+read_only: false                # true — change nothing on the server (first installation)
+log_level: info                 # the log is always English (stable messages and fields)
+language: en                    # human-readable output: en | ru (commands, API messages); see README "Languages"

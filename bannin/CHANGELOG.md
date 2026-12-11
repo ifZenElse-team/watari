@@ -1,0 +1,219 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/). Machine-readable parts — the API
+protocol (`api/openapi.yaml`), error and result codes, the Go package
+`client`, config keys — change only backward-compatibly within a major
+version.
+
+## [Unreleased]
+
+**Renamed to bannin and moved into the watari repository** (`bannin/`). Breaking
+for a server: the binary, the unit, the system user and the directories are
+now `bannin` (`/etc/bannin`, `/var/lib/bannin`), the environment variable is
+`BANNIN_LANG`, metrics start with `bannin_`. The API, the config keys and the
+entries on the server are unchanged. Versions follow the watari releases.
+
+Preparation for publication: two languages, neutral examples, documentation.
+
+Public home: `github.com/ifZenElse-team/watari`.
+
+- `install.sh` downloads from the project releases by default
+  (`DEFAULT_URL`: `https://github.com/ifZenElse-team/watari/releases/download/v{version}/{file}`);
+  `install.sh -v X.Y.Z` is enough. `-u` and `BANNIN_URL` override it as
+  before, `-d` takes the files from a directory.
+- The Go package of the agent client is
+  `github.com/ifZenElse-team/watari/bannin/client` (the module path of the
+  repository changed).
+
+Join tokens (README, "Registering a cluster with a join token"):
+
+- **A cluster registers itself with a one-time join token**, like a CI
+  runner. `bannin token create -cluster C -source CIDR [-name N] [-max-slots N]
+  [-ttl 1h]` prints a token once (`bnj_<id>.<secret>`; only its SHA-256 is
+  stored, in `tokens.json` of the state directory); `bannin token list
+  [-json]`, `bannin token revoke ID`. A token is valid once, until it expires
+  (default 1h, at most 7 days), and only from its `-source` addresses.
+- API: `POST /v1/join` `{"token", "cluster"?}` → `{"name", "clusters",
+  "max_slots"}`. The agent registers the key of the connection as a client
+  by writing `clients.d/<name>.yaml` through the same validation as `bannin
+  client add`, and reloads the config. New error codes: `invalid_join_token`
+  (403; one answer for every reason), `already_registered` and
+  `join_conflict` (409), `join_unavailable` (503). `api/openapi.yaml` is
+  version 1.2; the Go package `client` has `Join`, `JoinRequest`,
+  `JoinResponse` and the code constants. Existing calls are unchanged.
+- **While a join token is active** (and only then), in `pinned` and `mixed`
+  modes: connections from the token's sources are accepted even outside
+  `allowed_sources`, and a client with an unknown key may complete TLS from
+  there; it can call `POST /v1/join` only — everything else answers 403 and
+  closes the connection. Join attempts have their own limit (6 per minute per
+  address). `bannin check` reports active tokens. `ca` mode: not supported,
+  `token create` refuses.
+- The service writes into `clients.d` itself: `token create` (as root) adds
+  group write permission to the directory, the unit has
+  `ReadWritePaths=-/etc/bannin/clients.d`. Install the new unit when
+  upgrading.
+- Audit log lines `op=join` with the token id, the client key fingerprint
+  and the address (never the token); metric `bannin_join_total{result}`.
+
+Several clusters on one server (README, "Several clusters on one server"):
+
+- **Behaviour change: a cluster belongs to one client.** A config that lists
+  the same cluster under two `clients[]` entries is now an error
+  (`clients[1].clusters: demo is already in clients[0]`): the service does
+  not start with it, a reload keeps the previous config, `bannin check`
+  reports it. Two controllers of one cluster would delete each other's
+  slots. Several `public_key_sha256` in one entry (key rotation) are fine. A
+  `ca` → `pinned` migration is written as one rule with both `uri` and
+  `public_key_sha256` (the README no longer suggests a second rule).
+- `clients[].max_slots` (0…250; absent or 0 — none): a limit of slots in the
+  clusters of one client. A new slot over it is refused with the existing
+  code `slot_limit` (the message names the client's limit); existing slots
+  and `bannin` commands are not limited; `peers.max_slots` still applies to
+  the whole agent. The API shapes are unchanged.
+- `bannin delete -cluster NAME -yes` deletes every slot of one cluster (a
+  cluster that is gone and will not release them itself);
+  `bannin list -cluster NAME` shows them.
+
+The config split over files and a command to register a client (README,
+"Registering a cluster"):
+
+- Config key `include`: a list of glob patterns, absolute or relative to
+  the directory of the main file (`include: [clients.d/*.yaml]`). The
+  matching files are read in the order of their paths and may hold only
+  `clients` and `allowed_sources` (anything else, a nested `include`
+  included, is an error that names the file); their entries are appended to
+  the main lists and the whole validation runs on the result. Problems of
+  an entry in an included file name the file and the index within it
+  (`clients.d/west.yaml: clients[0].clusters: east is already in clients[0]
+  of clients.d/east.yaml`); messages about the main file are unchanged. No
+  matching files is fine; a malformed pattern or a file that cannot be read
+  or parsed is a config error. Without the key nothing changes.
+- The live reload follows the included files: a changed, added or removed
+  file is noticed by polling (every 10 s) like a change of the main file,
+  and a broken included file keeps the previous config. `bannin check`
+  lists the included files and warns when `clients.d` has files that the
+  config does not read.
+- `bannin client add -name N (-key sha256:… | -uri U | -cn CN) -cluster C
+  [-cluster C2 …] [-max-slots N] [-source CIDR …] [-update]` writes
+  `clients.d/N.yaml` next to the main config (0640, the group of the
+  directory, atomically) after validating the whole config with the new
+  entry: a taken cluster, a duplicate fingerprint or a bad CIDR is refused
+  with the usual message and nothing is written. It never edits
+  `config.yaml`: when the config has no matching `include` it prints the
+  line to add. `-update` replaces an existing file.
+- `bannin client list [-json]`: every client of the effective config, its
+  clusters, the number of slots it holds by the state file, its limit and
+  the file it is defined in.
+- `bannin client remove NAME [-delete-slots -yes]` removes
+  `clients.d/NAME.yaml` (a client defined elsewhere is refused with the name
+  of the file to edit; a removal that would leave the config invalid is
+  refused). Without `-delete-slots` it says how many slots stay until their
+  lease expires and how to delete them; with it the slots of the client's
+  clusters are deleted first, through the path of `bannin delete -cluster`.
+- `install.sh` creates `/etc/bannin/clients.d` (`root:bannin 0750`) on a new
+  installation and on an upgrade; it still never creates or edits
+  `config.yaml`, and prints the `include` line when an existing config has
+  none. The example configs have `include: [clients.d/*.yaml]`.
+- A state file or a backup written by a `bannin` command that root runs
+  keeps the owner of the file it replaces (or of the state directory):
+  before, such a command left a `state.json` that the service user could not
+  read.
+
+### Added
+
+- `LICENSE`: the project is released under the MIT license.
+- Two languages for everything people read: English (default) and Russian.
+  Command output, help and flag descriptions, configuration errors, and the
+  human-readable API fields (`error.message`, `problem`, `problems`,
+  `live_error`) come from a message catalog (`internal/i18n`).
+- Language selection: config key `language: en|ru`, environment variable
+  `BANNIN_LANG`, flag `-lang` on every command (also `bannin -lang ru <cmd>`);
+  one-off commands also follow the locale (`LC_ALL`, `LC_MESSAGES`, `LANG`)
+  when nothing else is set.
+- API: `Accept-Language` request header selects the language of
+  human-readable fields (default: the config `language`, else English);
+  responses carry `Content-Language`.
+- `client.ErrInvalidSlot`: slot parsing errors wrap it (`errors.Is`).
+- `deploy/config.example.ru.yaml` — the example config with Russian comments
+  (same values; a test keeps the two in sync).
+- `install.sh`: configurable download source (`-u` URL template with
+  `{version}` and `{file}`, or `PEERS_URL`; a single `DEFAULT_URL` variable to
+  set on publication), optional token (`-t`, `-H`); installs both example
+  configs; placeholder for release signature verification.
+- Tests: catalog completeness (every key in every language, same parameters),
+  every key used in code exists and every catalog key is used, no Cyrillic
+  outside the Russian catalog and `*.ru.*` files.
+- `scripts/check-neutral.sh` and a CI job that keep the tree free of names of
+  the original environment.
+- README in English and Russian, CONTRIBUTING.md, SECURITY.md, this changelog,
+  a ready GitHub Actions setup in `.github/workflows-disabled/`,
+  `.gitleaks.toml`.
+
+### Changed
+
+- **Default language of human-readable output is now English** (was Russian).
+  Set `language: ru` (or `BANNIN_LANG=ru`) to keep Russian. API clients that
+  need Russian messages send `Accept-Language: ru`. Machine fields (`code`,
+  `result`, drift codes, metrics) are unchanged.
+- **Log messages are now English** (stable `msg` strings, unchanged field
+  names), regardless of `language`. Update alerts or searches that match the
+  old Russian `msg` texts.
+- Error strings of the `client` package are English.
+- Metric help texts are English (names and labels unchanged).
+- Example config: pinned mode (no CA) is the primary example; CA mode is shown
+  as an alternative. The default for a config without `tls.mode` is still `ca`.
+- `install.sh` no longer has a built-in download source or default token
+  file: pass `-u` (or `-d`), and `-t` for a token.
+- `/healthz` reasons are English.
+
+### Compatibility
+
+- A v0.2.0 config is accepted unchanged, unless it lists one cluster under
+  two `clients[]` entries (see above); behavior is otherwise unchanged except
+  the language of human-readable output (see above).
+- The protocol is unchanged; v0.1.0 and v0.2.0 clients keep working (tested
+  with frozen copies of the v0.1.0 and v0.2.0 clients, `internal/compat`).
+
+## [0.2.0] — 2026-12-09
+
+### Added
+
+- Pinned-key mode (`tls.mode: pinned`): no certificate authority; client and
+  agent trust pre-exchanged SHA-256 SPKI fingerprints. `mixed` mode for
+  migrating between `ca` and `pinned` without downtime.
+- `bannin keygen` (Ed25519 or ECDSA P-256 key and a self-signed certificate
+  without expiry) and `bannin fingerprint`; `client.WriteKeyPair`,
+  `client.PinnedTLSConfig`, `client.NewTLSConfig` with a re-read pins file.
+- Live config reload (`systemctl reload bannin` / SIGHUP and file polling);
+  clients are re-checked on every request, including open connections.
+- `?live=0` on `GET /v1/peers` and `GET /v1/peers/{cluster}/{instance}`
+  (no `awg show`).
+- `lease_ttl_seconds` in `GET /v1/server`.
+- Metrics `bannin_tls_mode`, `bannin_config_reloads_total`; `ExecReload` in the
+  unit.
+
+### Compatibility
+
+- A v0.1.0 config is accepted unchanged and means `tls.mode: ca`; v0.1.0
+  clients keep working.
+
+## [0.1.0] — 2026-12-09
+
+First version of the agent.
+
+### Added
+
+- Slot model (`<cluster>/<instance>`): register, replace the key in place
+  (address, name and position kept), delete — only agent-owned entries; the
+  agent state is the only source of ownership.
+- Leases with batch renewal, startup grace period, automatic expiry.
+- Reconciliation of the interface config, the live interface and the clients
+  table with the agent state; drift codes; dry run.
+- Compatibility with the AmneziaVPN app: atomic conditional writes, targeted
+  `awg set`, app-compatible address allocation and file formats, backups.
+- mTLS API (TLS 1.3, client CA, URI SAN/CN, per-client clusters), source
+  address filter, rate limits, audit log, Prometheus metrics, `/healthz`.
+- Commands `serve`, `check`, `list`, `reconcile`, `delete`, `version`;
+  hardened systemd unit; `install.sh`.

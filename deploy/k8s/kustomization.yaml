@@ -1,0 +1,18 @@
+# Base manifests of a file-based egress installation. The namespace, the image
+# (digest) and how secrets are delivered are set by your infrastructure (see
+# docs/reference.md). Texts are English by default: set language: ru in
+# configmap.yaml and controller.yaml to keep Russian texts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - configmap.yaml
+  - statefulset.yaml
+  - service.yaml
+  - pdb.yaml
+  - controller.yaml # the controller (same image, controller mode)
+  # - controller-ui.yaml # web UI Service: together with ui.enabled: true and the secret egress-controller-ui
+  # secret-example.yaml is only a sample of the secret layout; do not apply it.
+images:
+  - name: egress
+    newName: registry.example.com/infrastructure/watari
+    newTag: latest # replace with :<short-sha>@sha256:... when deploying

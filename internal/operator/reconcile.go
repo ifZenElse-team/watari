@@ -1,0 +1,758 @@
+package operator
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ifZenElse-team/watari/bannin/client"
+
+	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/kube"
+)
+
+// existing is the metadata of an existing object (for ownership and the
+// selector).
+type existing struct {
+	Metadata struct {
+		UID             string            `json:"uid"`
+		Labels          map[string]string `json:"labels"`
+		OwnerReferences []struct {
+			Kind       string `json:"kind"`
+			Name       string `json:"name"`
+			UID        string `json:"uid"`
+			Controller *bool  `json:"controller"`
+		} `json:"ownerReferences"`
+	} `json:"metadata"`
+	Spec struct {
+		Selector *struct {
+			MatchLabels map[string]string `json:"matchLabels"`
+		} `json:"selector"`
+	} `json:"spec"`
+	Status struct {
+		ReadyReplicas int32 `json:"readyReplicas"`
+	} `json:"status"`
+}
+
+// owner returns the controlling owner of the object: "" if none, otherwise
+// "Kind/name" and its uid.
+func (e *existing) owner() (string, string) {
+	for _, o := range e.Metadata.OwnerReferences {
+		if o.Controller != nil && *o.Controller {
+			return o.Kind + "/" + o.Name, o.UID
+		}
+	}
+	return "", ""
+}
+
+func egressPath(ns, name string, sub ...string) string {
+	return kube.Path(v1.Group, v1.Version, ns, v1.Plural, name, sub...)
+}
+
+// reconcile is one reconciliation of the Egress object ns/name. It returns
+// when to reconcile again (0: on the regular schedule).
+func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duration, error) {
+	// The default peers cluster needs the cluster identifier: nothing is
+	// decided on a default that a passing error would change.
+	if err := o.resolveKubeID(ctx); err != nil {
+		return 0, err
+	}
+	var eg v1.Egress
+	if err := o.kc.Get(ctx, egressPath(ns, name), &eg); err != nil {
+		if kube.IsNotFound(err) {
+			o.forget(ns, name)
+			return 0, nil
+		}
+		return 0, err
+	}
+	n := names{ns: ns, egress: name}
+	if eg.Metadata.DeletionTimestamp != nil {
+		return o.finalize(ctx, &eg, n)
+	}
+	if !slices.Contains(eg.Metadata.Finalizers, Finalizer) {
+		patch := obj{"metadata": obj{"finalizers": append(slices.Clone(eg.Metadata.Finalizers), Finalizer), "resourceVersion": eg.Metadata.ResourceVersion}}
+		if err := o.kc.MergePatch(ctx, egressPath(ns, name), patch, &eg); err != nil {
+			return 0, fmt.Errorf("finalizer: %w", err)
+		}
+	}
+	work := withDefaults(&eg)
+	if managedSpec(&work.Spec) {
+		cluster := o.peersCluster(&work)
+		if c := o.claimCluster(&eg, cluster); c != nil {
+			// Nothing is applied: the objects (and the controller, if it already
+			// runs with another cluster) stay as they are.
+			in := &renderInput{eg: &work, n: n, lang: o.opt.Lang}
+			rep, err := o.fetchReport(ctx, n)
+			o.setReport(n, rep, err)
+			return o.writeStatus(ctx, &eg, in, ReasonPeersClusterConflict,
+				i18n.M("op.peers_conflict", "cluster", cluster, "other", c.other, "agent", c.agent))
+		}
+		work.Spec.Peers.Cluster = cluster
+	}
+	in, reason, m := o.prepare(ctx, &work, n, false)
+	if reason == "" {
+		reason, m = o.applyAll(ctx, &work, in)
+	}
+	return o.writeStatus(ctx, &eg, in, reason, m)
+}
+
+// withDefaults returns a copy of the object with the spec defaults applied
+// (the same as the CRD schema; an object written before a field existed gets
+// it here). Objects with managed servers always get spec.peers.
+func withDefaults(eg *v1.Egress) v1.Egress {
+	work := *eg
+	spec := eg.Spec
+	if spec.Peers != nil {
+		p := *spec.Peers
+		spec.Peers = &p
+	} else if managedSpec(&spec) {
+		spec.Peers = &v1.PeersSpec{}
+	}
+	v1.Default(&spec)
+	work.Spec = spec
+	return work
+}
+
+// prepare collects everything render needs: checks, selectors of existing
+// objects, Secrets, the controller state. A non-empty reason means the
+// reconciliation stops here with that reason and message.
+func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommission bool) (*renderInput, string, i18n.Message) {
+	in := &renderInput{eg: eg, n: n, opNS: o.opt.OperatorNamespace, decommission: decommission, lang: o.opt.Lang,
+		copiesImage: copiesImage(eg.Spec.Image, o.opt.Image), controllerImage: o.opt.Image,
+		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp),
+		serviceAccount: n.controllerSA()}
+	if err := validateSpec(&eg.Spec); err != nil {
+		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
+	}
+	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
+	// is used (this is how the operator takes over the objects of a previous
+	// installation); objects owned by someone else are left alone.
+	for _, it := range []struct {
+		group, res, name string
+		sel              *map[string]string
+		kind             string
+	}{
+		{"apps", "statefulsets", n.copies(), &in.copiesSelector, "StatefulSet"},
+		{"apps", "deployments", n.controller(), &in.controllerSelector, "Deployment"},
+	} {
+		var ex existing
+		err := o.kc.Get(ctx, kube.Path(it.group, "v1", n.ns, it.res, it.name), &ex)
+		if kube.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", it.kind, "name", it.name, "error", err)
+		}
+		if own, uid := ex.owner(); own != "" && uid != eg.Metadata.UID {
+			return in, ReasonOwnedByOther, i18n.M("op.owned_by_other", "kind", it.kind, "name", it.name, "owner", own)
+		}
+		if ex.Spec.Selector != nil && len(ex.Spec.Selector.MatchLabels) > 0 {
+			*it.sel = ex.Spec.Selector.MatchLabels
+		}
+	}
+	if eg.Spec.Peers != nil && in.managed() {
+		in.clientSecret = eg.Spec.Peers.ClientSecretName
+		if in.clientSecret == "" {
+			in.clientSecret = n.peersClient()
+			if err := o.ensureClientSecret(ctx, eg, n); err != nil {
+				return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", "Secret", "name", in.clientSecret, "error", err)
+			}
+		}
+	}
+	if eg.Spec.UI.Enabled {
+		in.uiSession = eg.Spec.UI.SessionSecretRef
+		if in.uiSession == nil {
+			in.uiSession = &v1.SecretKeyRef{Name: n.uiSession(), Key: "session-secret"}
+			if err := o.ensureSessionSecret(ctx, eg, n); err != nil {
+				return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", "Secret", "name", n.uiSession(), "error", err)
+			}
+		}
+	}
+	in.promote = eg.Spec.Rollout.Promote
+	if v := strings.TrimSpace(eg.Metadata.Annotations[AnnPromote]); v != "" {
+		in.promote = v
+	}
+	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
+		return in, reason, m
+	}
+	rep, err := o.fetchReport(ctx, n)
+	o.setReport(n, rep, err)
+	if rep != nil {
+		in.expectedCopies = rep.Summary.InstancesExpected
+	}
+	return in, "", i18n.Message{}
+}
+
+// validateSpec runs the checks beyond the CRD schema (what the schema cannot
+// express), plus the language fields for objects written before the schema
+// knew them.
+func validateSpec(s *v1.EgressSpec) error {
+	var errs specErrors
+	for _, f := range []struct{ field, value string }{
+		{"spec.language", s.Language}, {"spec.notifications.language", s.Notifications.Language},
+	} {
+		if f.value != "" && f.value != string(i18n.EN) && f.value != string(i18n.RU) {
+			errs = append(errs, i18n.Errorf("op.spec.language", "field", f.field, "lang", f.value))
+		}
+	}
+	for _, sv := range s.Servers {
+		if sv.Agent != nil && len(sv.Agent.Pins) > 0 {
+			if _, err := client.ParsePins(sv.Agent.Pins); err != nil {
+				errs = append(errs, fmt.Errorf("servers[%s].agent.pins: %w", sv.Name, err))
+			}
+		}
+		if sv.KeySource == "managed" && sv.Agent != nil && len(sv.Agent.Pins) == 0 && (s.Peers == nil || s.Peers.CASecretRef == nil) {
+			errs = append(errs, i18n.Errorf("op.spec.agent_unverified", "server", sv.Name))
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs
+}
+
+// specErrors is a list of spec errors that renders in any language, one per
+// line (like errors.Join).
+type specErrors []error
+
+func (e specErrors) Error() string { return e.Localize(i18n.Default) }
+
+// Localize implements i18n.Localizer.
+func (e specErrors) Localize(l i18n.Lang) string {
+	out := make([]string, len(e))
+	for i, err := range e {
+		out[i] = i18n.Text(l, err)
+	}
+	return strings.Join(out, "\n")
+}
+
+func (e specErrors) Unwrap() []error { return e }
+
+// applyAll server-side applies all objects and removes the disabled ones.
+func (o *Operator) applyAll(ctx context.Context, eg *v1.Egress, in *renderInput) (string, i18n.Message) {
+	objs, err := render(in)
+	if err != nil {
+		return ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
+	}
+	for _, d := range objs {
+		if err := o.applyOne(ctx, eg, in, d); err != nil {
+			var owned *ownedByOtherError
+			if errors.As(err, &owned) {
+				return ReasonOwnedByOther, owned.msg
+			}
+			return ReasonApplyFailed, i18n.M("op.apply_failed", "kind", d.kind(), "name", d.name, "error", err)
+		}
+	}
+	rendered := map[string]bool{}
+	for _, d := range objs {
+		rendered[d.resource+"/"+d.name] = true
+	}
+	for _, d := range optionalObjects(in.n) {
+		if rendered[d.resource+"/"+d.name] {
+			continue
+		}
+		path := kube.Path(d.group, d.version, in.n.ns, d.resource, d.name)
+		var ex existing
+		if err := o.kc.Get(ctx, path, &ex); err != nil {
+			continue
+		}
+		if _, uid := ex.owner(); uid == eg.Metadata.UID {
+			if err := o.kc.Delete(ctx, path, ex.Metadata.UID); err != nil {
+				return ReasonApplyFailed, i18n.M("op.apply_failed", "kind", d.kind(), "name", d.name, "error", err)
+			}
+		}
+	}
+	return ReasonReconciled, i18n.M("op.reconciled", "generation", eg.Metadata.Generation)
+}
+
+// ownedByOtherError: the object belongs to another owner and is left alone.
+type ownedByOtherError struct{ msg i18n.Message }
+
+func (e *ownedByOtherError) Error() string { return e.msg.String() }
+
+// Localize implements i18n.Localizer.
+func (e *ownedByOtherError) Localize(l i18n.Lang) string { return e.msg.In(l) }
+
+func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput, d desired) error {
+	path := kube.Path(d.group, d.version, in.n.ns, d.resource, d.name)
+	var ex existing
+	err := o.kc.Get(ctx, path, &ex)
+	switch {
+	case kube.IsNotFound(err):
+		if d.kind() == "StatefulSet" {
+			return o.createStatefulSet(ctx, in, d, path)
+		}
+	case err != nil:
+		return err
+	default:
+		own, uid := ex.owner()
+		if own != "" && uid != eg.Metadata.UID {
+			return &ownedByOtherError{msg: i18n.M("op.owned_by_other", "kind", d.kind(), "name", d.name, "owner", own)}
+		}
+		if own == "" {
+			if err := o.adopt(ctx, path, d); err != nil {
+				return i18n.Wrap(err, "op.adopt_failed")
+			}
+			o.event(ctx, eg, "Normal", ReasonAdoptedObject, i18n.M("op.adopted", "kind", d.kind(), "name", d.name))
+		}
+	}
+	if err := o.kc.Apply(ctx, path, d.body, nil); err != nil {
+		return err
+	}
+	if d.kind() == "Deployment" && err == nil {
+		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
+	}
+	if d.resource == "configmaps" && d.name == in.n.controllerConfig() && in.eg.Spec.Peers != nil && in.managed() {
+		in.appliedCluster = in.eg.Spec.Peers.Cluster
+	}
+	return nil
+}
+
+// adopt replaces an object of a previous installation (with no owner)
+// entirely with the desired one (PUT with resourceVersion) and resets field
+// ownership (managedFields: [{}]): otherwise fields set by the previous
+// manager (GitOps, kubectl) that the operator does not set would stay in the
+// object forever (extra volumes in the template, minAvailable next to
+// maxUnavailable in a PDB). What must not change or is not owned by the
+// operator is kept: the StatefulSet's spec.replicas, the Service addresses.
+func (o *Operator) adopt(ctx context.Context, path string, d desired) error {
+	var cur obj
+	if err := o.kc.Get(ctx, path, &cur); err != nil {
+		return err
+	}
+	body := clone(d.body)
+	md := body["metadata"].(obj)
+	cmd, _ := cur["metadata"].(map[string]any)
+	md["resourceVersion"] = cmd["resourceVersion"]
+	md["managedFields"] = []obj{{}}
+	cspec, _ := cur["spec"].(map[string]any)
+	spec, _ := body["spec"].(map[string]any)
+	switch d.kind() {
+	case "StatefulSet":
+		if r, ok := cspec["replicas"]; ok {
+			spec["replicas"] = r
+		}
+	case "Service":
+		for _, k := range []string{"clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"} {
+			if v, ok := cspec[k]; ok {
+				spec[k] = v
+			}
+		}
+	}
+	return o.kc.Request(ctx, http.MethodPut, path, nil, "", body, nil)
+}
+
+// clone is a deep copy of an object through JSON.
+func clone(m obj) obj {
+	b, _ := json.Marshal(m)
+	var out obj
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// createStatefulSet creates a new StatefulSet: it is applied with the initial
+// spec.replicas, then the field is handed over to a separate manager (as in
+// the Kubernetes documentation, "Transferring ownership") so that later
+// applies without replicas do not reset it; from then on the controller owns
+// the number.
+func (o *Operator) createStatefulSet(ctx context.Context, in *renderInput, d desired, path string) error {
+	initial := int32(0)
+	if in.eg.Spec.Copies.Mode == "fixed" {
+		initial = in.eg.Spec.Copies.Count
+	}
+	body := maps.Clone(d.body)
+	spec := maps.Clone(body["spec"].(obj))
+	spec["replicas"] = initial
+	body["spec"] = spec
+	if err := o.kc.Apply(ctx, path, body, nil); err != nil {
+		return err
+	}
+	handover := obj{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": obj{"name": d.name, "namespace": in.n.ns}, "spec": obj{"replicas": initial}}
+	return o.kc.ApplyAs(ctx, path, replicasOwner, handover, nil)
+}
+
+// ensureClientSecret creates the controller's self-signed client key pair
+// for the bannin agents once (409: it already exists). The operator never
+// reads it (it has no get permission on Secrets): the controller reports the
+// fingerprint.
+func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n names) error {
+	if o.known(n, "client-secret") {
+		return nil
+	}
+	certPEM, keyPEM, pin, err := client.GenerateKeyPair(client.KeygenOptions{Name: n.egress + "-controller"})
+	if err != nil {
+		return err
+	}
+	sec := obj{"apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls",
+		"metadata": withAnn(metaOwned(eg, n, n.peersClient(), controllerApp), obj{AnnFingerprint: pin.String()}),
+		"data":     obj{"tls.crt": base64.StdEncoding.EncodeToString(certPEM), "tls.key": base64.StdEncoding.EncodeToString(keyPEM)}}
+	err = o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
+	switch {
+	case err == nil:
+		o.event(ctx, eg, "Normal", ReasonClientKeyGenerated, i18n.M("op.client_key_generated", "name", n.peersClient(), "pin", pin.String(), "cluster", eg.Spec.Peers.Cluster))
+	case kube.IsAlreadyExists(err):
+	default:
+		return err
+	}
+	o.remember(n, "client-secret")
+	return nil
+}
+
+func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n names) error {
+	if o.known(n, "ui-session") {
+		return nil
+	}
+	b := make([]byte, 48)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	sec := obj{"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "metadata": metaOwned(eg, n, n.uiSession(), controllerApp),
+		"data": obj{"session-secret": base64.StdEncoding.EncodeToString([]byte(base64.RawURLEncoding.EncodeToString(b)))}}
+	err := o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
+	if err == nil {
+		o.event(ctx, eg, "Normal", ReasonSecretCreated, i18n.M("op.secret_created", "name", n.uiSession(), "what", i18n.M("op.secret.ui_session")))
+	} else if !kube.IsAlreadyExists(err) {
+		return err
+	}
+	o.remember(n, "ui-session")
+	return nil
+}
+
+func metaOwned(eg *v1.Egress, n names, name, app string) obj {
+	return obj{"name": name, "namespace": n.ns, "labels": n.commonLabels(app), "ownerReferences": []obj{ownerRef(eg)}}
+}
+
+func withAnn(m obj, ann obj) obj {
+	m["annotations"] = ann
+	return m
+}
+
+// fetchReport is GET /status of the controller through its Service. The
+// request asks for the operator language (?lang=), so the texts the operator
+// copies into conditions and status (issue texts, rollout phase and hint,
+// planned changes, decommission state) are in the same language as its own.
+// A controller that does not know the parameter ignores it.
+func (o *Operator) fetchReport(ctx context.Context, n names) (*engineReport, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, withLang(o.statusURL(n), o.opt.Lang), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := o.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	var rep engineReport
+	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&rep); err != nil {
+		return nil, err
+	}
+	return &rep, nil
+}
+
+// withLang adds ?lang=<l> to a URL.
+func withLang(raw string, l i18n.Lang) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	q.Set(i18n.QueryParam, string(l))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func (o *Operator) statusURL(n names) string {
+	if o.opt.StatusURL != nil {
+		return o.opt.StatusURL(n.ns, n.egress)
+	}
+	return fmt.Sprintf("http://%s.%s.svc:%d/status", n.controller(), n.ns, adminPort)
+}
+
+// writeStatus writes the object status, only when it has changed in
+// substance.
+func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInput, reason string, m i18n.Message) (time.Duration, error) {
+	rep, pollErr := o.report(in.n)
+	msgs := map[string]i18n.Message{}
+	var peers *v1.PeersStatus
+	if in.eg.Spec.Peers != nil && in.managed() {
+		// The cluster the controller was given: the one just applied, otherwise
+		// the previous one (nothing applied: a conflict, an error).
+		peers = &v1.PeersStatus{Cluster: cmp.Or(in.appliedCluster, heldCluster(eg)), ClientSecretName: in.clientSecret}
+		if peers.ClientSecretName == "" && eg.Status != nil && eg.Status.Peers != nil {
+			peers.ClientSecretName = eg.Status.Peers.ClientSecretName
+		}
+	}
+	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
+		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs})
+	o.transitionEvents(ctx, eg, st, msgs)
+	o.joinEvents(ctx, eg, st)
+	if eg.Status != nil && sameStatus(eg.Status, st) {
+		return 0, nil
+	}
+	upd := *eg
+	upd.Status = st
+	if err := o.kc.Request(ctx, http.MethodPut, egressPath(eg.Metadata.Namespace, eg.Metadata.Name, "status"), nil, "", upd, nil); err != nil {
+		if kube.IsConflict(err) {
+			return time.Second, nil
+		}
+		return 0, fmt.Errorf("status: %w", err)
+	}
+	if reason != ReasonReconciled {
+		return 30 * time.Second, nil
+	}
+	return 0, nil
+}
+
+// sameStatus compares two statuses ignoring the poll time (otherwise status
+// would be written on every reconciliation).
+func sameStatus(a, b *v1.EgressStatus) bool {
+	ac, bc := *a, *b
+	ac.Controller.LastPollTime, bc.Controller.LastPollTime = "", ""
+	return reflect.DeepEqual(ac, bc)
+}
+
+// transitionEvents writes a Kubernetes event when the reason of the Ready,
+// Reconciled or CapacityLimited condition changes. The event message is the
+// condition message (in the operator language); the log line gets the same
+// message in English (texts that came from the controller stay as received).
+func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus, msgs map[string]i18n.Message) {
+	for _, typ := range []string{v1.CondReconciled, v1.CondReady, v1.CondCapacityLimited} {
+		now, prev := condition(st, typ), condition(eg.Status, typ)
+		if now == nil || (prev != nil && prev.Reason == now.Reason && prev.Status == now.Status) {
+			continue
+		}
+		// For CapacityLimited the bad state is True, and "fits" is news only
+		// after a limit (not on the first status of an object).
+		bad := "False"
+		if typ == v1.CondCapacityLimited {
+			bad = "True"
+			if prev == nil && now.Status != bad {
+				continue
+			}
+		}
+		kind := "Normal"
+		if now.Status == bad {
+			kind = "Warning"
+		}
+		logText := now.Message
+		if m, ok := msgs[typ]; ok {
+			logText = m.In(i18n.EN)
+		}
+		o.eventText(ctx, eg, kind, now.Reason, now.Message, logText)
+	}
+}
+
+// joinEvents writes a Kubernetes event when the controller reports a new
+// outcome of a join token at a server's agent: AgentJoined (the agent
+// registered the controller's key) or AgentJoinFailed (it refused the token).
+func (o *Operator) joinEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus) {
+	prev := map[string]string{}
+	if eg.Status != nil {
+		for _, s := range eg.Status.Servers {
+			prev[s.Name] = s.AgentJoin
+		}
+	}
+	for _, s := range st.Servers {
+		if s.AgentJoin == prev[s.Name] {
+			continue
+		}
+		switch s.AgentJoin {
+		case joinJoined:
+			o.event(ctx, eg, "Normal", ReasonAgentJoined, i18n.M("op.agent_joined", "server", s.Name))
+		case joinFailed:
+			// The text came from the controller, already in the operator language.
+			m := i18n.M("op.agent_join_failed", "server", s.Name, "error", s.AgentJoinMessage)
+			o.eventText(ctx, eg, "Warning", ReasonAgentJoinFailed, m.In(o.opt.Lang), m.In(i18n.EN))
+		}
+	}
+}
+
+// finalize handles deletion: the controller releases the slots at the agents
+// (accounts.decommission), then the finalizer is removed; the Kubernetes
+// garbage collector deletes the objects through ownerReferences.
+func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.Duration, error) {
+	if !slices.Contains(eg.Metadata.Finalizers, Finalizer) {
+		return 0, nil
+	}
+	work := withDefaults(eg)
+	spec := work.Spec
+	release := spec.Deletion.ReleaseSlots == nil || *spec.Deletion.ReleaseSlots
+	in := &renderInput{eg: &work, n: n, lang: o.opt.Lang}
+	// The slots are released in the cluster the controller was given; an
+	// object that never got one (for example, blocked by a peers cluster
+	// conflict from the start) gets the cluster it asks for only if no other
+	// object has the right to it: otherwise the release would delete that
+	// object's slots.
+	cluster := heldCluster(eg)
+	if cluster == "" && spec.Peers != nil && in.managed() {
+		cluster = o.peersCluster(&work)
+		if o.claimCluster(eg, cluster) != nil {
+			cluster = ""
+		}
+	}
+	if !release || spec.Peers == nil || !in.managed() || cluster == "" {
+		o.event(ctx, eg, "Normal", ReasonSlotsReleaseSkipped, i18n.M("op.slots_release_skipped"))
+		return 0, o.dropFinalizer(ctx, eg)
+	}
+	work.Spec.Peers.Cluster = cluster
+	timeout, _ := time.ParseDuration(string(spec.Deletion.Timeout))
+	if timeout == 0 {
+		timeout = 5 * time.Minute
+	}
+	since, _ := time.Parse(time.RFC3339, *eg.Metadata.DeletionTimestamp)
+	// The controller's Deployment is being deleted or is gone (the namespace is
+	// being deleted, or foreground deletion): it can no longer release the
+	// slots, so the operator waits only briefly.
+	gone := o.controllerGone(ctx, n)
+	if gone {
+		timeout = min(timeout, controllerGoneGrace)
+	}
+	in, reason, text := o.prepare(ctx, &work, n, true)
+	if reason == "" {
+		// Only the controller config (with decommission): nothing else is touched.
+		objs, err := render(in)
+		if err == nil {
+			for _, d := range objs {
+				if d.resource == "configmaps" && d.name == n.controllerConfig() {
+					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", d.name), d.body, nil)
+				}
+			}
+		}
+		if err != nil {
+			text = i18n.ErrMessage(err)
+		}
+	}
+	rep, pollErr := o.report(n)
+	// State of the release for the event: the controller's decommission text
+	// (already in the operator language, see fetchReport), otherwise the poll
+	// error or the error of this step.
+	state := text
+	if pollErr != "" {
+		state = i18n.Plain(pollErr)
+	}
+	if rep != nil {
+		state = i18n.Plain(rep.Accounts.DecommissionText)
+	}
+	switch {
+	case rep != nil && rep.Accounts.Decommission && rep.Accounts.Decommissioned:
+		o.event(ctx, eg, "Normal", ReasonSlotsReleased, i18n.M("op.slots_released"))
+		return 0, o.dropFinalizer(ctx, eg)
+	case o.now().Sub(since) > timeout && gone:
+		o.event(ctx, eg, "Warning", ReasonSlotsReleaseAbandoned, i18n.M("op.slots_release_abandoned", "timeout", i18n.Compact(timeout), "text", state))
+		return 0, o.dropFinalizer(ctx, eg)
+	case o.now().Sub(since) > timeout:
+		o.event(ctx, eg, "Warning", ReasonSlotsReleaseTimeout, i18n.M("op.slots_release_timeout", "timeout", i18n.Compact(timeout), "text", state))
+		return 0, o.dropFinalizer(ctx, eg)
+	}
+	if state.IsZero() || state.In(o.opt.Lang) == "" {
+		state = i18n.M("op.slots_release_waiting")
+	}
+	if o.once(n, "releasing") {
+		o.event(ctx, eg, "Normal", ReasonSlotsReleasing, i18n.M("op.slots_releasing", "text", state))
+	}
+	return 5 * time.Second, nil
+}
+
+// controllerGoneGrace is how long deletion waits for the slot release when
+// the controller's Deployment is already being deleted.
+const controllerGoneGrace = 30 * time.Second
+
+// controllerGone reports whether the controller's Deployment is gone or being
+// deleted (an API error counts as "not gone").
+func (o *Operator) controllerGone(ctx context.Context, n names) bool {
+	var d struct {
+		Metadata struct {
+			DeletionTimestamp *string `json:"deletionTimestamp"`
+		} `json:"metadata"`
+	}
+	err := o.kc.Get(ctx, kube.Path("apps", "v1", n.ns, "deployments", n.controller()), &d)
+	return kube.IsNotFound(err) || (err == nil && d.Metadata.DeletionTimestamp != nil)
+}
+
+// ensureControllerRBAC creates the controller's ServiceAccount and its
+// RoleBinding to the controller role (both named n.controllerSA(), owned by
+// the Egress: the garbage collector removes them with it). They are created
+// once and never changed: the operator has no permission to update or delete
+// RoleBindings, and it may bind only the controller role (bind with
+// resourceNames). An object of that name that belongs to someone else, or a
+// binding to another role, stops the reconciliation with a reason.
+func (o *Operator) ensureControllerRBAC(ctx context.Context, eg *v1.Egress, n names) (string, i18n.Message) {
+	sa := n.controllerSA()
+	objs := []struct {
+		group, res, kind string
+		body             obj
+	}{
+		{"", "serviceaccounts", "ServiceAccount", obj{"apiVersion": "v1", "kind": "ServiceAccount",
+			"metadata": metaOwned(eg, n, sa, controllerApp), "automountServiceAccountToken": false}},
+		{"rbac.authorization.k8s.io", "rolebindings", "RoleBinding", obj{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+			"metadata": metaOwned(eg, n, sa, controllerApp),
+			"roleRef":  obj{"apiGroup": "rbac.authorization.k8s.io", "kind": o.opt.ControllerRoleKind, "name": o.opt.ControllerRole},
+			"subjects": []obj{{"kind": "ServiceAccount", "name": sa, "namespace": n.ns}}}},
+	}
+	for _, it := range objs {
+		var ex struct {
+			existing
+			RoleRef struct {
+				Kind string `json:"kind"`
+				Name string `json:"name"`
+			} `json:"roleRef"`
+		}
+		path := kube.Path(it.group, "v1", n.ns, it.res, sa)
+		err := o.kc.Get(ctx, path, &ex)
+		if kube.IsNotFound(err) {
+			err = o.kc.Create(ctx, kube.Path(it.group, "v1", n.ns, it.res, ""), it.body, nil)
+			if err == nil || kube.IsAlreadyExists(err) {
+				continue
+			}
+		}
+		if err != nil {
+			return ReasonApplyFailed, i18n.M("op.apply_failed", "kind", it.kind, "name", sa, "error", err)
+		}
+		if own, uid := ex.owner(); uid != eg.Metadata.UID {
+			return ReasonOwnedByOther, i18n.M("op.owned_by_other", "kind", it.kind, "name", sa, "owner", cmp.Or(own, "-"))
+		}
+		if it.kind == "RoleBinding" && (ex.RoleRef.Kind != o.opt.ControllerRoleKind || ex.RoleRef.Name != o.opt.ControllerRole) {
+			return ReasonApplyFailed, i18n.M("op.rbac.role_mismatch", "name", sa, "have", ex.RoleRef.Kind+"/"+ex.RoleRef.Name,
+				"want", o.opt.ControllerRoleKind+"/"+o.opt.ControllerRole)
+		}
+	}
+	return "", i18n.Message{}
+}
+
+func (o *Operator) dropFinalizer(ctx context.Context, eg *v1.Egress) error {
+	fin := slices.DeleteFunc(slices.Clone(eg.Metadata.Finalizers), func(f string) bool { return f == Finalizer })
+	patch := obj{"metadata": obj{"finalizers": fin, "resourceVersion": eg.Metadata.ResourceVersion}}
+	if len(fin) == 0 {
+		patch["metadata"].(obj)["finalizers"] = nil
+	}
+	err := o.kc.MergePatch(ctx, egressPath(eg.Metadata.Namespace, eg.Metadata.Name), patch, nil)
+	if kube.IsNotFound(err) {
+		return nil
+	}
+	o.forget(eg.Metadata.Namespace, eg.Metadata.Name)
+	return err
+}

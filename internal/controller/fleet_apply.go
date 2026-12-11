@@ -1,0 +1,211 @@
+package controller
+
+import (
+	"context"
+	"time"
+
+	"github.com/ifZenElse-team/watari/internal/i18n"
+)
+
+// Mutating calls of the DaemonSet and the rollout (leader only, manage: true).
+
+// Actions in scaling.actions[] (in addition to scale_up / scale_down).
+const (
+	ActionDSCreate  = "daemonset_create"
+	ActionDSUpdate  = "daemonset_update"
+	ActionDSExclude = "daemonset_exclude"
+	ActionDSDelete  = "daemonset_delete"
+	ActionEvict     = "rollout_evict"
+)
+
+// setHealth stores the instance health snapshot after a poll cycle.
+func (s *scaler) setHealth(hs healthSnap) {
+	s.mu.Lock()
+	s.health = hs
+	s.mu.Unlock()
+}
+
+// record appends an action (failed if err is set) to the history.
+func (s *scaler) record(a ScalingAction, err error) {
+	if err != nil {
+		a.setError(err)
+	}
+	s.m.actions.WithLabelValues(a.Action, a.Result).Inc()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.actions = append([]ScalingAction{a}, s.actions...)
+	if len(s.actions) > maxScaleEvents {
+		s.actions = s.actions[:maxScaleEvents]
+	}
+}
+
+// applyDS creates, updates (template, excluded node) or deletes the DaemonSet.
+func (s *scaler) applyDS(ctx context.Context, cfg *Config, plan scalePlan) {
+	sc := cfg.Scaling
+	s.mu.Lock()
+	kc := s.kc
+	s.mu.Unlock()
+	if kc == nil {
+		return
+	}
+	a := plan.DSAction
+	v := plan.DS
+	now := s.c.now()
+	var err error
+	var action string
+	var cause i18n.Message
+	from, to := len(v.Pods), len(v.Pods)
+	switch a.Kind {
+	case DSCreate:
+		action, from, to = ActionDSCreate, 0, len(v.Expected)
+		cause = i18n.M("fleet.cause.daemonset_mode")
+		err = kc.createDaemonSet(ctx, s.dsPath(""), a.desired.obj)
+		if isAlreadyExists(err) {
+			s.c.log.Info("scaling: DaemonSet appeared concurrently (409), re-evaluating")
+			return
+		}
+	case DSUpdate:
+		action = ActionDSUpdate
+		cause = i18n.M("fleet.cause.template")
+		err = kc.updateDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.ResourceVersion, a.desired.obj)
+	case DSExclude:
+		action, to = ActionDSExclude, len(v.Pods)-1
+		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode)
+		err = kc.updateDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.ResourceVersion, a.desired.obj)
+	case DSDelete:
+		action, to = ActionDSDelete, 0
+		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode)
+		err = kc.deleteDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.UID)
+		if isNotFound(err) {
+			err = nil
+		}
+	default:
+		return
+	}
+	act := newScalingAction(now, action, from, to, a.Reason, cause, InitConfig, s.c.acc.identity)
+	if isConflict(err) && !isAlreadyExists(err) {
+		s.c.log.Info("scaling: DaemonSet changed concurrently (409), re-evaluating", "error", err)
+		return
+	}
+	if err != nil {
+		s.m.apiErrors.WithLabelValues("daemonset").Inc()
+		s.c.log.Warn("scaling: DaemonSet not changed", "action", act.Action, "error", err)
+		s.mu.Lock()
+		s.dsErrAt, s.dsErr = now, err // retry not earlier than after the backoff
+		s.mu.Unlock()
+	} else {
+		s.c.log.Info("scaling: DaemonSet changed", "action", act.Action, "daemonset", sc.DaemonSet, "node", a.Node, "reason", a.Reason.String())
+		s.mu.Lock()
+		s.dsChangeAt, s.dsErrAt, s.dsErr = now, time.Time{}, nil
+		s.mu.Unlock()
+	}
+	s.record(act, err)
+}
+
+// applyEvict evicts an instance's pod (rollout): Kubernetes creates a new
+// one from the current template. 429: the PDB does not allow it now: retry
+// on the next evaluation.
+func (s *scaler) applyEvict(ctx context.Context, cfg *Config, plan scalePlan) {
+	s.mu.Lock()
+	kc, ns := s.kc, s.ns
+	s.mu.Unlock()
+	if kc == nil {
+		return
+	}
+	r := plan.RO
+	now := s.c.now()
+	err := kc.evictPod(ctx, ns, r.Evict)
+	if isTooMany(err) {
+		s.c.log.Info("rollout: PDB does not allow evicting the pod now, will retry", "pod", r.Evict, "error", err)
+		s.mu.Lock()
+		s.ro.pdbAt, s.ro.pdbErr = now, err.Error()
+		s.mu.Unlock()
+		return
+	}
+	if isNotFound(err) {
+		return
+	}
+	act := newScalingAction(now, ActionEvict, r.Updated, r.Updated+1, r.Reason, i18n.M("planned.cause.rollout_version", "version", versionMsg(r.Version)),
+		InitRollout, s.c.acc.identity)
+	if err != nil {
+		s.m.apiErrors.WithLabelValues("eviction").Inc()
+		s.c.log.Warn("rollout: pod not evicted", "pod", r.Evict, "error", err)
+	} else {
+		s.c.log.Info("rollout: instance is being recreated", "copy", r.EvictCopy, "pod", r.Evict, "version", r.Version, "phase", r.Phase)
+		s.mu.Lock()
+		s.ro.evicted[r.EvictCopy] = now
+		// A planned transition at once: until the next evaluation the report
+		// already does not count the instance being recreated as lost.
+		dl := now.Add(max(s.pl.stopGrace+s.pl.startGrace, cfg.rollout().VerifyTimeout.D()))
+		s.pl.transit[r.EvictCopy] = newRolloutTransit(r.Version, now, dl)
+		s.mu.Unlock()
+	}
+	s.record(act, err)
+}
+
+// ipNames maps a pod address to the instance name (for the StatefulSet the
+// pod name, for the DaemonSet the node) by the last pod list. SRV discovery
+// gives names only to StatefulSet pods; otherwise a DaemonSet instance would
+// be seen under its address until its first response and would not get into
+// a planned transition.
+func (s *scaler) ipNames(cfg *Config) map[string]string {
+	if cfg.Scaling == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pods == nil {
+		return nil
+	}
+	pods, _ := s.pods.snapshot()
+	out := map[string]string{}
+	for i := range pods {
+		p := &pods[i]
+		if p.Status.PodIP == "" || p.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		name := p.Metadata.Name
+		if ordinal(cfg.Scaling.StatefulSet, name) < 0 {
+			if p.Metadata.Labels[LabelCopies] != CopiesDaemonSet {
+				continue
+			}
+			name = podNodeIntent(p)
+		}
+		if name != "" {
+			out[p.Status.PodIP] = name
+		}
+	}
+	return out
+}
+
+// podCreated maps an instance name to the creation time of its current pod
+// (for "transition finished": only by a response of the new pod).
+func (s *scaler) podCreated(cfg *Config) map[string]time.Time {
+	if cfg.Scaling == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pods == nil {
+		return nil
+	}
+	pods, _ := s.pods.snapshot()
+	out := map[string]time.Time{}
+	for i := range pods {
+		p := &pods[i]
+		if p.Metadata.CreationTimestamp == nil || p.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		name := p.Metadata.Name
+		if ordinal(cfg.Scaling.StatefulSet, name) < 0 {
+			if p.Metadata.Labels[LabelCopies] != CopiesDaemonSet {
+				continue
+			}
+			name = podNodeIntent(p)
+		}
+		if name != "" {
+			out[name] = *p.Metadata.CreationTimestamp
+		}
+	}
+	return out
+}

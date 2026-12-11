@@ -1,0 +1,135 @@
+# Values of the watari chart (the operator of Egress objects). Reference:
+# docs/operator.md, "Helm chart".
+
+# Operator image. It is also the image of the controller and (by default) of the instances.
+image:
+  # The only place of the default registry address: changed when the project is published.
+  repository: registry.example.com/watari
+  # Empty: the chart appVersion.
+  tag: ""
+  # sha256:...; when set, the image is pulled by digest.
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Operator replicas: one leader (Lease), the others wait.
+replicaCount: 2
+
+crds:
+  # Install the CRD with this chart (as a template: it is upgraded with the chart).
+  enabled: true
+  # helm uninstall does not delete the CRD (otherwise every Egress object and its instances would go with it).
+  keep: true
+
+# Which Egress objects the operator manages (docs/operator.md, "Layout and
+# watch modes"). Install the operator into its own namespace
+# (helm install watari ... -n watari-system --create-namespace); each Egress object
+# lives in any namespace, and its instances and controller are created next
+# to it.
+watch:
+  # all  - Egress objects in every namespace (the default; installing needs
+  #        cluster-wide RBAC: ClusterRoles);
+  # own  - only the release namespace (Roles only; for those without cluster
+  #        permissions: also set controllerNodeAccess: false and crds.enabled: false);
+  # list - only the namespaces in watch.namespaces (a Role in each; they must exist).
+  mode: all
+  # Namespaces for mode: list. The release namespace is not added implicitly.
+  namespaces: []
+# clusterWide was replaced by watch.mode in 1.7.0: setting it fails the
+# install with a message (true: watch.mode all; false: watch.mode own).
+
+# Controller: reading nodes (ClusterRole), needed by daemonset mode and by
+# capacity accounting in fixed mode. The operator keeps the subjects of the
+# node-reader ClusterRoleBinding equal to the controllers of the Egress
+# objects it sees. false: no cluster-wide objects for the controllers
+# (daemonset mode does not work then).
+controllerNodeAccess: true
+
+# Name of this Kubernetes cluster, [a-z0-9-]{1,20}. The default peers cluster
+# of an Egress without spec.peers.cluster is then <clusterName>-<name> (or
+# <clusterName>-<namespace>-<name> when the namespace is not named as the
+# object). Empty: the operator ends the default with a short identifier of
+# the cluster instead (<name>-<id>: 6 hex characters from the UID of the
+# kube-system namespace), so defaults already differ between Kubernetes
+# clusters; set a name to have readable values at a shared VPN server
+# (docs/operator.md, "Several Kubernetes clusters on one VPN server").
+# Setting or changing it on a running installation changes the peers cluster
+# of the objects without spec.peers.cluster: allow the new values at the
+# agents first.
+clusterName: ""
+
+# Operator language: en | ru. Conditions, events and status.message of Egress
+# objects are in this language; it is also the default spec.language (the
+# language of the instances and the controller: /status, web UI, Telegram)
+# for objects that do not set one. Set lang: ru (or spec.language: ru) to
+# keep Russian texts. Logs are always English.
+lang: en
+logLevel: info
+
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 128Mi}
+nodeSelector: {}
+tolerations: []
+# Empty: soft anti-affinity of the operator replicas across nodes.
+affinity: {}
+priorityClassName: ""
+podAnnotations: {}
+podLabels: {}
+
+metrics:
+  serviceMonitor:
+    # Requires the ServiceMonitor CRD (Prometheus Operator).
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# NetworkPolicy of the operator pods: ingress only to the service port (metrics, probes).
+networkPolicy:
+  enabled: false
+  # Who may read the metrics (NetworkPolicyPeer); empty: everyone.
+  metricsFrom: []
+
+# ValidatingAdmissionPolicies (Kubernetes >= 1.30), docs/operator.md,
+# "Permissions and threat model". Off by default: the chart changes nothing in
+# the cluster beyond its own objects.
+#   - the controller may create and change only the instances' DaemonSet (with
+#     the owner annotation and the set label);
+#   - the operator may create, change and delete only objects with its label
+#     and an Egress owner, not in deniedNamespaces (with namespaceLabel: only
+#     in labelled namespaces), with no host access or privileged containers in
+#     pod templates, Secrets of the tls/Opaque types only, RoleBindings of a
+#     controller to the controller role only.
+admissionPolicy:
+  enabled: false
+  # The operator may not create, change or delete anything here.
+  deniedNamespaces: [kube-system, kube-public, kube-node-lease]
+  # "key=value": the operator may act only in namespaces with this label
+  # (label the namespaces that hold Egress objects); empty: any namespace
+  # except deniedNamespaces.
+  namespaceLabel: ""
+
+# Create an Egress object from these values (otherwise kubectl apply your own, see examples/).
+egress:
+  create: false
+  name: watari
+  # Namespace of the object (and of uiIngress/uiHTTPRoute); empty: the release namespace.
+  namespace: ""
+  annotations: {}
+  # spec of the Egress object (reference: docs/operator.md, "Egress reference").
+  spec: {}
+
+# Access to the controller web UI from outside (Service <egress>-controller-ui;
+# needs spec.ui.enabled). TLS only: the UI itself listens on plain HTTP.
+uiIngress:
+  enabled: false
+  egressName: ""   # empty: egress.name
+  className: ""
+  annotations: {}
+  host: egress.example.com
+  tls: []          # [{secretName: …, hosts: [egress.example.com]}]
+uiHTTPRoute:
+  enabled: false
+  egressName: ""
+  parentRefs: []   # [{name: gateway, namespace: gateway-system}]
+  hostnames: []

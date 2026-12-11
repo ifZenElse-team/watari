@@ -1,0 +1,4035 @@
+# watari: instances and the controller
+
+Russian version: [reference.ru.md](reference.ru.md)
+
+> **Names in this document** are those of a file-based installation
+> (`deploy/k8s`): namespace `egress`, StatefulSet `egress`, instances
+> `egress-0`…, controller `egress-controller`. Under the operator they follow
+> the Egress object: an object `watari` in namespace `watari` (the names used
+> in `docs/operator.md` and `examples/`) gives instances `watari-0`…, the
+> controller `watari-controller` and the proxy address
+> `watari.watari.svc:8888`.
+
+A cluster's way out to the internet abroad: an HTTP and SOCKS5 proxy on top of
+multiple AmneziaWG tunnels brought up **inside the process**: no tun device, no
+NET_ADMIN and no root, unlike the usual setup of "an AmneziaWG client in the
+pod + a separate proxy + an upstream switcher".
+
+- Tunnels use the `github.com/amnezia-vpn/amneziawg-go/v3` library (v3.1.20260828) with the built-in
+  gVisor network stack (`tun/netstack` — our own copy with a fixed race on
+  close, `internal/netstack`). No tun device, no capabilities, no root.
+- Multiple tunnels to different servers work at the same time; every new
+  connection goes into one of the **healthy** ones. A tunnel failure is handled
+  without an operator: a failed connection is retried at once through another
+  tunnel, and a tunnel with a confirmed failure is taken out of the selection.
+- HTTP proxy on 8888 and SOCKS5 on 1080; CONNECT by default only to 443 and
+  563, clients only from allowed networks.
+
+## How it works
+
+```
+ client ──HTTP CONNECT / GET http://… ─┐
+ client ──SOCKS5 CONNECT ──────────────┤  egress (one process, no privileges)
+                                       ▼
+                       ┌──── proxy: client admission, CONNECT port, connection limit
+                       │
+                       ▼
+                 upstream pool ── selection: round robin among healthy / least latency
+                  │     │           retry through another healthy one on failure
+          tunnel vpn-1  tunnel vpn-2 …   (amneziawg-go + gVisor netstack)
+            │  far-side DNS, internal networks denied, TCP
+            ▼
+        UDP to the AmneziaWG server ──► internet (Anthropic, OpenAI, Telegram…)
+
+ probe: every interval, through EACH tunnel, an HTTPS request to health.targets
+ tunnel server: the name from upstreams[].endpoint or the key file is resolved by the cluster DNS,
+                an address change is applied on the fly, without recreating the tunnel
+ exit: every 5 min through the tunnel — "where did the request come from" (address, country)
+ service port: /healthz /readyz /status /metrics
+ reload: the config and key files are polled every reload.interval
+ notifications: Telegram through a healthy tunnel (queue in memory or in Redis)
+```
+
+Destination names are resolved **on the far side of the tunnel** (DNS from the
+AmneziaWG config or `tunnels.dns`): a local DNS in Russia is not trustworthy for
+these names. After resolution the addresses are checked: private, loopback,
+link-local, CGNAT, special-purpose and multicast networks are denied (403), so
+that the proxy cannot be used to reach the VPN server's network. Exceptions go
+to `proxy.allowed_destinations`. IPv6 addresses with an embedded IPv4 address —
+NAT64 `64:ff9b::/96`, 6to4 `2002::/16` and the deprecated IPv4-compatible
+`::/96` — are decided by the embedded IPv4 address under the same rules
+(`64:ff9b::a9fe:a9fe` is denied just like `169.254.169.254`). An IPv6 address
+with a zone (`fe80::1%eth0`, `[fc00::1%25x]:443`) is not accepted at all: HTTP
+gets 400, SOCKS5 gets 0x08; a zone only makes sense on this machine, and
+matching a zoned address against denied networks is unreliable.
+
+## Packages
+
+| Package | Responsibility |
+|---|---|
+| `cmd/watari` | startup, signals, `-check` (check the config and keys), `-check-config` (config file only, for CI), `-version`, `-lang`; the `controller` subcommand (and `controller keygen`, `fingerprint`, `ui-password`) |
+| `internal/config` | YAML schema, defaults, validation (an unknown key is an error), key path template |
+| `internal/awg` | parsing an AmneziaWG client config into UAPI (keys base64→hex, on/off→true/false, ranges as is), bringing up a device with netstack, counters |
+| `internal/netstack` | a copy of `tun/netstack` from amneziawg-go with the race on close fixed (see [Our copy of netstack](#our-copy-of-netstack)) |
+| `internal/upstream` | upstream pool: tunnel lifecycle, probes with hysteresis, selection, connecting with retries, DNS cache, server address by name (`endpoint.go`), exit detection (`exit.go`), upstream metrics |
+| `internal/proxy` | HTTP proxy (CONNECT and absolute URI), SOCKS5, client admission, limits, copying, shutdown |
+| `internal/netpolicy` | client networks and denied destinations |
+| `internal/notify` | Telegram notifications: decisions (hold, flapping), queue (memory / Redis), delivery |
+| `internal/admin` | service endpoints |
+| `internal/app` | wiring everything together, reload on the fly, `/status`, the parameters endpoint of managed upstreams (`PUT /v1/tunnels/{upstream}`) |
+| `internal/managed` | an instance's managed upstreams: an X25519 key born in the process, the state directory, checking and accepting parameters from the controller, building the tunnel config |
+| `internal/controller` | the controller (`watari controller`): discovering and polling instances, the `/status` summary, `/check`, the table, metrics; the connection manager (`accounts.go`), leader election (`leader.go`), scaling (`scaling*.go`) and a minimal Kubernetes API client — list/watch, scale (`kube.go`) |
+| `internal/webui` | the controller's web UI (the `ui` block): read-only, password login, sessions across two replicas, live updates over WebSocket; `uiconfig` is the block's schema |
+| `internal/i18n` | message catalogs (English and Russian), language selection, rendering texts in the reader's language, codes for texts passed between processes |
+| `internal/peerstest` | a fake bannin agent for tests (HTTPS, mTLS, peers contract v0.2.0; agent key from a CA or self-signed, client verification ca / pinned / mixed, bannin agent v0.1.0 behaviour) |
+
+## Configuration
+
+A single YAML file (`-config`, default `/etc/egress/config.yaml`).
+An unknown key, a second document or an invalid value is an error that lists
+all problems at once. Lists, when set, replace the defaults entirely.
+There are no secrets in the file — only paths to files. A full annotated
+example is `deploy/k8s/configmap.yaml` (a test checks that it passes validation).
+
+```yaml
+instance: ""            # instance name; empty — $EGRESS_INSTANCE, then the host name
+log_level: info         # debug | info | warn | error
+language: en            # en | ru: language of /status texts, notifications and command output
+                        # (logs are always English); -lang and $EGRESS_LANG take precedence
+
+listen:
+  http: ":8888"         # HTTP proxy (required)
+  socks5: ":1080"       # SOCKS5; "" — disabled
+  admin: ":9090"        # service port (required)
+  metrics: ""           # metrics port: only GET /metrics; "" — disabled (":9091" under the operator)
+
+tunnels:
+  # Path template of the AmneziaWG config: {instance} — instance name, {upstream} — upstream name.
+  config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+  dns: []               # far-side DNS; empty — from the config's DNS line, otherwise 1.1.1.1, 1.0.0.1
+  mtu: 0                # 0 — from the config or 1280
+  dns_cache_ttl: 30s    # cache of far-side DNS answers per upstream; 0s — no cache
+  endpoint_resolve_interval: 5m  # re-resolving server names; 0s — only at bring-up and when unhealthy
+  missing_key_reloads: 3  # reloads in a row without the key file before a working tunnel stops
+
+upstreams:              # upstreams (servers) by name
+  - name: vpn-1
+  - name: vpn-2
+    config_file: /other/{instance}-vpn2.conf   # optional: its own path
+    endpoint: "vpn-2.example.net:33355"   # optional: server address, OVERRIDES the Endpoint of the key files
+    title: "VPN-02"   # optional: server description (see "Server description")
+    hosting: HostCo
+    city: Stockholm
+    country: SE           # expected exit country, ISO 3166-1 alpha-2
+  - name: vpn-3
+    key_source: managed   # optional: file (default) | managed — see "Managed connections"
+    server_public_key: "<server public key, base64>"   # required with managed: the server's pinned public key
+
+exit_detection:         # exit detection (see "Exit detection")
+  enabled: true
+  url: https://www.cloudflare.com/cdn-cgi/trace
+  format: cloudflare-trace   # cloudflare-trace | plain-ip | json
+  json_fields: {ip: ip, country: country, colo: ""}   # json only
+  interval: 5m
+  timeout: 10s
+
+selection:
+  policy: round_robin   # round_robin (round robin among healthy) | least_latency
+
+managed:                # managed upstreams (key_source: managed)
+  state_dir: ""         # directory of keys and last parameters; "" — memory only (in Kubernetes — emptyDir medium: Memory)
+  alert_after: 10m      # waiting for parameters from the controller longer than this — ⚠️ in Telegram (one per wait); 0s — never
+
+health:
+  targets:              # HTTPS requests through each tunnel; healthy if at least one answered
+    - https://api.telegram.org/
+    - https://www.cloudflare.com/cdn-cgi/trace
+  expect_status: []     # success codes; empty — any HTTP response
+  interval: 5s
+  timeout: 5s           # deadline of one whole probe request
+  fall: 2               # failures in a row before "unhealthy"
+  rise: 2               # successes in a row before "healthy"
+  close_stalled: true   # on an unhealthy tunnel, close connections with no incoming bytes for longer than timeout
+
+proxy:
+  max_connections: 1024 # total limit of simultaneous connections (HTTP + SOCKS5)
+  connect_timeout: 3s   # per connection attempt through a tunnel (DNS + TCP)
+  idle_timeout: 10m     # idle time of a tunnelled connection (like tinyproxy's Timeout 600)
+  read_header_timeout: 10s
+  allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
+  connect_ports: [443, 563]   # for CONNECT and SOCKS5
+  allowed_destinations: []    # exceptions from the denied internal networks
+
+reload:
+  interval: 5s          # polling of the config file and the key files
+shutdown:
+  timeout: 25s          # how long to wait for current connections on SIGTERM
+
+notify:
+  telegram:
+    enabled: false
+    token_file: /etc/egress/telegram/token  # the secret is a file
+    chat_id: "-100…"
+    thread_id: 0          # message_thread_id; 0 — no topic
+    silent_recovery: true # recoveries without sound
+    hold: 45s             # hold time before a message about a loss
+    min_interval: 10m     # at most one loss message per upstream; flapping goes into a summary
+    prefix: cluster-a
+    notify_start: false
+    timeout: 10s
+    max_attempts: 5
+    api_url: https://api.telegram.org
+    language: ""          # en | ru; "" — the instance language (language above)
+  queue:
+    store: memory         # memory | redis
+    size: 50              # limit of the in-memory queue (and of groups in Redis)
+    merge_window: 20s     # window for merging identical events of different instances (redis)
+    max_age: 15m          # older events are not "fresh" and go into a summary
+    lease: 30s            # how long an instance takes a group of events into work
+    redis:
+      addr: ""            # a single address…
+      sentinel_addrs: []  # …or Sentinel
+      master_name: ""
+      username: ""
+      password_file: ""   # the password is a file
+      db: 0
+      key_prefix: "egress:"
+      timeout: 500ms
+```
+
+`language` selects the language of everything the instance writes for people:
+`/status` texts (unless the request asks for another language, see
+[The GET /status contract](#the-get-status-contract-schema_version-3)), Telegram notifications
+(unless `notify.telegram.language` is set) and the output of one-off commands.
+The order is: the `-lang` flag → `$EGRESS_LANG` → `language` → `en`. Logs and
+metric descriptions are always English; machine values (states, verdicts,
+codes) never depend on the language. To keep an existing Russian installation
+Russian after an upgrade, set `language: ru`.
+
+### What is applied on the fly
+
+Every `reload.interval` the service reads the config file and the key files and
+compares fingerprints (sha256). Polling rather than file system events: in
+Kubernetes a Secret and a ConfigMap are updated by swapping the `..data`
+symlink, and only re-reading sees that reliably.
+
+- The key of one upstream changed — only its tunnel is restarted.
+  The other tunnels are not touched. The order:
+  1. the new file is parsed (`Inspect`) and **checked on a separate device
+     without bringing it up** (configured through UAPI without `Up`: no packets
+     go out, no port is taken) — this catches what only the library rejects
+     (for example, overlapping `H1…H4`). If the check fails, the previous
+     tunnel keeps working, `problem: "new key file rejected by the device, the
+     previous one is working: …"`, and the `tunnel` reload is an error;
+  2. client connections through the old tunnel are closed, the service waits
+     for quiet (the device's outgoing counter does not grow for 200 ms, at most
+     2 s) and closes the tunnel — one key cannot be held by two devices that
+     are up;
+  3. the new one is brought up. If it does not come up, **the previous key is
+     restored**, `problem: "the new key did not come up, the previous one is
+     working: …"`, and the reload is an error. A rejected file is not tried
+     again until it changes (or DNS/MTU change).
+- A change that affects multiple working tunnels at once (DNS/MTU, reissuing
+  all keys in one Secret update) is applied **one tunnel at a time**: unhealthy
+  ones first, then healthy ones; before stopping the next healthy one the
+  service waits until the one restarted before it becomes healthy (at most
+  rise × (interval + timeout) + timeout + 5 s, between 10 s and a minute) — an
+  instance never has zero healthy tunnels because of a restart.
+- The new key file is invalid — the previous tunnel keeps working; the error
+  goes to the log, to `/status` (`problem`) and to the metric
+  `egress_config_reloads_total{source="tunnel",result="error"}`.
+- The key file of a **working** tunnel is missing (or unreadable) — the tunnel
+  keeps working with the previous key for `tunnels.missing_key_reloads` more
+  reloads in a row (3 by default, i.e. ~15 s with `reload.interval: 5s`):
+  `problem: "key file is unreadable: file not found, the previous one is
+  working (…)"`. If the file comes back, nothing is restarted. If it does not,
+  the tunnel stops and the upstream is "unavailable" (`state: unavailable`)
+  with a clear reason; no crash. Without a working tunnel it is "unavailable"
+  at once. When the file appears, the tunnel is brought up. A failed bring-up
+  is retried with a backoff of 5 s … 1 min. Reading a key file does not count
+  as a reload error.
+- An invalid config is not applied, the previous one keeps working:
+  `egress_config_reloads_total{source="config",result="error"}`,
+  `egress_config_last_reload_success 0`, `/status.reload.last_error`.
+- The reload state is tracked **separately per source**: `config` (the config
+  file) and `tunnel` (key files). The combined result (`/status.reload.ok`,
+  `egress_config_last_reload_success`) is "ok" only if both are ok: a
+  successful key change does not hide an invalid config, and vice versa.
+  The breakdown is `/status.reload.sources.{config,tunnel}` and
+  `egress_config_reload_source_success{source}`. A source goes back to "ok"
+  when its error is fixed: a corrected file is applied, or, after a read
+  failure, the file is readable again (if its content is unchanged, the state
+  follows the result of parsing it: a previous parse error stays an error).
+- `exit_detection` enabled or changed by a reload starts working at once on
+  all working tunnels, without restarting them.
+- `upstreams[].key_source` and `server_public_key` — on the fly: moving an
+  upstream from a file to a managed key does not stop the working tunnel until
+  parameters arrive from the controller; moving back to a file restarts the
+  tunnel on the file at once. `managed.state_dir` — only with a restart (a
+  warning in the log).
+- The selection policy, probes, proxy limits, client networks, ports, log
+  level, the set of upstreams, Telegram settings, server descriptions
+  (`title`/`hosting`/`city`/`country`), `exit_detection`,
+  `endpoint_resolve_interval`, `language` — at once. A change of
+  `upstreams[].endpoint` changes the peer address on the fly, the tunnel is
+  not recreated (see below). The `listen.*` addresses,
+  `proxy.read_header_timeout` and the notification queue store — after a
+  restart (a warning in the log). Tunnel DNS and MTU — by restarting the
+  affected tunnels.
+
+## Instances and keys
+
+In a cluster this is a StatefulSet of 2–3 instances (`egress-0`, `egress-1`,
+`egress-2`). Each instance has **its own account on each server**: an
+AmneziaWG key cannot be used from two places at once. An instance learns its
+name from `EGRESS_INSTANCE` (`metadata.name` in the manifest) and takes the
+files by the template:
+
+```
+/etc/egress/tunnels/
+  egress-0.vpn-1.conf   egress-0.vpn-2.conf
+  egress-1.vpn-1.conf   egress-1.vpn-2.conf
+  egress-2.vpn-1.conf   egress-2.vpn-2.conf
+```
+
+The file is a **raw AmneziaVPN export** ("Share → AmneziaWG"), as is: DNS,
+MTU, empty `I2 =`, `::/0` in AllowedIPs, Table/PostUp — everything is
+understood or skipped, there is no need to clean it up.
+
+Adding upstream `vpn-3` for three instances:
+1. On the vpn-3 server create **three** clients (one per instance) and export them.
+2. Put the keys `egress-0.vpn-3.conf`, `egress-1.vpn-3.conf`,
+   `egress-2.vpn-3.conf` into the `egress-tunnels` Secret (any way you like:
+   by hand, External Secrets, Vault…).
+3. Add `- name: vpn-3` to `upstreams` in the ConfigMap. No restart is needed.
+
+If there are more instances than accounts, an instance without a file simply
+shows this upstream as `unavailable` and works through the others.
+
+Without issuing keys by hand — `key_source: managed` (next section): the
+instance creates the key itself, and the controller creates the account
+through the bannin agent.
+
+## Managed connections
+
+The second way to create an instance's account on a server — **without
+issuing keys by hand**. The tunnel key is born in the instance's process and
+never leaves it; the slot on the server is created by the controller through
+the [peers](https://github.com/ifZenElse-team/watari/tree/main/bannin) agent on the
+VPN server. It is enabled **per upstream**: `upstreams[].key_source: managed`
+(the default is `file` — as before, a file from the Secret). A mixed mode is
+normal: for example, `vpn-1` on a managed key, `vpn-2` and `vpn-3` on files.
+
+```
+ instance egress-1                      controller (leader replica)            bannin agent (vpn-1)
+ ─────────────────                      ───────────────────────────            ───────────────────
+ start: an X25519 pair in memory
+ /status: managed.public_key ───poll───► sees the key of a managed upstream
+          state: waiting                 slot cluster-a/egress-1 with this key?
+                                         no → PUT /v1/peers/cluster-a/egress-1 ─► entry in awg0.conf,
+                                                 {public_key}                       awg set, clientsTable
+                                         ◄── address 10.8.1.12/32 + server parameters (key, obfuscation, fingerprint)
+ PUT /v1/tunnels/vpn-1 ◄─── parameters ── passes them to the instance at its pod address
+ check: instance key, pinned server key, shape; the config is built
+ bring-up by the existing mechanism (check on a device, restarts one by one)
+ /status: state: ready ─────────────────► the instance has the parameters — from now on only renewal
+                                         POST /v1/renew every renew_interval ─► lease +24 h
+```
+
+### How it is built
+
+- **Key.** At start the instance creates an X25519 key pair for each managed
+  upstream (`crypto/ecdh`, clamping as in WireGuard). The public key is
+  published in `/status` (`upstreams[].managed.public_key`); the private key is
+  given to no one: not to `/status`, the log, metrics, error texts or the
+  controller (the key type prints as "[private key hidden]"; a guard test
+  looks for it in all output of the instance and the controller in six
+  encodings — base64, hex, base64url…).
+- **Waiting.** While there are no parameters, the upstream is `unavailable`
+  with the reason "waiting for registration by the controller"
+  (`state: waiting`). This is not an error: `last_error` does not change. If a
+  tunnel is already working on the upstream (the upstream is being moved from
+  a file to a managed key on the fly), it **keeps working** with the note
+  "…; the previous key is working" until the parameters arrive.
+- **Parameters.** The controller passes only what the agent returned: the
+  slot's address in the server's network, the server's public key, port and
+  address, AmneziaWG obfuscation parameters (`Jc`, `Jmin`, `Jmax`, `S1`–`S4`,
+  `H1`–`H4`, `I1`–`I5`), DNS, AllowedIPs, MTU, keepalive and the fingerprint.
+  There are no secrets (PSK is not used). From these and its own private key
+  the instance builds the tunnel config in memory and hands it to the same
+  pool as the key files: checking the new key on a device without bringing it
+  up, closing the old tunnel after quiet, rolling back to the previous one on
+  failure, restarting multiple tunnels **one at a time** — everything as with
+  files (the code is the same). `upstreams[].endpoint` overrides the server
+  address here too; `tunnels.dns` and `tunnels.mtu`, if set, take precedence
+  over the received values.
+- **Passing the same parameters again** is `unchanged`; the tunnel is not
+  touched. If the parameters changed (obfuscation, address, server key), the
+  tunnel is rebuilt. If only the fingerprint changed and the tunnel config came
+  out the same, there is no restart (a restart without a config change is just
+  a disconnect).
+- **Registration.** The slot at the agent is `<accounts.cluster>/<instance name>`
+  (`cluster-a/egress-1`); the entry on the server belongs to the slot, not to
+  the key: a new key of the same instance replaces the old one **in the same
+  entry** (the address and the name in the Amnezia app are kept). However many
+  times the pods are recreated, there is one entry per instance on the server.
+
+### What is stored where and what survives restarts
+
+| What | Where | Container restart (crash, liveness) | Pod recreation |
+|---|---|---|---|
+| private key of a managed upstream | process memory and `managed.state_dir/<upstream>.json` (0600, written through a temporary file and rename) | same key: the tunnel comes up **at once**, without the controller (`managed.key_restored: true`) | a new key; the controller replaces the key in the same entry at the agent |
+| last parameters from the controller | same place | the same: the tunnel comes up with them at once | waits for a new registration (~ `accounts.interval`) |
+| public key, slot, address | the instance's `/status`; at the agent — its state | — | — |
+| the cluster's slots | the bannin agent's state on the server | — | — |
+| the controller's client certificate | a Secret with a certificate from your CA (for example, Vault PKI — short-lived) or a self-signed pair (`watari controller keygen`) in a Secret; the client re-reads the files | — | — |
+| agent key fingerprints | the controller's ConfigMap (`peers-pins.yaml`, `accounts.tls.server_pins_file`) and/or `servers[].pins` — public data | — | — |
+
+In production `state_dir` is an `emptyDir` with `medium: Memory` (tmpfs, not
+written to the node's disk, lives as long as the pod). Without `state_dir` —
+memory only: a container restart = a new key and a new registration. If the
+directory is not writable, the key stays in memory and the error goes to
+`managed.persist_error`. A corrupted state file means a new key (a warning in
+the log).
+
+### What happens on failure
+
+| Failure | What happens |
+|---|---|
+| the controller is down (both replicas) | working tunnels keep working (the instances have everything); a container restart too (state directory); **new** pods wait (`waiting`; after `managed.alert_after` — ⚠️ in Telegram from the instance through its other healthy tunnels). After `peers.lease_ttl` (24 h) without renewal the agent deletes the slots — the instances lose their tunnels to this server (the price of a lease; slots also go away this way if the cluster disappears completely) |
+| one controller replica | the other one takes over the leader role from the next reconciliation (the leader's `/healthz` does not answer) |
+| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. Once the connection is back, the backoffs of this upstream's slots are reset |
+| the agent answered a registration with an error (`public_key_in_use`, `slot_limit`, `forbidden_cluster`…) or the instance rejected the parameters | `tunnels[].account.last_error`, `issues[]` `account_error`, retries with a backoff. The backoff is bound to the situation — the slot, the instance's public key and pod address, the instance version, the server fingerprint, the operation (registration or passing parameters): if any of them changed (pod recreated, instance updated, server parameters changed), an attempt is made in the same reconciliation and the backoff starts over |
+| the Amnezia server was recreated (new server key → new fingerprint) | the controller passes the new parameters to the instances, and the instances **reject** them (server key ≠ pinned): working tunnels stay on the old parameters (and do not work, since the server key changed); `account_error`/`account_rejected`. The operator verifies the new key and updates `server_public_key` in the ConfigMap — the rest happens by itself |
+| a pod was recreated | a new key, a "key replacement" registration in the same entry within one reconciliation, then the parameters are passed; until then the upstream is `unavailable` (the instance's other upstreams work) |
+| an instance disappeared (pod deleted) | see "Cleanup" |
+
+### Threat model of the parameters endpoint
+
+The `PUT /v1/tunnels/{upstream}` endpoint on the instance's service port
+changes where the instance's traffic goes. The NetworkPolicy lets only the
+`egress` namespace reach the service port, but that is not enough: any pod in
+the namespace (or a compromised controller) could try to substitute the
+parameters.
+
+**The chosen approach is pinning the server key in the instance config**, with
+no new secrets in the instance pod:
+
+- `upstreams[].server_public_key` (required for `managed`) is the server's
+  public key taken by the operator from a trusted source (the agent's
+  `GET /v1/server` over mTLS, `[Peer] PublicKey` of the previous key files).
+  The instance accepts parameters **only if the server key in them equals the
+  pinned one**. The server key cannot be substituted, and an AmneziaWG
+  handshake with a fake server will not succeed without the real server's
+  private key — so the instance's traffic cannot be diverted to someone else's
+  server by substituting parameters. A fake server address only gives a denial
+  of service (or a relay to the real server, which is harmless: the traffic is
+  encrypted up to it);
+- the parameters must be issued **for the instance's current public key**
+  (`public_key` in the body); otherwise `409 key_mismatch` (a stale delivery
+  after a restart);
+- every value is written into the config text, so validation is strict:
+  known obfuscation parameter names, printable characters without `#` and line
+  breaks, the address is one address with a mask, DNS is addresses, AllowedIPs
+  are networks; the config is then parsed by the same parser as key files;
+- a slot address, obfuscation or keepalive from a spoofed sender is only a
+  denial of service for this upstream (the upstream stops being healthy; the
+  probe shows it, the other upstreams work). The far-side DNS from the
+  parameters is applied only if `tunnels.dns` is not set (in the samples it is
+  set — `1.1.1.1, 1.0.0.1`), so substituting DNS does not work either.
+
+Rejected: "trust on first use and pin" — pinning in pod memory would be reset
+on every recreation (a window for substitution after every restart); a shared
+token from a Secret — a new secret in the instance pod, which gives the same
+result as pinning but protects only the sender, not the content (a
+compromised controller with the token could substitute the server).
+The limitation of the chosen approach: when the Amnezia container is recreated
+(a new server key), the parameters will not be applied until the operator
+updates `server_public_key` — on purpose: a change of the server key must be
+noticed by a human.
+
+Controller ↔ agent is mTLS (TLS 1.3): the agent is verified by a CA or by a
+pinned key (see [Talking to agents: CA and pinned keys](#talking-to-agents-ca-and-pinned-keys));
+the threats and limits of the agent itself are in the bannin README (`bannin/README.md`), "Threat
+model".
+
+### The manager in the controller
+
+Enabled by the `accounts` block of the controller config; without the block the
+controller only observes, as before. A reconciliation runs every
+`accounts.interval` (30 s), for each agent in `accounts.servers`:
+
+1. `GET /v1/peers?live=0` — the cluster's own slots and the server fingerprint,
+   **without** live interface data (the agent does not call `awg show`); live
+   data (handshakes) is read every 5 min for display, and separately at the
+   moment of deciding to delete a slot (cleanup below). `GET /v1/server` (agent
+   version, lease term, server parameters) — when the parameters fingerprint
+   changed, after every new connection to the agent (the agent was restarted,
+   for example updated) and at least every 5 min; the connection to the agent
+   is recreated at least every 5 min (a new handshake is a new check of the
+   agent key);
+2. for each instance with fresh data whose upstream is managed: the slot
+   `<cluster>/<instance>` is registered with its current public key (otherwise
+   `PUT`), and the instance has the parameters with this address and
+   fingerprint (otherwise they are passed to the instance's service port **at
+   the pod address**);
+3. renewal (`POST /v1/renew`) of the slots in use every `renew_interval` (1 h),
+   but at least every quarter of the agent's lease term (`lease_ttl_seconds`
+   from `GET /v1/server`; bannin agent v0.1.0 does not report it — then
+   `renew_interval`), and at every reconciliation if some slot expires sooner
+   than this interval;
+4. cleanup (below).
+
+Agents are reached **directly** (the peers client without a proxy; the agent
+port is open only to the cluster's node addresses), not through egress.
+
+**Two controller replicas.** Mutating calls (PUT, DELETE, renewal, passing
+parameters to instances) are made by one replica — the leader: the same
+election as for the alert (`leader.go`): the lowest address among the replicas
+answering `/healthz`; replicas are found through `replicas.dns` (by default
+`alert.peers`). If the leader disappears, the other replica becomes the leader
+from the next reconciliation.
+
+**Consistent answers from replicas.** After every poll cycle a controller
+replica polls the internal endpoint `GET /v1/replica` of the other replicas
+(addresses from `replicas.dns`, port `replicas.port`; the answer is the
+replica's own state without secrets: role, version, config hash, mutating-call
+errors per slot, renewal per agent, the scaling plan and actions, alert
+delivery). A follower puts into its `/status` what only the leader does —
+`tunnels[].account.last_error` (and the resulting `status_text`, `issues[]`
+`account_error`), `upstreams[].agent.last_renew_at`/`renew_error`,
+`upstreams[].agent.join` (the leader presents a join token),
+`scaling.plan`, `last_action`, `actions`, `alert.last_sent_*`/`last_path`/`last_error` —
+with the source marked (`*_source`: `self` / `leader` / `unknown`) and the age
+in `controller.leader_state`. The leader's answer is valid for
+`poll.stale_after`; if there is no answer for longer (the leader is unreachable
+or runs an older version without the endpoint), the follower shows this
+information as `unknown` ("unknown") rather than empty. All replicas compare
+the hash of the config file: if it differs (the ConfigMap has not reached
+everyone), `controller.config_consistent: false` and the note
+`controller_config_split`. That is why the UI behind a shared Service does not
+"flicker" between the leader and the follower (covered by a test with two
+controllers, `replicas_test.go`).
+
+The follower changes nothing, but **computes the same connection state** from
+the same sources of truth, not from its own (stale) lists:
+
+- in every reconciliation — the agent's list of slots (`GET /v1/peers`), and
+  for an instance whose connection is not in order from the follower's point
+  of view, the slot separately as well (`GET /v1/peers/<cluster>/<instance>`):
+  the leader may have registered it after the follower's list;
+- after every instance poll cycle (`poll.interval`, 5 s): if
+  `upstreams[].managed` in the instance's `/status` changed (key, `state`,
+  address, fingerprint, `params_received_at` — the leader passed parameters),
+  and the connection is not in order from the follower's point of view — the
+  same read of the slot at the agent. That is why after the leader's
+  registration and delivery the follower shows `active` within a poll cycle,
+  not within `accounts.interval`;
+- `delivered` and `state` are computed by both with one function from the
+  same data (the slot at the agent + the instance's `/status`); agent read
+  errors are cleared by the first successful read.
+
+In a steady state `tunnels[].account`, `upstreams[].agent`, `issues[]` and the
+verdict are the same on both replicas (covered by a test with two controllers:
+the leader registers, the follower shows the same without a single mutating
+call). Only `accounts.leader`/`leader_note` and **the errors of mutating
+calls** differ: `tunnels[].account.last_error` and `issues[]` `account_error`
+exist only on the leader (it makes the calls); a follower that used to be the
+leader clears its previous errors. Each replica counts `orphan_after` on its
+own (in memory), so "will be deleted in …" in `account_orphan` may differ by a
+reconciliation interval. All calls are idempotent (PUT of the same key —
+`unchanged`, passing the same parameters — `unchanged`, DELETE — `absent`):
+if there are briefly two leaders (a DNS error), there are no extra slots and
+no key flip-flopping (covered by a test with simultaneous reconciliations).
+
+**Cleanup.** A slot is deleted only if it has been unused for longer than
+`accounts.orphan_after` (30 min):
+
+- the instance name is **outside the expected set** (`<instance_prefix>-0` …
+  `-(expected_instances-1)`) **and** discovery has no instance with that name; or
+- the instance is visible, answers and reports that this upstream is on a key
+  file or does not exist at all (the upstream was moved back to a file or
+  removed).
+
+The slot of an **expected** instance that is merely unreachable is never
+deleted (if the cluster disappears completely, the agent's lease removes it).
+With the `scaling` block, the expected set is the first
+`max(spec.replicas, desired)` names, and the slot of an instance outside this
+set (stopped normally) is deleted right after the pod disappears, without
+`orphan_after` and without waiting for a handshake (see [Scaling](#scaling),
+"Cleaning up connections"). A slot with a fresh handshake (younger than
+`accounts.active_handshake`, 3 min) is not deleted — the key is working
+somewhere; nor while instance discovery is failing. The handshake for this
+decision is read from the agent at the moment of the decision (`GET` of the
+slot with live data), not taken from an old list; if it cannot be read, the
+slot is not deleted. The `orphan_after` counter lives in the controller
+replica's memory (a restart starts it over — erring on the side of caution).
+All of this is visible in `upstreams[].agent.orphan_slots` and `issues[]`
+`account_orphan` before deletion.
+
+### Talking to agents: CA and pinned keys
+
+The two sides of the controller ↔ agent connection are verified
+**independently**:
+
+- **the agent verifies the controller** as set in its config (`tls.mode` of the
+  bannin agent: `ca` — a certificate from a CA, `pinned` — a key fingerprint,
+  `mixed` — either). The controller does not care what signed its pair
+  (`accounts.tls.cert_file`/`key_file`): a certificate from your CA (for
+  example, Vault PKI) or a self-signed one from `watari controller keygen`;
+- **the controller verifies the agent** — per server: by a CA
+  (`accounts.tls.ca_file`, shared) and/or by fingerprints of the agent's public
+  key (`servers[].pins` and the server's entry in `accounts.tls.server_pins_file`).
+
+| Configured for the server | The agent is accepted with | `upstreams[].agent.trust_mode` |
+|---|---|---|
+| a CA only (`ca_file`, no fingerprints) | a certificate from the CA with the agent's name (as before) | `ca` |
+| fingerprints only (`ca_file` not set) | a key with a pinned fingerprint; name, validity and issuer are not checked | `pin` |
+| a CA and fingerprints | **either** — for a switch without downtime | `ca+pin` |
+| nothing | not at all: no connection, an error in `agent.last_error`, a warning in `-check` | `none` |
+
+`ca_file` is required while some server has no fingerprints in the
+configuration and no fingerprints file is set (config validation names such
+servers). The previous `accounts` block (only `cert_file`, `key_file`,
+`ca_file`) is accepted without changes and means `ca` for all servers.
+
+**The fingerprints file** (`server_pins_file`) is YAML "upstream → fingerprint
+or list":
+
+```yaml
+vpn-1: ["sha256:…"]           # output of bannin keygen / bannin fingerprint / bannin check
+vpn-2:
+  - "sha256:…"                 # the previous key — until the replacement is complete
+  - "sha256:…"
+```
+
+Why a map and not a shared list: one agent's fingerprint must not open a
+connection to another (a stolen key of one VPN server does not let anyone
+impersonate another). Entries are `sha256:<base64>`, `sha256//<base64>` (as in
+curl) and `sha256:<64 hex>`; a duplicate is an error. The file is re-read in
+every reconciliation when it changes (in Kubernetes — for example, the
+`peers-pins.yaml` key of the controller's ConfigMap mounted as a directory: the
+update arrives without a restart). An invalid new file is **not applied** —
+the previous fingerprints stay in effect (log, `accounts.server_pins_file.error`);
+if the file is missing since start, the servers that have no other way of
+verification are unreachable. Fingerprints from the file are added to
+`servers[].pins`. If a server's fingerprints change, the connection to the
+agent is recreated and verification uses the new ones at once, without the
+accumulated backoff.
+
+What is visible in `/status` (`upstreams[].agent`): `trust_mode`, `pins`,
+`verified_by` (`ca`/`pin` — how the agent was accepted in the last handshake),
+`key_fingerprint` (which key it presented), `rejected_key_fingerprint` (the key
+of a rejected handshake — compare it with the pinned one); in `accounts` — the
+fingerprint of the controller's own pair `client_key_fingerprint` and the state
+of the fingerprints file. The connection to the agent is recreated at least
+every 5 min, so a change of the agent key without a service restart
+(`systemctl reload bannin`) is visible within 5 min at most; an agent restart —
+at once.
+
+Commands (the same binary, no network):
+
+```sh
+watari controller keygen -cert ctl.crt -key ctl.key -name cluster-a-controller   # the controller's pair (key 0600), prints sha256:…
+watari controller fingerprint ctl.crt [agent.crt …]   # fingerprint of a PEM certificate or key (a private key is not printed)
+watari controller -check -config controller.yaml      # for each server — how the agent is verified; own pair's fingerprint; warnings
+```
+
+`keygen` is a wrapper around peers' `client.WriteKeyPair` (Ed25519 by default,
+`-alg ecdsa-p256`; a self-signed certificate without expiry, `clientAuth`;
+existing files only with `-force`).
+
+#### Recommended setup
+
+**The controller's client uses a short-lived certificate from a CA (for
+example, Vault PKI); the agent on the VPN server uses a self-signed key pinned
+at the controller by fingerprint.** The agent in `ca` (or `mixed`) mode keeps
+verifying the controller by the CA.
+
+```
+ controller                                   bannin agent (VPN server)
+ tls.crt/key — from the CA (24 h)  ──mTLS──► verifies with client-ca.crt (tls.mode: ca)
+ verifies the agent by fingerprint  ◄──────── agent.crt/key — bannin keygen, no expiry
+ (peers-pins.yaml: vpn-N: [sha256:…])
+```
+
+What this gives: VPN servers **need neither access to the CA nor renewal of a
+server certificate** (no timer, no issuing of a server certificate, no risk of
+"the certificate expired and the connection is gone"); the controller does not
+need the agents' CA (`ca_file` is removed). The strong side of a CA is kept
+where it matters: the controller's key lives for a day, a stolen one stops
+working by itself, and a new cluster or replica gets access without editing the
+agents' configs. The price: the agent key is changed by hand (procedure below,
+without downtime); a stolen agent key lets someone impersonate the agent until
+its fingerprint is removed at the controller (the attacker also needs a network
+path between the cluster and the server); the instances' traffic cannot be
+diverted this way — the instances compare the server key with
+`server_public_key` ([Threat model of the parameters endpoint](#threat-model-of-the-parameters-endpoint)),
+which leaves only a denial of service for registration.
+
+**A fully autonomous setup** (no CA at all — a separate site without a CA):
+both sides by fingerprints. The controller's pair comes from
+`watari controller keygen` (on the operator's machine; the binary from the image:
+`crane export registry.example.com/infrastructure/watari:<tag> - | tar -x egress`),
+the private key goes into the controller's Secret (any way you like, files
+`tls.crt`/`tls.key` at the same paths); agents use `tls.mode: pinned`,
+`clients[].public_key_sha256` is the controller's fingerprint; the controller
+has no `ca_file`, and all servers have fingerprints. The controller key does
+not expire in this case: it is replaced by the procedure in the bannin README (`bannin/README.md`)
+("Key replacement": the new fingerprint at all agents → a new Secret → remove
+the old one).
+
+#### Replacing the agent key
+
+The order is "add the new fingerprint at the controller → replace the key on
+the server → remove the old fingerprint":
+
+1. On the server: `bannin keygen -cert /etc/bannin/tls/agent-new.crt -key
+   /etc/bannin/tls/agent-new.key -name vpn-2 -host …` (permissions as above) —
+   the new fingerprint.
+2. In `peers-pins.yaml`, both fingerprints for the upstream (`vpn-2: ["sha256:old",
+   "sha256:new"]`). Check: `upstreams[vpn-2].agent.pins` has two,
+   `reachable: true`.
+3. On the server: `mv agent-new.key agent.key && mv agent-new.crt agent.crt`
+   (the key first), `systemctl restart bannin`. Check: `key_fingerprint` is the
+   new one, `verified_by: pin`.
+4. Remove the old fingerprint from `peers-pins.yaml`.
+
+If the agent key is suspected to be stolen, the old fingerprint is removed at
+once (step 4 first): until the key on the server is replaced, the controller
+will not connect to it (registration and renewal stop, tunnels keep working;
+the lease is a day).
+
+### The instance endpoint `PUT /v1/tunnels/{upstream}`
+
+On the instance's service port (`listen.admin`). The body is JSON:
+
+```json
+{
+  "public_key": "<the instance public key the slot is registered for>",
+  "slot": "cluster-a/egress-1",
+  "address": "10.8.1.12/32",
+  "server": {
+    "name": "vpn-1", "endpoint": "vpn-1.example.net", "public_key": "<server key>",
+    "listen_port": 40001, "obfuscation": {"Jc": "4", "Jmin": "10", "H1": "…"},
+    "dns": ["1.1.1.1"], "allowed_ips": "0.0.0.0/0, ::/0", "mtu": 0, "persistent_keepalive": "25",
+    "fingerprint": "sha256:…"
+  }
+}
+```
+
+The answer is `200 {"result": "applied" | "unchanged", "upstream", "public_key", "address", "server_fingerprint"}`;
+`applied` means the parameters were accepted and the tunnel is being rebuilt in
+the background (at once, without waiting for `reload.interval`). Errors are
+`{"error": {"code", "message"}}`:
+
+| HTTP | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | not JSON, wrong shape, invalid characters, unknown obfuscation parameter |
+| 400 | `bad_params` | the tunnel config cannot be built or does not pass parsing |
+| 404 | `unknown_upstream` | the upstream is not in the instance config |
+| 409 | `not_managed` | the upstream is on a key file |
+| 409 | `key_mismatch` | the parameters were issued for another key of the instance (stale) |
+| 409 | `server_key_mismatch` | the server key does not equal `server_public_key` (substitution or a recreated server) |
+
+The `X-Egress-Controller` header (the controller replica's name) is for
+reference only, it goes to `managed.params_from` and the log.
+
+### Instance `/status`: new fields
+
+| Field | What |
+|---|---|
+| `upstreams[].key_source` | `file` or `managed` |
+| `upstreams[].config_file` | `""` for `managed` |
+| `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
+| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
+
+Instance metrics: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
+`egress_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
+an upstream waiting for parameters longer than `managed.alert_after` — ⚠️
+"upstream vpn-1 on a managed key has not received parameters from the
+controller: egress-1 — since …" (with sound, one per wait; through the
+instance's healthy tunnels). There are no messages about moving to a managed
+key or about key replacement (noise).
+
+### Moving an upstream to a managed key
+
+The order, using `vpn-1` as an example (the other upstreams are not affected):
+
+0. An egress version with managed connections has been released (a tag, see
+   [Rollout](#rollout)): the instances and the controller must run it before
+   the steps below.
+1. On the server — the bannin agent (bannin README, `bannin/README.md`, "Installation"), port 7443
+   open to the node addresses; its `clients` contains
+   `spiffe://example/cluster-a/egress-controller` with `clusters: [cluster-a]`.
+2. In the cluster — a Secret with the controller's client certificate (from a
+   CA or `watari controller keygen`) mounted into the controller pod; in the
+   controller config — the `accounts` block with server `vpn-1`
+   (`deploy/k8s/controller.yaml`). Check:
+   `upstreams[vpn-1].agent.reachable: true`, 0 slots, `issues[]` without
+   `agent_unreachable`. The instances' tunnels are still on files.
+3. For the instances — a state volume (an in-memory `emptyDir`,
+   `deploy/k8s/statefulset.yaml`) and `managed.state_dir` in the ConfigMap.
+   This changes the pod template — the instances restart one by one (an
+   ordinary rolling update, PDB).
+4. In the egress ConfigMap for `vpn-1`: `key_source: managed` and
+   `server_public_key` (the server key from the agent's `GET /v1/server` or
+   `[Peer] PublicKey` of the previous `egress-N.vpn-1.conf` file). Applied on
+   the fly, **without interruption**: each instance creates a key, the previous
+   tunnel on the file keeps working until the parameters arrive; after the
+   controller's first reconciliation the instances rebuild the tunnel on the
+   new key one after another (each instance — only this upstream).
+5. Check: the controller's `GET /status` — `tunnels[].account` of all instances
+   for `vpn-1` has `state: active`, `upstreams[vpn-1].state: healthy`, the agent
+   has as many slots as there are instances (`bannin list` on the server; in the
+   Amnezia app — entries "egress · cluster-a · egress-N"); `issues[]` without
+   `account_*`.
+6. The instances' previous accounts ("Team: egress-N") are foreign to the
+   agent — it does not touch them. When all instances have worked on managed
+   keys for a day, they are deleted as usual (with the app or a script), and
+   the `egress-N.vpn-1.conf` keys are removed from the `egress-tunnels`
+   Secret. Until then they are a ready rollback.
+
+**Rollback to a file** (while the previous accounts and files have not been
+deleted): remove `key_source: managed` from `vpn-1` in the ConfigMap — the
+instances restart the tunnel on the key file at once (one at a time). The
+controller will see the slots of the managed keys as unused ("the instance does
+not use a managed key") and delete them after `orphan_after`; or the agent's
+lease removes them. The `accounts` block and the agent can stay. If the files
+are already deleted, a rollback means issuing the accounts by hand again.
+
+## Connecting to a server by name
+
+The tunnel's server address is a **name** (`vpn-2.example.net:33355`), not
+only an IP. It is set in one of two ways:
+
+- `Endpoint` in the key file — as before; it can be an address or a name;
+- `upstreams[].endpoint` in the service config — **overrides** the key file's
+  `Endpoint`. The server address is described once per upstream rather than in
+  nine key files, and changing it does not require reissuing keys. Forms:
+  `name:port`, `address:port`, `[v6]:port`, or only a name/address — then the
+  port comes from the key file. A trailing dot in the name is allowed; the
+  service queries the name as absolute anyway (without trying the search
+  domains from the pod's resolv.conf).
+
+The amneziawg-go library accepts only `address:port` in UAPI, so the service
+resolves the name itself — with **the system's ordinary resolver** (in a pod —
+the cluster DNS), not through the tunnel.
+
+Lifecycle:
+
+| When | What happens |
+|---|---|
+| tunnel bring-up | the name is resolved; if it does not resolve, the last known address of **the same** server is used; if there is none, the tunnel does not come up: `state: unavailable`, `problem: "server address unknown: name … does not exist"`, retries with a backoff of 5 s … 1 min |
+| every `tunnels.endpoint_resolve_interval` (5 min) | the name is resolved again; `0s` — no periodic resolution |
+| the tunnel became unhealthy | an extra resolution, then every 30 s while unhealthy |
+| `upstreams[].endpoint` changed (or was removed) | an extra resolution of the new name, the peer address changes on the fly |
+| the address changed | the peer address is changed through UAPI `endpoint=` for the existing peer — **without recreating the tunnel** (keys, session and connections stay); a log entry, an extra probe and exit detection, a notification ℹ️ |
+| the name temporarily does not resolve | the tunnel works with the last known address; the error goes to `/status` (`server.resolve_error`, `last_error_kind: resolve`), the metric `egress_upstream_endpoint_resolve_error`, and at the controller — the `resolve_error` discrepancy; retries every 30 s |
+| the key file changed | the tunnel is brought up again (as before), the name is resolved again |
+
+Multiple addresses for a name: IPv4 first, then IPv6, ascending within a family
+(the resolver's answer order is not stable). The current address is kept as
+long as it is in the answer (DNS round robin does not cause jumps); if it
+disappears, the first one is taken. While the tunnel is unhealthy **and the
+handshake is stale** (older than 3 min or there was none), every repeated
+resolution (every 30 s) takes **the next address in turn** — this is iterating,
+not a change of the server address: it goes to the log (`reason: failover`),
+without a notification. A fresh handshake means the server answers at the
+current address (the fault is elsewhere — for example, probes fail), and the
+address does not change. Addresses of a family the pod does not have (no IPv6
+route — do not use AAAA) are skipped in selection if there are others; they
+are still visible in `server.addresses`.
+
+An address in `Endpoint` (the previous form of key files) works as before and
+does not touch DNS. The state is in the instance's `/status`,
+`upstreams[].server` (see the table below).
+
+## Exit detection
+
+Each tunnel determines by itself **where it actually exits to the internet**:
+a GET request through the tunnel to a service that answers "where did the
+request come from" — along the same path as client traffic (far-side DNS,
+internal networks denied, TLS with verification). The `exit_detection` block is
+optional; by default it is enabled, `https://www.cloudflare.com/cdn-cgi/trace`,
+every 5 min.
+
+- Formats: `cloudflare-trace` (lines `ip=`, `loc=` — country, `colo=` —
+  Cloudflare node, an airport code); `plain-ip` (the body is only the address,
+  for example `https://api.ipify.org`); `json` (an object; the names of
+  top-level fields are `json_fields.ip`, `.country`, `.colo`). The country is a
+  two-letter code as the service returns it (Cloudflare may return `XX` —
+  unknown and `T1` — Tor).
+- When: every `interval`; extra runs after a tunnel recovers (the first
+  detection — right after the first successful probe) and after the server
+  address changes; extra runs at most once every 5 s. Only on a healthy tunnel.
+- If the service is unreachable or the answer cannot be parsed, the last known
+  values stay with their age (`exit.age_seconds`), the error goes to
+  `exit.error`; older than two intervals — `exit.stale: true`. **It does not
+  affect the tunnel's health.**
+- The exit address changed — `exit.previous_ip`, `exit.changed_at`, a log
+  entry, a notification ℹ️. The country does not match `upstreams[].country` —
+  `exit.country_mismatch: true` and a warning in the log.
+- Query parameters in `url` (for example, a service token) do not get into
+  `/status` or the log — the address is shown without them.
+
+## Server description
+
+What cannot be measured is set on the upstream in the **service** config (one
+place for the whole egress): `title` (the server name for people), `hosting`
+(the hosting provider), `city`, `country` — the expected country, a
+two-letter ISO 3166-1 code (`SE`, `NL`, `FR`), compared with the actual one.
+The instance returns them in `/status`; the controller takes them **from the
+instances' answers**, and the exit address and country from exit detection.
+The controller config has no server description (the previous override fields
+were removed, see [Controller configuration](#controller-configuration)).
+
+## Tunnel selection and failover
+
+- `round_robin` — round robin among healthy tunnels; `least_latency` — the
+  healthy one with the lowest smoothed (EWMA) probe latency.
+- If connecting through the selected tunnel failed (far-side DNS, TCP, the
+  `connect_timeout` deadline) — **one** attempt through another healthy one,
+  then the answer to the client. A failure also requests an extra probe of the
+  tunnel.
+- **A destination failure is not a tunnel failure.** If the destination
+  answered with RST (connection refused — the answer came through the tunnel,
+  so the tunnel is alive) or the name does not exist (the far-side DNS
+  answered), such a failure is not retried through another tunnel, does not
+  request an unscheduled probe, is not written to the upstream's `last_error`
+  and is not counted in `connections_failed` /
+  `egress_upstream_connection_failures_total`. It is counted separately:
+  `destination_refused`, `destination_not_found` in `/status`,
+  `egress_upstream_destination_failures_total{reason=refused|not_found}`.
+  A denied destination (403) and an invalid address (400) are not retried
+  either. The boundary case: if the VPN server itself answers everything with
+  RST (REJECT in its firewall), the client gets a failure without a retry
+  through another tunnel, but the probe still takes this tunnel out of the
+  selection.
+- Health is decided **only by the active probe**: through each tunnel — a real
+  HTTPS request to `health.targets` along the same path as client traffic
+  (far-side DNS, internal networks denied, TLS with certificate verification).
+  Healthy if at least one address answered (with an expected code). The age of
+  the last handshake is an informational field in `/status` and metrics and
+  does not affect the decision.
+- Hysteresis: `fall` failures in a row — "unhealthy", `rise` successes —
+  "healthy". The first probe of a new tunnel sets the state at once (readiness
+  does not wait `rise` intervals). A healthy tunnel that failed a probe is
+  checked again after 1 s rather than after `interval` — a failure is confirmed
+  within seconds. The worst case of failure detection with the defaults:
+  ≈ interval + timeout + 1 s + timeout ≈ 16 s, but during this time client
+  connections are saved by a retry through another tunnel.
+- An unhealthy tunnel is taken out of the selection and keeps being probed.
+- Connections already going through a tunnel that became unhealthy: those with
+  **no incoming bytes for longer than `health.timeout`** are closed
+  (`health.close_stalled: true`, the default) — the client sees the break at
+  once and reconnects through a healthy tunnel instead of hanging until
+  `proxy.idle_timeout` (10 min). Connections with data flowing are not
+  touched: a tunnel may be "unhealthy" by probes while a particular connection
+  is alive. The check runs on the transition to "unhealthy" and on every
+  following failed probe. Counter: `stalled_connections_closed`,
+  `egress_upstream_stalled_connections_closed_total`.
+  `close_stalled: false` — the previous behaviour (wait for `idle_timeout`).
+- When a tunnel is closed (key change, DNS/MTU, upstream removal), its client
+  connections are closed first, then, after quiet, the tunnel itself.
+
+## Proxy
+
+- **HTTP**: `CONNECT host:port` (the port from `connect_ports`) and ordinary
+  requests with an absolute URI `http://…` (to any port). Hop-by-hop headers
+  (`Proxy-Authorization`, `Proxy-Connection`…) are not forwarded, `Via` and
+  `X-Forwarded-For` are not added (like tinyproxy with `DisableViaHeader Yes`).
+- **SOCKS5**: CONNECT only, no authentication, IPv4/IPv6/name addresses (a name
+  goes into the tunnel as is). Our own implementation (~200 lines): only the
+  CONNECT command is needed, while ready-made servers (armon/go-socks5 and
+  forks) resolve names locally by default, pull in BIND/UDP and are not
+  maintained.
+- Codes: 403 — the client is not in `allowed_clients`, the port is not allowed,
+  the destination is in an internal network; 503 — no healthy tunnels or
+  `max_connections` exceeded; 504 — the destination did not answer within
+  `connect_timeout`; 502 — other failures; 400 — not a proxy request or an IPv6
+  address with a zone. SOCKS5: 0x02 (denied), 0x04 (no such name), 0x05
+  (refused), 0x06 (timeout), 0x07 (not CONNECT), 0x08 (address type, address
+  with a zone), 0x01 (other, no tunnels).
+- A temporary error accepting a connection (EMFILE, ENFILE, ECONNABORTED…)
+  does not stop the proxy: accepting is retried with a backoff of 5 ms … 1 s
+  (HTTP — by `net/http`, SOCKS5 — the same way), counter
+  `egress_proxy_accept_errors_total{proxy}`. A listener that stopped other than
+  by shutdown is a failure: an error in the log, `/readyz` — 503 with the
+  reason, the instance leaves the Service.
+- Shutdown (SIGTERM): `/readyz` — 503, the listeners are closed, current
+  connections and requests run until `shutdown.timeout`, the rest are closed
+  forcibly. The service waits for **all** handlers — those still connecting to
+  the destination through a tunnel, ordinary HTTP requests and upgrades. Then
+  the tunnel probes stop, and **the tunnels themselves are not closed**: there
+  are no client connections left, and exiting the process closes the devices
+  (closing a device at the last moment gives nothing and only added risk).
+
+## Service port
+
+| Path | What |
+|---|---|
+| `/healthz` | the process is alive (200) |
+| `/readyz` | 200 — at least one healthy tunnel; 503 — none, shutting down, or a proxy listener stopped. Does not depend on Redis |
+| `/status` | JSON: instance, readiness, policy, for each upstream — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, tunnel and payload bytes, connections (active, total, failed), probes, server and exit; the last reload; notifications (configured and active store, queue); node. No secrets (below). Texts in the language of `?lang=` / `Accept-Language`, otherwise the instance language |
+| `/metrics` | metrics in Prometheus format; also served on the metrics port (below) |
+| `PUT /v1/tunnels/{upstream}` | parameters of a managed upstream from the controller (see [Managed connections](#managed-connections)) |
+
+**Metrics port** (`listen.metrics`, off by default). The service port has no
+authentication and accepts tunnel parameters, so in a cluster it is open
+only to the controller. `listen.metrics` starts a second HTTP server that
+answers `GET /metrics` with the same metrics and nothing else (any other
+path is 404, any other method 405): it can be opened to Prometheus without
+opening the service port. The address must differ from the other `listen.*`
+addresses; a change takes effect after a restart. With the operator:
+`spec.metrics.enabled` (`docs/operator.md`, "Metrics"); the controller has
+the same in `metrics_listen`.
+
+### Instance `/status`
+
+Fields are only added; times are UTC (RFC 3339). Human-readable texts
+(`problem`, `last_error`, `server.resolve_error`, `exit.error`, the texts in
+`managed`, `reload.last_error`) are rendered in the request language: the
+`?lang=en|ru` parameter, then the `Accept-Language` header, then the instance
+language (`language`); the response carries `Content-Language` and
+`Vary: Accept-Language`. Machine values (`state`, `last_error_kind`, codes)
+do not depend on the language. An example (a local run, an upstream with the
+name `localhost` in `Endpoint` and an unreachable server; the `config_file`
+path replaced by the path in the pod; one upstream of three shown):
+
+```json
+{
+  "instance": "egress-0",
+  "version": "3d1afb8",
+  "ready": false,
+  "stopping": false,
+  "policy": "round_robin",
+  "healthy_upstreams": 0,
+  "active_connections": 0,
+  "started_at": "2026-12-09T15:11:03.714809Z",
+  "reload": {
+    "last_at": "2026-12-09T15:11:33.740308Z",
+    "ok": true,
+    "sources": {
+      "config": {"last_at": "2026-12-09T15:11:33.740308Z", "ok": true},
+      "tunnel": {"ok": true}
+    }
+  },
+  "notify": {
+    "enabled": false,
+    "store": "memory",
+    "active_store": "memory",
+    "queued_in_memory": 0
+  },
+  "upstreams": [
+    {
+      "name": "vpn-1",
+      "config_file": "/etc/egress/tunnels/egress-0.vpn-1.conf",
+      "state": "unhealthy",
+      "healthy": false,
+      "since": "2026-12-09T15:11:13.742486Z",
+      "last_error": "probe: https://www.gstatic.com/generate_204: context deadline exceeded\nhttps://www.cloudflare.com/cdn-cgi/trace: context deadline exceeded",
+      "last_error_at": "2026-12-09T15:11:48.758669Z",
+      "last_probe_at": "2026-12-09T15:11:48.758669Z",
+      "tunnel_rx_bytes": 0,
+      "tunnel_tx_bytes": 3515,
+      "bytes_in": 0,
+      "bytes_out": 0,
+      "connections_active": 0,
+      "connections_total": 0,
+      "connections_failed": 0,
+      "probes_ok": 0,
+      "probes_failed": 4,
+      "last_error_kind": "probe",
+      "last_probe_fail_at": "2026-12-09T15:11:48.758669Z",
+      "title": "VPN-01",
+      "hosting": "HostCo",
+      "city": "Amsterdam",
+      "expected_country": "NL",
+      "server": {
+        "host": "localhost",
+        "port": 40001,
+        "source": "key_file",
+        "is_name": true,
+        "address": "127.0.0.1:40001",
+        "addresses": ["127.0.0.1", "::1"],
+        "resolved_at": "2026-12-09T15:11:43.75265Z",
+        "last_resolve_attempt_at": "2026-12-09T15:11:43.75265Z",
+        "previous_address": "[::1]:40001",
+        "changed_at": "2026-12-09T15:11:43.75265Z",
+        "changes": 2,
+        "resolves_ok": 3,
+        "resolves_failed": 0
+      },
+      "exit": {
+        "stale": false,
+        "country_mismatch": false,
+        "detections_ok": 0,
+        "detections_failed": 0
+      }
+    }
+  ],
+  "node": "node-0",
+  "generated_at": "2026-12-09T15:12:06.20302Z",
+  "uptime_seconds": 62.5,
+  "exit_detection": {
+    "enabled": true,
+    "url": "https://www.cloudflare.com/cdn-cgi/trace",
+    "format": "cloudflare-trace",
+    "interval_seconds": 300
+  }
+}
+```
+
+The fields of the previous version are unchanged (`instance`, `version`,
+`ready`, `stopping`, `policy`, `healthy_upstreams`, `active_connections`,
+`started_at`, `reload`, `notify`, `upstreams[]` with `name`, `config_file`,
+`state`, `healthy`, `since`, `problem`, `last_error`, `last_error_at`,
+`probe_latency_ms`, `last_probe_at`, `last_handshake_at`,
+`handshake_age_seconds`, `tunnel_rx_bytes`, `tunnel_tx_bytes`, `bytes_in`,
+`bytes_out`, `connections_*`, `probes_*`). Added:
+
+| Field | Type | What |
+|---|---|---|
+| `node` | string | the cluster node (`$EGRESS_NODE`, in the manifest — downward API `spec.nodeName`); `""` — not set |
+| `generated_at` | time | when the answer was built |
+| `uptime_seconds` | number, s | since the process started |
+| `exit_detection` | object | `enabled`, `url` (without query parameters), `format`, `interval_seconds` |
+| `upstreams[].last_error_kind` | string | the kind of `last_error`: `probe` (probe), `connect` (client connection), `resolve` (server name), `config` (key file, server address not applied), `start` (the tunnel did not come up) |
+| `upstreams[].probe_last_latency_ms` | number, ms | latency of the last successful probe (`probe_latency_ms` is smoothed, EWMA) |
+| `upstreams[].last_probe_ok_at`, `last_probe_fail_at` | time | the last successful / failed probe |
+| `upstreams[].title`, `hosting`, `city`, `expected_country` | string | server description from the service config (`country` → `expected_country`, upper case) |
+| `upstreams[].server` | object / null | the tunnel's server; `null` — the key file was not accepted |
+| `server.host`, `port` | string, number | name or address and port, as configured |
+| `server.source` | string | `config` (`upstreams[].endpoint`) or `key_file` |
+| `server.is_name` | bool | `host` is a name (resolved by the service) |
+| `server.address` | string | `address:port` the tunnel works with (or will come up with); absent — the address is unknown |
+| `server.addresses` | [string] | all addresses of the last successful resolution, in selection order |
+| `server.resolved_at`, `last_resolve_attempt_at` | time | the last successful resolution / the last attempt |
+| `server.resolve_error`, `resolve_error_at` | string, time | the error of the last attempt (no field — it succeeded) |
+| `server.previous_address`, `changed_at`, `changes` | string, time, number | the address before the last change, when it changed, changes since start |
+| `server.resolves_ok`, `resolves_failed` | number | resolutions since start by outcome |
+| `reload.sources` | object | reload breakdown by source: `config`, `tunnel` — each with `ok`, `last_at`, `last_error`. `reload.ok` — both are ok, `reload.last_error` — errors of failing sources prefixed with `config:` / `tunnel:` |
+| `upstreams[].tunnel_starts_ok`, `tunnel_starts_failed`, `key_checks_failed` | number | tunnel bring-ups by outcome; `key_checks_failed` — a new key rejected by the check without bring-up (the previous one is working) |
+| `upstreams[].stalled_connections_closed` | number | connections of an unhealthy tunnel closed after no incoming data for longer than `health.timeout` |
+| `upstreams[].destination_refused`, `destination_not_found` | number | destination failures while the tunnel is alive (RST, no such name); not included in `connections_failed` |
+| `upstreams[].exit` | object | the exit: `ip`, `country`, `colo`, `detected_at`, `age_seconds`, `stale`, `country_mismatch`, `error`, `error_at`, `previous_ip`, `changed_at`, `detections_ok`, `detections_failed` (meaning — see [Exit detection](#exit-detection)) |
+| `X_code`, `X_params` next to a text `X` | string, object | for the texts `upstreams[].problem`, `upstreams[].last_error`, `server.resolve_error`, `exit.error`, `managed.state_text`, `managed.last_rejected_error`, `managed.persist_error`, `reload.last_error`, `reload.sources.*.last_error`: the message key and its parameters (omitted when empty). They are emitted next to the text so that the controller renders the text in its own reader's language instead of relaying the instance's language; a reader that does not know the code (or an older reader that ignores these fields) shows the text as received. Low-level errors (network, file system) have no code |
+
+There are no secrets in the answer: keys from the file are not exposed (nor
+the server's public key; for a managed upstream — only the instance's own
+public key), nor the bot token and the Redis password, nor client addresses,
+nor the query parameters of the exit detection address. The `config_file` path
+stays (a previous field); the controller does not pass it on.
+
+Metrics:
+
+- upstreams: `egress_upstream_healthy`, `egress_upstream_up`, `egress_upstream_state{state}`,
+  `egress_upstream_probe_latency_seconds`, `egress_upstream_handshake_age_seconds`,
+  `egress_upstream_tunnel_{rx,tx}_bytes_total`, `egress_upstream_bytes_total{direction}`,
+  `egress_upstream_connections_active`, `egress_upstream_connections_total`,
+  `egress_upstream_connection_failures_total` (only those caused by the tunnel),
+  `egress_upstream_destination_failures_total{reason=refused|not_found}`, `egress_upstream_probes_total{result}`,
+  `egress_upstream_tunnel_starts_total{result=ok|error|check_error}`,
+  `egress_upstream_stalled_connections_closed_total`,
+  `egress_upstreams_healthy`, `egress_dial_retries_total`;
+- server and exit: `egress_upstream_endpoint_resolves_total{result=ok|error}`,
+  `egress_upstream_endpoint_resolve_error` (1 — the last resolution failed),
+  `egress_upstream_endpoint_changes_total`, `egress_upstream_exit_detections_total{result}`,
+  `egress_upstream_exit_age_seconds`, `egress_upstream_exit_info{exit_ip,country}` (always 1),
+  `egress_upstream_exit_country_mismatch`;
+- proxy: `egress_proxy_connections_total{proxy,result}`, `egress_proxy_active_connections{proxy}`,
+  `egress_proxy_connect_duration_seconds{proxy}`, `egress_proxy_bytes_total{proxy,direction}`,
+  `egress_proxy_accept_errors_total{proxy}`;
+- reload: `egress_config_reloads_total{source,result}`, `egress_config_last_reload_success`
+  (both sources are ok), `egress_config_reload_source_success{source=config|tunnel}`,
+  `egress_config_last_reload_timestamp_seconds`;
+- notifications: `egress_notify_messages_total{result=sent|failed|dropped}`, `egress_notify_queue_length`,
+  `egress_notify_events_total{result}`, `egress_notify_store_active{store}`,
+  `egress_notify_foreign_leases_total`;
+- `egress_build_info{version,instance}`, `egress_instance_node_info{instance,node}`, Go and process metrics.
+
+## Logging
+
+JSON (slog) to stdout, always in English (`msg` is a stable string; details are
+in fields), whatever `language` is set. No keys (the AmneziaWG config is
+printed only as a summary, the UAPI answer with a key is parsed down to
+numbers), no bot token, no request content. Each connection is **one info
+line on completion**: client, destination (only `host:port` — the path and
+parameters may contain tokens, for example of the Telegram Bot API), upstream,
+duration, bytes. This is the same as tinyproxy wrote with `LogLevel Info`; the
+volume is hundreds of lines per minute; without this line one cannot answer
+"which upstream did the request go through and why did it fail". Failures and
+errors are warn; details of retries and failed probes are debug. Quieter —
+`log_level: warn`.
+
+## Telegram notifications
+
+The kind of message is visible by the first icon: 🔴 upstream unhealthy, 🟢 upstream recovered, 🚨 the instance has no healthy tunnel at all, ✅ there is a tunnel again, 🟡 instability summary, ⚠️ missed or delayed events, ℹ️ start and informational events (server address change, exit address change).
+
+Enabled by `notify.telegram.enabled`. Messages are written in
+`notify.telegram.language` (`en` | `ru`); when it is empty, in the instance
+language (`language`, see [Configuration](#configuration)). Events:
+
+- an upstream became unhealthy (after probe hysteresis **and** the `hold`
+  time) — with the last probe error, briefly;
+- an upstream recovered — with the downtime duration (without sound with
+  `silent_recovery`);
+- the instance has no healthy tunnel left / has one again;
+- instance start (`notify_start`, off by default);
+- ℹ️ a server changed its address (the name started resolving to another
+  address or the address was changed in the config; iterating addresses while
+  unhealthy is not reported): "ℹ️ cluster-a: server vpn-2 (amnezia-02…)
+  changed its address: A → B on egress-0, egress-1." — without sound;
+- ℹ️ an upstream started exiting to the internet from another address:
+  "ℹ️ cluster-a: upstream vpn-2 now exits to the internet from another
+  address: A → B (SE) on egress-0." — without sound.
+
+Informational events follow the same noise rules: at most one message of one
+kind per upstream per `min_interval`; changes within the interval arrive as one
+summary when it ends ("Address changes in the last 10m: 3, now B"); in Redis —
+the same groups per upstream and merging of identical events from different
+instances. An instance of an older version that takes such an event from the
+shared queue during a rolling update shows it as "cluster-a: endpoint_changed"
+(the kind without a text).
+
+The message contains: prefix, instances, upstream, time (UTC), duration,
+probe error — without secrets and client addresses. The call is the Bot API
+`sendMessage` (`chat_id`, `message_thread_id`, `disable_notification`).
+
+Noise protection: a failure shorter than `hold` is not reported (three such in
+a row — as a summary); about the loss of one upstream — at most once per
+`min_interval`; when flapping — one summary "upstream is unstable: N losses,
+M short failures, now …".
+
+Delivery goes **through a healthy tunnel** (Telegram is not reachable directly
+from the cluster), in separate goroutines with bounded timeouts: the proxy is
+not affected. A Telegram error is retried with a growing backoff (2 s, 4 s, …
+up to a minute, honouring `retry_after`), at most `max_attempts`; 4xx (wrong
+chat, token) — no retries. Errors go to the log and metrics. The token is read
+from the file on every send; HTTP client errors are stripped of the URL with
+the token.
+
+### Queue: memory and redis
+
+- **memory** (default) — a queue in process memory. If there are no healthy
+  tunnels, events wait (marked "sent with a delay"); when `size` overflows, the
+  old ones are folded into "N events missed". With multiple instances
+  **duplicates are unavoidable**: if vpn-2 goes down, three messages arrive, one
+  per instance. That is the reason to enable redis.
+- **redis** — a queue shared by the instances. An instance without tunnels puts
+  the event into Redis, and **any** instance that has a tunnel delivers it.
+  Identical events of different instances that arrive within `merge_window`
+  become one message: "upstream vpn-2 is unhealthy on egress-0, egress-1,
+  egress-2".
+
+Key layout (`P` is `key_prefix`, default `egress:`):
+
+| Key | Type | What |
+|---|---|---|
+| `P notify:due` | ZSET | group → when it is ready for delivery (Unix ms) |
+| `P notify:group:<group>` | LIST | the group's events in order (JSON), TTL 24 h, no longer than `size` |
+| `P notify:lease:<group>` | STRING, TTL = `lease` | who took the group into work |
+| `P notify:attempts:<group>` | STRING | failed attempts in a row |
+
+A group is `upstream:<upstream>`, `instance` or `start`: everything about one
+upstream is delivered **by one instance in order**, so a loss and a recovery are
+never swapped. The algorithm:
+
+1. Push: `RPUSH` the event into the group, `ZADD NX` deadline = event time +
+   `merge_window` (the window counts from the group's first event) — in one
+   transaction.
+2. Claim (Lua, atomic): among groups with a deadline ≤ now — the first one on
+   which `SET lease NX PX` succeeded; its events are returned, at most `size`
+   (an instance with a different `size` may have made the list longer). While
+   the lease is alive, another instance does not take the group. A lease
+   without an expiry or with an expiry longer than its own `lease` is not
+   honoured: the expiry is cut down to `lease`, a warn "notification group held
+   by a foreign lease" goes to the log, counter
+   `egress_notify_foreign_leases_total` (otherwise one such key would stop the
+   group's delivery forever).
+3. Delivery: runs of consecutive events of one kind — one message with a list
+   of instances; events older than `max_age` — one summary "while
+   notifications were unavailable, the following happened…".
+4. Ack (Lua, only if the lease is still ours): remove the delivered events;
+   empty — delete the group; a new one arrived — deadline after the window;
+   remove the lease. On failure — Nack: remove what was delivered, postpone the
+   rest with a backoff, after `max_attempts` — drop it. The in-memory queue's
+   "N events missed" mark is removed only if this message really went out.
+
+Guarantees and limits: delivery **at least once** — if an instance took a group
+and crashed without acknowledging it, the lease expires and another instance
+takes the group. If an instance crashed **between** sending and acknowledging,
+the message is repeated. Two instances never send one group at the same time
+(lease), except when sending takes longer than `lease` (30 s with a Telegram
+timeout of 10 s — with a margin). Keys are computed inside the scripts — fine
+for a single Redis and Sentinel, not for Redis Cluster. Events that fall into
+one window are merged; an instance that saw the failure after the window gives
+a separate message.
+
+**Redis is an optional dependency of notifications only.** The connection is
+lazy, the timeouts are short (`timeout`, 500 ms by default); start, proxy,
+probes and `/readyz` do not depend on it. If it is unreachable or fails, the
+notifier transparently switches to memory (log, `egress_notify_store_active`,
+`/status.notify.active_store`), checks Redis every 5 s and, once it is back,
+pushes the events from memory into it.
+
+**Limitation.** If all instances lost all tunnels at the same time, the message
+goes out only after recovery (marked as delayed). The combined state of all
+instances is visible at the controller, and for this case it sends an alert
+itself, trying paths to Telegram, including ones that bypass egress (below,
+[Alert](#alert)).
+
+## Controller
+
+A separate process from the same image — `watari controller -config …`. It
+knows the state of **all** instances and all their tunnels and returns it **in
+one request**. It holds no tunnels, carries no traffic and needs no privileges.
+With the `accounts` block it is also the manager of managed upstreams'
+connections (see [Managed connections](#managed-connections)): it registers the
+instances' slots at the bannin agents and passes server parameters to the
+instances. With the `scaling` block it keeps the instances running
+([Scaling](#scaling): fixed — a StatefulSet, daemonset — a DaemonSet that it
+manages itself) and runs rollouts ([Rollout](#rollout)); only for this does the
+controller talk to the Kubernetes API (its own ServiceAccount with minimal
+permissions); without the block it does not.
+
+```
+ egress-0 ─┐                      GET /status   — JSON summary (contract below)
+ egress-1 ─┼── /status ◄── poll ─── controller ── GET /check    — 200/503 for automation
+ egress-2 ─┘   every 5 s,          ▲             GET /          — table as text
+               in parallel         │             GET /metrics, /healthz, /readyz
+   DNS egress-headless (SRV) ──────┘ (all instances, including not ready ones, with pod names)
+```
+
+With one command:
+
+```sh
+# from inside the cluster
+curl http://egress-controller.egress.svc.cluster.local:9090/check
+curl http://egress-controller.egress.svc.cluster.local:9090/          # table
+# through the API server (needs get on services/proxy in the egress namespace)
+kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/status
+kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/
+kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/check?level=degraded'
+# a single egress instance — through the controller (a selection), not directly
+kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/status?instance=egress-1'
+# a particular controller replica (there are two; the follower has the same state, see "Two controller replicas" under "Alert")
+kubectl get --raw "/api/v1/namespaces/egress/pods/<controller pod>:9090/proxy/status"
+```
+
+**The egress instances' service port (9090) is not reachable through the API
+server.** The NetworkPolicy lets only pods of the `egress` namespace reach it
+(the controller and the instances themselves), while a request through the
+Kubernetes API server proxy (`…/pods/egress-N:9090/proxy/status`,
+`…/services/egress-headless:9090/proxy/…`) comes from the API server's address
+— and does not get through (a timeout or 503). This is intentional: the same
+port serves the `PUT /v1/tunnels/{upstream}` endpoint, see
+[Threat model of the parameters endpoint](#threat-model-of-the-parameters-endpoint).
+Look at an instance's state through the controller: `/status?instance=egress-1`
+(the instance's full data — `instances[]`, `tunnels[]` with
+`instance=egress-1`). Only the **controller's** pods and Service are reachable
+through the API server proxy (the NetworkPolicy opens its port more widely).
+
+### How the controller works
+
+- **Discovery.** `discovery.dns` is the name of a headless Service
+  (`egress-headless`, `publishNotReadyAddresses: true`): DNS has all instances,
+  including not ready ones. Every cycle the controller queries the SRV records
+  `_<port_name>._tcp.<dns>` (`discovery.port_name`, default `admin` — the
+  Service port name): for StatefulSet pods the record's target is the pod's
+  stable name (`egress-0.egress-headless.egress.svc.cluster.local.`), and its
+  address is the pod address. That is why **the instance name is known from
+  the first cycle**, before it answers: the row in `instances[]`, the `matrix`
+  key and the metric labels do not change when the instance answers
+  (`name_source`: `dns` → `status`). If SRV did not answer (or
+  `port_name: ""`), discovery uses A/AAAA, as before: until the first answer the
+  instance is visible under its address (`name_source: address`), note
+  `discovery_no_names`. The poll port is `discovery.port`. If an instance calls
+  itself differently than DNS does, the name is taken from the answer, note
+  `instance_name_mismatch`. Changes in the set are picked up by themselves:
+  - a new address is polled from the next cycle; until it answers —
+    `unreachable` ("not answering");
+  - an address disappeared from DNS — the instance is shown as `gone` until
+    `poll.forget_after` (10 min), then forgotten; if the same name is already
+    in discovery with a new address (the pod was recreated), the old row is
+    removed at once; an address that never answered is removed at once;
+  - DNS answered "no such name" — there are no instances at all (critical);
+    another DNS error — the previous list stays, the error goes to
+    `controller.discovery.last_error` and the note `discovery_error`.
+
+  For tests and local runs — `discovery.static: [host:port, …]` (names come
+  from the answers).
+- **The expected number** is `expected_instances` (= the StatefulSet's
+  replicas), and with the `scaling` block — the StatefulSet's `spec.replicas`
+  from the API ([Scaling](#scaling)): if fewer are visible, the verdict is
+  `degraded` ("instances missing: 2 of 3 visible").
+- **Polling.** Every cycle (`poll.interval`, 5 s) all addresses are polled in
+  parallel with `GET /status` with a deadline of `poll.timeout` (3 s); an answer
+  larger than 1 MB is discarded. The controller keeps the last successful
+  answer and its time. A single failure with fresh data does not change the
+  verdict (note `instance_poll_failed`); no successful answer for longer than
+  `poll.stale_after` (three intervals, 15 s) — the instance is `unreachable`:
+  it stays in the answer with the data age, the last error and the last known
+  state (`stale: true` on its tunnels), but is not counted in the per-upstream
+  summary.
+- **The polling itself is watched.** If no cycle has completed yet or the last
+  one completed longer than `poll.unknown_after` ago (default
+  3 × interval = 15 s; not less than `interval + 2 × timeout` — the worst gap
+  between the ends of cycles), the verdict is `unknown`: the controller does
+  not know the current state and does not pass off its own breakage as the
+  instances' breakage. `/healthz` answers 503 in this case — liveness restarts
+  a stuck controller. The rest of the answer is the last known data (the
+  freshness of instance data is judged at `last_poll_at`).
+- From an instance's answer the controller takes: name, version, node,
+  readiness, start time, reload, notifications, open connections and, per
+  upstream, state, probes, errors, counters, server, exit and server
+  description. Key file paths and unknown fields are not passed on. There are
+  no secrets in the answers (tests check this). An instance of an older version
+  (during a rolling update) is polled as before: it has no new fields — they
+  are `null` or empty in the report. Texts that come with a code
+  (`*_code`/`*_params`) are rendered in the controller's output language;
+  texts without a code are shown as received.
+- The server description (`title`, `hosting`, `city`, `expected_country`) comes
+  only from the instances' answers (the first non-empty one in instance name
+  order); the exit address and country are the detected ones. The controller
+  config has no description.
+
+### Verdict
+
+Checked top to bottom; the verdict follows the most important entry of
+`issues[]`, the other conditions also go into `issues[]` (and their texts into
+`problems`).
+
+| Condition | Verdict | `issues[].kind` code |
+|---|---|---|
+| no poll cycle has completed yet (seconds after start) | `unknown` | `no_poll_yet` |
+| the poll cycle has not completed for longer than `poll.unknown_after` | `unknown` | `poll_stalled` |
+| discovery has no address at all | `critical` | `no_instances` |
+| no instance has fresh data | `critical` | `no_instances_reachable` |
+| no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
+| fewer than `expected_instances` are visible | `degraded` | `instances_missing` |
+| an instance without fresh data (longer than `stale_after`) | `degraded` | `instance_unreachable` |
+| an address never answered | `degraded` | `instance_never_answered` |
+| an instance is stopping / not ready | `degraded` | `instance_stopping` / `instance_not_ready` |
+| an upstream is unhealthy on some instances | `degraded` | `upstream_partial` |
+| an upstream is unhealthy on all of them | `degraded` | `upstream_down` |
+| an upstream from the controller's `upstreams` is not in the config of any instance | `degraded` | `upstream_not_configured` |
+| a discrepancy of a kind from `verdict.degrade_on` (none by default) | `degraded` | the discrepancy kind |
+| none of the above | `ok` | — |
+
+These do not affect the verdict (`severity: note`): different versions during
+a rolling update, more instances than expected, a single poll failure with
+fresh data, an instance in `gone`, a DNS error with the list kept, no names
+from SRV, a new controller config not applied, discrepancies (unless their kind
+is in `verdict.degrade_on`). An upstream is "healthy" on an instance only with
+`state: healthy` (decided by the instance's active probe); `unknown` (the first
+probe after start has not completed yet), `unhealthy`, `unavailable` and a
+missing upstream mean "unhealthy".
+
+**Planned changes do not spoil the verdict.** With the `scaling` block,
+transitional states caused by a normal operation (scaling down and up, a
+rollout, a node under maintenance) give `ok` within the deadline, with the flag
+`changing: true` and the note `planned_change`, rather than `degraded`; if the
+deadline passes or a working instance is affected — the usual `degraded`.
+Details in [Planned operations](#planned-operations). Configuration warnings
+(`severity: warning`) do not change the verdict either.
+
+**Controller unreachable = state unknown, not ok.** A consumer must show no
+answer from the controller (timeout, 5xx, no metric) as `unknown`.
+
+### The `GET /status` contract (schema_version 3)
+
+JSON, `Content-Type: application/json`. Conventions:
+
+- lists are always arrays (`[]`, not `null`);
+- no value: a string is `""`, a number, time or object is `null` (there was no
+  answer, no latency, the port is unknown, the instance did not report the
+  server);
+- times are RFC 3339 in UTC (`…Z`);
+- units are in the field name: `_seconds` (s, tenths), `_ms` (ms), `_bytes` /
+  `bytes_*` (bytes); next to a duration for display there is a ready string
+  `_text` ("2h 10m");
+- states are a machine value (`state`) and a text (`status_text`); problems are
+  machine-readable (`issues[]`) and texts (`problems`, `notes`);
+- human-readable texts are in the request language: `?lang=en|ru`, then
+  `Accept-Language`, then the controller language (`language`); the response
+  carries `Content-Language` and `Vary: Accept-Language`; machine values do not
+  depend on the language;
+- connection and traffic counters are since each instance's start (an instance
+  restart resets them); for graphs — the instances' metrics;
+- `?format=text` — the same as text; `?instance=egress-1`, `?upstream=vpn-2` —
+  a selection (below).
+
+An example — a real answer from a local run (three instances without key
+files, a controller with `discovery.static`; the tunnels are not up, so the
+server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
+`tunnels`, `matrix` the first element is shown (the full answer has 9 tunnels,
+3 upstreams, 3 instances, 7 `issues` entries); the example was taken before the
+`alert` block appeared (it is the last field, see [Alert](#alert)).
+
+```json
+{
+  "verdict": "critical",
+  "reason": "no healthy tunnel on any instance",
+  "issues": [
+    {
+      "severity": "critical",
+      "kind": "no_healthy_tunnels",
+      "instances": [],
+      "upstreams": [],
+      "text": "no healthy tunnel on any instance"
+    },
+    {
+      "severity": "degraded",
+      "kind": "instance_not_ready",
+      "instances": ["egress-0"],
+      "upstreams": [],
+      "text": "egress-0 is not ready: no healthy tunnels"
+    }
+  ],
+  "problems": ["no healthy tunnel on any instance", "egress-0 is not ready: no healthy tunnels", "egress-1 is not ready: no healthy tunnels", "egress-2 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
+  "notes": [],
+  "selection": null,
+  "generated_at": "2026-12-09T16:44:00.726082Z",
+  "last_poll_at": "2026-12-09T16:44:00.720816Z",
+  "schema_version": 3,
+  "rollout_in_progress": false,
+  "versions": [
+    {
+      "version": "dc47a649",
+      "instances": ["egress-0", "egress-1", "egress-2"]
+    }
+  ],
+  "summary": {
+    "instances_expected": 3,
+    "instances_visible": 3,
+    "instances_reachable": 3,
+    "instances_ready": 0,
+    "instances_missing": 0,
+    "upstreams_total": 3,
+    "upstreams_healthy": 0,
+    "upstreams_partial": 0,
+    "upstreams_down": 3,
+    "tunnels_healthy": 0,
+    "tunnels_total": 9,
+    "tunnels_unhealthy": 0,
+    "tunnels_unavailable": 9,
+    "tunnels_unknown": 0,
+    "tunnels_absent": 0,
+    "connections_active": 0,
+    "connections_total": 0,
+    "connections_failed": 0,
+    "bytes_in": 0,
+    "bytes_out": 0,
+    "tunnel_rx_bytes": 0,
+    "tunnel_tx_bytes": 0,
+    "discrepancies": 0
+  },
+  "upstreams": [
+    {
+      "name": "vpn-1",
+      "title": "VPN-01",
+      "hosting": "HostCo",
+      "city": "Amsterdam",
+      "expected_country": "NL",
+      "location": "HostCo / Amsterdam / NL",
+      "state": "down",
+      "status_text": "unhealthy on every instance (0 of 3)",
+      "healthy_instances": 0,
+      "total_instances": 3,
+      "healthy_on": [],
+      "unhealthy_on": ["egress-0", "egress-1", "egress-2"],
+      "latency_min_ms": null,
+      "latency_avg_ms": null,
+      "latency_max_ms": null,
+      "last_error": "config: key file is unreadable: file not found",
+      "last_error_instance": "egress-2",
+      "last_error_at": "2026-12-09T16:43:48.722018Z",
+      "server": {
+        "host": "",
+        "port": null,
+        "addresses": [],
+        "resolve_errors": 0
+      },
+      "exit": {
+        "ip": "",
+        "ips": [],
+        "country": "",
+        "countries": [],
+        "colos": [],
+        "detected_at": null,
+        "age_seconds": null,
+        "age_text": ""
+      },
+      "connections_active": 0,
+      "connections_total": 0,
+      "connections_failed": 0,
+      "bytes_in": 0,
+      "bytes_out": 0,
+      "tunnel_rx_bytes": 0,
+      "tunnel_tx_bytes": 0,
+      "discrepancies": []
+    }
+  ],
+  "instances": [
+    {
+      "name": "egress-0",
+      "name_source": "status",
+      "address": "127.0.0.1:19090",
+      "pod_ip": "127.0.0.1",
+      "node": "node-0",
+      "state": "not_ready",
+      "status_text": "not ready: no healthy tunnels",
+      "ready": false,
+      "reachable": true,
+      "in_discovery": true,
+      "stopping": false,
+      "version": "dc47a649",
+      "started_at": "2026-12-09T16:43:48.718393Z",
+      "uptime_seconds": 12,
+      "uptime_text": "12s",
+      "policy": "round_robin",
+      "tunnels_healthy": 0,
+      "tunnels_total": 3,
+      "data_age_seconds": 0,
+      "data_age_text": "0s",
+      "last_success_at": "2026-12-09T16:44:00.72078Z",
+      "poll_error": "",
+      "poll_error_at": null,
+      "connections_active": 0,
+      "connections_total": 0,
+      "connections_failed": 0,
+      "bytes_in": 0,
+      "bytes_out": 0,
+      "tunnel_rx_bytes": 0,
+      "tunnel_tx_bytes": 0,
+      "reload": {
+        "ok": true,
+        "last_at": null,
+        "last_error": ""
+      },
+      "notify": {
+        "enabled": false,
+        "store": "memory",
+        "active_store": "memory",
+        "queued_in_memory": 0
+      }
+    }
+  ],
+  "tunnels": [
+    {
+      "id": "egress-0/vpn-1",
+      "instance": "egress-0",
+      "instance_address": "127.0.0.1:19090",
+      "node": "node-0",
+      "upstream": "vpn-1",
+      "title": "VPN-01",
+      "hosting": "HostCo",
+      "city": "Amsterdam",
+      "expected_country": "NL",
+      "server": null,
+      "exit": {
+        "ip": "",
+        "country": "",
+        "colo": "",
+        "detected_at": null,
+        "age_seconds": null,
+        "age_text": "",
+        "stale": false,
+        "country_mismatch": false,
+        "error": "",
+        "error_at": null,
+        "previous_ip": "",
+        "changed_at": null
+      },
+      "state": "unavailable",
+      "healthy": false,
+      "status_text": "tunnel is not up: key file is unreadable: file not found",
+      "since": "2026-12-09T16:43:48.71914Z",
+      "state_for_seconds": 12,
+      "state_for_text": "12s",
+      "latency_ms": null,
+      "latency_last_ms": null,
+      "last_probe_at": null,
+      "last_probe_ok_at": null,
+      "last_probe_fail_at": null,
+      "probes_ok": 0,
+      "probes_failed": 0,
+      "last_handshake_at": null,
+      "handshake_age_seconds": null,
+      "connections_active": 0,
+      "connections_total": 0,
+      "connections_failed": 0,
+      "bytes_in": 0,
+      "bytes_out": 0,
+      "tunnel_rx_bytes": 0,
+      "tunnel_tx_bytes": 0,
+      "problem": "key file is unreadable: file not found",
+      "last_error": "config: key file is unreadable: file not found",
+      "last_error_kind": "config",
+      "last_error_at": "2026-12-09T16:43:48.719325Z",
+      "stale": false,
+      "data_age_seconds": 0
+    }
+  ],
+  "matrix": {
+    "egress-0": {
+      "vpn-1": {
+        "state": "unavailable",
+        "healthy": false,
+        "latency_ms": null,
+        "stale": false
+      }
+    }
+  },
+  "controller": {
+    "version": "dc47a649",
+    "started_at": "2026-12-09T16:43:48.718524Z",
+    "poll_interval_seconds": 2,
+    "stale_after_seconds": 6,
+    "unknown_after_seconds": 6,
+    "last_poll_age_seconds": 0,
+    "polls": 7,
+    "degrade_on": [],
+    "discovery": {
+      "mode": "static",
+      "dns": "",
+      "port": null,
+      "port_name": "",
+      "addresses": ["127.0.0.1:19090", "127.0.0.1:19091", "127.0.0.1:19092"],
+      "last_error": "",
+      "srv_error": ""
+    },
+    "config_error": ""
+  }
+}
+```
+
+#### Top level
+
+| Field | Type | What |
+|---|---|---|
+| `verdict` | string | `ok` / `degraded` / `critical` / `unknown` — see [Verdict](#verdict); with a selection it is still the global one |
+| `reason` | string | the reason in one line: for `unknown`/`critical` — the main reason, for `degraded` — up to three problems "(and N more)", for `ok` — "N of M instances ready, …" with numbers |
+| `issues` | [object] | all problems and notes: `severity`, `kind`, `instances`, `upstreams`, `text` (below); by importance: unknown, critical, degraded, note |
+| `problems` | [string] | texts of `issues` with `severity` ≠ `note` (derived) |
+| `notes` | [string] | texts of `issues` with `severity: note` (derived) |
+| `warnings` | [string] | texts of `issues` with `severity: warning` — configuration warnings (derived; they do not change the verdict) |
+| `changing` | bool | a planned change is in progress within its deadline ([Planned operations](#planned-operations)); the verdict may be `ok` meanwhile |
+| `selection` | object / null | the selection and its verdict (below); `null` — no selection |
+| `generated_at` | time | when the answer was built |
+| `last_poll_at` | time / null | the end of the last poll cycle; `null` — none yet |
+| `schema_version` | number | 3 |
+| `rollout_in_progress` | bool | reachable instances run different versions (a rolling update is in progress; this is not an error) |
+| `versions` | [{`version`, `instances`}] | versions of the reachable instances, the most common first |
+| `summary` | object | counters for tiles |
+| `upstreams` | [object] | upstreams in the order of the controller config's `upstreams`, then the others by name |
+| `instances` | [object] | instances by name; nameless addresses at the end |
+| `tunnels` | [object] | a flat list of tunnels (instance×upstream pairs) of all instances with data; each element is self-contained |
+| `matrix` | {instance: {upstream: cell}} | brief: `state`, `healthy`, `latency_ms`, `stale` |
+| `controller` | object | about the controller itself |
+| `alert` | object | the controller's alert (see [Alert](#alert)) |
+| `accounts` | object | the connection manager (below, "Connections in the contract") |
+| `scaling` | object | scaling ([Scaling](#scaling), "Contract: `/status` → `scaling`"); without the block — `enabled: false`, empty lists, `plan.action: none` |
+| `planned` | object | planned changes: in progress and recent ([Planned operations](#planned-operations)); without the `scaling` block — `enabled: false`, empty lists |
+
+#### `issues[]` and codes
+
+| Field | Type | What |
+|---|---|---|
+| `severity` | string | what verdict the entry causes: `unknown`, `critical`, `degraded`; `warning` — none, but more visible than a note (a configuration warning: the service is fine, the configuration needs attention); `note` — none |
+| `kind` | string | a stable code (table) — automation and the UI decide what to show by it |
+| `instances`, `upstreams` | [string] | which instances and upstreams it concerns (`[]` — the whole upstream) |
+| `text` | string | for people (may change; in the request language) |
+
+| `kind` | `severity` | When |
+|---|---|---|
+| `no_poll_yet` | unknown | no poll cycle has completed |
+| `poll_stalled` | unknown | the poll cycle has not completed for longer than `poll.unknown_after` |
+| `no_instances` | critical | discovery has no address at all |
+| `no_instances_reachable` | critical | no instance has fresh data |
+| `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels |
+| `instances_missing` | degraded | fewer than `expected_instances` are visible |
+| `instance_unreachable` | degraded | the instance's data is older than `stale_after` |
+| `instance_never_answered` | degraded | an address never answered |
+| `instance_stopping` | degraded | the instance is stopping |
+| `instance_not_ready` | degraded | the instance has no healthy tunnels |
+| `upstream_partial` | degraded | the upstream is unhealthy on some instances (`instances` — which ones) |
+| `upstream_down` | degraded | the upstream is unhealthy on all of them |
+| `upstream_not_configured` | degraded | an upstream from the controller's list is not in the config of any instance |
+| `rollout_in_progress` | note | instances run different versions |
+| `instances_extra` | note | more instances than `expected_instances` |
+| `instance_poll_failed` | note | the last poll failed, the data is still fresh |
+| `instance_gone` | note | the address disappeared from discovery |
+| `duplicate_instance_name` | note | one name answers from two addresses |
+| `instance_name_mismatch` | note | the name in DNS and in the instance's answer differ |
+| `discovery_error` | note | a DNS error, the address list is unchanged |
+| `discovery_no_names` | note | SRV gave no pod names, discovery by addresses |
+| `controller_config_error` | note | a new controller config was not applied |
+| `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
+| `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
+| `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
+| `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
+| `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
+| `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work) |
+| `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens; the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
+| `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff) |
+| `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
+| `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
+| `scaling_forbidden` | degraded with `scaling.manage: true`, otherwise note | no permissions in the Kubernetes API (401/403) — the number of instances does not change |
+| `instance_stuck` | degraded | the instance is terminating on an unreachable node, and the StatefulSet will not recreate it until the node comes back or the pod is force-deleted |
+| `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready, a rearrangement with no benefit…) |
+| `scaling_failed` | note | the last change of the number of instances failed (on the leader controller replica) |
+| `scaling_clamped` | note | the desired number hit `scaling.min` / `max` |
+| `scaling_nodes_stale` | note | node data is stale — no scaling down |
+| `instance_unschedulable` | note | the instance is Pending: no suitable node (waiting for room); the text is a clear line ("waiting for a node: node-c is under maintenance, no free suitable nodes"), the scheduler's raw text is in `scaling.pods[].scheduler_message` |
+| `planned_change` | note | a planned change is in progress ([Planned operations](#planned-operations)): what, who initiated it, how long it has been running and its deadline; one entry per change (= `planned.changes[]`) |
+| `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint) and what will happen to the instance on it |
+| `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
+| `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, 3 fit: 3 suitable nodes (…)"; daemonset: fewer suitable nodes than `scaling.min` |
+| `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
+| `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `egress-N`) — there is no instance on it |
+| `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
+| `mode_switch_stalled` | degraded | a mode switch (fixed ↔ daemonset) did not finish within `scaling.switch_grace`; the text says which new instances are unhealthy and why (the upstream works on the old ones) |
+| `rollout_waiting` | note | rollout: the canary is healthy and awaiting promotion by a human (`rollout.promote`); verdict `ok`, no deadline |
+| `rollout_failed` | degraded | the rollout stopped: an updated instance did not become healthy within `rollout.verify_timeout` (the text says what exactly: the image cannot be pulled, the instance crashes, tunnels, connections); the other instances stay on the previous version |
+| `rollout_single_copy` | **warning** | a rollout with a single instance: updating it will cause an interruption |
+
+New codes may appear in later versions: show an unknown `kind` by its
+`severity` and `text`. Show an unknown `severity` as `note` (new levels do not
+change the verdict: the verdict is in the `verdict` field).
+
+#### `summary`
+
+| Field | Type | What |
+|---|---|---|
+| `instances_expected` | number | `expected_instances` |
+| `instances_visible` | number | addresses in discovery |
+| `instances_reachable` | number | of them, with fresh data |
+| `instances_ready` | number | ready ones |
+| `instances_missing` | number | missing up to the expected number |
+| `upstreams_total`, `upstreams_healthy`, `upstreams_partial`, `upstreams_down` | number | upstreams in total and by combined state |
+| `tunnels_total`, `tunnels_healthy` | number | instance×upstream pairs of reachable instances / of them healthy |
+| `tunnels_unhealthy`, `tunnels_unavailable`, `tunnels_unknown`, `tunnels_absent` | number | the other pairs by state (their sum with `tunnels_healthy` = `tunnels_total`) |
+| `connections_active` | number | client connections open right now |
+| `connections_total`, `connections_failed` | number | connections through tunnels established / failed |
+| `bytes_in`, `bytes_out` | number, bytes | client traffic: from destinations to clients / from clients to destinations |
+| `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | traffic of the AmneziaWG devices (with overhead) |
+| `discrepancies` | number | discrepancies across all upstreams |
+| `instances_changing` | number | instances in a planned transition (starting, updating, waiting for a node): they are in `instances[]` but are not counted in the per-upstream and per-tunnel summary while the transition is within its deadline |
+
+Counters are over reachable instances (`reachable`); instances in a planned
+transition are not counted in the tunnel counters and `upstreams[]`.
+
+#### `selection`
+
+`?instance=egress-1`, `?upstream=vpn-2` or both: the same answer, in which
+`instances`, `upstreams`, `tunnels` and `matrix` are narrowed to the selection.
+`verdict`, `reason`, `issues`, `problems`, `notes`, `summary`, `versions`
+stay **global**; the selection's own data is in `selection`. An unknown
+instance or upstream gives 404 `{"error": "instance egress-9 not found"}` (as
+text with `format=text`). The selection also works for `GET /`.
+
+| Field | Type | What |
+|---|---|---|
+| `instance`, `upstream` | string | what is selected (`""` — nothing) |
+| `verdict` | string | global `unknown` — `unknown`; a tunnel (both parameters): healthy — `ok`, first probe or stale data — `degraded`, otherwise (and if the instance has no such upstream) — `critical`; an instance: ready and the tunnels to **all** upstreams of the report are healthy (an upstream from the controller's list that the instance does not have counts as unhealthy) — `ok`, ready — `degraded`, otherwise — `critical`; an upstream: `healthy` — `ok`, `partial` — `degraded`, `down` — `critical` |
+| `reason` | string | `status_text` of the selected item (for an instance in `degraded` — also which tunnels are unhealthy) |
+| `issues`, `problems`, `notes` | | the global entries that concern the selection (an instance's entry also concerns its tunnels; global entries without a binding do not, except `unknown`) |
+| `tunnels_healthy`, `tunnels_total` | number | over the selection's tunnels on reachable instances |
+
+#### `upstreams[]` — an upstream (server) across all instances
+
+| Field | Type | What |
+|---|---|---|
+| `name` | string | the upstream name (`vpn-1`) — the key in `matrix` and `tunnels[].upstream` |
+| `title` | string | the server name for people from the instances' config; not set — `name` |
+| `hosting`, `city` | string | from the instances' config; `""` — not set |
+| `expected_country` | string | the expected country (ISO alpha-2, upper case) from the instances' config |
+| `location` | string | "hosting / city / country" in one line for display (from the fields above) |
+| `state` | string | `healthy` — healthy on all reachable instances; `partial` — on some; `down` — on none (or no data) |
+| `status_text` | string | the same in words, with numbers and names |
+| `healthy_instances` / `total_instances` | number | on how many reachable instances it is healthy / how many are reachable |
+| `healthy_on` / `unhealthy_on` | [string] | instance names |
+| `latency_min_ms`, `latency_avg_ms`, `latency_max_ms` | number / null, ms | smoothed probe latency over healthy pairs; `null` — no healthy ones |
+| `last_error`, `last_error_instance`, `last_error_at` | string, string, time / null | the last error (probe, connection, name resolution, key file) and where |
+| `server.host` | string | the server as the instances configure it (`""` — not reported: an older version or the key file was not accepted) |
+| `server.port` | number / null | the port; `null` — unknown |
+| `server.addresses` | [string] | addresses (`address:port`) the tunnels of reachable instances work with, without duplicates |
+| `server.resolve_errors` | number | on how many instances the last name resolution failed |
+| `exit.ip`, `exit.ips` | string, [string] | the most common exit address / all addresses on the instances |
+| `exit.country`, `exit.countries` | string, [string] | the most common exit country / all |
+| `exit.colos` | [string] | nodes of the detection service (Cloudflare: airport codes) |
+| `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | the most recent detection and its age |
+| `connections_*`, `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number | sums over the upstream's tunnels on reachable instances |
+| `discrepancies` | [object] | discrepancies of the upstream — entries of the same shape as `issues[]` (they are also in `issues`) |
+
+Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
+`degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
+`egress_controller_upstream_discrepancy{kind}`:
+
+| `kind` | When | Example `text` |
+|---|---|---|
+| `country_mismatch` | the exit country does not equal the expected one | vpn-3: exit country DE, expected FR (on egress-0, egress-1, egress-2) |
+| `exit_ip_changed` | the exit address changed within the last day | vpn-3: exit address changed from 192.0.2.99 to 198.51.100.3 (on egress-0), last time 1h 0m ago |
+| `exit_ip_split` | instances exit through one server from different addresses | vpn-3: instances exit to the internet from different addresses: 198.51.100.3 (egress-0, egress-1); 203.0.113.30 (egress-2) |
+| `server_address_split` | instances have different addresses of one server | vpn-2: instances have different server addresses: 198.51.100.2:33355 (egress-0, egress-2); 198.51.100.200:33355 (egress-1) |
+| `resolve_error` | the server name does not resolve, the tunnel works with the last address | vpn-2: server name amnezia-02… does not resolve on egress-1, the tunnel works with the last known address …: … |
+| `exit_stale` | exit data is older than two intervals (detection fails) | vpn-2: exit data is stale on egress-1 (detected 25m ago): …: HTTP response 502 |
+
+#### `instances[]`
+
+| Field | Type | What |
+|---|---|---|
+| `name` | string | the instance name: from its `/status`, before it answers — from DNS (SRV), otherwise the address |
+| `name_source` | string | `status`, `dns` or `address` |
+| `address` | string | `ip:port` of the service port |
+| `pod_ip` | string | the pod address (from `address`) |
+| `node` | string | the cluster node (from the instance's `/status`; `""` — an older version or `EGRESS_NODE` not set) |
+| `state` | string | `ready`, `not_ready` (no healthy tunnels), `stopping` (shutting down), `unreachable` (no fresh data), `gone` (disappeared from discovery) |
+| `status_text` | string | the same in words |
+| `ready` | bool | ready (fresh data, a healthy tunnel, not shutting down) |
+| `reachable` | bool | there is fresh data (not older than `stale_after`) and the address is in discovery |
+| `in_discovery` | bool | the address is in DNS/static |
+| `stopping` | bool | the instance reported that it is shutting down |
+| `version`, `started_at` | string, time / null | from the last successful answer |
+| `uptime_seconds`, `uptime_text` | number / null, string | uptime (only for a reachable one) |
+| `policy` | string | the tunnel selection policy |
+| `tunnels_healthy` / `tunnels_total` | number | healthy tunnels / upstreams of the report (upstreams from the controller's list that the instance does not have are in `tunnels_total`) |
+| `data_age_seconds`, `data_age_text` | number / null, string | the age of the last successful answer |
+| `last_success_at` | time / null | the time of the last successful answer |
+| `poll_error`, `poll_error_at` | string, time / null | the error of the last poll attempt (`""`/`null` — it succeeded) |
+| `connections_active` | number | client connections open right now |
+| `connections_total`, `connections_failed` | number | connections through tunnels since start / failed |
+| `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | sums over the instance's tunnels |
+| `reload` | object / null | reload of the config and keys: `ok`, `last_at`, `last_error` |
+| `notify` | object / null | notifications: `enabled`, `store` (configured), `active_store` (current), `queued_in_memory` |
+| `planned`, `planned_text` | string | the instance is in a planned transition: `scale_up` / `rollout` / `maintenance` (`""` — no) and what is happening, with the reason and the deadline; such an instance's `status_text` starts with "planned change — …" |
+
+#### `tunnels[]` — a tunnel (instance × upstream)
+
+| Field | Type | What |
+|---|---|---|
+| `id` | string | `instance/upstream` — a stable row key |
+| `instance`, `instance_address`, `node` | string | the instance, its service address and node |
+| `upstream`, `title`, `hosting`, `city` | string | the upstream and server description (as in `upstreams[]`) |
+| `expected_country` | string | the expected country from this instance's config (no upstream — as in `upstreams[]`) |
+| `server` | object / null | the server as the instance sees it; `null` — not reported (no upstream, an older version, the key file was not accepted) |
+| `server.host`, `server.port`, `server.source`, `server.is_name` | string, number, string, bool | as configured; `source`: `config` / `key_file` |
+| `server.address` | string | `address:port` the tunnel works with (`""` — unknown) |
+| `server.addresses` | [string] | the last successful name resolution |
+| `server.resolved_at`, `server.resolve_error`, `server.resolve_error_at` | time / null, string, time / null | name resolution |
+| `server.previous_address`, `server.changed_at`, `server.changes` | string, time / null, number | server address changes |
+| `exit` | object / null | the exit; `null` — the instance did not report it (no upstream, an older version) |
+| `exit.ip`, `exit.country`, `exit.colo` | string | `""` — unknown |
+| `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | when it was detected and the data age |
+| `exit.stale`, `exit.country_mismatch` | bool | the data is stale; the country does not equal the expected one |
+| `exit.error`, `exit.error_at` | string, time / null | the error of the last detection |
+| `exit.previous_ip`, `exit.changed_at` | string, time / null | exit address change |
+| `state` | string | `healthy`, `unhealthy`, `unavailable` (the tunnel is not up), `unknown` (the first probe has not completed), `absent` (the instance has no such upstream) |
+| `healthy` | bool | healthy |
+| `status_text` | string | "healthy, latency 44 ms", "unhealthy for 2m 5s: …", "tunnel is not up: …"; with stale data — "; data is stale (41s ago)" |
+| `since`, `state_for_seconds`, `state_for_text` | time / null, number / null, string | since when and for how long the state has lasted |
+| `latency_ms`, `latency_last_ms` | number / null, ms | probe latency: smoothed (EWMA) / of the last successful one |
+| `last_probe_at`, `last_probe_ok_at`, `last_probe_fail_at` | time / null | the last probe, the last successful, the last failed |
+| `probes_ok`, `probes_failed` | number | probes since start |
+| `last_handshake_at`, `handshake_age_seconds` | time / null, number / null | the last handshake (informational) |
+| `connections_active`, `connections_total`, `connections_failed` | number | connections through the tunnel |
+| `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | client traffic and traffic of the AmneziaWG device |
+| `problem` | string | why the tunnel is not up |
+| `last_error`, `last_error_kind`, `last_error_at` | string, string, time / null | the last error, its kind (`probe`, `connect`, `resolve`, `config`, `start`) and time |
+| `stale`, `data_age_seconds` | bool, number / null | the instance's data is stale (unreachable or gone); the data age |
+
+#### Connections in the contract
+
+Fields are only added (schema v3). Without the controller's `accounts` block:
+`accounts.enabled: false`, `upstreams[].agent: null`, and tunnels have an
+`account` based on the instance's data (`file` or `managed` without
+registration).
+
+`accounts` (top level):
+
+| Field | Type | What |
+|---|---|---|
+| `enabled` | bool | the `accounts` block is in the config |
+| `cluster` | string | the cluster in the slot name |
+| `leader`, `leader_note` | bool, string | this controller replica makes changes; why |
+| `last_sync_at`, `syncs` | time / null, number | the last reconciliation; reconciliations since start |
+| `interval_seconds`, `renew_interval_seconds` | number / null | `accounts.interval`, `renew_interval` |
+| `servers`, `servers_reachable` | number | agents in the config / that answered |
+| `tunnels_managed`, `tunnels_active` | number | tunnels on a managed key on reachable instances / of them in order (`active`) |
+| `client_key_fingerprint` | string | the fingerprint of the controller's own pair (`tls.cert_file`) — agents in pinned/mixed mode pin it |
+| `client_cert_not_after`, `client_cert_self_signed`, `client_cert_error` | time / null, bool, string | the expiry of its own certificate, whether it is self-signed, a file read error |
+| `agents_ca` | bool | an agents' CA is set (`tls.ca_file`) |
+| `server_pins_file` | object / null | the fingerprints file (`null` — not set): `path`, `ok` (the last read succeeded), `loaded`, `loaded_at`, `upstreams` (upstreams in the file), `error`, `error_at` (an invalid file is not applied — the previous fingerprints stay in effect) |
+
+`upstreams[].agent` — the server's bannin agent (`null` — it is not in `accounts.servers`):
+
+| Field | Type | What |
+|---|---|---|
+| `url`, `reachable` | string, bool | the agent address; whether it answered in the last reconciliation |
+| `version`, `server_name`, `fingerprint` | string | the agent version, the server name, the fingerprint of the server parameters |
+| `slots`, `foreign_slots` | number | the cluster's own slots; slots of other clusters in the answer (there should be none) |
+| `orphan_slots` | [object] | unused slots: `slot`, `reason`, `since`, `delete_at` (null — blocked), `blocked`, `last_handshake_at`, `planned` (the slot of a normally stopped instance — removed at once) |
+| `lease_expires_at` | time / null | the nearest lease expiry among slots in use |
+| `last_renew_at`, `renew_error` | time / null, string | the last successful renewal; the error of the last one |
+| `last_ok_at`, `last_error`, `last_error_at` | time / null, string, time / null | the last successful poll; the error of the last one |
+| `trust_mode` | string | how the agent is verified according to the config: `ca` (CA), `pin` (fingerprint), `ca+pin` (either — a transition), `none` (no way — there will be no connection) |
+| `pins` | [string] | pinned fingerprints of the agent key (`servers[].pins` and the entry in the fingerprints file) |
+| `verified_by`, `verified_at` | string, time / null | how the agent was accepted in the last successful handshake: `ca` / `pin`; `""` — no handshakes yet |
+| `key_fingerprint` | string | the key the agent presented in the last successful handshake (`sha256:…`, as `bannin keygen`/`bannin check` print it) |
+| `rejected_key_fingerprint`, `rejected_at` | string, time / null | the last handshake was rejected: which key the agent presented (compare with the pinned one); `""` — not rejected |
+| `server_info_at` | time / null | when the server information was read (`version`, lease term); `version` is updated after an agent update (a new connection) and at least every 5 min |
+| `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — the agent does not report it (v0.1.0) |
+| `renew_interval_seconds` | number / null | the effective renewal interval for this agent |
+| `live_at` | time / null | when live slot data (handshakes) was last read as a list |
+| `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
+
+`tunnels[].account` — the tunnel's connection (`null` — the instance has no
+such upstream or runs an older version):
+
+| Field | Type | What |
+|---|---|---|
+| `key_source` | string | `file` / `managed` |
+| `state` | string | `file`; for `managed`: `active` (a slot with the instance's current key, the instance has the parameters), `pending_registration`, `pending_delivery`, `rejected` (the instance rejected the parameters), `unknown` (the agent was not polled, no agent, the manager is disabled) |
+| `status_text` | string | the same in words, with the reason |
+| `slot`, `public_key`, `address` | string | the slot at the agent, the instance's public key, the instance's address in the server's network |
+| `registered` | bool / null | the agent has the slot with the instance's current key; `null` — unknown |
+| `delivered` | bool | the instance has this slot's parameters and the current fingerprint |
+| `registered_at`, `confirmed_at`, `lease_expires_at` | time / null | slot creation, the last confirmation, lease expiry (according to the agent) |
+| `params_received_at`, `waiting_since` | time / null | when the instance received the parameters; since when it has been waiting |
+| `last_error`, `last_error_at` | string, time / null | the last registration or delivery error (on the leader controller replica); the whole text in one line — multiple errors separated by "; " |
+
+**Multi-line texts.** An instance answers invalid parameters with all
+validation errors at once, separated by line breaks (the order is stable — by
+parameter name; the full text is in the instance's `last_rejected_error`). All
+of the controller's summary texts — `issues[].text`, `problems`, `notes`,
+`reason`, `status_text`, the text view — are one line: the first error and
+"… and N more". Detailed fields (`tunnels[].account.last_error`,
+`tunnels[].last_error`, `tunnels[].problem`, `upstreams[].last_error`,
+`upstreams[].agent.last_error`, `controller.config_error`,
+`instances[].poll_error`, `instances[].reload.last_error`) hold the whole text,
+with line breaks replaced by "; ".
+
+The text view has an "agents" block: the role of the controller replica, the
+reconciliation age, one line per agent (✅/🔴, version, how it was verified —
+"by pinned key sha256:…" / "by CA", slots, extra slots, lease until, renewed;
+for an unreachable one — which key the agent presented, if the handshake was
+rejected) and ⚠️ lines for tunnels on a managed key that are not `active`.
+
+Metrics: `egress_controller_accounts_leader`, `egress_controller_accounts_agent_up{upstream}`,
+`egress_controller_accounts_slots{upstream,kind=own|orphan}`,
+`egress_controller_accounts_lease_remaining_seconds{upstream}`,
+`egress_controller_accounts_last_renew_timestamp_seconds{upstream}`,
+`egress_controller_accounts_tunnels{state}`,
+`egress_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
+(`get` — a follower replica reading one slot).
+
+#### The `matrix[instance][upstream]` cell
+
+Exactly four fields: `state` (as in `tunnels[]`), `healthy`, `latency_ms`
+(smoothed latency or `null`), `stale` (the instance's data is stale).
+Everything else about the tunnel is in `tunnels[]` (`id` = `instance/upstream`).
+
+#### `controller`
+
+`version`, `started_at`, `poll_interval_seconds`, `stale_after_seconds`,
+`unknown_after_seconds`, `last_poll_age_seconds` (the age of `last_poll_at`;
+`null` — no cycles yet), `polls` (cycles since start), `degrade_on`
+(`verdict.degrade_on`), `discovery` (`mode` dns|static, `dns` — `""` with
+static, `port` — `null` with static, `port_name`, `addresses`, `last_error`,
+`srv_error` — why there are no names from SRV), `config_error` (a new config
+was not applied — the previous one is working).
+
+Added (additions only): `replica` — the controller replica that built the
+answer (pod name); `role` (`single` / `leader` / `follower` / `unknown` — not
+elected yet), `leader` (makes changes: `single` or `leader`) and `leader_note`
+— a single role indicator (election by `leader.go` once per poll cycle);
+`config_hash` ("sha256:…" of the file of the effective config),
+`config_loaded_at`; `config_consistent`, `config_note` — whether all replicas
+that answered have the same config, or which differ; `replicas[]` — this
+replica and the polled ones (`replica`, `address`, `self`, `leader`, `version`,
+`config_hash`, `ok`, `error`, `fetched_at`, `age_seconds`); `leader_state` —
+where the leader's information in this answer comes from (`source`: `self` /
+`leader` / `unknown`, `replica`, `address`, `fetched_at`, `age_seconds`,
+`error`, `fields` — which fields were substituted). Source marks on substituted
+fields: `tunnels[].account.last_error_source`, `upstreams[].agent.renew_source`,
+`scaling.plan_source`, `scaling.actions_source`, `alert.last_sent_source`. The
+`GET /v1/replica` endpoint on the same port is the replica's own state for the
+other replicas ("Two controller replicas" in [Alert](#alert)). At the
+end of the text view there is a line "answered by controller replica …
+(role) · config …" with ⚠️ when the configs differ or the leader's information
+is unknown.
+
+#### What changed compared to v2
+
+There were no v2 consumers other than people, so incompatible changes were
+made at once:
+
+- new: the `unknown` verdict; `issues[]` (and `selection.issues`);
+  `instances[].name_source`; `controller.unknown_after_seconds`,
+  `last_poll_age_seconds`, `degrade_on`, `discovery.port_name`, `srv_error`;
+- removed: `upstreams[].country`, `upstreams[].exit_ip` (there are
+  `expected_country`, `exit.ip`/`exit.ips`); in `matrix` cells — `hosting`,
+  `city`, `country`, `exit_ip`, `location`, `problem`; the `exit_ip_mismatch`
+  discrepancy (it relied only on the removed `exit_ip` in the controller
+  config); `instances[].name_known` (→ `name_source`);
+- renamed: `instances[].healthy_upstreams`/`total_upstreams` →
+  `tunnels_healthy`/`tunnels_total` (as in `summary` and `selection`), and
+  `tunnels_total` now counts upstreams from the controller's list that the
+  instance does not have;
+- `upstreams[].location` is only "hosting / city / country" (without the exit
+  address and without an override); `title`, `hosting`, `city` come only from
+  the instances;
+- uniformity: `selection.instance`/`upstream` and
+  `controller.discovery.dns`/`port` are always present; an unknown server port
+  is `null` (was `0`); `tunnels[].server`/`exit` are `null` when the instance
+  did not report them (was an object with empty fields);
+  `instances[].poll_error_at` is `null` after a successful poll.
+
+### `GET /check`: yes/no for automation
+
+200: the condition is met; 503: it is not (including `unknown`); 400: an
+invalid parameter; 429: too many concurrent waits. Body (real output, a
+local run, `?instance=egress-0&level=degraded`; only the first entry of
+`selection.issues` is shown):
+
+```json
+{
+  "pass": false,
+  "verdict": "critical",
+  "reason": "no healthy tunnel on any instance",
+  "level": "degraded",
+  "selection": {
+    "instance": "egress-0",
+    "upstream": "",
+    "verdict": "critical",
+    "reason": "not ready: no healthy tunnels",
+    "issues": [
+      {
+        "severity": "degraded",
+        "kind": "instance_not_ready",
+        "instances": ["egress-0"],
+        "upstreams": [],
+        "text": "egress-0 is not ready: no healthy tunnels"
+      }
+    ],
+    "problems": ["egress-0 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
+    "notes": [],
+    "tunnels_healthy": 0,
+    "tunnels_total": 3
+  },
+  "unmet": ["verdict is critical, ok or degraded required"],
+  "rollout_in_progress": false,
+  "waited_seconds": 0,
+  "timed_out": false,
+  "generated_at": "2026-12-09T16:44:00.750927Z"
+}
+```
+
+| Parameter | Meaning |
+|---|---|
+| `level=ok` (default) | verdict `ok` is required |
+| `level=degraded` | `degraded` is enough: "the egress works" rather than "everything is perfect" |
+| `instance=<name>` | check a single instance: `level` is compared with the verdict of the per-instance selection (`ok` means ready with all its tunnels healthy), not with the cluster-wide verdict; an unknown instance is an unmet condition (503; with `wait`, wait until it appears) |
+| `upstream=<name>` | the same for an upstream (can be combined with `instance`: a single tunnel) |
+| `version=<v>` | without `instance`: all expected instances are reachable and run version `v`; with `instance`: that particular instance is reachable and runs version `v` |
+| `converged=1` | all expected instances are reachable and run the same version (always about all of them) |
+| `settled=1` | no planned changes (`changing: false`): for automation that needs "everything is finished" rather than "it works". Not checked by default: `/check` without this parameter answers as before (during a planned change within its time limit the verdict is `ok`, so 200). The response has a `changing` field |
+| `rollout=canary` | rollout: the canary on the new version has passed verification (the rollout is awaiting promotion, moving on, or finished) |
+| `rollout=done` | the rollout is finished: all instances run the version from git, phase `done` or `idle` |
+| `release=<version>` | git has exactly this version (image tag, digest or image reference); together with `rollout=`: "the canary / the whole rollout of exactly this version". The response has a `rollout_phase` field |
+| `wait=2m` | wait up to this long until the condition is met (rechecked after every poll cycle); the limit is `check.max_wait` (10 min); on expiry, 503 with `timed_out: true`; if the client closes the connection, the wait stops. At most `check.max_waiters` (64) requests wait at the same time; beyond that, 429 with `Retry-After` |
+| `lang=en\|ru` | language of the human-readable fields (`reason`, `text`, `problems`, `notes`, `unmet`); without it, `Accept-Language`, then the controller language. Does not affect the result |
+
+With `unknown` (the controller does not know the state) `/check` always
+returns 503 with `unmet: ["state unknown: …"]`: unknown does not mean "yes".
+
+Languages. Human-readable fields (`reason`, `issues[].text`, `problems`,
+`notes`, `unmet`) are rendered in the request language: `?lang=en|ru`, then
+`Accept-Language`, then the controller language (`language`); the response
+carries `Content-Language` and `Vary: Accept-Language`. Machine fields
+(`pass`, `verdict`, `level`, `kind`, `severity`, `rollout_phase`, field
+names) are never translated: automation should look at them and at the HTTP
+code, not at the texts. See [Languages](#languages).
+
+Rollout (driven by the controller, see [Rollout](#rollout)), from inside the
+cluster:
+
+```sh
+C=http://egress-controller.egress.svc.cluster.local:9090
+# 1. git announced v1.5.0 (deploy job): wait until the canary is updated and verified
+curl -fsS "$C/check?rollout=canary&release=v1.5.0&wait=10m"
+# 2. optionally: the others are not hurt, the egress as a whole works
+curl -fsS "$C/check?level=degraded"
+# 3. after promotion (promote job): wait for the end of the rollout and for everything to be fine
+curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
+```
+
+The previous scheme (`partition`, StatefulSet RollingUpdate) still works:
+`instance=egress-2&version=<build>` and `version=<build>&converged=1`.
+
+Through `kubectl get --raw` a long `wait` runs into the API server request
+timeout (usually 60 s); for long waits, call from inside the cluster.
+
+### Other endpoints
+
+- `GET /` and `GET /status?format=text`: a table. The verdict on top (✅ ok,
+  ⚠️ degraded, 🔴 critical, ❓ unknown), instances as rows, upstreams as
+  columns; ✅ healthy, 🔴 unhealthy or the tunnel is not up, ⚠️ no data /
+  first probe / stale; below: upstreams with their state, a "servers" block
+  (the server address and what it resolves to, the exit: address, country,
+  node and age, hosting, city, expected country; discrepancies on separate
+  lines with ⚠️), problems and notes. A selection works as in JSON and is
+  shown as a "selection …" line under the header. The text follows the
+  request language like JSON (`?lang=`, `Accept-Language`, controller
+  language). Example (the same local run):
+
+  ```
+  🔴 egress: CRITICAL — no healthy tunnel on any instance
+  2026-12-09 16:44:00 UTC · instances 3/3, ready 0 · versions: dc47a649×3 · rolling update: no
+
+  instance   ready  version   data    vpn-1  vpn-2  vpn-3
+  egress-0   🔴     dc47a649  0s      🔴     🔴     🔴
+  egress-1   🔴     dc47a649  0s      🔴     🔴     🔴
+  egress-2   🔴     dc47a649  0s      🔴     🔴     🔴
+
+  upstreams:
+    🔴 vpn-1 (VPN-01), HostCo / Amsterdam / NL: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
+    🔴 vpn-2 (VPN-02), HostCo / Stockholm / SE: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
+    🔴 vpn-3 (VPN-03), HostCo / Paris / FR: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
+
+  servers:
+    vpn-1 (VPN-01): exit unknown; HostCo, Amsterdam, expected NL
+    vpn-2 (VPN-02): exit unknown; HostCo, Stockholm, expected SE
+    vpn-3 (VPN-03): exit unknown; HostCo, Paris, expected FR
+
+  problems:
+    - no healthy tunnel on any instance
+    - egress-0 is not ready: no healthy tunnels
+    - egress-1 is not ready: no healthy tunnels
+    - egress-2 is not ready: no healthy tunnels
+    - vpn-1 is unhealthy on all instances
+    - vpn-2 is unhealthy on all instances
+    - vpn-3 is unhealthy on all instances
+  ```
+- `GET /healthz`: 200 while the poll loop runs; 503 if no cycle has
+  completed for longer than `poll.unknown_after` (before the first cycle,
+  counted from start). Liveness probe: a hung controller is restarted.
+- `GET /readyz`: 200 after the first completed poll cycle, **successful or
+  not**: even when all instances are down, the controller stays in the
+  Service and answers `critical`. Readiness probe.
+- `GET /metrics` (also the only endpoint of the metrics port,
+  `metrics_listen`: a separate read-only port that can be opened to
+  Prometheus while the service port stays closed):
+  `egress_controller_verdict` (0 ok, 1 degraded, 2 critical,
+  3 unknown; alert on `>= 2`), `egress_controller_issues{severity}`,
+  `egress_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `egress_controller_upstream_healthy{instance,upstream}`,
+  `egress_controller_upstream_healthy_instances{upstream}`,
+  `egress_controller_upstream_state{upstream,state}`,
+  `egress_controller_instance_reachable|ready|poll_error|data_age_seconds{instance}`,
+  `egress_controller_rollout_in_progress`, `egress_controller_polls_total{result}`,
+  `egress_controller_check_waits_total{result=pass|timeout|cancelled|rejected}`,
+  `egress_controller_config_reloads_total{result}`,
+  `egress_controller_last_poll_timestamp_seconds`, `egress_controller_build_info{version}`,
+  `egress_controller_tunnels{state}` (pairs by state),
+  `egress_controller_upstream_discrepancy{upstream,kind}` (1/0 for each kind of discrepancy),
+  `egress_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
+  `egress_controller_instance_node_info{instance,node}`. The `instance` label
+  is the pod name from the first cycle on (SRV). Metric names, labels and
+  HELP texts are English and do not depend on the language.
+
+  **The metrics exist, but nothing collects them in the cluster yet**: there
+  is no Prometheus in the cluster and no alerts. Once collection appears, one
+  alert covers everything: `egress_controller_verdict >= 2` plus
+  `absent(egress_controller_verdict)` (controller unreachable = unknown). The
+  controller does not duplicate per-tunnel latencies or traffic and
+  connection counters in its metrics: every instance has them
+  (`egress_upstream_*`); the controller adds only what a single instance does
+  not have: the combined state, the comparison of instances, discrepancies.
+
+### Controller configuration
+
+A separate file (`-config`, default `/etc/egress-controller/controller.yaml`);
+an unknown key is an error, and all errors are reported at once. It is
+re-read every `reload.interval`; an invalid file is not applied (log,
+`controller.config_error`, note `controller_config_error`,
+`egress_controller_config_reloads_total{result="error"}`); `listen` and
+`metrics_listen` change only with a restart. Example:
+`deploy/k8s/controller.yaml` (a test checks it).
+
+```yaml
+log_level: info
+language: en                   # en | ru: texts of /status, /check, the web UI and the alert; "" = en (see "Languages")
+listen: ":9090"
+metrics_listen: ""             # metrics port: only GET /metrics; "" = off; its port must differ from listen and ui.listen
+expected_instances: 3          # = StatefulSet replicas; not set with a scaling block (derived from it)
+upstreams:                     # expected upstreams and their order; name only
+  - name: vpn-1
+discovery:
+  dns: egress-headless.egress.svc.cluster.local.   # or static: ["127.0.0.1:9090", …]
+  port: 9090
+  port_name: admin             # Service port name for SRV (pod names); "" = no SRV
+poll:
+  interval: 5s
+  timeout: 3s                  # not more than interval
+  stale_after: 0s              # 0 = three intervals
+  forget_after: 10m
+  unknown_after: 0s            # 0 = 3 × interval; not less than interval + 2 × timeout
+check:
+  max_wait: 10m                # limit for /check?wait (not more than 1h)
+  max_waiters: 64              # concurrent waits; beyond that, 429
+verdict:
+  degrade_on: []               # kinds of discrepancy that turn the verdict into degraded
+reload:
+  interval: 5s
+replicas:                      # controller replicas: the leader sends the alert and makes agent changes
+  dns: ""                      # headless Service of the replicas; "" = alert.peers.dns
+  port: 9090
+accounts:                      # managed connections; no block = observation only
+  cluster: cluster-a          # required: the cluster in the slot name (allowed for the certificate on the agent)
+  instance_prefix: egress      # expected slots egress-0 … egress-(expected_instances-1)
+  tls:                         # files are re-read on the fly
+    cert_file: /etc/egress-controller/peers-tls/tls.crt   # required: our own pair (from the CA or watari controller keygen)
+    key_file: /etc/egress-controller/peers-tls/tls.key
+    ca_file: /etc/egress-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
+    server_pins_file: ""       # file "upstream: [sha256:…]": fingerprints of the agents' keys, re-read on the fly
+  servers:                     # at least one is required
+    - upstream: vpn-1          # upstream name on the instances
+      agent: "https://vpn-1.example.net:7443"
+      server_name: ""          # name in the agent's certificate for CA verification; "" = from agent
+      pins: []                 # fingerprints of the agent's key (sha256:…); combined with the file
+      join_token_file: ""      # file with a one-time join token (bannin token create): presented once when the
+                               # agent does not know the controller's key; read when needed, absent/empty = none
+  interval: 30s                # reconciliation
+  renew_interval: 1h           # lease renewal (1m … 6h)
+  orphan_after: 30m            # an unused slot is deleted after this (not less than 1m)
+  active_handshake: 3m         # a slot with a recent handshake is not deleted
+  pending_grace: 2m            # waiting for registration longer than this = account_pending (not less than interval)
+  request_timeout: 15s         # one request to an agent or an instance
+  retry_max: 5m                # backoff limit for retries after errors
+  label: ""                    # slot label on the agent
+ui:                            # web UI, read-only (see "Web UI"); no block = off
+  enabled: false
+  listen: ":8080"              # a separate port
+  password_file: /etc/egress-controller/ui/password
+  session_secret_file: /etc/egress-controller/ui/session-secret
+scaling:                       # number of instances; no block = not managed (see "Scaling")
+  mode: fixed                  # fixed | daemonset (per-node is deprecated)
+  count: 3
+  manage: false                # false = dry run
+  # the rest is in "Modes: fixed and daemonset" and "Planned operations": daemonset,
+  # switch_grace, respect_capacity, start_grace, stop_grace, maintenance_grace,
+  # recent_keep, config_wait
+rollout:                       # rollout driven by the controller ("Rollout"); no block = defaults
+  promote: manual              # manual | auto | "<version>" = promotion of this version (written by the CI promote job)
+  soak: 2m                     # how long the canary must stay healthy (10s … 24h)
+  pause: 30s                   # how long each next instance must stay healthy before the following one (0 … 1h)
+  verify_timeout: 10m          # not healthy within this time: the rollout stops, degraded (1m … 2h)
+  min_available: 0             # healthy instances while the next one is recreated; 0 = all the others (N-1)
+  canary: ""                   # which instance to update first; "" = the rule (highest ordinal / last by node name)
+```
+
+`language` (`en` or `ru`, empty means `en`) is the controller language:
+the default language of `/status`, `/check`, the text table, the web UI and
+the alert. The `-lang` flag and the `EGRESS_LANG` variable take precedence
+over it; an HTTP request can ask for its own language. `alert.language`
+(see [Alert](#alert)) sets the alert language separately. An invalid value
+is a config error. Details: [Languages](#languages).
+
+The former description-override fields of upstreams (`title`, `hosting`,
+`city`, `country`, `exit_ip`, `location`) have been removed and produce an
+**error** with an explanation ("fields title, location were removed in
+version 3: the server description is set in the egress configuration…")
+instead of being silently ignored: silently ignoring them would leave the
+operator believing the label still applies. The production controller config
+contains only names, so no change is needed; an invalid file is not applied
+on reload (the previous one keeps working), and at start the pod does not
+start, so it is visible at once.
+
+`watari controller -check -config …` checks the file without the network
+(neither DNS nor the instances are queried): 0 means valid, 1 means errors
+(all at once).
+
+`verdict.degrade_on` is empty by default: discrepancies (including the exit
+country) do not affect the verdict. Enabling, for example,
+`[country_mismatch]` is the owner's decision.
+
+### Alert
+
+The instances themselves cannot report that **none** of them has tunnels
+(instance notifications go through their own tunnels). The controller
+reports this.
+
+**When.** The verdict `critical` (no healthy tunnel on any instance **or**
+no instance answers, including all of them in CrashLoop) lasts longer than
+`alert.hold` (60 s): 🚨 outage. A verdict other than `critical` lasts `hold`:
+✅ recovery. While the outage lasts, 🚨 "still unavailable" every
+`alert.repeat` (30 min; `0s` means no repeats). The decision is made only on
+completed poll cycles: `unknown` (the controller has just started, the loop
+is stuck) is not an outage. A short `critical` (less than `hold`) is not
+reported.
+
+Texts (as with instances: icon, prefix, what happened, what is seen, UTC
+time). The language is `alert.language`, or the controller `language` when
+it is empty; times and durations are formatted in the same language:
+
+```
+🚨 cluster-a: egress is unavailable — no healthy tunnel on any instance.
+Since 2026-12-09 12:00:00 UTC (1m 1s); instances answering 2 of 2, ready 0; tunnels healthy 0 of 4.
+
+✅ cluster-a: egress works again. It was unavailable from 2026-12-09 12:00:00 UTC to 2026-12-09 12:33:01 UTC (33m 1s).
+Now: instances ready 2 of 2, upstreams healthy on all 2 of 2; instances answering 2 of 2, ready 2; tunnels healthy 4 of 4.
+```
+
+If the alert never got through, the recovery is a single message "was
+unavailable from … to …" with the remark "Failed to report the outage in
+time". The recovery message is silent.
+
+**How it is sent: paths are tried until Telegram answers.** Order:
+
+1. `egress_pod`: the HTTP proxy of each egress instance at its pod address
+   (from discovery), port `paths.proxy_port` (8888), in case the outage is
+   partial;
+2. `egress_service`: the shared proxy address (`paths.egress_service`);
+3. `direct_dns`: directly from the cluster, bypassing egress: every address
+   (A and AAAA) that `api_host` (`api.telegram.org`) currently resolves to;
+4. `fallback`: directly to the fallback addresses `paths.fallback_addresses`;
+   by default `149.154.166.110`, `149.154.167.220`, `2001:67c:4e8:f004::9`:
+   addresses of `api.telegram.org` (DNS, December 2026), all from Telegram
+   networks (AS62041) published at https://core.telegram.org/resources/cidr.txt
+   (`149.154.160.0/20`, `2001:67c:4e8::/48`);
+5. `proxy`: additional HTTP proxies `paths.proxies`.
+
+Direct paths always use TLS with SNI and Host `api_host` and normal
+certificate verification: a response from someone else's address cannot be
+forged. One attempt lasts `attempt_timeout` (5 s); the next path starts
+right after the previous one fails or, if it stays silent, after `stagger`
+(1 s); at most `parallel` (3) at a time; a round lasts no longer than
+`round_timeout` (30 s). The first Telegram 200 ends the round and the other
+attempts are cancelled, so there is one message (a duplicate is possible
+only if a cancelled attempt had already reached Telegram). A rejection by
+the Bot API itself (4xx in JSON: wrong token or chat) also ends the round,
+since other paths would get the same answer; the next attempt is after
+`retry_max`. If no path worked, the round is repeated with a backoff of
+`retry_min` (15 s), doubling up to `retry_max` (5 min), while the outage
+lasts.
+
+**Two controller replicas.** There is no shared storage, and the sending
+replica is chosen without the Kubernetes API. Replicas find each other
+through the DNS of their headless Service (`alert.peers.dns`,
+`egress-controller-headless`); the replica with the **lowest address among
+those answering `/healthz`** sends (its own address comes from the pod's
+interfaces). Before each round a replica polls `/healthz` of the replicas
+with lower addresses: if one of them answered 200, it stays silent (but
+remembers the outage), otherwise it sends. A DNS error means send. If the
+sending replica disappears in the middle of an outage, the other one reports
+the outage itself (a duplicate is possible, silence is not).
+`peers.dns: ""` means there is a single replica. The same choice
+(`leader.go`) decides which replica makes changes on bannin agents (see
+[Managed connections](#managed-connections)); the replicas' address can also
+be set in `replicas.dns` (it then takes precedence over `alert.peers.dns`).
+
+**The token** is read only from a file (`alert.token_file`, a secret; read
+on every send) and never appears in the log, `/status`, metrics or error
+texts (the URL with the token is scrubbed from HTTP client errors; tests
+check this).
+
+**`/status` → `alert`:** `enabled`; `active`, `active_since`: the outage as
+the alerter sees it; `critical_since`: continuous critical (even before
+`hold`); `sender`, `sender_note`: whether this replica sends and why;
+`pending` (`alarm` | `repeat` | `recovery` | `""`), `next_attempt_at`;
+`last_sent_at`, `last_sent_kind`, `last_path` (`kind`, `address`, without
+the token); `last_error`, `last_error_at`. Metrics:
+`egress_controller_alert_attempts_total{path,result=ok|error|rejected}`,
+`egress_controller_alert_messages_total{kind,result=sent|failed}`,
+`egress_controller_alert_active`.
+
+**Test without an outage:** `watari controller -notify-test -config …`
+sends a test message through the same sequence of paths, in the alert
+language; prints each attempt and the path that worked (the token is not
+printed); exit code 0 means sent, 1 means not sent. Example (locally,
+without egress instances or tunnels, with a deliberately wrong token:
+Telegram answers 401 and the round ends there):
+
+```
+  egress_pod     127.0.0.1:18880                          error: Service Unavailable
+  egress_service 127.0.0.1:18881                          error: Service Unavailable
+  direct_dns     149.154.166.110:443                      error: Bot API response: HTTP 401: Unauthorized: invalid token specified
+notification test: direct_dns 149.154.166.110:443: Bot API response: HTTP 401: Unauthorized: invalid token specified
+```
+
+`watari controller -check` also checks the `alert` block (without the
+network and without reading the token file).
+
+**Limitations.** If Telegram cannot be reached from the cluster at any
+address and all tunnels are down, the message goes out only after recovery
+(as a single "was unavailable from … to …" message). If both controller
+replicas (or the nodes of both) are down, there is nobody to send. A
+controller restarted in the middle of an outage reports it once more (after
+`hold` from start): the state is kept in memory.
+
+Configuration (defaults):
+
+```yaml
+alert:
+  enabled: false
+  language: ""                   # en | ru; "" = the controller language
+  token_file: ""                 # required when enabled
+  chat_id: ""                    # required when enabled
+  thread_id: 0
+  prefix: egress
+  hold: 60s
+  repeat: 30m                    # 0s = no repeats, otherwise not less than 1m
+  attempt_timeout: 5s
+  stagger: 1s
+  parallel: 3
+  round_timeout: 30s
+  retry_min: 15s
+  retry_max: 5m
+  api_host: api.telegram.org
+  api_port: 443
+  paths:
+    egress_pods: true
+    proxy_port: 8888
+    egress_service: "egress.egress.svc.cluster.local.:8888"   # "" = none
+    direct_dns: true
+    fallback_addresses: ["149.154.166.110", "149.154.167.220", "2001:67c:4e8:f004::9"]   # address or address:port
+    proxies: []                  # http://host:port
+  peers:
+    dns: ""                      # headless Service of the controller replicas; "" = a single replica
+    port: 9090
+```
+
+### Web UI
+
+An optional controller page, **read-only**: everything that is in
+`/status`, plus the effective configuration without secrets, with live
+updates over WebSocket. It changes nothing: the UI has no endpoint that
+changes the state of egress or of the controller (except the viewer's own
+login and logout). Package `internal/webui` (`html/template` templates, its
+own CSS and JavaScript without frameworks or a build step, everything
+embedded in the binary via `embed`; no external fonts, scripts or styles).
+
+**Enabling.** The `ui` block of the controller config. Without the block or
+with `enabled: false` the controller behaves as before and listens on no
+extra port. The UI listens on a **separate address** (`ui.listen`, default
+`:8080`), not the service port 9090, so it can be exposed to the gateway and
+closed by a NetworkPolicy independently of `/status`, `/check`, `/metrics`.
+Enabling and disabling, the password, session timeouts, the title and
+trusted proxies are applied on the fly; a change of `ui.listen` takes effect
+after a restart (a warning in the log). A failure to open the port does not
+stop the controller (log, retry every second).
+
+```yaml
+ui:
+  enabled: false
+  listen: ":8080"              # a separate port; the same as listen is an error
+  title: cluster-a            # cluster name in the header; "" = egress
+  # password: exactly one of three ways:
+  password_file: /etc/egress-controller/ui/password   # from a secret: a bcrypt hash or the password (first line); re-read
+  password_hash: ""            # a bcrypt hash in the config (requires session_secret_file)
+  password: ""                 # a plaintext password in the config: works, but with a warning
+  session_secret_file: /etc/egress-controller/ui/session-secret  # shared session signing key of the two replicas, 32+ bytes
+  session_secret: ""           # the same in the config: a warning
+  session_ttl: 12h             # absolute session lifetime (5m … 168h)
+  idle_timeout: 30m            # no open page and no requests: logout (1m … session_ttl)
+  trusted_proxies: []          # gateway addresses/CIDRs: trust X-Forwarded-For/-Proto/-Host
+  max_connections: 16          # concurrent WebSockets per replica (1 … 256)
+```
+
+An empty password with `enabled: true` is a config error (at start the pod
+does not start; on reload the new config is not applied). An empty or
+unreadable `password_file` (or a `session_secret_file` shorter than 32
+bytes) makes login impossible: the login page answers 503 and explains, the
+reason is in the log. `watari controller -check` prints whether the UI is
+enabled, where the password comes from, and warnings; it checks the files if
+they are present, and their absence (CI) is not an error.
+
+**Password.** A single one, without user names. The hash is **bcrypt** (cost
+12 by default; below 10 is a warning, above 14 is an error):
+
+```sh
+watari controller ui-password            # from a terminal: no echo, asked twice; from a pipe: one line
+watari controller ui-password -cost 13 < file
+```
+
+Why bcrypt and not argon2id: the controller has a 64 MiB memory limit
+(`GOMEMLIMIT` 40 MiB), and argon2id gets its strength precisely from memory:
+reasonable parameters (19–64 MiB per check) would eat the whole controller,
+and reduced ones lose the point. bcrypt takes ~4 KB and ~0.25 s of CPU per
+attempt; at most two passwords are checked at the same time. A plus: a
+standard format (`htpasswd -B` works too). A minus: only the first 72 bytes
+count (the command will not accept a longer one; the minimum is 12
+characters).
+
+`password_file` may hold a hash (recommended) or the password itself: if the
+first line is a bcrypt hash, it is a hash, otherwise it is the password. A
+password in a secret is acceptable (like the bot token); a plaintext
+password in a ConfigMap works, but with a warning in the log and in
+`-check`. A plaintext password is compared in constant time (SHA-256 of both
+strings and `subtle.ConstantTimeCompare`).
+
+**Login and sessions.** A login page with a single field. Attempt limiting:
+per client address (IPv6 per /64) the first 3 failures have no pause, then
+the pause doubles (1 s, 2 s, 4 s … up to 15 min); while it lasts, 429 with
+`Retry-After`, and the password is not checked; per replica in total, 20
+attempts in a row, then one every 3 s; every wrong password is answered no
+sooner than after 1 s. Successful and failed logins go to the log (address,
+browser; no password).
+
+A session is a **signed token in a cookie**, not an entry in memory: there
+are two controller replicas behind one Service, and a request can hit
+either. The token carries a random identifier, the login time and the time
+of last activity, and is signed with HMAC-SHA256 using a key each replica
+derives itself:
+`HMAC("egress-webui/session-key/v1" + session_secret, password-or-hash)`.
+So a login on one replica is accepted by the other without shared storage,
+and changing the password **or** the key invalidates all sessions on both
+replicas at once. The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure`
+if the request came over HTTPS (or a trusted proxy sent
+`X-Forwarded-Proto: https`). Lifetimes: absolute `session_ttl` and
+`idle_timeout` (an open page extends the session itself once a minute).
+Logout deletes the cookie, revokes the identifier on this replica (in
+memory, until expiry) and closes this replica's WebSocket connections of
+that session; other tabs go to the login page at once (BroadcastChannel) or
+within a minute. **Limitation:** a token copied before logout is accepted
+by the other replica until it expires (revocation is not shared between
+replicas); if theft is suspected, change the password or `session-secret`:
+that invalidates everything. Without `session_secret_file` the key is
+derived from the password alone: acceptable for `password_file` in a secret
+(a warning), an error for `password_hash` in a ConfigMap (anyone who reads
+the ConfigMap sees the hash and could forge a session).
+
+CSRF: the login form uses a token in a cookie and in a field (double
+submit) plus an `Origin`/`Sec-Fetch-Site` check; the logout form uses a
+token bound to the session (HMAC). Headers: CSP `default-src 'none';
+script-src 'self'; style-src 'self'; connect-src 'self' ws(s)://<host>;
+frame-ancestors 'none'; form-action 'self'` (no inline scripts, no inline
+styles, no external sources), `X-Frame-Options: DENY`, `nosniff`,
+`Referrer-Policy: same-origin` (not `no-referrer`: with it the browser sends
+`Origin: null` from forms), COOP/CORP `same-origin`. Form body up to 4 KB,
+headers up to 16 KB, reading the request up to 10 s, the response up to
+15 s (WebSocket has its own timeout per message). Without a session only
+`/login`, `style.css` and `favicon.svg` are available.
+
+**Language.** The UI is in English or Russian. The switch in the header
+(EN / RU) remembers the choice in the `egress_lang` cookie (not a session
+cookie: it survives logout, lasts a year; `SameSite=Lax`, `Path=/`, no secret in it; choosing a language is a plain link with `?lang=` that sets the cookie and redirects back to the same page — it changes nothing in the system).
+Without the cookie the language comes from `Accept-Language`, then from the
+controller language (`language`); `?lang=en|ru` in the URL overrides
+everything for a single request. The login page follows the same rule
+(the switch is there too). The page, the WebSocket sections and the
+`GET /api/*` answers are rendered in the same language; the switch reloads
+the page. Machine values (verdicts, `kind` codes, `blocked_by`, states,
+JSON field names, the raw JSON tree) stay as they are in both languages.
+
+**Live data.** `GET /ws?v=1`: only with a session and from our own page
+(`Origin` = the page address; behind a trusted proxy, `X-Forwarded-Host`).
+The library is `github.com/coder/websocket` (no dependencies, a context per
+operation, ping/pong and close codes, compression without context takeover
+between messages, so memory per connection does not grow);
+`golang.org/x/net/websocket` supports neither ping nor close codes. The
+protocol is versioned JSON:
+
+```json
+{"v":1,"type":"state","seq":17,"sent_at":"…","generated_at":"…","verdict":"ok","reason":"…",
+ "title":"✓ ok · cluster-a · egress","server":{"replica":"<pod>","version":"…","role":"leader","role_text":"leader","role_note":"…","config_hash":"sha256:…","config_split":"","leader_data":"","leader_unknown":false},
+ "sections":{"head":"<html>","summary":"…","issues":"…","matrix":"…","scaling":"…","servers":"…","instances":"…","tunnels":"…","ctl":"…","config":"…"},
+ "report":{ …the whole /status… }}
+{"v":1,"type":"bye","reason":"session|disabled|shutdown"}
+```
+
+`state` arrives on connect, after every poll cycle (the same mechanism as
+`/check?wait=`; at most once a second, with coalescing) and at least every
+15 s (a heartbeat; the snapshot is rebuilt as well, so if the poll loop is
+stuck the page shows `unknown`). Section HTML is rendered by the same
+templates as the page (a single source of markup); the browser replaces the
+changed sections in place, keeping expanded blocks and focus. The snapshot
+is built lazily, one per language for all viewers: no open pages, no work.
+Close codes: 4001: no session (go to login); 4002: the UI is disabled;
+4003: a different protocol version (the page reloads); 4004: the replica is
+stopping. The client reconnects by itself (1 s, 2 s … up to 30 s) and shows
+"no connection to the controller, data from …" if there have been no
+messages for longer than three heartbeats. Connections per replica: at most
+`max_connections` (beyond that, 429). A fallback if a proxy cuts WebSocket:
+after three failed connections in a row, polling `GET /api/state` (the same
+message) every `poll.interval`; WebSocket is retried once a minute.
+
+Endpoints (all with a session): `GET /`: the page, with data right away
+(rendered by the server); `GET /api/state`: the `state` message;
+`GET /api/report`: the whole `/status` report; `GET /api/config`: the
+sanitized configuration; `GET /api/session`: the session lifetime (extends
+activity).
+
+**Planned changes and warnings.** Above the verdict: a bar of configuration
+warnings (`severity: warning`, its own color: neither "deviation" nor
+"outage"; visible without scrolling, also on a phone); clicking expands an
+explanation: what is requested, how many fit and why (the "one instance per
+node" rule, suitable nodes and why the others are not suitable), that the
+service is fine, and what to do to make the warning go away; the expansion
+survives live updates. The mechanism is generic: the bar shows all
+`warning` entries. In the header next to the verdict: a calm "planned change
+in progress" badge with the text of the change; the "Planned changes"
+section: those in progress (what, who initiated it, since when, how long it
+may still normally take, which problems are not counted yet) and recent
+ones; an instance in transition is shown in the table in blue as
+"starting" / "updating" / "waiting for a node (maintenance)", not in red or
+as "?"; an instance stopped normally is not shown in the table; nodes:
+"suitable", "under maintenance", "not for instances", "not in the cluster";
+a Pending instance as a readable line, with the raw scheduler text in an
+expandable field.
+
+**Rollout and daemonset mode.** The **"Rollout"** section: the phase
+("canary updating", "verifying the updated instance", "awaiting promotion",
+"progressing", "finished", "stopped"), the version from git and the
+previous one, the canary and the selection rule, the next instance, the gate
+and how it was passed, the checks of the instance in focus (pod, the
+instance's answer, tunnels, connections: passed / not yet), how many are
+healthy out of how many required, the time limit, phases with times,
+instances with versions, recent rollouts. While the canary is awaiting
+promotion: **a bar in the header** (informational, blue: neither a warning
+nor an error) "Awaiting promotion: rollout v1.5.0, canary node-c healthy for
+9 min; the others run the previous version" with a hint on what to do (the
+`promote` job); in "Planned changes", one line per rollout. Promotion from
+the UI is not possible, only through git. "Instances and nodes" in daemonset
+mode: a DaemonSet card (nodes with an instance, desired / current / ready /
+under maintenance: "the instance runs until the node is shut down", excluded
+ones, the template, what it would do), a mode switch with its time limit
+and a list of new instances that are not healthy yet, a tile "DaemonSet
+instances N of nodes M"; in the instances table: the set (StatefulSet /
+DaemonSet), the instance name (node), the version.
+
+**What it shows.** The header: the cluster name, the verdict in large type
+with its reason, the data and poll time, which controller replica answers
+and its role (from the report: `controller.replica`, `controller.role`; for
+a report from an older version, the host name and the role derived from the
+connection manager / alert), the configuration version of the answering
+replica (file hash) with a "replicas differ" warning, a "leader data
+unknown" mark, versions; summary tiles (with a `scaling` block, "instances N
+of desired M"); the **"Instances and nodes"** section (`scaling` block):
+mode, managed or dry run, desired and where it comes from, actual (spec,
+pods, ready, longer than minReadySeconds), rolling update, "what it would do
+now and why it does not" (`blocked_by` as words and text), history of
+changes (on a follower, from the leader with its age or "unknown"), API
+access, a table of nodes ("suitable / not suitable and why", the grace
+period, which instances are on the node) and of instances from API data;
+without the block, "scaling disabled"; the instance × server table (state,
+latency, hint, jump to the tunnel); problems and notes with codes; history
+while the page is open (tunnel latencies as SVG sparklines, state changes;
+only in browser memory, nothing is stored on the server); servers
+(description, expected and actual country, the server address and what it
+resolves to, the exit address, the bannin agent: reachability, version, agent
+verification (by pinned key / by CA / transition), the agent key
+fingerprint and the pinned ones, a rejected key, slots, lease and renewal
+interval, errors, unused slots; discrepancies); instances (node, version,
+uptime, readiness, connections, traffic, config reload, notifications); nine
+tunnels with all fields, including the connection (key source, slot,
+address in the server's network, lease, public key); the controller
+(polling, discovery, controller replicas and their configuration, the
+alert, the connection manager: its own pair, the fingerprint file);
+parameters (configuration without secrets) and the **raw JSON** as an
+expandable tree: new fields and blocks of the report (including future ones)
+are visible there without changing the UI. Times as "3 min ago" with the
+exact value in a tooltip; states as color plus icon and label; light and
+dark themes following the system setting; the table and cards are readable
+on a phone.
+
+Sanitized configuration: a value is hidden ("hidden (set)" / "not set") if
+the key name contains `password`, `secret`, `token`, `private`,
+`credential`, `api_key`, or is `key`/`*_key`/`*_hash`; keys `*_file`,
+`*_path`, `*_dir` are shown (a path is not a secret; the content is not
+read). The rule goes by name, not by a list of fields, so that a new block
+cannot leak. A test walks all pages, files, API answers and the WebSocket
+message and checks that they contain no password, hash, signing key (or
+derived key), or bot token. There are no private keys in `/status` at all
+(the controller tests check this).
+
+**How to publish.** Only **behind a VPN gateway over HTTPS**, like the
+other service pages: Service `egress-controller-ui` (port 8080,
+`deploy/k8s/controller-ui.yaml`) → a gateway with TLS reachable only from
+the VPN. Do not expose it directly (NodePort, LoadBalancer, a public
+Ingress). The gateway passes `Host` (or `X-Forwarded-Host`),
+`X-Forwarded-Proto: https`, `X-Forwarded-For` and does not strip `Upgrade`
+on `/ws`; the gateway addresses go into `ui.trusted_proxies` (otherwise the
+cookie has no `Secure`, and the attempt limit treats the gateway as one
+client). NetworkPolicy: port 8080 only from the gateway pods (a rule in the
+controller's common policy). `kubectl port-forward` to the pod on 8080 also
+works (a cookie without `Secure` is fine for `localhost`).
+
+**What a logged-in user sees.** Service information: addresses and names of
+VPN servers and agents, exit addresses, node names and pod addresses,
+versions, public keys of instances (not secret), fingerprints of server
+keys, the alert sending path, the controller configuration without secrets
+(including `chat_id`). There are no secrets (private keys, tokens, the
+password, the signing key). So the password is given only to those who are
+entitled to this information.
+
+**Threat model of a single-password login.** No names means no record of
+"who looked" (the log knows the address and browser); a shared password
+leaks together with any of the people who know it; changing it (a secret,
+on the fly) logs everyone out. Brute force: bcrypt + per-address pauses +
+the total per-replica limit; with two replicas behind one Service the
+limit applies to each separately (twice as many attempts), which does not
+matter with 12+ characters. Cookie theft: `HttpOnly` (not available to
+scripts), `SameSite=Strict` (not sent from other sites), `Secure` behind
+HTTPS, CSP without inline scripts (XSS is harder); a stolen token is valid
+until `idle_timeout`/`session_ttl` and is cured by changing the password or
+the key. Forging a session requires the signing key (a secret). CSRF and
+embedding in other pages are closed (see above). The UI only reads: the
+worst outcome of an outsider logging in is that they see the service
+information listed above, but change nothing.
+
+**Size.** The binary grew by ~10.8 MB (~3 MB compressed): the
+`html/template` package calls methods by name through `reflect`, and the
+linker stops discarding unused exported methods of all types (gvisor,
+go-redis). That is the price of choosing Go templates; the alternative is
+rendering HTML with Go functions without `text/template`.
+
+**Visual check without a cluster.** A stand on an anonymized example
+(`internal/webui/testdata/status-ok.json`); the password is `testPassword`
+(`correct-password-for-tests-éß`)
+from the tests. The stand serves both languages: switch with EN / RU in the
+header or open `?lang=ru` / `?lang=en`; the same scenarios are used for
+screenshots in either language:
+
+```sh
+EGRESS_WEBUI_DEV=127.0.0.1:8099 EGRESS_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
+# ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
+# | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
+# | config-wait | planned-pernode | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
+# reports of the real controller (fake Kubernetes API, testdata/fleet, written by
+# EGRESS_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
+# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
+# | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
+```
+
+
+### Scaling
+
+With a `scaling` block the controller keeps the **egress instances** by
+itself: `fixed` means exactly `count` StatefulSet instances, `daemonset`
+means one instance per suitable node (a real DaemonSet that the controller
+derives from the StatefulSet template and manages itself), and it runs the
+**rollout** (see [Rollout](#rollout)). The mode is a single setting,
+`scaling.mode`; switching is a single edit of it, without an egress
+interruption (see [Switching modes](#switching-modes)). Without the block
+it does not manage instances and does not talk to the Kubernetes API (as
+before). `per-node` (the former imitation of "one instance per node"
+through a StatefulSet) is deprecated, works as before and will be removed in
+the next version ("Moving from per-node to daemonset").
+
+**Mechanism.** The source of truth is the pod template of the `egress`
+StatefulSet in git (image, configuration, volumes, probes,
+securityContext); Flux manages the rest of the manifest. The controller
+changes only:
+
+- `spec.replicas` of the StatefulSet, through the `scale` subresource (GET →
+  PUT with `resourceVersion`, field manager name `egress-controller`); pods
+  are created and deleted, as always, by the Kubernetes StatefulSet
+  controller;
+- DaemonSet `egress-node` (daemonset mode): creates, updates (template,
+  excluded nodes) and deletes it; it is not in git, and Flux does not touch
+  it;
+- instance pods during a rollout: **evicts** them (Eviction API, respects
+  the PDB); Kubernetes itself creates the new pod from the current template
+  (both sets have `updateStrategy: OnDelete`).
+
+Observation: list + watch of the StatefulSet, the DaemonSet, their pods and
+the nodes; watch reconnects by `resourceVersion`, after `410 Gone` a new
+list; the ServiceAccount token is re-read on every request (the kubelet
+rotates it). The API client is our own, on `net/http`: `client-go`, for a
+few lists and three kinds of changes, would pull in tens of megabytes of
+dependencies.
+
+Rejected: **creating pods directly** (our own "DaemonSet"): it needs
+create/delete rights on pods (the ability to run anything in the
+namespace), our own PDB logic, single-name guarantees. A real DaemonSet
+gives "one pod per node", tolerance of cordon and
+`drain --ignore-daemonsets` by Kubernetes itself; the controller only has
+to decide *when* to recreate instances.
+
+#### Modes: fixed and daemonset
+
+```yaml
+scaling:
+  mode: fixed          # fixed | daemonset (per-node is deprecated)
+  count: 3             # fixed: exactly this many
+  min: 1               # at least (default 1); fixed: count within min…max; daemonset: fewer suitable nodes = a warning, StatefulSet instances are not removed
+  max: 0               # fixed/per-node: at most; 0 = no limit (not set in daemonset)
+  node_selector: {}    # daemonset/per-node: labels of a suitable node (in addition to the pod template; in daemonset, into the DaemonSet's nodeSelector)
+  manage: false        # false = dry run: only computes and shows
+  statefulset: egress  # = accounts.instance_prefix (instance names <statefulset>-N)
+  daemonset: egress-node # daemonset: DaemonSet name (default <statefulset>-node)
+  switch_grace: 20m    # time limit for a mode switch; longer = degraded mode_switch_stalled (1m … 24h)
+  change_interval: 2m  # at most one change in this period
+  node_grace: 2m       # per-node: grace period for a change in node suitability
+  respect_capacity: true # fixed: no more instances than nodes can take ("one instance per node" from the template)
+  start_grace: 3m      # planned operations: instance start and registration (10s … 1h)
+  stop_grace: 0s       # normal stop; 0 = the template's terminationGracePeriodSeconds + 30 s
+  maintenance_grace: 30m # fixed: how long an instance may wait for a node while the node is under maintenance (1m … 168h)
+  recent_keep: 15m     # how long finished planned changes are shown (1m … 24h)
+  config_wait: 2m      # wait for the other controller replica to get the new config (10s … 30m)
+  kubernetes:
+    server: ""         # "" = from inside the cluster ($KUBERNETES_SERVICE_HOST/PORT)
+    namespace: ""      # "" = the ServiceAccount's namespace (otherwise egress)
+    token_file: ""     # "" = /var/run/secrets/kubernetes.io/serviceaccount/token
+    ca_file: ""        # "" = …/serviceaccount/ca.crt
+    request_timeout: 10s
+    stale_after: 90s   # API data older than this (watch broken) = "stale"
+```
+
+- **daemonset**: instances of the `egress-node` DaemonSet, one on each
+  suitable node; the StatefulSet has 0 replicas (it stays in git as the
+  template source). Details in [Daemonset mode](#daemonset-mode). The desired
+  value for `scaling.desired` is 0 (it is about the StatefulSet); the
+  DaemonSet instances are in `scaling.daemonset.expected_nodes`.
+- **per-node** (deprecated; `-check` and `/status` warn,
+  `scaling_mode_deprecated`). A **suitable node** is Ready, not cordoned,
+  without a `NoSchedule`/`NoExecute` taint that the pod template's
+  `tolerations` do not tolerate, and matches `node_selector`, `nodeSelector`
+  and the template's required `nodeAffinity` (In, NotIn, Exists,
+  DoesNotExist, Gt, Lt, `matchFields metadata.name`). Desired = the number
+  of suitable nodes, within `min`…`max`. On cluster-a: three worker nodes;
+  masters with the `control-plane:NoSchedule` taint are not suitable.
+- **fixed: capacity** (`respect_capacity`, default `true`). If the pod
+  template requires "at most one instance per node" (a required
+  `podAntiAffinity` on `kubernetes.io/hostname` with a selector that matches
+  the template's own labels; detected from the template, not assumed), the
+  effective desired value = `min(count, capacity)`, but not less than `min`.
+  Capacity is the nodes able to take an instance: matching the template's
+  labels, `nodeSelector`, required `nodeAffinity` and taints; cordon,
+  maintenance taints and NotReady do **not** reduce capacity (maintenance is
+  no reason to remove an instance), and a vanished node counts until the end
+  of `node_grace`. Pods that certainly cannot be placed are not created;
+  when a node appears, the number grows by itself. Requesting more than can
+  be placed gives the warning `scaling_capacity` (`severity: warning`,
+  verdict `ok`); the report has `scaling.requested`, `capacity`,
+  `capacity_nodes`. No anti-affinity in the template, no right to list
+  nodes, or `respect_capacity: false`: as before (desired = `count`), with
+  the reason in `scaling.capacity_text`.
+- **Node grace period** (`node_grace`): a node vanished, appeared, became
+  NotReady, cordoned, tainted: this counts only if it lasts `node_grace`
+  (from the moment the controller saw it). A brief NotReady does not cause
+  reshuffling. The first node list after the controller starts is accepted
+  at once.
+- **`expected_instances`** is not set with a `scaling` block (set and not
+  equal to `count`, or set with `per-node`, is a config check error). The
+  expected value for the verdict (`summary.instances_expected`) is the
+  StatefulSet's `spec.replicas` (how many Kubernetes is currently obliged to
+  keep: with `manage: true` it follows the desired value, and in dry run the
+  verdict is not spoiled by "wishes"); until the StatefulSet has been read,
+  the desired value (`count` / `min`). `scaling.expected_source` says where
+  the number comes from. With a DaemonSet (daemonset mode or a switch) the
+  DaemonSet instances are added to it (`statefulset+daemonset`).
+
+#### Daemonset mode
+
+**The DaemonSet is derived from the StatefulSet pod template**, the single
+source of the image, configuration, volumes, probes and securityContext.
+Differences in the derived template:
+
+| What | Why |
+|---|---|
+| `EGRESS_INSTANCE` from `spec.nodeName` | instance name = node name: the slot on the VPN server is `<cluster>/<node>` (`cluster-a/node-c`), the entry in the Amnezia app is "egress · cluster-a · node-c" (the agent's name template is `{cluster}`/`{instance}`; the agent needs no change) |
+| no `podAntiAffinity` | a DaemonSet gives one pod per node anyway |
+| label `watari.ifzenelse.space/copies: daemonset` | DaemonSet selector = StatefulSet selector + this label: StatefulSet instance pods do not match it. Common labels stay, so the Service, NetworkPolicy and PDB select instances of both sets |
+| `updateStrategy: OnDelete` | the controller updates the pods (see [Rollout](#rollout)) |
+| `nodeSelector` + `scaling.node_selector`; `matchFields metadata.name NotIn [...]` in the required `nodeAffinity` | suitable nodes; excluded nodes: this is how the set shrinks one instance at a time when switching back |
+| annotations `watari.ifzenelse.space/owner: egress-controller`, `source`, `template-hash` (on the DaemonSet and its pods: "which version the instance runs"), `spec-hash`, `excluded` | whose object it is and what state it is in; the state lives in the object itself, so it survives a restart and a leader change |
+
+The template's nodeSelector, required nodeAffinity and tolerations are
+kept: instances do not appear on masters with the
+`control-plane:NoSchedule` taint, as before. The rest of the template is
+unchanged.
+
+- **Ownership.** A DaemonSet with this name without the owner annotation is
+  **foreign**: the controller does not touch it, daemonset mode is not
+  enabled, `daemonset_foreign` (degraded with `manage: true`). If our own
+  one is deleted by hand, it is created again on the next computation. If
+  the StatefulSet template in git changes, the DaemonSet is updated at once
+  (`spec-hash`), and the pods one at a time by a rollout. Manual edits of
+  the DaemonSet itself (`kubectl edit`) are not tracked until the template
+  in git changes: make changes in git.
+- **Dry run** (`manage: false`): the DaemonSet is not created;
+  `scaling.daemonset.plan` says "would create … instances on nodes …".
+- **Where an instance must be** (`scaling.daemonset.expected_nodes`): as the
+  DaemonSet itself decides: `nodeSelector`, required `nodeAffinity`,
+  `NoSchedule`/`NoExecute` taints the template does not tolerate (taints the
+  DaemonSet tolerates by itself, such as not-ready, unreachable,
+  unschedulable, pressure, do not interfere; a pod on a node with a new
+  `NoSchedule` taint stays). Readiness and cordon do not interfere. The node
+  list is needed (ClusterRole `nodes`); without it, the DaemonSet pods are
+  used, but a mode switch will not start.
+- **A node name outside the slot name format** (`[a-z0-9-]{1,63}`, or equal
+  to `egress-N`): such a node is excluded from the DaemonSet (there is no
+  instance on it: without a slot on the VPN servers it would be useless),
+  with the warning `daemonset_node_name` listing the node names. Rename the
+  node or exclude it with a label (`node_selector`).
+- **A new node**: the DaemonSet places an instance on it by itself; until it
+  is ready, a planned change "new DaemonSet instance (node … is suitable for
+  an instance)" within `start_grace` (the node was created recently or
+  became suitable while the controller was watching). **A node is deleted**
+  or is no longer suitable: the instance leaves normally (`planned.recent`
+  "DaemonSet instance node-c stopped normally: node node-c was removed from
+  the cluster"), and its slots on the VPN servers are released as soon as
+  the pod is gone (see [Cleaning up connections on VPN
+  servers](#cleaning-up-connections-on-vpn-servers)).
+- **Node maintenance**: as is usual for a DaemonSet, the pods tolerate
+  cordon, and `kubectl drain --ignore-daemonsets` does not evict them, so
+  the instance works while the node is alive: note `node_maintenance` "node
+  node-c is under maintenance (cordon): instance node-c works until the node
+  is shut down", no degraded; in "Instances and nodes", "under maintenance:
+  the instance works until the node is shut down". A node under maintenance
+  **and** not responding (shut down, rebooting): planned `maintenance` "the
+  node is not responding (under maintenance); the instance will return with
+  the node" within `maintenance_grace` (30 min), longer is degraded.
+  **NotReady without maintenance** is a fault, as before for an unreachable
+  instance (`instance_unreachable`, degraded at once).
+
+#### Switching modes
+
+A single edit of `scaling.mode` (`fixed` ↔ `daemonset`, both ways), without
+an egress interruption: the new instances come up first, and only when
+**all** of them are ready and healthy (the pod is ready, the instance
+answers, all upstreams that are healthy on other instances are healthy on
+it, its connections are registered) do the old ones leave, **one at a
+time**.
+
+```
+fixed → daemonset                              daemonset → fixed
+1. create the DaemonSet (instances on all       1. StatefulSet up to count (at once)
+   suitable nodes, next to the StatefulSet      2. wait: all instances egress-0…N-1
+   instances: two per node for a while)            are healthy
+2. wait: all DaemonSet instances are healthy    3. exclude nodes from the DaemonSet one
+3. StatefulSet −1, wait, change_interval,          at a time (last by name), wait,
+   check the DaemonSet again … down to 0           change_interval … until no instances
+                                                4. delete the empty DaemonSet
+```
+
+- **A planned operation**: `scaling.switch` (`in_progress`, `from`, `to`,
+  `text`, `new_ready`/`new_total`, `old_left`, `not_ready`: which new
+  instances are not healthy yet and why, `since`, `deadline`, `overdue`), a
+  `planned.changes[]` entry `mode_switch`, verdict `ok`, new instances in
+  transition shown as "⇄ mode switch" (their unreadiness does not spoil the
+  verdict). Longer than `switch_grace` (20 min): `mode_switch_stalled`
+  (degraded) with the reason; the egress keeps working on the old instances
+  meanwhile.
+- **No state is stored**: each computation sees which instances exist and
+  which are healthy, and takes the next step, so a controller restart or a
+  leader change continues from the same place (covered by a test: "leader
+  change" in the middle of a switch). **Rollback** is the reverse edit of
+  the mode at any moment: the switch unwinds in the same order (bring up,
+  wait, remove one at a time).
+- **Not during a rollout**: if the current set has instances not on the
+  version from git, the switch does not start (`blocked_by: rollout`), and
+  vice versa, a switch in progress postpones a rollout (`rollout.phase:
+  blocked`, `mode_switch`); the new set is created right away from the
+  current template.
+- **The StatefulSet template's anti-affinity must not select DaemonSet
+  instances**: the scheduler checks required anti-affinity of already
+  running pods too, so with a rule `app.kubernetes.io/name: egress` without
+  an exception, instances of the two sets cannot share a node, and the
+  switch gets stuck. The controller checks this before starting
+  (`blocked_by: affinity_conflict` with a hint): the template needs the
+  condition `watari.ifzenelse.space/copies DoesNotExist` (as in
+  `deploy/k8s/statefulset.yaml`). Ports do not conflict: the pods have their
+  own network namespaces (there is no hostPort/hostNetwork in the template).
+- **Slots on VPN servers**: during a switch there are more instances than
+  usual (fixed 3 → daemonset 3: six instances, each with a slot on every
+  server). The bannin agent limit is `peers.max_slots` (32 own slots in
+  total), and a client may have its own `clients[].max_slots` when several
+  clusters share the server: count both sets of instances against it. If a slot is refused (`slot_limit`), the new
+  instance does not become healthy and the old ones stay, so there is no
+  interruption; after `switch_grace`, `mode_switch_stalled`. Slots of
+  departed instances (`egress-N` after switching to daemonset, nodes after
+  switching back) are released as soon as the pod is gone.
+
+#### What it does and when
+
+A computation runs after every change in the API (at most once a second)
+and every `poll.interval`. The leader controller replica changes the number
+if **nothing prevents it**; otherwise `/status` shows what it would do and
+why it does not (`scaling.plan`, `blocked_by` codes below), and the log
+gets one entry per change of reason.
+
+- **Scale up**: straight to the desired number (new instances start in
+  parallel, `podManagementPolicy: Parallel`).
+- **Scale down**: **one instance** per change, and only if all remaining
+  instances have been ready for longer than `minReadySeconds` (per API
+  data); the verdict is neither `critical` nor `unknown`; the data about
+  pods (and nodes, for `per-node`) is fresh.
+- For both: no more often than `change_interval` (the time of the previous
+  change is taken from the StatefulSet's `managedFields`, the entry of the
+  `egress-controller` manager, `scale` subresource, so the interval is
+  shared by both controller replicas and survives a restart); not during a
+  rolling update; not while the previous change has not converged
+  (`observedGeneration` < `generation`, `status.replicas` ≠
+  `spec.replicas`, extra pods not yet deleted); not above `max`, not below
+  `min` (and never 0).
+- Only the **leader** controller replica makes changes (the same choice as
+  for the alert and connections, `leader.go`). The follower computes the
+  same from the same API data and shows it (`blocked_by: follower`). Unlike
+  connections, on a DNS error for the controller replicas ("this one is the
+  leader" for idempotent agent calls), **nobody** changes the number of
+  instances (`leader_unknown`): here silence is safer than a duplicate.
+  Concurrent changes by two replicas are also ruled out by
+  `resourceVersion` in the PUT (the second gets 409 and recomputes).
+- The API is unreachable, no rights (401/403), the StatefulSet is not found
+  or the data is stale: **nothing is done**; the reason is in `/status` and
+  `issues[]`.
+- Each change is a log entry (`before → after`, reason, whether it is a
+  replacement) and an entry in `scaling.actions` / `scaling.last_action`.
+
+**The "rolling update in progress" criterion** is
+`status.updateRevision ≠ status.currentRevision` (with
+`observedGeneration` = `generation`). This includes the canary between
+`deploy-canary` and `deploy-all` (`partition` > 0): Kubernetes moves
+`currentRevision` to the new revision only when all instances are updated.
+During this time scaling is **forbidden**, even if the canary lives for
+hours: a new instance with an ordinal ≥ `partition` would get the new
+version (two canaries instead of one), scaling down would remove the canary
+itself (the experiment would be lost), and `partition = replicas-1` in the
+manifest would no longer match the number of instances. The desired change
+waits for `deploy-all` (or a rollback) and is visible as
+`blocked_by: rollout`. `partition` > 0 with equal revisions (the canary
+rolled back without changing `partition`) is not considered a rolling
+update.
+
+#### per-node: node departure and replacements
+
+When scaling down, a StatefulSet always removes the instance **with the
+highest ordinal**, and an instance from a departed node (required
+anti-affinity: one instance per node) stays Pending until the number goes
+down. What the controller does (in terms of the instances that remain after
+scaling down):
+
+| Situation | Decision |
+|---|---|
+| the node with the highest-ordinal instance left | scaling down removes exactly that one; healthy instances are not touched |
+| the node is NotReady longer than the grace period, the instance on it is still "Terminating" (the StatefulSet will not recreate it until the node returns or the pod is force-deleted) | **do not scale down** (`not_ready`): scaling down would remove a healthy instance, and the stuck one would not go away; `issues[]` `instance_stuck` (degraded) |
+| the node is cordoned / tainted, an instance in the middle **is still running** on it | **do not scale down** (`no_gain`): scaling down would remove a healthy instance on a suitable node, and the running one would stay on the unsuitable node: a replacement with no benefit |
+| the instance left its node (drain, node deleted) and waits for a place (Pending, `Unschedulable`) | **replacement**: scale down by one; the highest-ordinal instance frees a suitable node and the waiting one takes it (`scaling.plan.replacement: true`; the log says which replaces which). The cost is one restart of a healthy instance; while the waiting one starts (seconds), there is one healthy instance fewer |
+| there is a waiting instance, but scaling down does not free a suitable node | scale down without a replacement |
+
+In total, when a node with an instance in the middle leaves: exactly one
+restart of a healthy instance, and only when the Pending one would not
+resolve otherwise; without node departures, none. A Pending instance is
+visible as `instance_unschedulable` (note); its node has an empty
+`scaling.nodes[].instances`.
+
+#### Cleaning up connections on VPN servers
+
+The set of slots protected from cleanup (`accounts`, "Cleanup") is the first
+`max(expected, desired)` names: when scaling up, the new names join the set
+**before** the number of instances changes, a new instance gets its slot
+through the existing mechanism and is not considered extra (the slot of a
+visible instance is never touched). An instance outside this set is
+**stopped normally** (see [Planned operations](#planned-operations)): its
+slots are released **at once**, as soon as fresh API data shows no pod
+(deleted, not merely terminating), without `orphan_after` and without
+waiting for the handshake to go stale (`active_handshake` protects a live
+connection, and there is certainly no live process with this key), and
+reconciliation with the agents starts at the same moment. It does not
+matter who reduced the number (the controller, a person with
+`kubectl scale`, a node leaving in `per-node`); what matters is that the
+instance is outside the desired set and there is no pod. In the state:
+`upstreams[].agent.orphan_slots[].planned: true`, reason "being removed:
+the instance was stopped normally", an `account_cleanup` entry (not
+`account_orphan`); after deletion, a line in `planned.recent` ("connections
+of egress-2 removed from vpn-1, vpn-2, vpn-3"). The protections for other
+cases are unchanged: the slot of an expected instance is not deleted; a
+discovery error or stale API data means no deletion; unknown extra slots
+are deleted after `orphan_after` with a handshake check (`account_orphan`).
+
+#### Controller permissions
+
+ServiceAccount `egress-controller`, only the `egress` namespace (Role) and
+reading nodes (ClusterRole). Each right serves a single purpose:
+
+| Resource | Verbs | Why |
+|---|---|---|
+| `apps/statefulsets`, `resourceNames: [egress]` (Role) | list, watch | the pod template (source of the DaemonSet and of versions), spec.replicas, revisions and the update strategy, managedFields (time of the previous change). The list uses `fieldSelector=metadata.name=egress`, so the name restriction also applies to list/watch |
+| `apps/statefulsets/scale`, `resourceNames: [egress]` (Role) | get, update | change only the StatefulSet's number of replicas (including down to 0 in daemonset mode); `get` gives the `resourceVersion` for optimistic locking. The image, template or strategy cannot be changed through `scale` |
+| `apps/daemonsets`, `resourceNames: [egress-node]` (Role) | list, watch, update, delete | daemonset mode: see our own DaemonSet (the list uses a `fieldSelector`), update it from the template and exclude nodes (PUT with `resourceVersion`), delete it after switching back (DELETE with a UID precondition, so a foreign object with the same name is not deleted). `get`/`patch` are not needed |
+| `apps/daemonsets` (Role) | create | create the DaemonSet. **It cannot be restricted by name**: at creation the object's name is not yet known to authorization (that is how Kubernetes RBAC works). So a stolen controller token allows creating any DaemonSet in the `egress` namespace, that is, running one's own pod on every node (in the `egress` namespace, without secrets of other namespaces: the instances have none). This is the price of daemonset mode; without it the right need not be granted, as fixed mode does not use it. It can be narrowed by an admission policy (ValidatingAdmissionPolicy: from this ServiceAccount only the name `egress-node`); this has not been done |
+| `pods` (Role) | list, watch | readiness and for how long, node, Pending/Terminating, version (StatefulSet revision, DaemonSet `template-hash`), why a container does not start: decisions of scaling and rollout, "the pod is gone" for slot cleanup, `/status`. By the StatefulSet selector (DaemonSet instances match it too) |
+| `pods/eviction` (Role) | create | rollout: recreate an instance by eviction. Eviction rather than DELETE: it respects the PDB, so even a controller bug cannot bring down more instances than the budget allows (429 means a retry after 15 s, with the reason in `rollout.blocked_by: pdb`). It cannot be restricted by name (DaemonSet pod names are random); any pod in the namespace can be evicted, including the controller's (the worst case is its restart) |
+| `nodes` (ClusterRole) | list, watch | daemonset: where an instance must be, nodes under maintenance; fixed: capacity (`respect_capacity`) and maintenance. In `fixed` everything works as before without the ClusterRole |
+
+**The instances' PDB uses `minAvailable` as an integer**, not
+`maxUnavailable`: the PDB also selects DaemonSet instances, and for
+`maxUnavailable` (and percentages) Kubernetes computes the expected number
+through the owner's `scale` subresource, which a DaemonSet does not have;
+the PDB then allows no evictions at all (`disruptionsAllowed: 0`, condition
+"daemonsets.apps does not implement the scale subresource"; found in a
+live k3d run), and a rollout in daemonset mode would be stuck on 429. The
+value is the number of instances − 1 (`deploy/k8s/pdb.yaml`: 2 with three).
+
+**What the controller still cannot do:** read secrets and ConfigMaps;
+create, change or delete pods directly (only evict); `exec`, `attach`,
+`port-forward`, logs; change the StatefulSet as a whole (image, template,
+strategy; only `replicas`); touch a DaemonSet with another name (except
+creation, see above), Deployments, Services, NetworkPolicies, PDBs, RBAC;
+anything in other namespaces; change nodes (cordon, taint, drain).
+`controllerrevisions` are not needed: an instance's version comes from the
+pod's revision label (StatefulSet) and the `template-hash` annotation
+(DaemonSet). The controller pod has `serviceAccountName: egress-controller`,
+`automountServiceAccountToken: true` (without a `scaling` block the token is
+not used). Reference: `deploy/k8s/controller.yaml` (a test compares the
+rules with this list: nothing beyond it).
+
+#### Failures
+
+| Failure | What happens |
+|---|---|
+| the controller is down (both replicas) | instances keep working; the number does not change (Kubernetes keeps the last `spec.replicas`); if a node leaves, its instance stays Pending until the controller returns |
+| the Kubernetes API is unreachable / watch broken | nothing is done; `issues[]` `scaling_api_error` (degraded with `manage: true`, otherwise a note); data older than `stale_after` means no scaling down (`scaling_nodes_stale`); reconnection with a backoff of up to 15 s, then watch by `resourceVersion` or a new list |
+| no rights (401/403) | nothing is done; `scaling_forbidden`; a change without the `update` right on `scale` gives `last_action.result: error`, `scaling_failed` |
+| two leaders (election failure) | `resourceVersion`: the second gets 409 and recomputes; on a DNS error for the replicas nobody changes anything |
+
+**To disable temporarily**: `manage: false` in the ConfigMap (on the fly):
+the controller only shows, and the number of instances stays at the last
+value. Completely: remove the `scaling` block.
+
+#### Contract: `/status` → `scaling` (additions only)
+
+Example: a test run against a fake Kubernetes API (`per-node`, nodes
+node-a, node-b, node-c, master cp-1 with a taint; node-b is cordoned, its
+instance is still running); one or two elements of `pods` and `nodes` are
+shown, `api` is abbreviated. Human-readable fields (`leader_note`,
+`desired_text`, `status_text`, `reasons`, `reason`, `blocked_text`) are in
+the request language; the example is in English:
+
+```json
+{
+  "enabled": true,
+  "mode": "per-node",
+  "manage": true,
+  "statefulset": "egress",
+  "namespace": "egress",
+  "leader": true,
+  "leader_note": "single controller replica (replicas.dns is not set)",
+  "desired": 2,
+  "desired_source": "nodes",
+  "desired_text": "suitable nodes 2: node-a, node-c",
+  "min": 1,
+  "max": null,
+  "clamped": "",
+  "eligible_nodes": [
+    "node-a",
+    "node-c"
+  ],
+  "expected_instances": 3,
+  "expected_source": "statefulset",
+  "actual": {
+    "spec": 3,
+    "current": 3,
+    "ready": 3,
+    "available": 3,
+    "updated": 3,
+    "current_revision": "egress-r1",
+    "update_revision": "egress-r1",
+    "partition": 0,
+    "generation": 1,
+    "observed_generation": 1,
+    "min_ready_seconds": 60,
+    "pod_management_policy": "Parallel"
+  },
+  "pods": [
+    {
+      "name": "egress-1",
+      "ordinal": 1,
+      "node": "node-b",
+      "phase": "Running",
+      "state": "ready",
+      "status_text": "ready",
+      "ready": true,
+      "available": true,
+      "revision": "egress-r1"
+    }
+  ],
+  "nodes": [
+    {
+      "name": "cp-1",
+      "eligible": false,
+      "eligible_now": false,
+      "change_at": null,
+      "reasons": [
+        "taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)"
+      ],
+      "present": true,
+      "ready": true,
+      "schedulable": true,
+      "instances": []
+    },
+    {
+      "name": "node-b",
+      "eligible": false,
+      "eligible_now": false,
+      "change_at": null,
+      "reasons": [
+        "cordon (unschedulable)"
+      ],
+      "present": true,
+      "ready": true,
+      "schedulable": false,
+      "instances": [
+        "egress-1"
+      ]
+    }
+  ],
+  "rollout": {
+    "in_progress": false,
+    "text": ""
+  },
+  "plan": {
+    "action": "scale_down",
+    "from": 3,
+    "to": 2,
+    "reason": "scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c)",
+    "replacement": false,
+    "blocked": true,
+    "blocked_by": "no_gain",
+    "blocked_text": "egress-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy egress-2 on a suitable one: a replacement with no benefit. Will scale down when the instance leaves the node (drain) and waits for a place",
+    "next_allowed_at": null,
+    "last_change_at": null
+  },
+  "last_action": null,
+  "actions": [],
+  "api": {
+    "ok": true,
+    "error": "",
+    "forbidden": false,
+    "statefulset": {
+      "used": true,
+      "synced": true,
+      "fresh": true,
+      "watching": true,
+      "last_ok_at": "2026-12-09T12:00:00Z",
+      "error": "",
+      "error_at": null,
+      "relists": 0,
+      "forbidden": false
+    },
+    "pods": "…",
+    "nodes": "…"
+  },
+  "evaluated_at": "2026-12-09T12:02:01Z"
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled`, `mode`, `manage` | bool, string, bool | the block is present; `fixed` / `per-node`; `false` = dry run |
+| `statefulset`, `namespace` | string | what it manages |
+| `leader`, `leader_note` | bool, string | this controller replica may change the number of instances (it is the leader and is sure of it); why |
+| `desired`, `desired_source`, `desired_text` | number / null, string, string | the desired value (`null` = unknown: no node list); `count` / `nodes`; in words |
+| `min`, `max`, `clamped` | number, number / null, string | limits; `clamped`: the desired value hit a limit |
+| `eligible_nodes` | [string] | nodes suitable now (taking the grace period into account) |
+| `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
+| `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
+| `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
+| `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
+| `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
+| `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
+| `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
+| `api` | object | `ok`, `error`, `forbidden`; per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
+| `evaluated_at` | time / null | the last computation |
+| `pods[].set`, `pods[].instance`, `pods[].version`, `pods[].on_target` | string, string, string, bool | the set (`statefulset` / `daemonset`); the instance name (for a StatefulSet, the pod name; for a DaemonSet, the node; `name` of a DaemonSet instance is the pod name, `""` while there is no pod); the version (image tag, if on the version from git) and whether it is on it. DaemonSet instances are in the same list, `ordinal: -1` |
+| `daemonset` | object / null | the instances' DaemonSet (`null` = the DaemonSet list is not read): `name`, `known`, `exists`, `managed`, `foreign`, `expected_nodes` (where an instance must be), `excluded`, `bad_names`, `desired_scheduled`, `current_scheduled`, `ready`, `available`, `updated_scheduled`, `misscheduled`, `maintenance` (expected nodes under maintenance), `update_strategy`, `template_hash` (which template it was derived from), `target_hash` (the template in git), `synced`, `created_at`, `error`, `plan` (`action`: `""`/`create`/`update`/`exclude`/`delete`, `node`, `reason`, `blocked`, `blocked_by`, `blocked_text`) |
+| `switch` | object | mode switch: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
+| `deprecated` | string | the mode is deprecated (per-node): what to do; `""` = no |
+| `api.daemonset` | object | the DaemonSet list, like `api.statefulset` |
+
+`plan.blocked_by` codes: `dry_run` (manage: false), `follower` (follower),
+`leader_unknown` (DNS error for the controller replicas),
+`api_unavailable`, `forbidden`, `statefulset_not_found`, `nodes_unknown`
+(no node list yet), `nodes_stale`, `rollout`, `converging` (the previous
+change has not converged), `interval`, `verdict` (critical/unknown: do not
+scale down), `not_ready` (the remaining instances are not ready), `no_gain`
+(a replacement with no benefit), `config_wait`, `pdb` (in
+`rollout.blocked_by`: the PDB refused an eviction), `switch_wait` (mode
+switch: waiting for the new instances to become healthy),
+`daemonset_foreign`, `daemonset_error` (the DaemonSet cannot be derived from
+the template), `affinity_conflict` (the template's anti-affinity selects
+DaemonSet instances), `mode_switch` (in `rollout.blocked_by`: a switch is in
+progress). With `action: none` and `blocked: true`, it cannot be computed
+(no data).
+
+`actions[].action`, besides `scale_up`/`scale_down`: `daemonset_create`,
+`daemonset_update`, `daemonset_exclude`, `daemonset_delete`, `rollout_evict`
+(rollout: an instance was recreated by eviction; `from`/`to` = how many
+instances are updated). Metrics: `egress_controller_scaling_switch_in_progress`,
+`egress_controller_rollout_phase{phase}`, `egress_controller_rollout_copies{kind=updated|total}`;
+`egress_controller_scaling_api_errors_total{resource}` also has `daemonset`, `eviction`.
+
+Text view: the "instances" block: mode, the controller replica's role,
+desired, StatefulSet and ready, rolling update; a line of nodes (✅/⛔,
+instances on the node, reasons, grace period); unready instances; "would
+do: … not doing: …" or "doing: …"; the last change. Example (the same
+run):
+
+```
+instances (per-node, scaling enabled; this controller replica is the leader): desired 2 (suitable nodes 2: node-a, node-c) · StatefulSet 3, ready 3 · rolling update: no
+  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — egress-0 · ⛔ node-b — egress-1 (cordon (unschedulable)) · ✅ node-c — egress-2
+  would do: scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c); not doing: egress-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy egress-2 on a suitable one: a replacement with no benefit. Will scale down when the instance le…
+```
+
+Metrics: `egress_controller_scaling_desired`,
+`egress_controller_scaling_replicas{kind=spec|current|ready|available|updated}`,
+`egress_controller_scaling_manage`, `egress_controller_scaling_leader`,
+`egress_controller_scaling_api_up`, `egress_controller_scaling_pending` (desired ≠
+spec.replicas), `egress_controller_scaling_blocked{reason}` (1 for the current reason),
+`egress_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`egress_controller_scaling_actions_total{action,result}`,
+`egress_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
+
+### Planned operations
+
+Scaling down and up, a rollout and taking a node out for maintenance are
+**normal operations**, not failures: the UI and `/status` must not look like
+an outage while the operation goes as it should. This needs the `scaling`
+block (the controller learns about them from the Kubernetes API); without
+it the behavior is as before.
+
+**What counts as planned.** The source of truth is the controller's own
+actions (for a follower, the leader's actions via `/v1/replica`) and the
+state of the StatefulSet, pods and nodes from the API:
+
+| What | When it is planned | Time limit | How it looks |
+|---|---|---|---|
+| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller, by hand, or a node leaving in per-node) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): egress-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
+| an instance **has stopped** | there is no pod | — | a line in `planned.recent` "egress-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
+| a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "egress-2 started and ready … in 34s") |
+| **rollout** (driven by the controller) | the instance was evicted by the controller and is being recreated and verified (see [Rollout](#rollout)) | `rollout.verify_timeout` (10 min) from the eviction | one `rollout` line for the whole rollout, the phase in words: "rollout v1.5.0: canary node-c healthy for 40s of 2m", "… awaiting promotion" (**no time limit**: waiting for a human is not an outage), "progressing, 2 of 3 updated"; an instance in transition shows "updating". Not healthy in time: `overdue`, `rollout_failed` (degraded) |
+| **rollout** (the previous scheme, `partition`) | a rolling update is in progress (`updateRevision ≠ currentRevision`): an instance on the old revision terminates, is recreated and starts on the new one | `stop_grace` + `start_grace` | `rollout` "rollout: updating egress-1 …" |
+| **mode switch** (fixed ↔ daemonset) | a switch is in progress (see [Switching modes](#switching-modes)) | `scaling.switch_grace` (20 min) from the start | one `mode_switch` line "switching to daemonset: DaemonSet instances are coming up (2 of 3 healthy), then the StatefulSet shrinks one at a time"; new instances show "⇄ mode switch", departing ones leave the report at once, as when scaling down; beyond the limit, `mode_switch_stalled` (degraded) |
+| **DaemonSet instance**: a new node / a node deleted or no longer suitable | the node was created recently (or became suitable while the controller was watching) / a pod on a node outside the expected set | `start_grace` / `stop_grace` | `scale_up` "new DaemonSet instance (node … is suitable for an instance)"; `scale_down` "DaemonSet instance node-c is leaving (node node-c was removed from the cluster)", then `planned.recent` and slot release |
+| a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
+| a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: egress-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
+| a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
+
+**Verdict.** Within the time limit and while the other instances are
+healthy: `ok`, `changing: true`, note `planned_change`;
+`planned.changes[].suppressed` lists which codes were not raised because of
+this change. When the time limit expires, the change is marked
+`overdue: true` ("… time limit exceeded, the instance's problems count in
+the verdict again"), and the former codes come back with `degraded`. If a
+working instance is affected (its tunnels, its reachability), its problems
+count in the verdict at once: only the instance that is itself in
+transition is covered.
+
+**Why a flag and not a new verdict.** There are four verdicts, and the
+dashboard, `/check?level=…`, the `egress_controller_verdict` metric (0…3,
+alert on `>= 2`) and the alert depend on them. A new value (`changing`)
+would break everyone who compares the string or the number, while the
+meaning "the egress works, everything expected is fine" is true within the
+time limit. So the verdict stays `ok`, and the information is added next to
+it: `changing`, `planned`, `planned_change`, the metric
+`egress_controller_planned_changes{overdue}`, `/check?settled=1` for
+automation that needs to wait for changes to finish. The contract is
+additions only.
+
+**A node under maintenance** is cordoned or has a maintenance taint (a key
+or value containing the words maint / drain / upgrade / reboot / cordon, or
+any taint on a node that was suitable while the controller was watching).
+In `scaling.nodes[]` it has `state: maintenance` "under maintenance", not
+"not suitable" / "vanished"; note `node_maintenance`:
+- **fixed**, the instance on the node is running: "running on node node-c,
+  which is under maintenance (stays until eviction)"; the note says what
+  will happen after eviction: "will move to the free node node-b" or "will
+  wait until the node returns: no free suitable nodes". The number of
+  instances does not change (cordon does not reduce capacity);
+- **fixed**, the instance was evicted (drain): if there is a free suitable
+  node, the Kubernetes scheduler places the instance there by itself and the
+  controller does nothing (checked in k3d); if not, the instance is Pending,
+  with `maintenance` "waiting for a node: node-c is under maintenance, no
+  free suitable nodes" as a single line (the raw scheduler text is in
+  `scaling.pods[].scheduler_message`). Within `maintenance_grace` this is
+  planned (`ok`): maintenance (an upgrade, a reboot) usually fits in half an
+  hour, and all that time the service runs on the other instances. Longer:
+  `degraded` (`instances_missing`): a forgotten cordon leaves the egress
+  without headroom, and that must be visible;
+- **daemonset**: the instance runs while the node is alive (the DaemonSet
+  tolerates cordon, `drain --ignore-daemonsets` does not evict it): note
+  "instance … works until the node is shut down", no degraded; a node shut
+  down for maintenance is planned within `maintenance_grace` (see
+  [Daemonset mode](#daemonset-mode));
+- **per-node** (deprecated): the same generic wording "under maintenance";
+  the rest is as before (grace period `node_grace`, then a planned stop of
+  the instance with the initiator "node").
+
+**Two controller replicas: configuration arriving at different times.** A
+ConfigMap takes up to a minute to reach the replicas. While the answering
+replicas have different config hashes **and** their desired numbers of
+instances differ, the leader does not apply changes to the number of
+instances (`plan.blocked_by: config_wait`, `plan.config_wait` with the
+text) until the other one gets the same configuration or `config_wait`
+expires (then it acts on its own and writes "the other replica … did not
+get the new configuration within 2m; the number of instances changes
+according to the leader's configuration"). On a follower the desired-value
+answer (`scaling.desired`, `desired_text`, `requested`, `capacity…`) comes
+from the leader, so through the shared Service the desired value does not
+"flicker" 2 ↔ 3, and a leader change at that moment reverts nothing (the
+change has not been made yet). `controller_config_split` within
+`config_wait` has the text "new configuration is being applied … waiting
+for the other replica"; beyond that, as before (also a `note`).
+
+**Who initiated it.** `scaling.plan.cause`/`initiator`,
+`actions[].cause`/`initiator`, `planned.changes[].initiator`,
+`planned.recent[].initiator`: `config` (a setting in git), `node` (a node:
+maintenance, disappearance, a free node), `rollout` (a rollout), `manual`
+(`spec.replicas` was changed by someone other than the controller),
+`controller`.
+
+**`/status` → `planned`** (additions only):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled`, `note` | bool, string | planned changes are recognized (a `scaling` block and fresh API data); why not |
+| `changing` | bool | = the top-level `changing` |
+| `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
+| `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text` |
+| `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries: the leader releases the slots) |
+| `start_grace_seconds`, `stop_grace_seconds`, `recent_keep_seconds` | number / null | the effective time limits |
+
+Added to other blocks: `changing`, `warnings` (top level);
+`summary.instances_changing`; `instances[].planned`, `planned_text`;
+`scaling.requested`, `capacity`, `capacity_nodes`, `capacity_text`,
+`one_per_node`, `maintenance_nodes`; `scaling.nodes[].state`
+(`eligible`, `maintenance`, `not_ready`, `ineligible`, `absent`),
+`status_text`, `capable`; `scaling.pods[].scheduler_message`, `planned`;
+`scaling.plan.cause`, `initiator`, `config_wait`; `scaling.actions[].cause`,
+`initiator`; `upstreams[].agent.orphan_slots[].planned`; in the `/check`
+response, `changing`. New `blocked_by` codes: `config_wait`. Metric
+`egress_controller_planned_changes{overdue="0|1"}`;
+`egress_controller_issues{severity="warning"}`.
+
+**Which former codes are no longer raised in some cases** (the codes
+themselves remain): `instance_gone`, `instance_stopping`, `instances_extra`
+for an instance outside the desired set (stopped normally);
+`instances_missing`, `instance_never_answered`, `instance_not_ready`,
+`instance_unreachable`, `instance_gone`, `upstream_partial`,
+`account_pending`, `instance_unschedulable` for an instance in a planned
+transition within its time limit (raised again after it);
+`account_orphan` for the slot of an instance stopped normally
+(`account_cleanup` instead). Manual scaling down (`kubectl scale`) to the
+desired number is now planned too, and its slots are released at once
+(before: after `orphan_after`); manual scaling down **below** the desired
+number is still not planned.
+
+**Configuration warnings** (`severity: warning`). The service is fine,
+the verdict and `/check` do not change, but the configuration needs
+attention. They appear in `issues[]` (between `degraded` and `note`), in
+`warnings`, in the text view as a separate "warnings" block, and in the UI
+as a bar above the verdict.
+
+| `kind` | When | What to do |
+|---|---|---|
+| `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce `scaling.count` to the number of nodes or add a worker node |
+| `scaling_mode_deprecated` | `scaling.mode: per-node` | move to `daemonset` ("Moving from per-node to daemonset") |
+| `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
+| `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |
+
+### What's next (not done in this version)
+
+The controller changes only the connections of managed upstreams (the
+`accounts` block) and the instances (the `scaling` block: the number of
+StatefulSet instances, the instances' DaemonSet), and runs the rollout of
+the version declared in git; it does not manage the set of upstreams or the
+instances' configuration. Ordinary per-upstream notifications are sent by
+the instances themselves; the controller sends only the alert (above).
+Possible next steps: unified notifications from the controller ("vpn-2 is
+down on all instances" as one message instead of messages from each
+instance) and managing the set of upstreams.
+
+## Running locally and tests
+
+```sh
+go build -o /tmp/egress ./cmd/watari
+/tmp/watari -check-config -config config.yaml   # the config file only: no keys, instance name or network
+/tmp/watari -config config.yaml -check   # check the configuration and keys of this instance without bringing tunnels up
+/tmp/watari -config config.yaml
+curl -x http://127.0.0.1:8888 https://api.ipify.org
+curl --socks5-hostname 127.0.0.1:1080 https://api.ipify.org
+curl -s 127.0.0.1:9090/status
+# controller over local instances (discovery.static)
+/tmp/watari controller -config controller.yaml -check
+/tmp/watari controller -config controller.yaml
+curl -s 127.0.0.1:9190/            # table; /status, /check, /metrics
+curl -s '127.0.0.1:9190/status?upstream=vpn-2&format=text'   # selection
+curl -s '127.0.0.1:9190/status?lang=ru'                      # the same report in Russian
+```
+
+The instance `/status` example was captured like this: three instances on
+`127.0.0.1` (service ports 19090–19092, `EGRESS_NODE=node-N`); `egress-0`
+has key files with generated keys (`Endpoint = localhost:40001`, an address
+overridden by `upstreams[].endpoint`, a nonexistent name), the others have
+no keys. The controller examples (contract v3, `/check`, the table): three
+instances on `127.0.0.1` without key files (`EGRESS_INSTANCE=egress-N`,
+`EGRESS_NODE=node-N`, upstreams vpn-1…3 with server descriptions) and a
+controller with `discovery.static`, `poll.interval: 2s`, captured 12 s after
+start.
+
+```sh
+go test -race ./...                      # unit tests; no VPN network or DNS needed (fake resolver)
+# integration test with a real tunnel, local only:
+EGRESS_IT_CONFIG=/path/client.conf EGRESS_IT_EXPECT_IP=<exit address> \
+  go test -race -run Integration -v ./internal/app/
+scripts/bench.sh /tmp/egress config.yaml # benchmarks
+```
+
+Managed connections are covered by full-cycle tests
+(`internal/controller/accounts_test.go`): real instances (`app`) on fake
+tunnels, a fake bannin agent (`internal/peerstest`: real HTTPS with mTLS,
+body types from the peers client package) and the controller: registration
+→ handover → bringing the tunnel up with the instance's key, a container
+restart with the state directory, pod recreation (key replacement in the
+same entry), an unreachable agent, a change of the server's parameters and
+key, cleanup (extra, expected, recent handshake, discovery error, fallback
+to the file), two controller replicas and two leaders working at the same
+time, renewal, and the absence of the private key in all outputs.
+
+Talking to agents without a CA (`accounts_pins_test.go`): CA only,
+fingerprint only (the recommended scheme), CA and fingerprint (an agent
+moving from a CA certificate to a self-signed key without a single failed
+reconciliation), a wrong fingerprint (also together with a CA), a fully
+standalone scheme (our own self-signed pair, the agent in pinned mode),
+replacing an agent's key through the fingerprint file on the fly and
+recovery after a key change made before pinning, an invalid fingerprint
+file, reconnecting after a key change without dropping connections, agent
+v0.1.0 (without `lease_ttl_seconds` and `?live=0`), the renewal interval
+derived from the lease lifetime, updating the agent version without
+changing the fingerprint, live data only when needed; checks of the
+configuration, the file format and the `-check` lines;
+`keygen`/`fingerprint` (`cmd/watari`).
+
+Scaling is covered by tests against a fake Kubernetes API
+(`kubefake_test.go`: HTTPS, a token, list/watch by resourceVersion, 410
+Gone, a broken watch, 401/403, the scale subresource with resourceVersion
+and managedFields; a test function stands in for the StatefulSet
+controller): both modes, dry run, scaling up and down one at a time, limits,
+the interval (also after a restart, from managedFields), a rolling update
+and the canary, an unconverged change, unready instances, verdict critical,
+a node appearing / vanishing / cordon / taint / NotReady with a grace
+period, a stuck instance, a replacement, leader and follower, a DNS error
+for the replicas, no rights, an unreachable API, token rotation, a
+contradictory configuration; slot cleanup after scaling down, with real
+instances and a fake bannin agent (`scaling_accounts_test.go`).
+
+Daemonset mode, mode switching and rollout (`fleet_*_test.go`): the fake
+Kubernetes API also supports DaemonSets (creation, PUT with
+`resourceVersion`, DELETE with a UID precondition, a DaemonSet controller
+with OnDelete, node exclusion through `matchFields`, garbage collection of a
+deleted node's pods), Eviction (and a 429 refusal by the PDB), StatefulSet
+template revisions (the same template gives the same revision, as with a
+ControllerRevision) and anti-affinity between the sets; instances answer
+only while they have a running pod, and after the pod is recreated they
+"restart" with the version of the new template. Covered: deriving the
+DaemonSet from `deploy/k8s/statefulset.yaml` (the name variable,
+anti-affinity, labels, selector, exclusions, hashes), placing DaemonSet
+instances on nodes (taints, cordon, node names); fixed → daemonset → fixed
+with the invariant "no fewer healthy instances than before, verdict ok" at
+every step, scaling down one at a time in both directions; rollback in the
+middle of a switch and a "leader change" (a new controller without memory
+continues); a switch blocked by anti-affinity as in a production
+installation; a foreign DaemonSet, dry run; a DaemonSet deleted by hand is
+recreated; a new and a deleted node, cordon (a note, not degraded), cordon
+plus a powered-off node (planned within `maintenance_grace`, then
+degraded), NotReady without maintenance (degraded); slots on the VPN
+servers by node names and immediate cleanup of the old `egress-N` and of a
+departed node (fake bannin agent), an unknown extra slot after
+`orphan_after`; a rollout in fixed mode with a manual gate (waiting an
+hour is ok, promoting another version has no effect, promotion through the
+configuration), with `auto`, in daemonset (the canary is the last by node
+name); a canary failure (ImagePullBackOff → `rollout_failed` with the
+reason, the others untouched) and a revert without the gate; a failure on
+the third instance; a new rollout on top of an unfinished one; a leader
+change in the middle of progressing; blocking of the instance count and the
+mode during a rollout; the previous partition scheme (display only); a PDB
+refusal; `/check?rollout=…&release=…`; a follower showing the leader's
+rollout; checks of the configuration and of the `-check` lines. The reports
+of these runs feed the UI stand (`fleet-*`).
+
+Live (10.12.2026, k3d: k3s v1.36.6, a server with the `control-plane` taint
+and three worker nodes; a StatefulSet of `pause` placeholder pods, fake
+instance `/status`; the controller outside the cluster with a
+ServiceAccount token and the roles from `deploy/k8s`): dry run; `fixed`
+3 → 2 → 3 → 2 → 1 (scaling down one at a time, the interval); `per-node`:
+the master is excluded, a new node gives 3 → 4 after the grace period,
+deleting a node gives 4 → 3 (the instance from that node left), cordoning
+a node with an instance in the middle gives `no_gain`, after drain a
+replacement 3 → 2 (the waiting instance took the freed node), uncordon
+gives 2 → 3; stopping the API server gives `scaling_api_error` and the
+number does not change, after it returns a new list after 410 and work
+continues. The rights were checked with requests using the token (see
+[Controller permissions](#controller-permissions)); the handover of
+`spec.replicas` ownership is a server-side apply.
+
+A live local run (10.12.2026, a laptop, Docker): a real `peers` binary
+(built from `bannin/`) against a `mirror.gcr.io/amneziavpn/amneziawg-go`
+container (an awg0 interface with obfuscation, NAT to the internet, two
+"human" clients, which are also the file-based accounts of `vpn-2`), two
+egress instances (`vpn-1` managed, `vpn-2` from a file) and a controller
+with `accounts`. The `vpn-1` tunnels came up with keys born in the
+instances (handshake and traffic through the server, HTTPS through the
+proxy); after container restarts (same key, no registration) and three pod
+recreations (key replacement in the same entry, same address) there was
+one entry per instance on the server, and the human entries were not
+touched; the extra slot was deleted after `active_handshake` expired. No
+private keys in the logs, `/status` or `/metrics`.
+
+Unit tests run on top of a fake "tunnel" (`internal/upstream/upstreamtest`:
+the server address is after "@" in the fake file, `SetEndpoint` is
+recorded) and a fake system resolver; notifications use a fake Bot API
+server and miniredis. Peer address changes and key file parsing run on a
+real amneziawg-go device without a network. The integration test brings up
+a real tunnel and an upstream with an unreachable server next to it, and
+checks the exit address over HTTP and SOCKS5, `/readyz`, `/status`, the
+marking of the unreachable upstream, failover and recovery by swapping the
+key symlink (as Kubernetes updates a secret), and the absence of the key in
+the log and `/status`. The key is not copied: the test refers to the file
+through a symlink. Do not run it in parallel with another process using
+the same key. In CI the integration test is skipped.
+
+Language tests: the catalogs are complete in both languages and every key
+used in the code exists (`go test ./internal/i18n`); the HTTP language
+selection (`?lang=`, `Accept-Language`, cookie, server language) and the
+cross-process `*_code`/`*_params` fields have their own tests in the
+packages that use them.
+
+## Benchmarks
+
+The built service (`scripts/bench.sh`), a laptop (Apple M, darwin/arm64),
+one upstream vpn-2, **RTT to the server 241 ms** (the machine is far from
+the server), 9.12.2026:
+
+| What | Result |
+|---|---|
+| time from start to ready | 1.0–1.5 s (handshake ~0.25 s + the first HTTPS probe) |
+| memory at rest (RSS) | 9–24 MB (variation between runs, macOS) |
+| downloading 20 MB through the HTTP proxy / SOCKS5 | 34–40 Mbit/s / 38 Mbit/s |
+| 200 HTTPS requests, 20 at a time | 200 of 200, 7.7–7.9 s; per request p50 0.73 s, p95 0.97 s |
+| memory under this load | peak RSS 35–37 MB |
+| CPU | at rest ~0.2% of a core; 20 MB = 1.3 s of CPU time (~0.3 core at 38 Mbit/s) |
+| binary | 16 MB (`-s -w`) |
+
+The speed of a single connection here is limited by the TCP receive window
+of the embedded gVisor stack (~1 MB by default): 1 MB / 0.24 s ≈ 35 Mbit/s,
+which is what we see. From the cluster (RTT ~40–50 ms) a sample gave
+140–180 Mbit/s: the same limit. Request time is 3 RTT (DNS on the far side,
+TCP, TLS) + the response; in the cluster it is many times less. The CPU
+and memory figures should be rechecked on the cluster's amd64 nodes.
+
+## Limitations
+
+- TCP only (HTTP CONNECT, HTTP, SOCKS5 CONNECT); no UDP and no SOCKS5 UDP
+  ASSOCIATE.
+- No client authentication: access by network, as with tinyproxy.
+- The speed of a single connection is ≈ 1 MB / RTT (the gVisor receive
+  window; it can only be raised by changing amneziawg-go: the stack inside
+  the library is not accessible).
+- IPv6 through the tunnel only if the config has an IPv6 address.
+- A tunnel failure in the middle of a connection: the connection is not
+  moved to another tunnel; a stalled one is closed (`health.close_stalled`),
+  and the client retries by itself.
+- Listen addresses and the notification queue storage change only with a
+  restart.
+- Redis Cluster is not supported (a single Redis or Sentinel).
+- Probe detection of a failure of a working tunnel is covered by fake
+  tests; on a real server only a failure by key swapping and an upstream
+  with an unreachable server were simulated.
+- Changing the server address on the fly (UAPI `endpoint=`) was checked on
+  a real amneziawg-go device without a network (the peer address changes,
+  the device and counters stay the same) and by fake tests; it was not
+  checked with a real server that changed its address.
+- The server name is tracked for the first `[Peer]` of the key file
+  (AmneziaVPN exports have only one). Other peers, if any, are resolved once
+  when the tunnel comes up, as before; `upstreams[].endpoint` with multiple
+  `[Peer]` sections is a key file error.
+- Information about exit address changes lives in process memory: after an
+  instance restart the first detection has no "previous address"; the
+  controller sees discrepancies between instances anyway.
+- The exit country comes from the geo database of the detection service
+  (Cloudflare), not from the hosting contract.
+- Managed connections: when the Amnezia container is recreated (a new
+  server key), the instances will not accept the new parameters until the
+  operator updates `upstreams[].server_public_key` (deliberately, see
+  [Threat model of the parameters
+  endpoint](#threat-model-of-the-parameters-endpoint)). The cleanup counter
+  (`orphan_after`) and the manager's last errors are in the memory of the
+  controller replica. A pod recreation makes the upstream `unavailable`
+  until the controller's next reconciliation (up to `accounts.interval`,
+  30 s; the instance's other upstreams keep working). Without renewal for
+  longer than `peers.lease_ttl` (24 h) the agent deletes the slots.
+- A race in the amneziawg-go `tun/netstack` library (`Close` closes the
+  packet channel while gVisor may write to it from `WriteNotify` →
+  `panic: send on closed channel` in a foreign goroutine, the process
+  crashes) **is fixed on our side** with our own copy of the package: see
+  [Our copy of netstack](#our-copy-of-netstack).
+- Two languages only (English and Russian); a language is chosen per
+  process and per HTTP request, not per user account (there are no
+  accounts).
+
+## Rollout
+
+A merge into `main` does not touch production: the `:<short-sha>` image is
+built and scanned. A version reaches production only through a `vX.Y.Z`
+tag on a `main` commit (`v*` tags are protected; a Maintainer sets them).
+
+**git declares the version, the controller runs the rollout**, the same way
+in fixed and daemonset modes. The source of the version is the pod template
+of the `egress` StatefulSet in the gitops repository (the image with a
+digest); the StatefulSet has `updateStrategy: OnDelete`, so Kubernetes does
+not restart pods by itself. Neither `partition` nor the number of instances
+is needed in CI any more.
+
+```
+ tag vX.Y.Z ─► deploy (CI, automatic) ─► gitops repo: image in statefulset.yaml ─► Flux ─► pod template changed
+                                                                                          │
+ controller: instances not on the version from git ◄───────────────────────────────────────┘
+   1. canary: evict the pod (Eviction, PDB) → Kubernetes creates a new one from the template
+   2. verify: pod ready · instance answers · all upstreams healthy on other instances are healthy ·
+      connections registered · holds for rollout.soak (2 min) · time limit rollout.verify_timeout (10 min)
+   3. gate: rollout.promote ─ manual: wait (verdict ok, "awaiting promotion" bar)
+                            ─ "vX.Y.Z": promoted (written by the manual promote job) ─┐
+                            ─ auto: proceed by itself                                 │
+   4. the rest one at a time: the same verification, rollout.pause (30 s) between instances ◄─┘
+   5. finished: rollout.phase done, history
+```
+
+- **Order.** fixed: the canary is `egress-<highest ordinal>`, then by
+  descending ordinal; daemonset: the canary is the instance on the last node
+  by name, then by descending name. The canary is visible in advance
+  (`rollout.canary`, `canary_rule`); to choose another one,
+  `rollout.canary: <instance>`.
+- **Instance verification** (`rollout.checks`): `pod`: the pod exists, is
+  ready, the container is not waiting (image not pulling, CrashLoopBackOff
+  with an exit code, a config error); `status`: the instance answers the
+  controller and is ready; `tunnels`: all upstreams that are **healthy on
+  at least one other instance** are healthy (an upstream that is down
+  everywhere is not the new version's fault); `accounts`: managed
+  connections are registered and the instance has the parameters. "Holds"
+  is counted from the latest of: pod readiness, the start of health of each
+  required tunnel (by the instance's clock).
+- **Before each instance**: the previously updated one has passed
+  verification and has held for `pause` (the canary, for `soak`); healthy
+  instances, other than the one being touched, are not fewer than
+  `rollout.min_available` (default: all the others, N−1; not less than 0);
+  the verdict is not `critical`/`unknown`; pod data is fresh; no mode switch
+  is in progress. With a single instance the rollout proceeds, but with the
+  warning `rollout_single_copy` (an interruption is unavoidable). An
+  eviction refused by the PDB (429) is retried on the next computation.
+- **Gate** (`rollout.promote`): without promotion the controller touches
+  no instance other than the canary. Instances that got the new version
+  some other way (the pod was recreated by a drain, a new node in daemonset
+  mode: Kubernetes creates pods from the current template, that is how
+  OnDelete works) do not count as promotion. While waiting:
+  `rollout.phase: waiting_promotion`, verdict `ok` **with no time limit**
+  (waiting for a human is not an outage), note `rollout_waiting`, a line in
+  "Planned changes" and a bar in the UI header saying what to do
+  (`rollout.promote_hint`). Promotion is **only through git** (the UI only
+  shows): the value of `rollout.promote` is an image tag, a reference, a
+  digest (12+ characters) or a template hash
+  (`rollout.target.template_hash`). A template change without an image
+  change is promoted by the same value if it is already written (the canary
+  is verified anyway); to make such a change wait for a human, set
+  `promote: manual` in the same commit and promote with the template hash.
+- **Failure.** An updated instance (the canary or the next one) has not
+  passed verification within `verify_timeout`: the rollout is **stopped**
+  (`rollout.phase: stopped`): the other instances keep running the previous
+  version and are not touched; verdict `degraded`, `rollout_failed` with the
+  exact reason ("node-c on the new version v1.5.1 did not become healthy
+  within 10m: image not pulling (ImagePullBackOff): …"); there is no alert,
+  since the egress works. There is no automatic image rollback. If the
+  instance becomes healthy later, the rollout continues by itself. Fix it
+  with a new version (a new tag) or a rollback.
+- **Rollback is a `git revert`** of the `deploy` commit in the gitops
+  repository: the template is the previous one again, and the already
+  updated instances become "not on the version from git"; the controller
+  returns them in the same order, **without the gate** (a return to the last
+  released version; if the leader has restarted and does not remember it,
+  the gate applies as usual, and promotion is the value written by the
+  previous rollout, which is usually already in `rollout.promote`).
+- **A new rollout on top of an unfinished one** (a new tag while the
+  previous one is awaiting promotion or progressing): the target changes at
+  once; again a single canary and a gate, now for the new version; in the
+  history the previous one is "superseded by a new version".
+- **Controller restart, leader change**: the rollout continues from the
+  same place: decisions are based on facts (which pods run which version,
+  whether instances are healthy, the value of `rollout.promote` in the
+  configuration). Only the history (`rollout.history`, up to 10) and the
+  phase times live in the leader's memory; a follower shows the leader's
+  rollout (`rollout.source: leader`).
+- **Blocking.** While a rollout is in progress, the number of instances and
+  the mode do not change (`scaling.plan.blocked_by: rollout`; for a
+  DaemonSet, `daemonset.plan`), and vice versa, a mode switch postpones a
+  rollout (`rollout.phase: blocked`, `blocked_by: mode_switch`). In
+  daemonset mode the DaemonSet is first updated to the StatefulSet
+  template, then the pods.
+- **What is not a rollout**: an edit of the egress ConfigMap
+  (`config.yaml`): the instances apply it on the fly and the template does
+  not change; an edit of the controller configuration (including
+  `language`); a change in the number of instances. Any edit of the pod
+  **template** (not only the image, but also variables such as
+  `EGRESS_LANG`, resources, probes, anti-affinity) is a rollout, in the
+  same order.
+- **The previous scheme** (StatefulSet `RollingUpdate` + `partition`): the
+  controller only shows it (`rollout.mode: partition`), and Kubernetes
+  updates the instances as before. This is how rollouts work before the
+  migration ("Moving from the previous scheme").
+
+**Controller and instances of different versions.** The controller's
+Deployment is updated by Flux/CI as before: the `promote` job writes its
+image together with the promotion, that is, the controller is updated after
+the canary has been verified. A controller of this version manages
+instances of any earlier version (polling `/status`; older instances do not
+have the new fields, so they are empty; human-readable fields of older
+instances have no `*_code` and are shown as received, see
+[Languages](#languages)); a controller restart at the moment of `promote`
+is safe: the new controller replica continues from the facts, and the gate
+is promoted by the configuration. A controller of the **previous** version
+does not understand `OnDelete` (it would not update instances), so the
+StatefulSet is switched to `OnDelete` only once a controller of this
+version is running.
+
+### `/status` → `rollout` (new block)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`) or not at all (`off`) |
+| `phase`, `phase_text` | string | `off`, `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
+| `set` | string | `statefulset` / `daemonset` |
+| `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
+| `from` | string | the version it started from (from the leader's memory or the instances' build) |
+| `updated`, `total`, `step` | number | instances updated out of how many (progressing i of N) |
+| `canary`, `canary_rule`, `next`, `focus` | string | the canary (in advance: which one it will be) and the rule; the next one; what is being verified now |
+| `checks[]` | object | checks of the `focus` instance: `name` (`pod`, `status`, `tunnels`, `accounts`), `ok`, `text` |
+| `healthy_for_seconds`, `need_seconds`, `deadline` | number / null, number / null, time / null | how long the instance has been healthy, how long is needed (`soak`/`pause`), the verification deadline |
+| `promote`, `promote_text`, `gate_needed`, `promoted`, `promoted_by`, `promote_hint` | | the value of `rollout.promote` and in words; whether a gate is needed; whether it has been passed and how ("promoted in git: rollout.promote: v1.5.0", "automatically", "return to the last released version"); what to do while waiting |
+| `started_at`, `canary_at`, `proven_at`, `promoted_at`, `waiting_since` | time / null | phases (from the leader's memory) |
+| `stopped`, `blocked_by`, `blocked_text` | string | the reason for stopping; what prevents the next step now (codes as in `scaling.plan.blocked_by`) |
+| `min_available`, `soak_seconds`, `pause_seconds`, `verify_timeout_seconds` | number | effective settings |
+| `copies[]` | object | instances in the rollout: `name`, `set`, `node`, `pod`, `on_target`, `version` (the build the instance reports), `state` (`updated`, `canary`, `outdated`, `updating`), `text` |
+| `history[]` | object | recent rollouts (up to 10, newest first): `version`, `from`, `set`, `result` (`done`, `stopped`, `superseded`, `reverted`), `text`, `canary`, `promoted_by`, `started_at`, `finished_at` |
+| `source` | string | `self`, `leader` (on a follower, the leader's rollout), `unknown` |
+
+The `*_text` fields and `checks[].text` are in the request language; the
+codes (`phase`, `state`, `result`, `blocked_by`) are not translated.
+
+Text view: a "rollout: …" line in the "instances" block; `/check`:
+`rollout=canary`, `rollout=done`, `release=` (see
+[`GET /check`](#get-check-yesno-for-automation)).
+
+## Languages
+
+egress speaks English and Russian. **English is the default**; Russian is
+chosen by a setting. The language affects only human-readable texts:
+`/status` and `/check` texts, the text table, the web UI, Telegram
+notifications and the alert, Kubernetes conditions, events and
+`status.message` of the operator, and command output. **Machine values are
+never translated**: verdicts, issue `kind` codes, `blocked_by`, states,
+phases, severities, Kubernetes condition and event reasons (CamelCase),
+JSON field names, metric names and labels, config keys, CLI flag names.
+Automation should rely on these and on HTTP codes, never on texts.
+
+**Settings.**
+
+| Where | Key | Default |
+|---|---|---|
+| instance config | `language: en\|ru` (top level) | `en` |
+| instance config | `notify.telegram.language` | the instance language |
+| controller config | `language: en\|ru` | `en` |
+| controller config | `alert.language` | the controller language |
+| `Egress` object (operator) | `spec.language` (rendered into both configs) | the operator language |
+| `Egress` object (operator) | `spec.notifications.language` (instance notifications and the controller alert) | `spec.language` |
+| operator chart | `lang` (conditions, events, `status.message`; the default for objects without `spec.language`) | `en` |
+
+An empty value means "not set" (the default applies); any value other than
+`en` and `ru` is a config error (`-check` reports it). A language change in
+the config file is applied on reload, like other settings.
+
+**Command line and environment.** Every `egress` command and subcommand
+accepts `-lang en|ru`; the `EGRESS_LANG` variable does the same. The order:
+
+- services (the instance `egress`, `watari controller`, `watari operator`):
+  `-lang` → `EGRESS_LANG` → `language` in the config file → `en`. The system
+  locale is **not** used by services, so a container's environment does not
+  change the language by accident;
+- one-off commands (`-check`, `-check-config`, `controller -check`,
+  `keygen`, `fingerprint`, `ui-password`, `-notify-test`, help): `-lang` →
+  `EGRESS_LANG` → the config file (for commands that read one) → the locale
+  (`LC_ALL`, `LC_MESSAGES`, `LANG`) → `en`.
+
+**HTTP.** `/status`, `/check`, the text table, the web UI and `/v1/*`
+choose the language per request: `?lang=en|ru` → `Accept-Language` → the
+server language (the process language above). Responses carry
+`Content-Language` and `Vary: Accept-Language`. The web UI also remembers
+the choice of its EN / RU switch in the `egress_lang` cookie, which comes
+after `?lang=` and before `Accept-Language`; the login page follows the same
+rule. Only the texts change: the JSON structure, codes and HTTP status
+codes are the same in every language.
+
+**Logs and metrics.** Structured logs are always English: `msg` is a stable
+string, details are in fields, so log searches and alerts do not depend on
+the language. Prometheus metric names, labels and HELP texts are English.
+
+**Texts that cross processes.** Some texts are produced by one process and
+shown by another: the instance `/status` is read by the controller (for
+example `upstreams[].problem`, `upstreams[].last_error`,
+`upstreams[].server.resolve_error`, `upstreams[].exit.error`,
+`upstreams[].managed.state_text`, `.managed.last_rejected_error`,
+`.managed.persist_error`, `reload.last_error`,
+`reload.sources.*.last_error`), and the leader controller replica's
+`/v1/replica` is read by the follower. Next to such a text field `X` the
+producer also emits `X_code` (the message key) and `X_params` (its
+parameters), both omitted when empty. The reader rebuilds the text from the
+code and renders it in **its own** output language, so a Russian page
+shows Russian texts even when the instance runs in English, and vice versa.
+**Older peers: text as received.** If there is no code (an instance or
+replica of an earlier version, or a plain low-level error such as a network
+or file system error), or the code is unknown to the reader, the text is
+shown exactly as received. Errors from bannin agents carry `code` and
+`message`: a known code gets our own catalog text, an unknown one keeps the
+agent's `message`. These fields are contract additions; nothing existing is
+removed or renamed.
+
+**Keeping an installation Russian.** Before this change all texts were
+Russian; after an upgrade they are English unless the language is set. To
+keep everything Russian:
+
+- file-based installation: `language: ru` in the instance config (`config.yaml`
+  of each instance; Telegram notifications follow it unless
+  `notify.telegram.language` is set) and `language: ru` in the controller
+  config (the alert follows it unless `alert.language` is set); or
+  `EGRESS_LANG=ru` in the pod templates (a template change is a rollout);
+- operator: `spec.language: ru` in the `Egress` object, or chart value
+  `lang: ru` (the operator's own language and the default for objects
+  without `spec.language`).
+
+Individual users can still switch the web UI to the other language; API
+clients can send `Accept-Language` or `?lang=`. Existing configs without a
+`language` key keep working unchanged (in English).
+
+## Our copy of netstack
+
+`internal/netstack` is a copy of the `tun/netstack` package of the
+amneziawg-go library, of the same version as in `go.mod` (MIT; the license
+and headers are kept), with one change: closing is signalled by a separate
+channel, `WriteNotify` drops the packet after close, and `incomingPacket` is
+not closed. Without it, closing a tunnel under traffic (a key change,
+DNS/MTU, removing an upstream, shutdown) could crash the process with all
+its tunnels. The tests next to it bring up two real AmneziaWG devices in one
+process and close them under load (`go test -race ./internal/netstack`);
+they fail on the library's package.
+
+The copy does not need to be remembered by hand: a watchdog test compares
+the source package of the library version in `go.mod` with a recorded
+fingerprint. If amneziawg-go is updated and the package in it changed,
+`go test` fails with the message "check the copy: internal/netstack/UPSTREAM.md".
+That file also has the exact diff against the original, the update
+procedure and the sign by which the copy can be deleted once the race is
+fixed in the library.

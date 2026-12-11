@@ -1,0 +1,618 @@
+#!/usr/bin/env bash
+# e2e-k3d.sh: end-to-end run of the operator on a CLEAN k3d cluster, with no
+# external service other than the internet for probes. The layout is the
+# default one: the operator in its own namespace (egress-system), the Egress
+# objects in other namespaces.
+#
+#   1. a k3d cluster (server + 3 agent nodes; k3s enforces NetworkPolicy); the
+#      egress image is built locally;
+#   2. helm install of the chart into egress-system (with the optional
+#      ValidatingAdmissionPolicies, so every step runs under them);
+#   3. the VPN server is an amneziavpn/amneziawg-go container in the cluster
+#      network (awg0 interface with obfuscation, NAT) with a real bannin agent
+#      inside it (pinned mode: keys pinned on both sides);
+#   steps (E2E_STEPS, all by default):
+#   managed   - an Egress in e2e-a (fixed, 2 instances, keySource: managed, the
+#               default peers cluster, which ends with the identifier of this
+#               Kubernetes cluster): objects, slots, HTTPS through the
+#               proxy, the controller NetworkPolicy (the operator from another
+#               namespace gets in, other pods do not);
+#   multi     - a second Egress with the same name in e2e-b (daemonset mode) and
+#               a second one in e2e-a: independent objects, kubectl get egress
+#               -A, the node-reader binding lists every controller;
+#   rollout   - canary, awaiting promotion, promote annotation, the rest;
+#   daemonset - switch to daemonset and back (two daemonset objects at once:
+#               slot names differ only by the peers cluster);
+#   conflict  - an Egress whose peers cluster and agent clash with e2e-a/e2e
+#               (and whose client the agent even allows): not applied
+#               (PeersClusterConflict), the first one keeps its slots; fixed
+#               by another cluster;
+#   security  - kubectl auth can-i of the operator and the controller,
+#               admission policy denials;
+#   delete    - deleting an object: slots released, objects and the
+#               node-reader entry removed;
+#   nsdelete  - deleting a namespace with an Egress inside: no hanging finalizer;
+#   migrate   - a file-based installation adopted by the operator
+#               (hack/e2e/migrate.sh);
+#   modes     - watch.mode own and list (the all-namespaces release removed
+#               first): an object in a watched namespace works, one outside is
+#               untouched; the permissions follow;
+#   layout    - moving an installation where the operator of a previous version
+#               (E2E_OLD_REF, v1.7.0-rc.1) lives next to its object to the
+#               operator in egress-system, without recreating the instances or
+#               interrupting egress; then the rollback (hack/e2e/layout.sh).
+#               Skipped when E2E_OLD_REF has another API group than this tree:
+#               the operator does not read objects of another group, so it
+#               cannot take such an installation over.
+#
+# Requires: docker, k3d, kubectl, helm, go, git. Variables:
+#   E2E_CLUSTER (egress-e2e), E2E_SUBNET (172.28.0.0/16), E2E_K3S_IMAGE,
+#   E2E_AWG_IMAGE (mirror.gcr.io/amneziavpn/amneziawg-go:latest),
+#   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
+#   E2E_BANNIN_BIN: a ready bannin agent binary for linux/amd64 (otherwise it is
+#     built from bannin/ of this tree),
+#   E2E_NETRC: netrc file for the private module of the previous version (the
+#     layout step builds E2E_OLD_REF, which still fetched the agent client),
+#   E2E_OLD_REF: git ref of the previous version for the layout step,
+#   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+CL=${E2E_CLUSTER:-egress-e2e}
+SUBNET=${E2E_SUBNET:-172.28.0.0/16}
+AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
+K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
+AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
+GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
+CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
+OLD_REF=${E2E_OLD_REF:-v1.7.0-rc.1}
+STEPS=${E2E_STEPS:-install managed multi rollout daemonset conflict security delete nsdelete migrate modes layout}
+OPNS=egress-system # the operator
+NS=e2e-a           # the main Egress object (e2e)
+NSB=e2e-b
+WORK=$(mktemp -d)
+export KUBECONFIG=$WORK/kubeconfig
+K() { kubectl --context "k3d-$CL" "$@"; }
+log() { printf '\n=== %s — %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+fail() {
+  echo "ERROR: $*" >&2
+  K get egress -A -o wide >&2 || true
+  K get pods -A -l app.kubernetes.io/part-of=egress -o wide >&2 || true
+  K -n $OPNS logs -l app.kubernetes.io/name=egress-operator --tail=30 >&2 2>/dev/null || true
+  exit 1
+}
+# wait_for <seconds> <description> <command...>: wait until the command succeeds.
+wait_for() {
+  local t=$1 what=$2; shift 2
+  local end=$((SECONDS + t))
+  until "$@" >/dev/null 2>&1; do
+    [ $SECONDS -lt $end ] || fail "timed out after ${t}s: $what"
+    sleep 3
+  done
+  echo "  ok: $what ($((t - end + SECONDS))s)"
+}
+jp() { K -n "$1" get egress "$2" -o jsonpath="$3"; }
+has() { [[ " $STEPS " == *" $1 "* ]]; }
+GROUP=$(awk -F'"' '/^const Group/{print $2}' internal/apigroup/apigroup.go)
+# The API group of the previous version. The operator reads only objects of
+# its own group, so a step that hands an installation of $OLD_REF over to the
+# operator of this tree cannot work across a group change: it is skipped
+# (old_ref_step), with the reason printed. Empty: the ref has no group
+# constant (the step then runs and fails on its own if the ref is unusable).
+OLD_GROUP=$(git show "$OLD_REF:internal/apigroup/apigroup.go" 2>/dev/null | awk -F'"' '/^const Group/{print $2}' || true)
+SKIPPED=""
+# old_ref_step <step>: the step is requested and can run against $OLD_REF.
+old_ref_step() {
+  has "$1" || return 1
+  [ -z "$OLD_GROUP" ] || [ "$OLD_GROUP" = "$GROUP" ] && return 0
+  if [[ " $SKIPPED " != *" $1 "* ]]; then
+    SKIPPED="$SKIPPED $1"
+    log "SKIPPED: $1 - $OLD_REF has the API group $OLD_GROUP, this tree has $GROUP; the operator does not read objects of another group, so it cannot take over an installation of $OLD_REF (set E2E_OLD_REF to a ref with the group $GROUP to run the step)"
+  fi
+  return 1
+}
+cleanup() {
+  if [ "${E2E_KEEP:-}" = 1 ]; then echo "cluster kept: KUBECONFIG=$KUBECONFIG"; return; fi
+  docker rm -f e2e-awg >/dev/null 2>&1 || true
+  k3d cluster delete "$CL" >/dev/null 2>&1 || true
+  git -C "$ROOT" worktree remove --force "$WORK/old" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+log "egress image"
+TAG1=e2e-$(git rev-parse --short HEAD 2>/dev/null || echo dev)
+IMG=egress.local/egress
+sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
+secret=()
+[ -n "${E2E_NETRC:-}" ] && secret=(--secret "id=netrc,src=$E2E_NETRC")
+docker build -q ${secret[@]+"${secret[@]}"} --build-arg VERSION="$TAG1" -f "$WORK/Dockerfile" -t "$IMG:$TAG1" . >/dev/null
+docker tag "$IMG:$TAG1" "$IMG:${TAG1}-b" # a "new version" for the rollout: same code, another tag
+IMAGES=("$IMG:$TAG1" "$IMG:${TAG1}-b")
+if old_ref_step layout; then
+  log "previous version $OLD_REF (image and chart) for the layout step"
+  git worktree add -q --detach "$WORK/old" "$OLD_REF"
+  sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" "$WORK/old/deploy/Dockerfile" > "$WORK/Dockerfile.old"
+  docker build -q ${secret[@]+"${secret[@]}"} --build-arg VERSION="$OLD_REF" -f "$WORK/Dockerfile.old" -t "$IMG:old" "$WORK/old" >/dev/null
+  IMAGES+=("$IMG:old")
+fi
+
+log "bannin agent"
+PEERS=${E2E_BANNIN_BIN:-}
+if [ -z "$PEERS" ]; then
+  PEERS=$WORK/bannin
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$PEERS" ./bannin/cmd/bannin
+fi
+
+log "k3d cluster $CL"
+k3d cluster delete "$CL" >/dev/null 2>&1 || true
+k3d cluster create "$CL" --image "$K3S_IMAGE" --agents 3 --no-lb --subnet "$SUBNET" \
+  --k3s-arg '--disable=traefik@server:0' --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait >/dev/null
+k3d kubeconfig get "$CL" > "$KUBECONFIG"
+docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
+k3d image import "${IMAGES[@]}" "$CURL_IMAGE" -c "$CL" >/dev/null
+K get nodes
+NODES=$(K get nodes --no-headers | wc -l | tr -d ' ')
+
+log "VPN server: AmneziaWG container and bannin agent"
+docker rm -f e2e-awg >/dev/null 2>&1 || true
+docker run -d --name e2e-awg --platform linux/amd64 --network "k3d-$CL" --ip "$AWG_IP" \
+  --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+  --entrypoint sh "$AWG_IMAGE" -c 'tail -f /dev/null' >/dev/null
+docker cp "$PEERS" e2e-awg:/usr/local/bin/bannin
+docker cp hack/e2e/docker-shim.sh e2e-awg:/usr/local/bin/docker
+docker cp hack/e2e/awg-server.sh e2e-awg:/usr/local/bin/awg-server
+AGENT_PIN=$(docker exec e2e-awg sh -c 'mkdir -p /etc/bannin/tls && bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name e2e-agent -host '"$AWG_IP"' 2>&1' | grep -o 'sha256:[A-Za-z0-9+/=]*' | head -1)
+[ -n "$AGENT_PIN" ] || fail "agent fingerprint not received"
+# The interface comes up at once; the agent clients are added as the
+# controllers' fingerprints become known.
+CLIENTS=("sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=@e2e") # agent clients: fingerprint@cluster
+docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}"
+SERVER_KEY=$(docker exec e2e-awg awg show awg0 public-key)
+echo "  server $AWG_IP:33355, server key $SERVER_KEY, agent $AGENT_PIN"
+
+# agent_allow <fingerprint> <cluster>: the agent accepts this client for this
+# cluster (an existing entry of the fingerprint is replaced).
+agent_allow() {
+  local c out=()
+  for c in "${CLIENTS[@]}"; do [ "${c%@*}" = "$1" ] || out+=("$c"); done
+  CLIENTS=("${out[@]}" "$1@$2")
+  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}"
+}
+# slots <cluster>: slots of a cluster at the agent.
+slots() { docker exec e2e-awg bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk 'NR>1{print $1}' | grep -c "^$1/" || true; }
+# egress_yaml <ns> <name> [mode] [count] [extra peers fields]: an Egress for the e2e VPN server.
+egress_yaml() {
+  cat <<YAML
+apiVersion: $GROUP/v1alpha1
+kind: Egress
+metadata: {name: $2, namespace: $1}
+spec:
+  copies: {mode: ${3:-fixed}, count: ${4:-2}, changeInterval: 20s}
+  peers: {interval: 10s${5:+, $5}}
+  rollout: {soak: 20s, pause: 5s}
+  servers:
+    - name: vpn-1
+      endpoint: "$AWG_IP:33355"
+      serverPublicKey: "$SERVER_KEY"
+      agent: {url: "https://$AWG_IP:7443", pins: ["$AGENT_PIN"]}
+      title: e2e
+  health: {interval: 5s}
+YAML
+}
+fingerprint_known() { [ -n "$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')" ] && [ -n "$(jp "$1" "$2" '{.status.peers.cluster}')" ]; }
+# register <ns> <name>: wait for the controller fingerprint and the cluster in
+# status and allow them at the agent.
+register() {
+  wait_for 240 "$1/$2: controller client fingerprint and peers cluster in status" fingerprint_known "$1" "$2"
+  local pin cluster
+  pin=$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')
+  cluster=$(jp "$1" "$2" '{.status.peers.cluster}')
+  echo "  $1/$2: client $pin, cluster $cluster; registering it with the agent"
+  agent_allow "$pin" "$cluster"
+}
+# pc <ns> <name>: the peers cluster the object's controller was given
+# (status.peers.cluster). The default ends with an identifier of the
+# Kubernetes cluster, so the steps never compute it from the names: they read
+# it here, each at its start (a step can be run alone, E2E_STEPS), and before
+# the object is deleted. Use it in an assignment of its own (CA=$(pc ...)): a
+# missing value then stops the run.
+pc() {
+  local c
+  c=$(jp "$1" "$2" '{.status.peers.cluster}') || fail "$1/$2: the Egress object cannot be read"
+  [ -n "$c" ] || fail "$1/$2: no status.peers.cluster"
+  printf '%s' "$c"
+}
+verdict_is() { [ "$(jp "$1" "$2" '{.status.verdict}{.status.ready}')" = "ok$3" ]; }
+wait_ok() { wait_for "${4:-360}" "$1/$2: verdict ok, instances $3" verdict_is "$1" "$2" "$3"; }
+# client <ns>: a curl pod in the namespace.
+client() {
+  K -n "$1" get pod e2e-client >/dev/null 2>&1 || K -n "$1" run e2e-client --image="$CURL_IMAGE" --restart=Never --command -- sleep 7200 >/dev/null
+  wait_for 120 "client pod in $1" K -n "$1" wait --for=condition=Ready pod/e2e-client --timeout=5s
+}
+# through <ns> <egress>: HTTPS through the proxy of the Egress from its namespace.
+through() {
+  K -n "$1" exec e2e-client -- curl -sS -m 20 -x "http://$2.$1.svc:8888" -o /dev/null -w "  $1/$2: HTTP CONNECT %{http_code}\n" https://www.gstatic.com/generate_204 || fail "HTTP CONNECT through $1/$2"
+}
+reason_is() { [ "$(K -n "$1" get egress "$2" -o jsonpath='{.status.conditions[?(@.type=="Reconciled")].reason}')" = "$3" ]; }
+gone() { ! K "$@" >/dev/null 2>&1; }
+node_readers() { K get clusterrolebinding "$1" -o jsonpath='{range .subjects[*]}{.namespace}/{.name}{" "}{end}'; }
+op_sa=system:serviceaccount:$OPNS:egress-operator
+ALLOW=e2e.example.com/egress=allowed
+helm_new() { helm --kube-context "k3d-$CL" "$@" --set image.repository=$IMG --set image.tag="$TAG1"; }
+
+if has install; then
+  log "helm install into $OPNS (watch.mode all, the admission policies on)"
+  # The operator may act only in namespaces labelled $ALLOW (admissionPolicy.namespaceLabel).
+  helm_new install egress charts/watari -n $OPNS --create-namespace --set admissionPolicy.enabled=true \
+    --set-string admissionPolicy.namespaceLabel=$ALLOW --wait --timeout 3m >/dev/null
+  K -n $OPNS get deploy,pods
+  for n in $NS $NSB e2e-c e2e-legacy; do K create namespace $n >/dev/null; K label namespace $n $ALLOW >/dev/null; done
+fi
+
+if has managed; then
+  log "Egress $NS/e2e: fixed, 2 instances, keySource: managed, peers.cluster by default"
+  egress_yaml $NS e2e | K apply -f -
+  register $NS e2e
+  CA=$(pc $NS e2e)
+  # The default: <namespace>-<name>-<first 6 hex characters of the UID of the
+  # kube-system namespace> (the operator of watch.mode all may read it).
+  KUBE_ID=$(K get namespace kube-system -o jsonpath='{.metadata.uid}' | cut -c1-6)
+  [ ${#KUBE_ID} = 6 ] || fail "UID of the kube-system namespace not read"
+  [ "$CA" = "$NS-e2e-$KUBE_ID" ] || fail "default peers cluster is $CA, expected $NS-e2e-$KUBE_ID"
+  wait_ok $NS e2e 2/2
+  echo "  slots at the agent: $(slots "$CA") in cluster $CA"
+  [ "$(slots "$CA")" -ge 2 ] || fail "fewer than two slots"
+  log "HTTPS through the proxy (HTTP CONNECT and SOCKS5) from a pod in the Egress namespace"
+  client $NS
+  K -n $NS exec e2e-client -- curl -sS -m 20 -x "http://e2e.$NS.svc:8888" https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)=' | sed 's/^ip=.*/ip=<exit address>/' || fail "HTTP CONNECT through the proxy"
+  K -n $NS exec e2e-client -- curl -sS -m 20 --socks5-hostname "e2e.$NS.svc:1080" -o /dev/null -w '  SOCKS5: HTTP %{http_code}\n' https://www.gstatic.com/generate_204 || fail "SOCKS5 through the proxy"
+  log "controller NetworkPolicy: the operator pods of $OPNS get in (status above), other pods do not"
+  [ -z "$(jp $NS e2e '{.status.controller.pollError}')" ] || fail "the operator cannot reach the controller: $(jp $NS e2e '{.status.controller.pollError}')"
+  K -n $OPNS run np-probe --image="$CURL_IMAGE" --restart=Never --command -- curl -sS -m 5 "http://e2e-controller.$NS.svc:9090/healthz" >/dev/null
+  wait_for 60 "probe pod in $OPNS finished" sh -c "kubectl --context k3d-$CL -n $OPNS get pod np-probe -o jsonpath='{.status.phase}' | grep -qE 'Succeeded|Failed'"
+  [ "$(K -n $OPNS get pod np-probe -o jsonpath='{.status.phase}')" = Failed ] || fail "a pod of $OPNS without the operator label reached the controller"
+  echo "  a pod in $OPNS without the operator label: connection refused by the NetworkPolicy"
+  K -n $NS exec e2e-client -- curl -sS -m 5 -o /dev/null "http://e2e-controller.$NS.svc:9090/healthz" 2>/dev/null && fail "a client pod reached the controller service port"
+  echo "  a client pod in $NS: blocked as well (only the operator and the controller replicas)"
+  K -n $OPNS delete pod np-probe --wait=false >/dev/null
+  K -n $NS port-forward svc/e2e-controller 19090:9090 >/dev/null 2>&1 & PF=$!
+  sleep 3
+  curl -sS -m 10 "http://127.0.0.1:19090/?format=text&lang=en" | head -12 | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<address>/g' || true
+  kill $PF 2>/dev/null || true
+  msg=$(jp $NS e2e '{.status.message}')
+  echo "  status.message: $msg"
+  printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~]' && fail "status.message is not English (operator default language)"
+  echo "  status.rollout.hint / promote command: $(K -n $NS get cm e2e-controller-config -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
+fi
+
+if has multi; then
+  log "more objects: $NSB/e2e (the same name, daemonset mode) and $NS/e2e2 (the same namespace)"
+  egress_yaml $NSB e2e daemonset | K apply -f -
+  egress_yaml $NS e2e2 fixed 1 | K apply -f -
+  register $NSB e2e
+  register $NS e2e2
+  CA=$(pc $NS e2e)
+  CB=$(pc $NSB e2e)
+  CA2=$(pc $NS e2e2)
+  [ "$CA" != "$CB" ] && [ "$CA" != "$CA2" ] && [ "$CB" != "$CA2" ] || fail "default peers clusters coincide: $CA $CB $CA2"
+  wait_ok $NSB e2e "$NODES/$NODES" 600
+  wait_ok $NS e2e2 1/1
+  client $NSB
+  through $NS e2e2
+  through $NSB e2e
+  K get egress -A
+  echo "  slots: $CA $(slots "$CA"), $CB $(slots "$CB"), $CA2 $(slots "$CA2")"
+  [ "$(slots "$CB")" = "$NODES" ] || fail "$CB: $(slots "$CB") slots, expected $NODES (named after the nodes)"
+  readers=$(node_readers egress-operator-controller-nodes)
+  echo "  node-reader binding: $readers"
+  for s in $NS/egress-controller-e2e $NSB/egress-controller-e2e $NS/egress-controller-e2e2; do
+    [[ " $readers " == *" $s "* ]] || fail "node-reader binding lacks $s"
+  done
+  echo "  per-object ServiceAccounts and RoleBindings (owner: their Egress):"
+  K get sa,rolebinding -A -l app.kubernetes.io/managed-by=egress-operator -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
+fi
+
+# copies_images: the images of the e2e instances (one line per pod).
+copies_images() { K -n $NS get pods -l app.kubernetes.io/name=egress,app.kubernetes.io/instance=e2e -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
+phase_is() { [ "$(jp $NS e2e '{.status.rollout.phase}')" = "$1" ]; }
+rollout_done() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qv -- "${TAG1}-b"; }
+
+if has rollout; then
+  log "rollout: spec.image.tag ${TAG1}-b; canary, promotion gate"
+  K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"image\":{\"tag\":\"${TAG1}-b\"}}}"
+  wait_for 300 "canary verified, rollout awaiting promotion" phase_is waiting_promotion
+  n_new=$(copies_images | grep -c -- "${TAG1}-b" || true)
+  [ "$n_new" = 1 ] || fail "$n_new instances on the new version before promotion (expected exactly the canary)"
+  echo "  on the new version: 1 of $(copies_images | wc -l | tr -d ' '); hint: $(jp $NS e2e '{.status.rollout.hint}')"
+  jp $NS e2e '{.status.rollout.hint}' | grep -q -- "-n $NS " || fail "status.rollout.hint without the object namespace"
+  log "promotion: kubectl annotate egress e2e $GROUP/promote=${TAG1}-b"
+  K -n $NS annotate egress e2e "$GROUP/promote=${TAG1}-b" --overwrite
+  wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
+  copies_images
+fi
+
+ds_ready() { [ "$(K -n $NS get ds e2e-node -o jsonpath='{.status.numberReady}' 2>/dev/null)" = "$NODES" ] && [ "$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas}')" = 0 ] && verdict_is $NS e2e "$NODES/$NODES"; }
+fixed_again() { gone -n $NS get ds e2e-node && verdict_is $NS e2e 2/2; }
+slots_are() { [ "$(slots "$1")" = "$2" ]; }
+
+if has daemonset; then
+  log "daemonset mode: one instance per node (the controller runs the DaemonSet), then back to fixed"
+  CA=$(pc $NS e2e)
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"daemonset"}}}'
+  wait_for 600 "DaemonSet e2e-node: $NODES instances, StatefulSet 0, verdict ok" ds_ready
+  K -n $NS get ds e2e-node -o jsonpath='  DaemonSet owner: {.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}{"\n"}'
+  wait_for 120 "slots of $CA named after the nodes ($NODES)" slots_are "$CA" "$NODES"
+  if has multi; then
+    CB=$(pc $NSB e2e)
+    [ "$(slots "$CB")" = "$NODES" ] || fail "$CB lost slots while $NS/e2e ran a DaemonSet on the same nodes"
+    echo "  two daemonset objects at once: $CA/<node> and $CB/<node>, $NODES each"
+    verdict_is $NSB e2e "$NODES/$NODES" || fail "$NSB/e2e not ok"
+  fi
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
+  wait_for 600 "back to fixed: StatefulSet 2, DaemonSet deleted, verdict ok" fixed_again
+fi
+
+if has conflict; then
+  # The agent refuses a config with one cluster under two clients, so the
+  # second client is allowed only once the object asks for its own cluster.
+  # The clashing object asks for the cluster $NS/e2e really holds (its
+  # status), whatever the default formula gives.
+  CA=$(pc $NS e2e)
+  log "peers cluster conflict: e2e-c/clash asks for $CA (the cluster of $NS/e2e) at the same agent"
+  mkdir -p "$WORK/clash" && chmod 777 "$WORK/clash"
+  docker run --rm -v "$WORK/clash:/out" "$IMG:$TAG1" controller keygen -cert /out/tls.crt -key /out/tls.key -name clash >"$WORK/clash/keygen.txt"
+  CLASH_PIN=$(grep -o 'sha256:[A-Za-z0-9+/=]*' "$WORK/clash/keygen.txt" | head -1)
+  K -n e2e-c create secret tls clash-client --cert="$WORK/clash/tls.crt" --key="$WORK/clash/tls.key" >/dev/null
+  before=$(slots "$CA")
+  [ "$before" -gt 0 ] || fail "$CA: no slots before the conflict"
+  egress_yaml e2e-c clash fixed 2 "cluster: $CA, clientSecretName: clash-client" | K apply -f -
+  wait_for 60 "e2e-c/clash: Reconciled=False PeersClusterConflict" reason_is e2e-c clash PeersClusterConflict
+  clash_msg=$(K -n e2e-c get egress clash -o jsonpath='{.status.conditions[?(@.type=="Reconciled")].message}')
+  echo "  message: $clash_msg"
+  [[ "$clash_msg" == *"$CA"* && "$clash_msg" == *"$NS/e2e"* ]] || fail "the conflict message names neither the cluster $CA nor $NS/e2e"
+  [ "$(pc $NS e2e)" = "$CA" ] || fail "$NS/e2e lost its cluster $CA"
+  K -n e2e-c get events --field-selector reason=PeersClusterConflict -o custom-columns=REASON:.reason,OBJECT:.involvedObject.name --no-headers | head -2
+  sleep 40 # several slot reconciliations of the first object
+  for o in deploy/clash-controller sts/clash cm/clash-controller-config sa/egress-controller-clash; do
+    gone -n e2e-c get $o || fail "e2e-c: $o created despite the conflict"
+  done
+  after=$(slots "$CA")
+  [ "$after" = "$before" ] && verdict_is $NS e2e 2/2 || fail "$NS/e2e affected by the conflicting object: slots $before -> $after"
+  echo "  nothing of e2e-c/clash applied; $NS/e2e keeps its $after slots, verdict ok"
+  log "conflict fixed: e2e-c/clash gets its own cluster"
+  agent_allow "$CLASH_PIN" e2e-c-clash
+  K -n e2e-c patch egress clash --type merge -p '{"spec":{"peers":{"cluster":"e2e-c-clash"}}}'
+  wait_ok e2e-c clash 2/2
+  [ "$(slots "$CA")" = "$before" ] || fail "$NS/e2e slots changed"
+  K -n e2e-c delete egress clash --wait=false
+  wait_for 300 "e2e-c/clash deleted, its slots released" sh -c "! kubectl --context k3d-$CL -n e2e-c get egress clash >/dev/null 2>&1"
+  [ "$(slots e2e-c-clash)" = 0 ] || fail "e2e-c-clash: slots left"
+  [ "$(slots "$CA")" = "$before" ] || fail "$NS/e2e lost slots when e2e-c/clash was deleted"
+  K delete namespace e2e-c --wait=false >/dev/null
+fi
+
+# can <expected yes|no> <verb> <resource>[/<name>] [args...] as the subject in
+# $AS (a subresource is --subresource=..., "resource/x" is a resource name).
+can() {
+  local want=$1; shift
+  local got
+  got=$(K auth can-i --as="$AS" "$@" 2>/dev/null || true)
+  printf '    %-3s %s\n' "$got" "$*"
+  [ "$got" = "$want" ] || fail "can-i $* as $AS: $got, expected $want"
+}
+# denied <description> <kubectl args...>: the request (server dry run) is rejected.
+denied() {
+  local what=$1; shift
+  local out
+  if out=$(K "$@" --as="$op_sa" --dry-run=server -o name 2>&1); then fail "accepted: $what"; fi
+  local by
+  by=$(grep -oE "ValidatingAdmissionPolicy '[^']*'" <<<"$out" | head -1 || true)
+  [ -n "$by" ] || by=$(grep -oE "attempting to grant RBAC permissions not currently held|forbidden" <<<"$out" | head -1 || true)
+  printf '    denied: %s (%s)\n' "$what" "$by"
+}
+
+if has security; then
+  log "permissions of the operator ($op_sa), watch.mode all"
+  AS=$op_sa
+  can yes create deployments -n $NS
+  can yes create deployments -n kube-system
+  can yes create secrets -n kube-system
+  can no get secrets -n $NS
+  can no list secrets -A
+  can no create pods -n $NS
+  can no create pods --subresource=exec -n $NS
+  can no get pods -n $NS
+  can no delete deployments -n $NS
+  can no delete statefulsets -n $NS
+  can no update roles -n $NS
+  can no create roles -n $NS
+  can no update rolebindings -n $NS
+  can no delete rolebindings -n $NS
+  can no create clusterrolebindings
+  can no create clusterroles
+  can yes update clusterrolebindings/egress-operator-controller-nodes
+  can no update clusterrolebindings/cluster-admin
+  can yes bind clusterroles/egress-operator-controller
+  can no bind clusterroles/admin
+  can no bind clusterroles/cluster-admin
+  can no escalate clusterroles
+  can no create serviceaccounts --subresource=token -n $NS
+  can no impersonate serviceaccounts
+  can no get nodes
+  can yes get namespaces/kube-system # the cluster identifier of the default peers cluster
+  can no get namespaces/$NS
+  can no list namespaces
+  can no update namespaces/kube-system
+  can no create namespaces
+  can no delete namespaces
+  log "permissions of a controller (egress-controller-e2e in $NS)"
+  AS=system:serviceaccount:$NS:egress-controller-e2e
+  can yes update daemonsets -n $NS
+  can yes update statefulsets --subresource=scale -n $NS
+  can no update daemonsets -n $NSB
+  can no update statefulsets --subresource=scale -n kube-system
+  can yes list nodes
+  can no get secrets -n $NS
+  can no get configmaps -n $NS
+  can no create pods -n $NS
+  log "admission policies: what the operator's RBAC allows but the policy does not"
+  denied "Deployment without the operator label and Egress owner" -n $NS create deployment x --image=busybox
+  denied "Secret without the operator label and owner" -n $NS create secret generic x --from-literal=a=b
+  denied "RoleBinding of the default ServiceAccount to the controller role" -n $NS create rolebinding egress-controller-x --clusterrole=egress-operator-controller --serviceaccount=$NS:default
+  denied "RoleBinding to admin (RBAC escalation check)" -n $NS create rolebinding x --clusterrole=admin --serviceaccount=$NS:default
+  denied "deleting kube-dns" -n kube-system delete service kube-dns
+  K -n $NS create service clusterip foreign --tcp=80 >/dev/null
+  denied "deleting a Service of $NS not owned by the operator" -n $NS delete service foreign
+  uid=$(K -n $NS get egress e2e -o jsonpath='{.metadata.uid}')
+  cat > "$WORK/priv.yaml" <<YAML
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: priv
+  namespace: $NS
+  labels: {app.kubernetes.io/managed-by: egress-operator, $GROUP/egress: e2e}
+  ownerReferences: [{apiVersion: $GROUP/v1alpha1, kind: Egress, name: e2e, uid: "$uid", controller: true}]
+spec:
+  selector: {matchLabels: {app: priv}}
+  template:
+    metadata: {labels: {app: priv}}
+    spec:
+      serviceAccountName: egress-controller-e2e
+      hostNetwork: true
+      containers: [{name: c, image: busybox, securityContext: {privileged: true}}]
+YAML
+  denied "Deployment with the label and owner but hostNetwork and a privileged container" create -f "$WORK/priv.yaml"
+  sed -e 's/      hostNetwork: true//' -e 's/, securityContext: {privileged: true}//' -e 's/egress-controller-e2e/default/' "$WORK/priv.yaml" > "$WORK/priv2.yaml"
+  denied "Deployment under a ServiceAccount other than its controller's" create -f "$WORK/priv2.yaml"
+  # The same Deployment, valid in every other respect: only the namespace rules can refuse it.
+  svc_in() { sed -e "s/      serviceAccountName: default/      serviceAccountName: egress-controller-e2e/" -e "s/  namespace: $NS/  namespace: $1/" "$WORK/priv2.yaml"; }
+  svc_in kube-system > "$WORK/ks.yaml"; svc_in default > "$WORK/def.yaml"
+  denied "otherwise valid Deployment in kube-system (admissionPolicy.deniedNamespaces)" create -f "$WORK/ks.yaml"
+  denied "otherwise valid Deployment in an unlabelled namespace (admissionPolicy.namespaceLabel)" create -f "$WORK/def.yaml"
+  svc_in $NS > "$WORK/ok.yaml"
+  K create -f "$WORK/ok.yaml" --as="$op_sa" --dry-run=server -o name >/dev/null || fail "the same Deployment in $NS is refused (the policies are too strict)"
+  echo "    accepted: the same Deployment in $NS (labelled namespace with an Egress owner)"
+  cat > "$WORK/token.yaml" <<YAML
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/service-account-token
+metadata:
+  name: token
+  namespace: $NS
+  labels: {app.kubernetes.io/managed-by: egress-operator}
+  annotations: {kubernetes.io/service-account.name: default}
+  ownerReferences: [{apiVersion: $GROUP/v1alpha1, kind: Egress, name: e2e, uid: "$uid", controller: true}]
+YAML
+  denied "Secret of type service-account-token with the label and owner" create -f "$WORK/token.yaml"
+fi
+
+if has delete; then
+  log "deleting $NS/e2e2: the finalizer releases the slots, the garbage collector removes the objects, the node-reader entry goes"
+  CA=$(pc $NS e2e)
+  CB=$(pc $NSB e2e)
+  CA2=$(pc $NS e2e2) # read before the object goes
+  before=$(slots "$CA2")
+  echo "  slots of $CA2 before deletion: $before"
+  K -n $NS delete egress e2e2 --wait=false
+  wait_for 300 "Egress object deleted (finalizer removed)" gone -n $NS get egress e2e2
+  [ "$(slots "$CA2")" = 0 ] || fail "slots left at the agent"
+  echo "  slots of $CA2 after deletion: 0; other clusters: $CA $(slots "$CA"), $CB $(slots "$CB")"
+  wait_for 180 "all e2e2 objects removed (with its ServiceAccount and RoleBinding)" sh -c "[ -z \"\$(kubectl --context k3d-$CL -n $NS get sts,ds,deploy,svc,cm,pdb,netpol,secret,sa,rolebinding -l app.kubernetes.io/instance=e2e2 -o name)\" ]"
+  wait_for 30 "node-reader binding without $NS/egress-controller-e2e2" sh -c "! kubectl --context k3d-$CL get clusterrolebinding egress-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw egress-controller-e2e2"
+  K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=e2e2 -o custom-columns=REASON:.reason,MESSAGE:.message | tail -4
+fi
+
+if has nsdelete; then
+  log "deleting namespace $NSB with an Egress inside: the namespace goes away, no finalizer hangs"
+  CB=$(pc $NSB e2e) # read before the namespace goes
+  t0=$SECONDS
+  K delete namespace $NSB --wait=false >/dev/null
+  wait_for 240 "namespace $NSB deleted" gone get namespace $NSB
+  echo "  namespace gone after $((SECONDS - t0))s; slots of $CB at the agent: $(slots "$CB") (released, or left to the agent lease)"
+  K -n $OPNS logs -l app.kubernetes.io/name=egress-operator --tail=400 2>/dev/null | grep "\"egress\":\"$NSB/e2e\"" | grep '"msg":"event"' | sed -E 's/.*"reason":"([A-Za-z]+)".*/    event: \1/' | sort -u
+  wait_for 30 "node-reader binding without $NSB" sh -c "! kubectl --context k3d-$CL get clusterrolebinding egress-operator-controller-nodes -o jsonpath='{.subjects[*].namespace}' | grep -qw $NSB"
+fi
+
+if has migrate; then
+  MNS=e2e-legacy
+  . hack/e2e/migrate.sh
+fi
+
+if has modes; then
+  log "watch modes: remove the all-namespaces release (the CRD and the objects stay)"
+  for o in $(K get egress -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{" "}{end}'); do
+    K -n "${o%/*}" delete egress "${o#*/}" --wait=false
+  done
+  wait_for 300 "no Egress objects left" sh -c "[ -z \"\$(kubectl --context k3d-$CL get egress -A -o name)\" ]"
+  helm --kube-context "k3d-$CL" uninstall egress -n $OPNS --wait >/dev/null
+  K get crd "egresses.$GROUP" >/dev/null || fail "the CRD was deleted with the release"
+  echo "  release removed, CRD kept (crds.keep)"
+  K create namespace e2e-x >/dev/null
+  untouched() { [ -z "$(K -n e2e-x get egress e2e -o jsonpath='{.status.verdict}{.metadata.finalizers}')" ]; }
+
+  log "watch.mode own: release eown in e2e-own"
+  K create namespace e2e-own >/dev/null
+  helm_new install eown charts/watari -n e2e-own --set watch.mode=own --set crds.enabled=false --wait --timeout 3m >/dev/null
+  egress_yaml e2e-own e2e fixed 1 | K apply -f -
+  egress_yaml e2e-x e2e fixed 1 | K apply -f -
+  register e2e-own e2e
+  wait_ok e2e-own e2e 1/1
+  client e2e-own
+  through e2e-own e2e
+  untouched || fail "e2e-x/e2e handled by an operator that watches only e2e-own"
+  echo "  e2e-x/e2e (not watched): no status, no finalizer"
+  AS=system:serviceaccount:e2e-own:eown-egress-operator
+  can yes create deployments -n e2e-own
+  can no create deployments -n e2e-x
+  can no list egresses.$GROUP -A
+  can no bind clusterroles/eown-egress-operator-controller
+  can yes update clusterrolebindings/eown-egress-operator-controller-nodes
+  # own mode with controllerNodeAccess (the default): the small ClusterRole
+  # also lets the operator read the cluster identifier, so the default is
+  # the same kind of value as in watch.mode all
+  can yes get namespaces/kube-system
+  can no get namespaces/e2e-x
+  can no list namespaces
+  KUBE_ID=$(K get namespace kube-system -o jsonpath='{.metadata.uid}' | cut -c1-6)
+  [ "$(pc e2e-own e2e)" = "e2e-own-e2e-$KUBE_ID" ] || fail "watch.mode own: default peers cluster $(pc e2e-own e2e), expected e2e-own-e2e-$KUBE_ID"
+  K -n e2e-own delete egress e2e --wait=false
+  wait_for 300 "e2e-own/e2e deleted" gone -n e2e-own get egress e2e
+  helm --kube-context "k3d-$CL" uninstall eown -n e2e-own --wait >/dev/null
+
+  log "watch.mode list: release elist in $OPNS watching e2e-l1, e2e-l2"
+  K create namespace e2e-l1 >/dev/null
+  K create namespace e2e-l2 >/dev/null
+  helm_new install elist charts/watari -n $OPNS --set watch.mode=list --set 'watch.namespaces={e2e-l1,e2e-l2}' --set crds.enabled=false --wait --timeout 3m >/dev/null
+  egress_yaml e2e-l2 e2e fixed 1 | K apply -f -
+  register e2e-l2 e2e
+  wait_ok e2e-l2 e2e 1/1
+  client e2e-l2
+  through e2e-l2 e2e
+  untouched || fail "e2e-x/e2e handled by an operator that watches e2e-l1,e2e-l2"
+  echo "  e2e-x/e2e (not in the list): no status, no finalizer"
+  K -n e2e-l2 get rolebinding egress-controller-e2e -o jsonpath='  controller RoleBinding: {.roleRef.kind}/{.roleRef.name}{"\n"}'
+  AS=system:serviceaccount:$OPNS:elist-egress-operator
+  can yes create deployments -n e2e-l1
+  can yes create deployments -n e2e-l2
+  can no create deployments -n e2e-x
+  can no create deployments -n $OPNS
+  can yes bind roles/elist-egress-operator-controller -n e2e-l2
+  can no bind clusterroles/elist-egress-operator-controller
+  can yes get namespaces/kube-system
+  can no list namespaces
+  K -n e2e-l2 delete egress e2e --wait=false
+  wait_for 300 "e2e-l2/e2e deleted" gone -n e2e-l2 get egress e2e
+  helm --kube-context "k3d-$CL" uninstall elist -n $OPNS --wait >/dev/null
+  K -n e2e-x delete egress e2e --wait=false
+  wait_for 60 "e2e-x/e2e (never handled) deleted at once" gone -n e2e-x get egress e2e
+fi
+
+if old_ref_step layout; then
+  . hack/e2e/layout.sh
+fi
+if [ -n "$SKIPPED" ]; then
+  log "done: steps ($STEPS) passed, except the skipped:$SKIPPED"
+else
+  log "done: all steps ($STEPS) passed"
+fi

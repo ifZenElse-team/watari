@@ -1,0 +1,41 @@
+[
+    {
+        "clientId": "jwmLXD+BElOJro8jE3FRNrdle3FYdyWHEjVqsqxZ6uI=",
+        "userData": {
+            "clientName": "alice laptop",
+            "creationDate": "Mon Dec 1 10:00:00 2026"
+        }
+    },
+    {
+        "clientId": "k0IgUFmNExQoKgFDIcxNJlcHTbNtvAVoIJSlg3FUZuU=",
+        "userData": {
+            "clientName": "Phone ✓ Ω",
+            "creationDate": "Tue Dec 2 11:00:00 2026",
+            "latestHandshake": "1 minute ago",
+            "dataReceived": "1.2 MiB",
+            "dataSent": "300 KiB",
+            "allowedIps": "10.8.1.3/32"
+        }
+    },
+    {
+        "userData": {
+            "creationDate": "Wed Dec 3 12:00:00 2026",
+            "clientName": "key order differs <&>"
+        },
+        "clientId": "rZDr4H+vFHulCkN6myF2J+gIJO0WNviyRQiSNON1kfA=",
+        "extra": [
+            1,
+            2,
+            {
+                "x": null
+            }
+        ]
+    },
+    {
+        "clientId": "Ki+Xu2dCRDVyJXB52b74qGE1zV0yv8st0TcGnrIvl5k=",
+        "userData": {
+            "clientName": "manual: egress-0",
+            "creationDate": "Wed Dec 9 09:00:00 2026"
+        }
+    }
+]

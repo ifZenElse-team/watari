@@ -1,0 +1,14 @@
+apiVersion: v2
+name: watari
+description: Operator for Egress — cluster egress through AmneziaWG VPN servers (HTTP and SOCKS5 proxy instances, in-process tunnels, no privileges).
+type: application
+# The chart version and the app version change together with the vX.Y.Z tag (the release workflow fills them in).
+version: 0.0.0-dev
+appVersion: "dev"
+kubeVersion: ">=1.30.0-0"
+home: https://github.com/ifZenElse-team/watari
+sources:
+  - https://github.com/ifZenElse-team/watari
+keywords: [egress, proxy, amneziawg, wireguard, operator]
+annotations:
+  artifacthub.io/license: MIT

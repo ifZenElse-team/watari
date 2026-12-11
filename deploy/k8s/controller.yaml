@@ -1,0 +1,470 @@
+# egress controller: the same image in `controller` mode. It finds all
+# instances through the DNS of the headless Service egress-headless, polls
+# their /status and serves the combined state in a single request:
+#   curl http://egress-controller.egress.svc.cluster.local:9090/check
+#   kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/status
+# It observes (no tunnels, no proxy, no privileges), sends an alert when
+# egress is down entirely (alert block), manages the connections of managed
+# upstreams at the bannin agents (accounts block) and the number of egress
+# instances (scaling block: the only reason it needs the Kubernetes API; the
+# permissions are the ServiceAccount, Role and ClusterRole at the end of the
+# file).
+# It mirrors a production manifest (the namespace and the image digest are set
+# by your infrastructure).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: egress-controller-config
+  labels:
+    app.kubernetes.io/name: egress-controller
+data:
+  controller.yaml: |
+    # Language of human-readable texts: /status, /check and the web UI when a
+    # request does not ask for one (?lang=, Accept-Language; the web UI also
+    # has a switch), the alert, command output. en | ru; empty: en
+    # (EGRESS_LANG and the -lang flag override it). Logs are always English.
+    # Set language: ru to keep the Russian texts of an existing installation.
+    language: en
+    log_level: info
+    listen: ":9090"            # /status /check /healthz /readyz /metrics, / is a text table
+    # expected_instances is not set: with the scaling block the expected number
+    # of instances is the StatefulSet's spec.replicas (docs/reference.md,
+    # "Scaling"). Without the scaling block: expected_instances: 3 (= replicas
+    # of the StatefulSet egress).
+    # Expected upstreams and their order in responses (table columns). Only
+    # name: the server description (title, hosting, city, country) is set once,
+    # in the egress config (upstreams[].title/hosting/city/country); the exit
+    # address and country are measured. The old fields title/location/... are
+    # an error.
+    upstreams:
+      - name: vpn-1
+      - name: vpn-2
+      - name: vpn-3
+    discovery:
+      # All instance addresses, including those not ready (publishNotReadyAddresses: true).
+      # The trailing dot avoids walking the resolv.conf search domains.
+      dns: egress-headless.egress.svc.cluster.local.
+      port: 9090
+      # Pod names come from SRV _admin._tcp.<dns> (the Service port name): the
+      # instance name is known from the first cycle, before it answers. "": no SRV.
+      port_name: admin
+    poll:
+      interval: 5s
+      timeout: 3s
+      stale_after: 15s         # no answer for longer: the instance is "unreachable"
+      forget_after: 10m        # how long to show an instance that disappeared from DNS
+      unknown_after: 15s       # no cycle completed for longer: verdict unknown, /healthz 503
+    check:
+      max_wait: 10m            # limit of /check?wait=
+      max_waiters: 64          # concurrent waits; more get 429
+    verdict:
+      # Discrepancy kinds that turn the verdict into degraded (country_mismatch,
+      # exit_ip_changed, exit_ip_split, server_address_split, resolve_error,
+      # exit_stale). Empty: discrepancies are informational only (notes).
+      degrade_on: []
+    # The controller alert (docs/reference.md, "Alert"): critical lasting
+    # longer than hold sends a Telegram message, trying several paths.
+    alert:
+      enabled: false           # enable together with the secret (same bot and chat as the instances)
+      token_file: /etc/egress-telegram/token
+      chat_id: "-100XXXXXXXXXX"
+      thread_id: 0
+      prefix: cluster-a
+      # language: ru           # language of the alert; empty: the language above
+      hold: 60s                # how long critical (and recovery) must last
+      repeat: 30m              # "still unavailable"; 0s: no repeats
+      attempt_timeout: 5s
+      round_timeout: 30s
+      paths:
+        egress_pods: true      # the HTTP proxy of each egress instance at its pod address
+        proxy_port: 8888
+        egress_service: "egress.egress.svc.cluster.local.:8888"
+        direct_dns: true       # directly, to every address of api.telegram.org from the cluster DNS
+        # fallback_addresses: default: addresses of api.telegram.org from Telegram's networks
+        proxies: []            # additional HTTP proxies, http://host:port
+      peers:
+        # Controller replicas find each other here; one of them sends: the
+        # one with the lowest address among those answering /healthz.
+        dns: egress-controller-headless.egress.svc.cluster.local.
+        port: 9090
+    reload:
+      interval: 5s
+    # Controller replicas (leader election for the alert and for changes at
+    # the bannin agents). Empty: alert.peers.
+    replicas:
+      dns: egress-controller-headless.egress.svc.cluster.local.
+      port: 9090
+    # Managed connections (docs/reference.md, "Managed connections"): the
+    # controller registers the instances' slots at the bannin agents of the VPN
+    # servers and passes the server parameters to the instances. Only for
+    # upstreams with key_source: managed in the egress config; file-based ones
+    # are not touched. Without the block: observation only.
+    accounts:
+      cluster: cluster-a            # cluster in the slot name; allowed for the certificate in the agent config
+      instance_prefix: egress        # StatefulSet name: expected slots egress-0 ... egress-(expected_instances-1)
+      tls:
+        # The controller's own key pair: a certificate from your PKI (for
+        # example, a Vault PKI secret), renewed on the fly; the agent verifies it
+        # against the CA. Without a CA: a self-signed pair from
+        # `watari controller keygen` in a Secret.
+        cert_file: /etc/egress-controller/peers-tls/tls.crt
+        key_file: /etc/egress-controller/peers-tls/tls.key
+        # Verifying the agents (docs/reference.md, "Talking to agents: CA and
+        # pinned keys"): the CA for agents with a certificate from your PKI;
+        # agent key fingerprints from the file below (the key peers-pins.yaml of
+        # this ConfigMap, reloaded on the fly) and/or servers[].pins. With a
+        # fingerprint, the agent is accepted by it; with a CA too, by either.
+        # ca_file can be removed once every server has fingerprints.
+        ca_file: /etc/egress-controller/peers-tls/ca.crt
+        server_pins_file: /etc/egress-controller/peers-pins.yaml
+      servers:                       # directly, not through egress; port 7443 open to the cluster node addresses
+        - upstream: vpn-1
+          agent: "https://vpn-1.example.net:7443"   # placeholder: the agent of server vpn-1
+          # pins: ["sha256:..."]     # agent key fingerprint right here (instead of the file or together with it)
+        # - upstream: vpn-2
+        #   agent: "https://vpn-2.example.net:7443"
+      interval: 30s                  # reconciliation
+      renew_interval: 1h             # lease renewal (the agent's lease: 24h)
+      orphan_after: 30m              # an extra slot is deleted after this long
+      active_handshake: 3m           # a slot with a recent handshake is never deleted
+      pending_grace: 2m              # waiting for registration longer: issue account_pending
+      request_timeout: 15s
+      retry_max: 5m
+    # Web UI: read-only, live updates (docs/reference.md, "Web UI"). Disabled:
+    # port 8080 is not listened on. Enable it together with the secret
+    # egress-controller-ui and the Service egress-controller-ui
+    # (controller-ui.yaml); publish it only behind a VPN gateway over HTTPS.
+    # Enabling and disabling apply on the fly; changing listen needs a restart.
+    ui:
+      enabled: false
+      listen: ":8080"                # a separate port, not the service port 9090
+      title: cluster-a              # cluster name in the header
+      # Secret egress-controller-ui: password is a bcrypt hash
+      # (`watari controller ui-password`), session-secret is 32+ random bytes
+      # shared by both replicas (session signing). Reloaded on the fly;
+      # changing either resets all sessions.
+      password_file: /etc/egress-controller/ui/password
+      session_secret_file: /etc/egress-controller/ui/session-secret
+      session_ttl: 12h               # absolute session lifetime
+      idle_timeout: 30m              # no open page for longer: logged out
+      trusted_proxies: []            # gateway CIDRs: trust X-Forwarded-For/-Proto/-Host
+      max_connections: 16            # WebSockets per replica
+    # Number of egress instances (docs/reference.md, "Scaling"). The controller
+    # changes only the StatefulSet's spec.replicas through the scale
+    # subresource; the StatefulSet controller creates and deletes the
+    # instances (PDB and preStop as before). Without the block the number of
+    # instances is not touched and the controller does not use the Kubernetes API.
+    scaling:
+      mode: fixed              # fixed: exactly count (StatefulSet); daemonset: one instance on every eligible node (DaemonSet)
+      count: 3
+      # daemonset: the controller derives the DaemonSet egress-node from the
+      # StatefulSet pod template and runs it itself (it is not in git); the
+      # StatefulSet then has 0 instances. Switching fixed <-> daemonset is a
+      # single edit of mode, without interruption (docs/reference.md,
+      # "Scaling"). per-node is deprecated.
+      # mode: daemonset
+      # node_selector: {node-role: edge}   # labels of an eligible node (in addition to the pod template)
+      # daemonset: egress-node             # DaemonSet name
+      # switch_grace: 20m                  # time allowed for a mode switch; longer: degraded
+      manage: false            # false: dry run, only shows in /status what it would do
+      statefulset: egress      # = accounts.instance_prefix
+      change_interval: 2m      # at most one change per this interval
+      node_grace: 2m           # per-node: delay for "node gone/appeared/NotReady/cordoned"
+      kubernetes:              # default: from inside the cluster (the ServiceAccount token is reloaded)
+        stale_after: 90s       # API data older than this is "stale": do not scale down
+        request_timeout: 10s
+    # Rollout (docs/reference.md, "Rollout"): git declares the version (the
+    # image in the StatefulSet pod template; the StatefulSet uses updateStrategy
+    # OnDelete), the controller updates the canary, verifies it and awaits
+    # promotion, then the rest one at a time.
+    rollout:
+      promote: manual          # manual: await promotion; auto: continue by itself; "v1.5.0": this version is promoted (written by the CI job promote)
+      soak: 2m                 # how long the canary must stay healthy
+      pause: 30s               # how long each next instance waits before the following one
+      verify_timeout: 10m      # not healthy within this time: the rollout stops (degraded)
+      min_available: 0         # healthy instances while the next one is recreated; 0: all the others
+      # canary: ""             # which instance to update first; "": highest ordinal / last by node name
+  # Public key fingerprints of the bannin agents: "upstream: [sha256:...]", the
+  # output of `bannin keygen` / `bannin fingerprint` on the VPN server (public
+  # data). Two fingerprints for an upstream while the agent key is being
+  # replaced. Empty: agents are verified by the CA only (tls.ca_file).
+  peers-pins.yaml: |
+    # vpn-1: ["sha256:..."]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egress-controller
+  labels:
+    app.kubernetes.io/name: egress-controller
+spec:
+  # Two replicas on different nodes: they poll independently, one sends the
+  # alert (alert.peers). The controller has no state.
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: egress-controller
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: egress-controller
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      # The Kubernetes API is only for the scaling block: its own
+      # ServiceAccount with minimal permissions (below). Without the scaling
+      # block the token is not used.
+      serviceAccountName: egress-controller
+      automountServiceAccountToken: true
+      imagePullSecrets:
+        - name: registry-infra
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 10
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: egress-controller
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: egress
+          args: ["controller", "-config", "/etc/egress-controller/controller.yaml"]
+          env:
+            - name: GOMEMLIMIT
+              value: "40MiB"
+          ports:
+            - name: admin
+              containerPort: 9090
+            # Web UI (ui.listen); listened on only if ui.enabled.
+            - name: ui
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          # Polling three instances every 5s: CPU is a fraction of a percent of a
+          # core, memory about 10-20 MB (measured locally, see docs/reference.md).
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          startupProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            # /readyz: the first poll cycle has completed (successfully or not):
+            # even when all instances are down, the controller stays in the
+            # Service and answers "critical".
+            httpGet: {path: /readyz, port: admin}
+            periodSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            # /healthz: 503 if no poll cycle completed for longer than
+            # poll.unknown_after: a stuck controller gets restarted.
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: config
+              mountPath: /etc/egress-controller
+              readOnly: true
+            - name: telegram
+              mountPath: /etc/egress-telegram
+              readOnly: true
+            - name: peers-tls
+              mountPath: /etc/egress-controller/peers-tls
+              readOnly: true
+            - name: ui
+              mountPath: /etc/egress-controller/ui
+              readOnly: true
+      volumes:
+        # As a directory, not subPath: ConfigMap edits apply on the fly.
+        - name: config
+          configMap:
+            name: egress-controller-config
+        # Bot token: the secret egress-telegram (key token), the same as the
+        # instances use; read on every send.
+        - name: telegram
+          secret:
+            secretName: egress-telegram
+            defaultMode: 0400
+            optional: true
+        # The controller's client certificate for the bannin agents: a Secret
+        # issued by your PKI (for example, a Vault PKI role, uriSans
+        # spiffe://example/cluster-a/egress-controller, 24h lifetime) with the
+        # keys tls.crt, tls.key, ca.crt. As a directory, not subPath: renewed
+        # files are picked up on the fly. optional: without the secret the
+        # controller runs, and the manager shows an agent client error.
+        - name: peers-tls
+          secret:
+            secretName: egress-controller-peers-tls
+            defaultMode: 0400
+            optional: true
+        # Web UI password and session signing key (secret egress-controller-ui,
+        # keys password and session-secret). As a directory: a password change
+        # applies on the fly. optional: without the secret the controller runs;
+        # an enabled UI then lets nobody in (see the log).
+        - name: ui
+          secret:
+            secretName: egress-controller-ui
+            defaultMode: 0400
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-controller
+  labels:
+    app.kubernetes.io/name: egress-controller
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: egress-controller
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+---
+# Headless Service of the controller replicas: they find each other through
+# it (alert.peers.dns), so that only one sends the alert.
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-controller-headless
+  labels:
+    app.kubernetes.io/name: egress-controller
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: egress-controller
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+---
+# The controller's permissions in the Kubernetes API, only for the scaling
+# block (docs/operator.md, "Permissions and threat model"): the number of
+# StatefulSet instances, the instances' DaemonSet (daemonset mode), evicting
+# an instance during a rollout. No Secrets, no creating or deleting pods, no
+# exec, no other namespaces.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: egress-controller
+  labels:
+    app.kubernetes.io/name: egress-controller
+automountServiceAccountToken: false # only the controller pod mounts the token (automountServiceAccountToken: true there)
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: egress-controller
+  labels:
+    app.kubernetes.io/name: egress-controller
+rules:
+  # The instances' StatefulSet: spec.replicas, rolling update (revisions,
+  # partition), the pod template (nodeSelector, nodeAffinity, tolerations for
+  # per-node), managedFields (the time of its own last change). Only this
+  # StatefulSet: list/watch with fieldSelector metadata.name, so that
+  # resourceNames applies to them too.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    resourceNames: ["egress"]
+    verbs: ["list", "watch"]
+  # Changing the number of instances: GET (resourceVersion for optimistic
+  # locking) and PUT of the scale subresource. The pod template, the image and
+  # partition cannot be changed through scale: only spec.replicas.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    resourceNames: ["egress"]
+    verbs: ["get", "update"]
+  # Instance pods: readiness (and how long it has lasted), node,
+  # Pending/Terminating, version (revision, template hash), for the decisions
+  # "may we scale down", rollouts, "the pod is gone" (cleaning up slots on the
+  # VPN servers) and for /status. Read-only; by the StatefulSet selector
+  # (DaemonSet instances match it too).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
+  # Rollout: an instance is recreated by evicting its pod (the Eviction API
+  # respects the PDB; Kubernetes itself creates the new pod from the current
+  # template). It cannot be limited by name: DaemonSet pod names are random.
+  # No pod deletion (DELETE).
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  # The instances' DaemonSet (daemonset mode): see, change and delete only
+  # egress-node. Kubernetes cannot limit create by name (the object name is
+  # not known to authorization at creation): the right to create any
+  # DaemonSet in the egress namespace is the price of this mode
+  # (docs/operator.md, "Permissions and threat model").
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["egress-node"]
+    verbs: ["list", "watch", "update", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: egress-controller
+  labels:
+    app.kubernetes.io/name: egress-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: egress-controller
+subjects:
+  - kind: ServiceAccount
+    name: egress-controller
+    namespace: egress # namespace of the instances
+---
+# Nodes: daemonset, which nodes must have an instance (and nodes under
+# maintenance); fixed, capacity (respect_capacity) and nodes under
+# maintenance. Nodes are cluster objects, hence a ClusterRole; read-only. In
+# fixed mode it may be left out: capacity and maintenance are then unknown,
+# everything else works as before.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-controller-nodes
+  labels:
+    app.kubernetes.io/name: egress-controller
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: egress-controller-nodes
+  labels:
+    app.kubernetes.io/name: egress-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: egress-controller-nodes
+subjects:
+  - kind: ServiceAccount
+    name: egress-controller
+    namespace: egress

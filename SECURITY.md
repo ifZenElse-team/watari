@@ -1,0 +1,56 @@
+# Security
+
+## Reporting a vulnerability
+
+Do not disclose a vulnerability in a public issue. Send the project owner a
+private message (the address is on the project page of the hosting
+platform); you will get an answer within a week. The latest released version
+is supported.
+
+## Security model (summary)
+
+Details: `docs/operator.md`, "Permissions and threat model", and
+`docs/reference.md`, "Threat model of the parameters endpoint".
+
+- **The proxies (8888, 1080) have no authentication.** Access is decided by
+  the network: by default the operator creates a NetworkPolicy that admits
+  to the proxy only pods of the object's namespace and of the namespaces
+  listed in `spec.proxy.networkPolicy.from`; `proxy.allowedClients` is a
+  second line of defence by address. Destinations in private and
+  special-purpose networks are denied (except `allowedDestinations`).
+- **The service ports (9090) of instances and the controller have no
+  authentication** (`/status`, `/metrics`, and `PUT /v1/tunnels/{upstream}`
+  on an instance). They are closed by the same NetworkPolicy: an instance
+  accepts only its controller. Spoofing tunnel parameters does not divert
+  traffic (the server key is pinned in the instance configuration) — what
+  remains is denial of service. **Without a NetworkPolicy** (the CNI does
+  not support it, or a file-based installation without one) these ports are
+  reachable by every pod in the cluster — close them some other way.
+  Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`
+  alone on a separate read-only port (9091), opened to `spec.metrics.from`.
+- **The web UI** is read-only with password login, and itself listens on
+  **HTTP**: expose it only through an Ingress/Gateway with TLS. Store the
+  password as a bcrypt hash (`watari controller ui-password`); a plain-text
+  password in a Secret is accepted, but worse.
+- **Secrets** come only from files mounted from Secrets; they never reach
+  the log, `/status`, metrics or error texts (tests check this). The private
+  tunnel key of a managed upstream is born in the instance and never leaves
+  it.
+- **The operator** does not read Secrets (it only creates its own); its
+  token allows creating workloads in the namespace — keep egress in a
+  separate namespace. The controller can create DaemonSets — this is
+  narrowed by the chart's ValidatingAdmissionPolicy
+  (`admissionPolicy.enabled`).
+- **A join token** (`servers[].agent.joinTokenSecretRef`) is a secret until
+  the agent has used it: whoever holds it and can connect from the addresses
+  it was issued for registers their own key as this cluster's client at the
+  agent. It lives in a Secret, reaches the controller as a mounted file and
+  never appears in the log, `/status`, the object status, events or metrics;
+  the Secret can be deleted after the registration
+  (`bannin/README.md`, "Registering a cluster with a join token").
+- **Communication with bannin agents** uses mTLS (TLS 1.3); the agent is
+  verified by a pinned key fingerprint or by a CA.
+- **Telegram addresses** for sending the alert bypassing the proxy are set
+  by the controller setting `alert.paths.fallback_addresses` (the default is
+  addresses from Telegram's published networks); direct paths always verify
+  the certificate.

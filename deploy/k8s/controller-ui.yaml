@@ -1,0 +1,33 @@
+# Web UI of the controller (docs/reference.md, "Web UI"): a separate Service
+# for the ui port (8080), so it can be exposed to a gateway without exposing
+# the service port 9090 (/status, /check, /metrics). Not in the kustomization
+# by default: apply it together with ui.enabled: true and the secret
+# egress-controller-ui.
+#
+# Publish it only behind a VPN gateway over HTTPS (no NodePort, no
+# LoadBalancer). The gateway passes Host (or X-Forwarded-Host),
+# X-Forwarded-Proto: https and X-Forwarded-For; its addresses go to
+# ui.trusted_proxies. WebSocket path: /ws.
+#
+# NetworkPolicy: if the controller pods are already isolated by a policy, add
+# a rule to it allowing port 8080 only from the gateway pods, for example:
+#   - from:
+#       - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <gateway namespace>}}
+#     ports:
+#       - {protocol: TCP, port: 8080}
+# (a separate policy selecting the same pods and allowing only 8080 would
+# also close 9090 for everyone who needs it: add the rule to the common one.)
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-controller-ui
+  labels:
+    app.kubernetes.io/name: egress-controller
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: egress-controller
+  ports:
+    - name: ui
+      port: 8080
+      targetPort: ui

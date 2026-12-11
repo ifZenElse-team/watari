@@ -1,0 +1,36 @@
+# Service for the clients: HTTP proxy on 8888 and SOCKS5.
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress
+  labels:
+    app.kubernetes.io/name: egress
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: egress
+  ports:
+    - name: http-proxy
+      port: 8888
+      targetPort: http-proxy
+    - name: socks5
+      port: 1080
+      targetPort: socks5
+---
+# Headless Service of the StatefulSet: the address of each instance
+# (egress-0.egress-headless.<ns>.svc), for per-instance /status and /metrics.
+apiVersion: v1
+kind: Service
+metadata:
+  name: egress-headless
+  labels:
+    app.kubernetes.io/name: egress
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: egress
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin

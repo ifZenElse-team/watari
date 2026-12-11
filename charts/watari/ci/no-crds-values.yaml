@@ -1,0 +1,7 @@
+# No cluster-wide objects at all (for those without cluster permissions): only
+# the release namespace, the CRD managed separately, no node access for the
+# controller.
+watch: {mode: own}
+crds: {enabled: false}
+controllerNodeAccess: false
+replicaCount: 1

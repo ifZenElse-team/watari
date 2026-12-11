@@ -1,0 +1,253 @@
+package api
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/ifZenElse-team/watari/bannin/client"
+	"github.com/ifZenElse-team/watari/bannin/internal/config"
+	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+)
+
+// certStore holds the server certificate, key and (in ca and mixed modes) the
+// client CA from files; they are re-read when changed (polled at most once
+// per checkEvery on handshakes). A broken new file is not applied: the
+// previous one keeps working, the error goes to the log and a metric.
+type certStore struct {
+	cfg        config.TLS
+	log        *slog.Logger
+	m          *metrics.Metrics
+	checkEvery time.Duration
+
+	mu      sync.Mutex
+	cert    *tls.Certificate
+	pool    *x509.CertPool
+	stamp   string
+	checked time.Time
+}
+
+func newCertStore(cfg config.TLS, log *slog.Logger, m *metrics.Metrics) (*certStore, error) {
+	s := &certStore{cfg: cfg, log: log, m: m, checkEvery: 5 * time.Second}
+	if err := s.reload(true); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func stampOf(paths ...string) string {
+	out := ""
+	for _, p := range paths {
+		if p == "" {
+			out += "|"
+			continue
+		}
+		st, err := os.Stat(p)
+		if err != nil {
+			out += "|-"
+			continue
+		}
+		out += fmt.Sprintf("|%d:%d", st.Size(), st.ModTime().UnixNano())
+	}
+	return out
+}
+
+// LoadServerTLS reads the certificate, key and CA (also for `bannin check`).
+// In pinned mode there is no CA — pool is nil.
+func LoadServerTLS(cfg config.TLS) (*tls.Certificate, *x509.CertPool, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return nil, nil, i18n.Wrap(err, "tls.server_cert")
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil, nil, i18n.Wrap(err, "tls.server_cert")
+	}
+	cert.Leaf = leaf
+	if !cfg.UsesCA() {
+		return &cert, nil, nil
+	}
+	caPEM, err := os.ReadFile(cfg.ClientCAFile)
+	if err != nil {
+		return nil, nil, i18n.Wrap(err, "tls.client_ca")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, nil, i18n.Errorf("tls.client_ca_no_pem")
+	}
+	return &cert, pool, nil
+}
+
+func (s *certStore) reload(force bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !force && time.Since(s.checked) < s.checkEvery {
+		return nil
+	}
+	s.checked = time.Now()
+	ca := ""
+	if s.cfg.UsesCA() {
+		ca = s.cfg.ClientCAFile
+	}
+	stamp := stampOf(s.cfg.CertFile, s.cfg.KeyFile, ca)
+	if !force && stamp == s.stamp {
+		return nil
+	}
+	cert, pool, err := LoadServerTLS(s.cfg)
+	if err != nil {
+		if s.cert == nil {
+			return err
+		}
+		if s.m != nil {
+			s.m.SetCert(time.Time{}, "error")
+		}
+		s.log.Error("new certificate files not applied; keeping the previous ones", "error", err.Error())
+		s.stamp = stamp // do not repeat the error on every handshake until the next change
+		return err
+	}
+	changed := s.cert != nil
+	s.cert, s.pool, s.stamp = cert, pool, stamp
+	if s.m != nil {
+		s.m.SetCert(cert.Leaf.NotAfter, "ok")
+	}
+	if changed {
+		s.log.Info("certificates reloaded", "not_after", cert.Leaf.NotAfter.UTC().Format(time.RFC3339),
+			"public_key_sha256", client.PinOf(cert.Leaf).String())
+	}
+	if s.cfg.UsesCA() && time.Now().After(cert.Leaf.NotAfter) {
+		// in pinned mode neither side checks validity
+		s.log.Error("server certificate expired", "not_after", cert.Leaf.NotAfter.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+func (s *certStore) current() (*tls.Certificate, *x509.CertPool) {
+	_ = s.reload(false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cert, s.pool
+}
+
+// tlsConfig is TLS 1.3 with a mandatory client certificate. ca mode: TLS
+// verifies the chain against the CA (as in v0.1.0), the client name comes
+// from the clients list. pinned and mixed modes: TLS accepts any certificate
+// (the TLS 1.3 handshake itself proves possession of the key) and the
+// decision is made in authenticate: the key fingerprint among the pinned
+// ones or (mixed) the chain to the CA and the name. A client that is not
+// allowed does not complete the handshake — with one exception: while a join
+// token is active, a connection from that token's sources completes the
+// handshake with a certificate the agent does not know (pinned and mixed
+// modes), so that the client can present the token to POST /v1/join. Such a
+// client is still nobody: every request is authenticated again in ServeHTTP,
+// and an unknown client gets nothing but the join endpoint.
+func (srv *Server) tlsConfig() *tls.Config {
+	base := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+		NextProtos: []string{"h2", "http/1.1"},
+	}
+	base.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		var remote netip.Addr
+		if hello.Conn != nil {
+			if ap, err := netip.ParseAddrPort(hello.Conn.RemoteAddr().String()); err == nil {
+				remote = ap.Addr()
+			}
+		}
+		cfg := srv.conf()
+		cert, pool := srv.certs.Load().current()
+		c := base.Clone()
+		c.GetConfigForClient = nil
+		c.Certificates = []tls.Certificate{*cert}
+		if cfg.TLS.Mode == config.ModeCA {
+			c.ClientCAs = pool
+			c.ClientAuth = tls.RequireAndVerifyClientCert
+		} else {
+			// No ClientCAs: the server sends no CA list, so a client with a
+			// self-signed certificate does not drop it as "wrong CA".
+			c.ClientAuth = tls.RequireAnyClientCert
+		}
+		c.VerifyConnection = func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				srv.m.Rejected("no_certificate")
+				return errors.New("no client certificate")
+			}
+			if _, _, reason := authenticate(cfg, pool, cs, time.Now()); reason != "" {
+				if remote.IsValid() && srv.joinAdmits(remote) {
+					return nil // may only present a join token (see ServeHTTP)
+				}
+				srv.reject(reason, cs.PeerCertificates[0])
+				return errors.New("client not allowed")
+			}
+			return nil
+		}
+		return c, nil
+	}
+	return base
+}
+
+// reject records a handshake rejection: metric and log. The client key
+// fingerprint is not a secret (a hash of the public key): it tells the
+// operator which key was presented.
+func (srv *Server) reject(reason string, leaf *x509.Certificate) {
+	srv.m.Rejected(reason)
+	srv.log.Warn("rejected: client not allowed", "reason", reason, "mode", srv.conf().TLS.Mode,
+		"public_key_sha256", client.PinOf(leaf).String(), "cn", leaf.Subject.CommonName, "uris", uriStrings(leaf))
+}
+
+// authenticate decides who the client is. It returns the rule, the name for
+// the log and, on rejection, the reason (label of bannin_rejected_total).
+//
+//   - pinned, mixed: the public key fingerprint (SHA-256 of SPKI) among
+//     clients[].public_key_sha256 — constant-time comparison; certificate
+//     validity and chain do not matter;
+//   - ca, mixed: chain to the CA tls.client_ca_file (extKeyUsage clientAuth,
+//     validity at time at) and URI SAN/CN from clients. If TLS has already
+//     verified the chain (ca mode, VerifiedChains), it is not re-verified.
+func authenticate(cfg *config.Config, pool *x509.CertPool, cs tls.ConnectionState, at time.Time) (config.Client, string, string) {
+	if len(cs.PeerCertificates) == 0 {
+		return config.Client{}, "", "no_certificate"
+	}
+	leaf := cs.PeerCertificates[0]
+	if cfg.TLS.UsesPins() {
+		p := client.PinOf(leaf)
+		if cl, ok := cfg.ClientByPin(p); ok {
+			return cl, cl.PinIdentity(p), ""
+		}
+		if !cfg.TLS.UsesCA() {
+			return config.Client{}, "", "identity"
+		}
+	}
+	if len(cs.VerifiedChains) == 0 {
+		if pool == nil {
+			return config.Client{}, "", "identity"
+		}
+		inter := x509.NewCertPool()
+		for _, c := range cs.PeerCertificates[1:] {
+			inter.AddCert(c)
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at,
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+			return config.Client{}, "", "identity"
+		}
+	}
+	cl, ok := cfg.ClientByIdentity(uriStrings(leaf), leaf.Subject.CommonName)
+	if !ok {
+		return config.Client{}, "", "identity"
+	}
+	return cl, cl.Identity(), ""
+}
+
+func uriStrings(c *x509.Certificate) []string {
+	out := make([]string, 0, len(c.URIs))
+	for _, u := range c.URIs {
+		out = append(out, u.String())
+	}
+	return out
+}

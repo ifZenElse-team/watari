@@ -1,0 +1,93 @@
+# Security policy
+
+## Supported versions
+
+Security fixes are made for the latest minor release. Please upgrade to the
+latest release before reporting, if possible.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities **privately**, not in public issues:
+
+- Contact: `<SECURITY CONTACT — to be set by the maintainers>`
+
+Include, as far as you can:
+
+- the affected version (`bannin version`) and the `tls.mode` in use;
+- a description of the issue and its impact;
+- steps to reproduce or a proof of concept;
+- any logs (please remove private keys, PSKs and other secrets);
+- whether you would like to be credited.
+
+We aim to acknowledge a report within a few working days, agree on a fix and
+a disclosure date with you, and publish a fixed release together with an
+advisory. Please give us reasonable time to fix the issue before public
+disclosure.
+
+## Deployment requirements (read before exposing the agent)
+
+- **The agent is effectively root on the server.** The service user `bannin`
+  is in the `docker` group, and access to the Docker socket is equivalent to
+  root on the host. Treat the agent binary, its config and its keys
+  accordingly.
+- **Mutual TLS is mandatory and cannot be turned off.** Every client must
+  present a certificate that is either issued by your CA (`tls.mode: ca`) or
+  whose public key fingerprint is pinned in the config (`tls.mode: pinned`).
+  Keep private keys (`*.key`) readable only by root and the service
+  (`root:bannin 0640`) or by the controller.
+- **Open the API port (7443/tcp by default) only to the controller's source
+  addresses** — both in the firewall and in `allowed_sources`. Never use the
+  example ranges from the documentation (`203.0.113.0/24` etc.) as is. The
+  local port (`127.0.0.1:9201`, `/healthz` and `/metrics`) has no
+  authentication and must stay on loopback (the config refuses anything
+  else).
+
+- **Join tokens (`bannin token create`) open a narrow door on purpose.**
+  While a token is active, connections from the token's source addresses are
+  accepted even if they are not in `allowed_sources`, and a client with an
+  unknown key may finish the TLS handshake from there — to call
+  `POST /v1/join` and nothing else. Whoever holds an unused token and can
+  connect from those addresses becomes the client the token describes (its
+  clusters, its slot limit). Issue tokens with a short lifetime and exact
+  sources, hand them over as secrets, revoke the unused ones
+  (`bannin token list`, `bannin token revoke`). The agent keeps only a hash
+  of a token and never logs the token. The service gets write access to
+  `clients.d` only (not to the main config or the keys). Not available in
+  `tls.mode: ca`.
+
+## Known limitations
+
+- **Release integrity.** `install.sh` verifies every file against
+  `SHA256SUMS`, but `SHA256SUMS` is downloaded from the same source as the
+  binaries. This detects corrupted or partial downloads, not a compromised
+  download source or release. Releases are not signed yet; `install.sh` has a
+  placeholder (`verify_signature`) where verification of a signature over
+  `SHA256SUMS` (for example minisign, cosign or GPG) will be added. Until then,
+  compare `SHA256SUMS` with the one published on the release page over a
+  separate channel, or build from source.
+- **Pinned mode has no automatic revocation**: a stolen key works until its
+  fingerprint is removed from every peer (see the README).
+
+## Scope
+
+In scope:
+
+- the agent (`bannin`): the mTLS API, authentication and authorisation
+  (`allowed_sources`, CA and pinned-key modes, per-client clusters), input
+  validation, the commands it runs on the server, protection of foreign
+  (not agent-owned) entries, handling of secrets in logs, responses and
+  files;
+- the Go package `client`;
+- `install.sh` and the systemd unit shipped with releases.
+
+Out of scope (documented design, see the threat model in the README):
+
+- an attacker with root on the VPN server (they can change anything,
+  including the agent state);
+- the fact that the service user is in the `docker` group, which is
+  effectively root on the host — the agent narrows what it does through Docker
+  but cannot prevent a compromised `bannin` process from using the socket;
+- consequences of a stolen controller key within that controller's clusters
+  (creating, replacing or deleting its slots), and the absence of automatic
+  revocation in pinned mode;
+- the security of the VPN tunnel itself and of the AmneziaVPN app.

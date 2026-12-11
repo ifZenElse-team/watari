@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {
+      "type": "object", "additionalProperties": false, "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "digest": {"type": "string", "pattern": "^(|sha256:[a-f0-9]{64})$"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
+    "replicaCount": {"type": "integer", "minimum": 1, "maximum": 5},
+    "crds": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "keep": {"type": "boolean"}}},
+    "watch": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "mode": {"enum": ["all", "own", "list"]},
+        "namespaces": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}}
+      }
+    },
+    "clusterWide": {"description": "Removed in 1.7.0 (use watch.mode); accepted only to fail with an explanation."},
+    "controllerNodeAccess": {"type": "boolean"},
+    "clusterName": {"type": "string", "pattern": "^[a-z0-9-]{0,20}$"},
+    "lang": {"enum": ["en", "ru"]},
+    "logLevel": {"enum": ["debug", "info", "warn", "error"]},
+    "resources": {"type": "object"},
+    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+    "tolerations": {"type": "array"},
+    "affinity": {"type": "object"},
+    "priorityClassName": {"type": "string"},
+    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
+    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+    "metrics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"serviceMonitor": {"type": "object", "additionalProperties": false,
+        "properties": {"enabled": {"type": "boolean"}, "interval": {"type": "string"}, "labels": {"type": "object"}}}}
+    },
+    "networkPolicy": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "metricsFrom": {"type": "array"}}},
+    "admissionPolicy": {"type": "object", "additionalProperties": false, "properties": {
+      "enabled": {"type": "boolean"},
+      "deniedNamespaces": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}},
+      "namespaceLabel": {"type": "string", "pattern": "^([A-Za-z0-9./_-]+=[A-Za-z0-9._-]*)?$"}}},
+    "egress": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"},
+        "namespace": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"},
+        "annotations": {"type": "object"},
+        "spec": {"type": "object"}
+      }
+    },
+    "uiIngress": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}, "egressName": {"type": "string"}, "className": {"type": "string"},
+        "annotations": {"type": "object"}, "host": {"type": "string"}, "tls": {"type": "array"}}
+    },
+    "uiHTTPRoute": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"enabled": {"type": "boolean"}, "egressName": {"type": "string"}, "parentRefs": {"type": "array"}, "hostnames": {"type": "array"}}
+    }
+  }
+}

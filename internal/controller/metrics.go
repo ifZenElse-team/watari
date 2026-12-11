@@ -1,0 +1,245 @@
+package controller
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+)
+
+type metrics struct {
+	reg     *prometheus.Registry
+	polls   *prometheus.CounterVec
+	reloads *prometheus.CounterVec
+	waits   *prometheus.CounterVec
+
+	alertAttempts *prometheus.CounterVec
+	alertMessages *prometheus.CounterVec
+}
+
+func newMetrics(c *Controller) *metrics {
+	m := &metrics{
+		reg: prometheus.NewRegistry(),
+		polls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "egress_controller_polls_total",
+			Help: "Polls of instance /status by outcome: ok, error.",
+		}, []string{"result"}),
+		reloads: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "egress_controller_config_reloads_total",
+			Help: "Controller configuration reloads: success, error.",
+		}, []string{"result"}),
+		waits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "egress_controller_check_waits_total",
+			Help: "/check requests with wait by outcome: pass, timeout, cancelled, rejected (over check.max_waiters).",
+		}, []string{"result"}),
+		alertAttempts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "egress_controller_alert_attempts_total",
+			Help: "Attempts to send the alert by path kind (egress_pod, egress_service, direct_dns, fallback, proxy) and outcome (ok, error, rejected — refused by the Bot API).",
+		}, []string{"path", "result"}),
+		alertMessages: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "egress_controller_alert_messages_total",
+			Help: "Alert sending rounds by message kind (alarm, repeat, recovery) and outcome (sent, failed).",
+		}, []string{"kind", "result"}),
+	}
+	m.reg.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		m.polls, m.reloads, m.waits, m.alertAttempts, m.alertMessages,
+		&snapshotCollector{c: c},
+	)
+	return m
+}
+
+func (m *metrics) observeCycle(results []pollResult) {
+	for _, r := range results {
+		if r.err != nil {
+			m.polls.WithLabelValues("error").Inc()
+		} else {
+			m.polls.WithLabelValues("ok").Inc()
+		}
+	}
+}
+
+func (m *metrics) observeReload(err error) {
+	if err != nil {
+		m.reloads.WithLabelValues("error").Inc()
+		return
+	}
+	m.reloads.WithLabelValues("success").Inc()
+}
+
+// snapshotCollector takes metrics from the same report /status serves: the
+// set of series always matches the current set of instances and upstreams.
+type snapshotCollector struct{ c *Controller }
+
+var (
+	descVerdict = prometheus.NewDesc("egress_controller_verdict",
+		"Verdict as a number: 0 — ok, 1 — degraded, 2 — critical, 3 — unknown (no fresh poll cycle). Alarm at >= 2.", nil, nil)
+	descIssues = prometheus.NewDesc("egress_controller_issues",
+		"issues[] entries by severity: unknown, critical, degraded, warning, note.", []string{"severity"}, nil)
+	descInstances = prometheus.NewDesc("egress_controller_instances",
+		"Instances: expected, visible (in discovery), reachable (fresh data), ready, missing.", []string{"kind"}, nil)
+	descRollout = prometheus.NewDesc("egress_controller_rollout_in_progress",
+		"1 if instances run different versions (a rolling update is in progress).", nil, nil)
+	descPairHealthy = prometheus.NewDesc("egress_controller_upstream_healthy",
+		"Health of an instance×upstream pair by fresh data (1/0).", []string{"instance", "upstream"}, nil)
+	descUpHealthyInst = prometheus.NewDesc("egress_controller_upstream_healthy_instances",
+		"On how many reachable instances the upstream is healthy.", []string{"upstream"}, nil)
+	descUpState = prometheus.NewDesc("egress_controller_upstream_state",
+		"Summary state of the upstream (1 for the current one): healthy, partial, down.", []string{"upstream", "state"}, nil)
+	descInstUp = prometheus.NewDesc("egress_controller_instance_reachable",
+		"Whether the instance has fresh data (1/0).", []string{"instance"}, nil)
+	descInstReady = prometheus.NewDesc("egress_controller_instance_ready",
+		"The instance is ready (1/0).", []string{"instance"}, nil)
+	descDataAge = prometheus.NewDesc("egress_controller_instance_data_age_seconds",
+		"Age of the instance's last successfully received data.", []string{"instance"}, nil)
+	descPollErr = prometheus.NewDesc("egress_controller_instance_poll_error",
+		"The last poll of the instance failed (1/0).", []string{"instance"}, nil)
+	descLastPoll = prometheus.NewDesc("egress_controller_last_poll_timestamp_seconds",
+		"End time of the last poll cycle (Unix).", nil, nil)
+	descBuild = prometheus.NewDesc("egress_controller_build_info",
+		"Controller build version.", []string{"version"}, nil)
+	descTunnels = prometheus.NewDesc("egress_controller_tunnels",
+		"Tunnels (instance×upstream pairs) of reachable instances by state: healthy, unhealthy, unavailable, unknown, absent.", []string{"state"}, nil)
+	descDisc = prometheus.NewDesc("egress_controller_upstream_discrepancy",
+		"The upstream has a discrepancy (1/0); it affects the verdict only for kinds in verdict.degrade_on. kind: country_mismatch, exit_ip_changed, exit_ip_split, server_address_split, resolve_error, exit_stale.", []string{"upstream", "kind"}, nil)
+	descExitInfo = prometheus.NewDesc("egress_controller_upstream_exit_info",
+		"The server's actual exit as reported by instances: address and country in labels (value: on how many instances).", []string{"upstream", "exit_ip", "country"}, nil)
+	descAlertActive = prometheus.NewDesc("egress_controller_alert_active",
+		"Outage as seen by the alert (1/0).", nil, nil)
+	descNode = prometheus.NewDesc("egress_controller_instance_node_info",
+		"The instance's cluster node (value is always 1).", []string{"instance", "node"}, nil)
+
+	descAccLeader = prometheus.NewDesc("egress_controller_accounts_leader",
+		"The managed connections manager is on and this controller replica is the leader (makes changes at agents and instances) (1/0).", nil, nil)
+	descAccAgentUp = prometheus.NewDesc("egress_controller_accounts_agent_up",
+		"The server's bannin agent answered in the last sync (1/0).", []string{"upstream"}, nil)
+	descAccSlots = prometheus.NewDesc("egress_controller_accounts_slots",
+		"The cluster's slots at the agent: kind=own — all own slots, orphan — unused (to be deleted).", []string{"upstream", "kind"}, nil)
+	descAccLease = prometheus.NewDesc("egress_controller_accounts_lease_remaining_seconds",
+		"Time left until the nearest lease expiry of a used slot at the agent.", []string{"upstream"}, nil)
+	descAccRenew = prometheus.NewDesc("egress_controller_accounts_last_renew_timestamp_seconds",
+		"The last successful lease renewal of slots at the agent (Unix).", []string{"upstream"}, nil)
+	descAccTunnels = prometheus.NewDesc("egress_controller_accounts_tunnels",
+		"Tunnels on a managed key of reachable instances by connection state: active, pending_registration, pending_delivery, rejected, unknown.", []string{"state"}, nil)
+)
+
+func (s *snapshotCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{descVerdict, descIssues, descInstances, descRollout, descPairHealthy,
+		descUpHealthyInst, descUpState, descInstUp, descInstReady, descDataAge, descPollErr, descLastPoll, descBuild,
+		descTunnels, descDisc, descExitInfo, descNode, descAlertActive,
+		descAccLeader, descAccAgentUp, descAccSlots, descAccLease, descAccRenew, descAccTunnels} {
+		ch <- d
+	}
+	for _, d := range scalingDescs {
+		ch <- d
+	}
+}
+
+func b2f(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (s *snapshotCollector) Collect(ch chan<- prometheus.Metric) {
+	r := s.c.Report()
+	g := func(d *prometheus.Desc, v float64, l ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, l...)
+	}
+	g(descVerdict, map[string]float64{VerdictOK: 0, VerdictDegraded: 1, VerdictCritical: 2, VerdictUnknown: 3}[r.Verdict])
+	bySev := map[string]int{}
+	for _, is := range r.Issues {
+		bySev[is.Severity]++
+	}
+	for _, sev := range []string{SeverityUnknown, SeverityCritical, SeverityDegraded, SeverityWarning, SeverityNote} {
+		g(descIssues, float64(bySev[sev]), sev)
+	}
+	sm := r.Summary
+	g(descInstances, float64(sm.InstancesExpected), "expected")
+	g(descInstances, float64(sm.InstancesVisible), "visible")
+	g(descInstances, float64(sm.InstancesReachable), "reachable")
+	g(descInstances, float64(sm.InstancesReady), "ready")
+	g(descInstances, float64(sm.InstancesMissing), "missing")
+	g(descRollout, b2f(r.RolloutInProgress))
+	g(descAlertActive, b2f(r.Alert.Active))
+	g(descBuild, 1, s.c.opt.Version)
+	if r.LastPollAt != nil {
+		g(descLastPoll, float64(r.LastPollAt.Unix()))
+	}
+	g(descTunnels, float64(sm.TunnelsHealthy), "healthy")
+	g(descTunnels, float64(sm.TunnelsUnhealthy), "unhealthy")
+	g(descTunnels, float64(sm.TunnelsUnavailable), "unavailable")
+	g(descTunnels, float64(sm.TunnelsUnknown), "unknown")
+	g(descTunnels, float64(sm.TunnelsAbsent), "absent")
+	for _, u := range r.Upstreams {
+		g(descUpHealthyInst, float64(u.HealthyInstances), u.Name)
+		for _, st := range []string{UpstreamHealthy, UpstreamPartial, UpstreamDown} {
+			g(descUpState, b2f(u.State == st), u.Name, st)
+		}
+		for _, k := range DiscrepancyKinds {
+			has := false
+			for _, d := range u.Discrepancies {
+				has = has || d.Kind == k
+			}
+			g(descDisc, b2f(has), u.Name, k)
+		}
+	}
+	if r.Accounts.Enabled {
+		g(descAccLeader, b2f(r.Accounts.Leader))
+		states := map[string]int{AccountActive: 0, AccountPendingRegistration: 0, AccountPendingDelivery: 0, AccountRejected: 0, AccountUnknown: 0}
+		for _, t := range r.Tunnels {
+			if t.Account != nil && t.Account.KeySource == "managed" && !t.Stale {
+				states[t.Account.State]++
+			}
+		}
+		for st, n := range states {
+			g(descAccTunnels, float64(n), st)
+		}
+		for _, u := range r.Upstreams {
+			ag := u.Agent
+			if ag == nil {
+				continue
+			}
+			g(descAccAgentUp, b2f(ag.Reachable), u.Name)
+			g(descAccSlots, float64(ag.Slots), u.Name, "own")
+			g(descAccSlots, float64(len(ag.OrphanSlots)), u.Name, "orphan")
+			if ag.LeaseExpiresAt != nil {
+				g(descAccLease, ag.LeaseExpiresAt.Sub(r.GeneratedAt).Seconds(), u.Name)
+			}
+			if ag.LastRenewAt != nil {
+				g(descAccRenew, float64(ag.LastRenewAt.Unix()), u.Name)
+			}
+		}
+	}
+	collectScaling(r, g)
+	type exitKey struct{ up, ip, country string }
+	exits := map[exitKey]int{}
+	for _, t := range r.Tunnels {
+		if !t.Stale && t.Exit.IP != "" {
+			exits[exitKey{t.Upstream, t.Exit.IP, t.Exit.Country}]++
+		}
+	}
+	for k, n := range exits {
+		g(descExitInfo, float64(n), k.up, k.ip, k.country)
+	}
+	for _, in := range r.Instances {
+		if in.State == InstanceGone {
+			continue
+		}
+		g(descInstUp, b2f(in.Reachable), in.Name)
+		if in.Node != "" {
+			g(descNode, 1, in.Name, in.Node)
+		}
+		g(descInstReady, b2f(in.Ready), in.Name)
+		g(descPollErr, b2f(in.PollError != ""), in.Name)
+		if in.DataAgeSeconds != nil {
+			g(descDataAge, *in.DataAgeSeconds, in.Name)
+		}
+		if !in.Reachable {
+			continue
+		}
+		for up, cell := range r.Matrix[in.Name] {
+			g(descPairHealthy, b2f(cell.Healthy), in.Name, up)
+		}
+	}
+}

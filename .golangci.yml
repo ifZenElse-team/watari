@@ -1,0 +1,35 @@
+# The standard linter set for the whole module, plus a stricter set for the
+# agent (bannin/): it runs on a VPN server with root-equivalent rights.
+#
+# internal/netstack/tun.go is a copy of an amneziawg-go package with a minimal
+# change (see internal/netstack/UPSTREAM.md); we do not restyle foreign code,
+# so the difference from the original stays small and easy to compare.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - unconvert
+    - nilerr
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    gosec:
+      excludes:
+        - G204 # running docker with arguments is intentional; values are validated (bannin/internal/host)
+        - G304 # reading files at paths from the administrator's config
+  exclusions:
+    paths:
+      - internal/netstack/tun.go
+    rules:
+      # The stricter set applies to the agent only.
+      - path-except: ^bannin/
+        linters: [bodyclose, errorlint, gosec, misspell, unconvert, nilerr]
+      - path: ^bannin/.*_test\.go
+        linters: [gosec, errorlint, errcheck, bodyclose]

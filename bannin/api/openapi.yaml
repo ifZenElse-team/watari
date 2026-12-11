@@ -1,0 +1,518 @@
+openapi: 3.1.0
+info:
+  title: peers — slot agent for an AmneziaWG server
+  version: "1.2"
+  description: |
+    An agent on an AmneziaWG VPN server that creates, replaces and deletes
+    **only its own** connections ("slots") on request of the egress
+    controller. HTTPS only, with a mandatory client certificate (mTLS,
+    TLS 1.3); connections from a source address or a client that is not
+    allowed are closed before HTTP.
+
+    How the client is identified depends on the agent's `tls.mode`:
+    - `ca` (default, as in v1): a certificate issued by the CA in
+      `tls.client_ca_file`, identity is the URI SAN or CN from `clients`; the
+      client verifies the agent certificate against the CA and the name;
+    - `pinned` (no certificate authority): both sides use self-signed
+      certificates (`bannin keygen`); the client is identified by its public key
+      pin `sha256:<base64 SHA-256 of SubjectPublicKeyInfo>` listed in
+      `clients[].public_key_sha256`, and the client checks the pin of the
+      agent key; certificate validity and chain are not checked;
+    - `mixed`: both kinds of clients are accepted (zero-downtime migration).
+
+    Changes in 1.1 (agent 0.2.0, backward compatible): `?live=0` for
+    `GET /v1/peers` and `GET /v1/peers/{…}`, the `lease_ttl_seconds` field in
+    `ServerInfo`, modes `pinned` and `mixed`. Later agents also honour the
+    optional `Accept-Language` request header (see below); the protocol is
+    unchanged.
+
+    Changes in 1.2 (backward compatible): `POST /v1/join` — a controller the
+    agent does not know yet registers itself with a one-time join token
+    (`bannin token create`). An agent without the endpoint answers it like
+    any unknown path or, to a key it does not know, not at all.
+
+    A slot is a stable identifier `<cluster>/<instance>`: an entry on the
+    server belongs to the slot, and registering again with a new key replaces
+    the key in the same entry (name and address are kept). A client manages
+    only slots of the clusters allowed to it in the agent config
+    (`clients[].clusters`); a cluster belongs to one client.
+
+    Errors use one JSON shape: `{"error": {"code": "...", "message": "..."}}`.
+    `code` is a stable machine-readable English identifier; `message` is for
+    people.
+
+    Language: human-readable fields (`error.message`, `problem`, `problems`,
+    `live_error`) are rendered in the language selected by the optional
+    `Accept-Language` request header (supported: `en`, `ru`); without it — in
+    the agent's configured `language`, otherwise English. The language used is
+    returned in `Content-Language`. Machine-readable values (error codes,
+    results, drift codes, field names) are always English.
+
+    Details: the project README.
+  # The project license is not chosen yet: set name and identifier (SPDX)
+  # when publishing.
+  license:
+    name: To be chosen by the project owner
+    identifier: LicenseRef-TBD
+servers:
+  - url: https://{host}:7443
+    variables:
+      host:
+        default: vpn1.example.com
+security:
+  - mtls: []
+tags:
+  - name: server
+    description: Server information for the tunnel config
+  - name: peers
+    description: Agent-owned slots
+  - name: join
+    description: Registration of a client with a one-time join token
+paths:
+  /v1/server:
+    get:
+      tags: [server]
+      operationId: getServer
+      summary: What a replica needs to build its tunnel config
+      description: Server public key, port, obfuscation parameters, subnet, defaults for the replica. No secrets (neither the private key nor any PSK).
+      parameters:
+        - $ref: "#/components/parameters/acceptLanguage"
+      responses:
+        "200":
+          description: Server information
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ServerInfo"}
+        "502": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+        "4XX": {$ref: "#/components/responses/Error"}
+  /v1/peers:
+    get:
+      tags: [peers]
+      operationId: listPeers
+      summary: Agent-owned slots (only of clusters allowed for the client)
+      parameters:
+        - $ref: "#/components/parameters/live"
+        - $ref: "#/components/parameters/acceptLanguage"
+      responses:
+        "200":
+          description: Slot list
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PeerList"}
+        "4XX": {$ref: "#/components/responses/Error"}
+  /v1/renew:
+    post:
+      tags: [peers]
+      operationId: renewMany
+      summary: Renew the lease of several slots in one request
+      description: |
+        Convenient for a controller with dozens of slots: one state write, the
+        Amnezia server is not touched. The outcome is reported per slot
+        (`renewed`, `not_found`, `forbidden`); that is not a request error.
+        `server_fingerprint` changes when the server parameters replicas need
+        change — time to re-read `/v1/server`.
+      parameters:
+        - $ref: "#/components/parameters/acceptLanguage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RenewRequest"}
+      responses:
+        "200":
+          description: Per-slot results
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RenewResponse"}
+        "4XX": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/join:
+    post:
+      tags: [join]
+      operationId: join
+      summary: Register the caller's key as a client, with a one-time join token
+      description: |
+        The only request the agent accepts from a client it does not know, and
+        only while a join token is active (`bannin token create`, modes
+        `pinned` and `mixed`): then connections from the token's `sources` may
+        complete the TLS handshake with any client certificate. The public key
+        of that certificate — the handshake proves possession of the private
+        key — becomes `clients[].public_key_sha256` of a new client with the
+        token's name, clusters, slot limit and sources (the file
+        `clients.d/<name>.yaml`, exactly what `bannin client add` writes). The
+        config is applied before the response: the caller can use the API
+        right away, on the same connection.
+
+        The token is consumed only by a successful registration. A token that
+        is unknown, expired, already used, has a wrong secret or is presented
+        from an address outside its sources gives one and the same
+        `403 invalid_join_token`. A good token whose registration cannot be
+        made leaves the token usable: `forbidden_cluster` (`cluster` is not
+        among the token's clusters), `join_conflict` (the cluster or the
+        client name is already taken), `join_unavailable` (the agent's config
+        does not include `clients.d`, or the service cannot write there),
+        `read_only`.
+
+        A client that is already registered gets `409 already_registered`
+        whatever it sends. Attempts are limited per source address far below
+        the API limit (`429 rate_limited`). Without an active token for the
+        caller's address the endpoint is not reachable at all: the connection
+        is closed before TLS or the handshake fails, as for any stranger. An
+        agent in `ca` mode has no clients by key and never opens the endpoint.
+      parameters:
+        - $ref: "#/components/parameters/acceptLanguage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/JoinRequest"}
+      responses:
+        "200":
+          description: Registered
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JoinResponse"}
+        "4XX": {$ref: "#/components/responses/Error"}
+        "500": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/peers/{cluster}/{instance}:
+    parameters:
+      - $ref: "#/components/parameters/cluster"
+      - $ref: "#/components/parameters/instance"
+      - $ref: "#/components/parameters/acceptLanguage"
+    get:
+      tags: [peers]
+      operationId: getPeer
+      summary: One agent-owned slot
+      parameters:
+        - $ref: "#/components/parameters/live"
+      responses:
+        "200":
+          description: The slot
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Peer"}
+        "4XX": {$ref: "#/components/responses/Error"}
+    put:
+      tags: [peers]
+      operationId: putPeer
+      summary: Register a slot or replace its key (idempotent)
+      description: |
+        A new slot gets a tunnel address; the entry is added to the interface
+        config, to the live interface (`awg set`) and to the clients table.
+        The same key returns `unchanged` (or `updated` if the PSK or label
+        changed) and counts as a lease renewal. A different key returns
+        `replaced`: the key is replaced in the same entry, address and name are
+        kept, and the previous key is removed from the server.
+
+        A public key that already belongs to a foreign entry on the server
+        (config, interface or clients table) is rejected with
+        `public_key_in_use`.
+
+        A new slot is rejected with `slot_limit` when the agent holds
+        `peers.max_slots` slots, or when the clusters of this client hold
+        `clients[].max_slots` slots (if the client has such a limit; the
+        message tells which one). Existing slots are not affected.
+
+        `applied: false` means the change is recorded in the agent state but
+        not fully applied to the server (the reason is in `problem`);
+        reconciliation will bring the server in line.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PutRequest"}
+      responses:
+        "200":
+          description: Replaced, updated or unchanged
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PutResponse"}
+        "201":
+          description: Created
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PutResponse"}
+        "4XX": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [peers]
+      operationId: deletePeer
+      summary: Delete an agent-owned slot (idempotent)
+      responses:
+        "200":
+          description: Deleted or already absent
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeleteResponse"}
+        "4XX": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v1/peers/{cluster}/{instance}/renew:
+    parameters:
+      - $ref: "#/components/parameters/cluster"
+      - $ref: "#/components/parameters/instance"
+      - $ref: "#/components/parameters/acceptLanguage"
+    post:
+      tags: [peers]
+      operationId: renewPeer
+      summary: Renew the lease of one slot
+      responses:
+        "200":
+          description: Renewed
+          headers:
+            Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RenewResponse"}
+        "4XX": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    mtls:
+      type: mutualTLS
+      description: |
+        A client certificate is required. Mode `ca`: issued by the CA in
+        `tls.client_ca_file`, identity (URI SAN or CN) listed in `clients`.
+        Mode `pinned`: any (usually self-signed) certificate whose public key
+        is pinned in `clients[].public_key_sha256`. Mode `mixed`: either way.
+  parameters:
+    live:
+      name: live
+      in: query
+      required: false
+      description: |
+        `1` (default): include live interface data (`awg show`: handshake,
+        counters, replica endpoint); `0`: without it — the agent does not
+        query the Amnezia server and `live` is null for every slot. For
+        frequent polling. Any other value is a 400.
+      schema: {type: string, enum: ["0", "1", "true", "false"], default: "1"}
+    acceptLanguage:
+      name: Accept-Language
+      in: header
+      required: false
+      description: |
+        Language of human-readable fields (`error.message`, `problem`,
+        `problems`, `live_error`). Supported: `en`, `ru` (standard
+        `Accept-Language` syntax with q-values; region subtags are ignored).
+        Without it, or with no supported language — the agent's configured
+        `language`, otherwise English. Machine-readable values are not
+        affected.
+      schema: {type: string, examples: ["ru", "en-US,en;q=0.9"]}
+    cluster:
+      name: cluster
+      in: path
+      required: true
+      description: Cluster; must be allowed for the client.
+      schema: {type: string, pattern: "^[a-z0-9-]{1,40}$"}
+    instance:
+      name: instance
+      in: path
+      required: true
+      description: Instance (an egress replica).
+      schema: {type: string, pattern: "^[a-z0-9-]{1,63}$"}
+  headers:
+    ContentLanguage:
+      description: Language of the human-readable fields in this response (`en` or `ru`).
+      schema: {type: string, enum: [en, ru]}
+  responses:
+    Error:
+      description: Error with a machine-readable code
+      headers:
+        Content-Language: {$ref: "#/components/headers/ContentLanguage"}
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Slot:
+      type: string
+      pattern: "^[a-z0-9-]{1,40}/[a-z0-9-]{1,63}$"
+      examples: [demo/egress-1]
+    Key:
+      type: string
+      description: A WireGuard/AmneziaWG key — standard base64 of 32 bytes (44 characters, canonical encoding, not all-zero).
+      pattern: "^[A-Za-z0-9+/]{43}=$"
+    PutRequest:
+      type: object
+      additionalProperties: false
+      required: [public_key]
+      properties:
+        public_key: {$ref: "#/components/schemas/Key"}
+        preshared_key:
+          $ref: "#/components/schemas/Key"
+          description: Optional PSK. If absent, the entry has no PSK (on key replacement the previous one is removed). Never returned or logged.
+        label:
+          type: string
+          maxLength: 64
+          description: Human-readable label (printable characters, no line breaks). May be part of the entry name (`{label}` in the template).
+    PutResponse:
+      type: object
+      required: [result, peer, applied, server]
+      properties:
+        result: {type: string, enum: [created, replaced, updated, unchanged]}
+        peer: {$ref: "#/components/schemas/Peer"}
+        applied: {type: boolean}
+        problem: {type: string, description: "Why the change is not fully applied yet (human-readable, localized)."}
+        server: {$ref: "#/components/schemas/ServerInfo"}
+    DeleteResponse:
+      type: object
+      required: [slot, result, applied]
+      properties:
+        slot: {$ref: "#/components/schemas/Slot"}
+        result: {type: string, enum: [deleted, absent]}
+        applied: {type: boolean}
+        problem: {type: string, description: "Why the deletion is not fully applied yet (human-readable, localized)."}
+    RenewRequest:
+      type: object
+      additionalProperties: false
+      required: [slots]
+      properties:
+        slots:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items: {$ref: "#/components/schemas/Slot"}
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: "The one-time join token (`bnj_<id>.<secret>`). A secret: never logged by the agent."
+        cluster:
+          type: string
+          pattern: "^[a-z0-9-]{1,40}$"
+          description: The cluster the caller is going to use (optional); must be one of the token's clusters.
+    JoinResponse:
+      type: object
+      required: [name, clusters, max_slots]
+      properties:
+        name: {type: string, description: "Name of the registered client (`clients[].name`)."}
+        clusters: {type: array, items: {type: string}, description: "Clusters whose slots the client manages."}
+        max_slots: {type: integer, description: "Slot limit of the client; 0 — no limit of its own."}
+    RenewResponse:
+      type: object
+      required: [server_fingerprint, results]
+      properties:
+        server_fingerprint: {type: string}
+        results:
+          type: array
+          items:
+            type: object
+            required: [slot, result]
+            properties:
+              slot: {$ref: "#/components/schemas/Slot"}
+              result: {type: string, enum: [renewed, not_found, forbidden]}
+              expires_at: {type: string, format: date-time}
+              public_key: {$ref: "#/components/schemas/Key"}
+              address: {type: string, examples: [10.8.1.12/32]}
+    Peer:
+      type: object
+      required: [slot, public_key, preshared_key, address, name, created_at, confirmed_at, expires_at, live, drift]
+      properties:
+        slot: {$ref: "#/components/schemas/Slot"}
+        public_key: {$ref: "#/components/schemas/Key"}
+        preshared_key: {type: boolean, description: Whether a PSK is set (the key itself is never returned)}
+        address: {type: string, examples: [10.8.1.12/32]}
+        name: {type: string, description: Entry name in the Amnezia clients table, examples: ["egress · demo · egress-1"]}
+        label: {type: string}
+        created_at: {type: string, format: date-time}
+        confirmed_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        live:
+          description: "`awg show` data; null if the interface could not be read or `?live=0` was requested."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/PeerLive"
+        drift:
+          type: array
+          description: Unfixed drift for the slot (codes are listed in the README, "Reconciliation").
+          items: {type: string}
+    PeerLive:
+      type: object
+      required: [present, latest_handshake, rx_bytes, tx_bytes]
+      properties:
+        present: {type: boolean}
+        latest_handshake: {type: ["string", "null"], format: date-time}
+        rx_bytes: {type: integer, minimum: 0}
+        tx_bytes: {type: integer, minimum: 0}
+        endpoint: {type: string}
+    PeerList:
+      type: object
+      required: [server, server_fingerprint, peers, last_reconcile_at, read_only]
+      properties:
+        server: {type: string}
+        server_fingerprint: {type: string}
+        peers:
+          type: array
+          items: {$ref: "#/components/schemas/Peer"}
+        live_error: {type: string, description: "Why live interface data is missing (human-readable, localized)."}
+        last_reconcile_at: {type: ["string", "null"], format: date-time}
+        read_only: {type: boolean}
+    ServerInfo:
+      type: object
+      required: [name, agent_version, public_key, listen_port, subnet, obfuscation, client, fingerprint]
+      properties:
+        name: {type: string}
+        agent_version: {type: string}
+        endpoint: {type: string, description: "host:port for replicas (from the agent config)"}
+        public_key: {$ref: "#/components/schemas/Key"}
+        listen_port: {type: integer, minimum: 1, maximum: 65535}
+        subnet: {type: string, examples: [10.8.1.0/24]}
+        obfuscation:
+          type: object
+          description: AmneziaWG obfuscation parameters for the replica config (Jc, Jmin, Jmax, S1–S4, H1–H4, I1–I5 and others) as strings.
+          additionalProperties: {type: string}
+        client:
+          type: object
+          required: [dns, allowed_ips]
+          properties:
+            dns: {type: array, items: {type: string}}
+            allowed_ips: {type: string}
+            mtu: {type: integer}
+            persistent_keepalive: {type: string}
+        fingerprint: {type: string, description: "Fingerprint of the parameters a replica needs; when it changes, rebuild the tunnel configs"}
+        lease_ttl_seconds:
+          type: integer
+          minimum: 0
+          description: |
+            Slot lease (`peers.lease_ttl`) in seconds: a slot not renewed for
+            longer is deleted by the agent. Renew with a margin (for example,
+            every third of the lease). Not part of `fingerprint`. Since agent
+            0.2.0; agent 0.1.0 does not return the field.
+        problems: {type: array, items: {type: string}, description: "Notes about the server (human-readable, localized)."}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code (always English).
+              enum: [bad_request, invalid_slot, invalid_public_key, invalid_preshared_key, invalid_label, body_too_large,
+                     unauthenticated, forbidden_source, forbidden_cluster, not_found, method_not_allowed,
+                     public_key_in_use, slot_limit, address_pool_exhausted, read_only, server_unavailable,
+                     server_state_invalid, rate_limited, busy, internal,
+                     invalid_join_token, already_registered, join_conflict, join_unavailable]
+            message: {type: string, description: "Human-readable message (localized, see Accept-Language)."}

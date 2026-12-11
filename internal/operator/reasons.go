@@ -1,0 +1,47 @@
+package operator
+
+// Reasons of the Egress status conditions and of the Kubernetes events the
+// operator writes. They are machine values: stable CamelCase strings that
+// automation and alerts may rely on; they are never translated. The
+// human-readable text next to a reason (condition message, event message,
+// status.message) is a catalog message (keys op.*) rendered in the
+// operator's language.
+//
+// Reasons of the Ready and Degraded conditions when the verdict is not ok
+// come from the controller's issue kind (no_healthy_tunnels ->
+// NoHealthyTunnels, see camel).
+const (
+	ReasonReconciled            = "Reconciled"
+	ReasonInvalidSpec           = "InvalidSpec"
+	ReasonApplyFailed           = "ApplyFailed"
+	ReasonOwnedByOther          = "OwnedByOther"
+	ReasonAdoptedObject         = "AdoptedObject"
+	ReasonSecretCreated         = "SecretCreated"
+	ReasonClientKeyGenerated    = "ClientKeyGenerated"
+	ReasonControllerUnreachable = "ControllerUnreachable"
+	ReasonControllerStarting    = "ControllerStarting"
+	ReasonAllHealthy            = "AllHealthy"
+	ReasonRolloutInProgress     = "RolloutInProgress"
+	ReasonRolloutWaiting        = "RolloutWaitingPromotion"
+	ReasonChangeInProgress      = "ChangeInProgress"
+	ReasonStable                = "Stable"
+	ReasonScalingCapacity       = "ScalingCapacity"
+	ReasonCapacityFits          = "CapacityFits"
+	ReasonVerdictDegraded       = "VerdictDegraded"
+	ReasonSlotsReleasing        = "SlotsReleasing"
+	ReasonSlotsReleased         = "SlotsReleased"
+	ReasonSlotsReleaseTimeout   = "SlotsReleaseTimeout"
+	ReasonSlotsReleaseSkipped   = "SlotsReleaseSkipped"
+	ReasonSlotsReleaseAbandoned = "SlotsReleaseAbandoned"
+	ReasonPeersClusterConflict  = "PeersClusterConflict"
+	// Events about a join token (servers[].agent.joinTokenSecretRef).
+	ReasonAgentJoined     = "AgentJoined"
+	ReasonAgentJoinFailed = "AgentJoinFailed"
+)
+
+// States of a join token at an agent, as in the controller's /status
+// (upstreams[].agent.join.state) and in status.servers[].agentJoin.
+const (
+	joinJoined = "joined"
+	joinFailed = "failed"
+)

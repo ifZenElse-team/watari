@@ -1,0 +1,101 @@
+# Contributing
+
+## Building and testing
+
+```sh
+go build ./cmd/watari
+go test -race -count=3 ./...        # unit tests; no VPN network needed
+go generate ./...                   # CRD and chart templates from api/v1alpha1 (a test compares them)
+hack/chart-test.sh                  # helm lint, helm template (golden), kubeconform
+hack/third-party-licenses.sh        # THIRD_PARTY_LICENSES/ from the build modules
+hack/e2e-k3d.sh                     # end-to-end run on a clean k3d cluster (docs/operator.md)
+```
+
+The `layout` step of the end-to-end run installs the operator of a previous
+version (`E2E_OLD_REF`, 1.7.0-rc.1 by default) and hands its installation
+over to the operator of the tree. The operator reads only objects of its
+own API group, so the step is skipped, with the reason printed, while that
+ref has another group than the tree (`internal/apigroup`). The other steps,
+`migrate` included, use only the tree and run as before.
+
+Image: `docker build -f deploy/Dockerfile .`. The agent for VPN servers lives
+in `bannin/` (same module): `go build ./bannin/cmd/bannin`; its own notes are in
+`bannin/CONTRIBUTING.md`.
+
+## Rules
+
+- Human-readable texts in new code go through `internal/i18n` (key + named
+  parameters), never as literals; `reason` in status and events is a
+  CamelCase code. See "Messages and translations" below.
+- The `/status` contract of the controller and the instances: fields are
+  only added.
+- The API type is changed in `api/v1alpha1`, followed by `go generate ./...`.
+- No names, addresses or secrets of specific installations in code, tests or
+  documentation: addresses from RFC 5737 / RFC 3849, names under
+  `example.com`.
+- Commit messages say what and why; every behaviour change comes with tests.
+
+## Messages and translations
+
+The project speaks English (the default) and Russian; see
+[docs/operator.md](docs/operator.md#languages) for how the language is
+chosen.
+
+- Comments, identifiers, test names and test messages are in English.
+  Cyrillic is allowed only in `internal/i18n/messages_*_ru.go`, in `*.ru.*`
+  files (`README.ru.md`, `docs/*.ru.md`, `examples/*.ru.yaml`, testdata
+  `*.ru.json`).
+- A human-readable text is a key and named parameters:
+  `i18n.M("rollout.waiting_promotion", "version", v)`; an error for people:
+  `i18n.Errorf(key, kv…)` / `i18n.Wrap(err, key, kv…)`. Render it where the
+  audience is known: `msg.In(lang)`, `i18n.Text(lang, err)`. Do not build
+  human text with `fmt.Sprintf`. Parameters may themselves be messages,
+  errors, durations (`i18n.Age`, `i18n.Compact`, `i18n.HM`), numbers
+  (`i18n.Number`) or lists (`i18n.List`); they are rendered in the same
+  language.
+- Catalogs are split by area: `internal/i18n/messages_<area>_en.go` and
+  `internal/i18n/messages_<area>_ru.go`, each registering a map in `init()`.
+  Keys are dotted and lowercase and start with the area prefix. Add every
+  new key to **both** files with the same `{parameter}` names. Templates use
+  `{name}`; plural word forms are `{n:instance|instances}` in English and
+  three forms (one|few|many) in Russian.
+- Keys must be **string literals** at the call site (a test reads them from
+  the source). A key that really has to be built at run time needs a
+  `// i18n:dynamic` comment on or above the call and every possible key
+  listed in `// i18n:keys a.b a.c`. Web UI templates use `{{t "ui.key" …}}`,
+  scripts `t("ui.js.key", …)`.
+- Logs (`log/slog`): `msg` is a stable English string written in code, not a
+  catalog key, with details in fields; never translated. Prometheus HELP
+  texts are English.
+- Machine values are never translated: verdicts, issue `kind` codes,
+  `blocked_by`, states, phases, Kubernetes condition and event reasons, JSON
+  field names, metric names and labels, config keys, flag names.
+- A text that one process emits and another relays (instance `/status` →
+  controller, leader `/v1/replica` → follower) also carries `X_code` and
+  `X_params` (`i18n.Encode` / `i18n.EncodeErr`); the reader rebuilds it with
+  `i18n.Decode` / `i18n.DecodeErr` in its own language.
+- Use the words from [docs/glossary.md](docs/glossary.md) in both languages.
+
+The tests enforce this:
+
+```sh
+go test -run 'TestCatalogComplete|TestKeysUsed|TestNoCyrillicOutsideCatalog' ./internal/i18n
+```
+
+`TestCatalogComplete` — every key in every language, no empty translations,
+the same parameters; `TestKeysUsed` — keys used in code exist, there are no
+unused keys, keys are literals or declared; `TestNoCyrillicOutsideCatalog` —
+no Cyrillic outside the Russian catalog and `*.ru.*` files (`I18N_SCOPE=dir1,dir2`
+limits it to some directories).
+
+To translate a text: add the key to `messages_<area>_en.go` and
+`messages_<area>_ru.go`, replace the literal with `i18n.M(...)` (or
+`i18n.Errorf` / `i18n.Wrap`), render it at the boundary, run the tests
+above. When the documentation changes, update both the English file and its
+`*.ru.md` counterpart.
+
+## License
+
+watari is licensed under the MIT License (see [LICENSE](LICENSE)). By
+submitting a contribution you agree that it is licensed under the same
+terms.

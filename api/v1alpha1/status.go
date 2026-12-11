@@ -1,0 +1,136 @@
+package v1alpha1
+
+// EgressStatus is the observed state (written by the operator).
+type EgressStatus struct {
+	// Object generation this state was built for.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// Verdict of the controller: ok, degraded, critical, unknown.
+	Verdict string `json:"verdict,omitempty"`
+	// Reason for the verdict: a machine-readable code (CamelCase).
+	Reason string `json:"reason,omitempty"`
+	// Reason in words, in the operator's language.
+	Message string `json:"message,omitempty"`
+	// A planned change is in progress (rollout, number of instances, mode switch).
+	Changing bool `json:"changing,omitempty"`
+	// Instances.
+	Copies CopiesStatus `json:"copies,omitempty"`
+	// "ready/desired" for kubectl get.
+	Ready string `json:"ready,omitempty"`
+	// Instance version from the template (image tag or digest prefix).
+	Version string `json:"version,omitempty"`
+	// Rollout.
+	Rollout RolloutStatus `json:"rollout,omitempty"`
+	// Upstream servers.
+	Servers []ServerStatus `json:"servers,omitempty"`
+	// Connection to the bannin agents.
+	Peers *PeersStatus `json:"peers,omitempty"`
+	// Controller.
+	Controller ControllerStatus `json:"controller,omitempty"`
+	// Conditions: Reconciled, Ready, Progressing, Degraded.
+	Conditions []Condition `json:"conditions,omitempty" egress:"listMapKey=type"`
+}
+
+// CopiesStatus describes the instances.
+type CopiesStatus struct {
+	// Mode: fixed or daemonset.
+	Mode string `json:"mode,omitempty"`
+	// How many instances there should be.
+	Desired int32 `json:"desired"`
+	// Instances visible.
+	Total int32 `json:"total"`
+	// Instances ready.
+	Ready int32 `json:"ready"`
+}
+
+// RolloutStatus describes the rollout.
+type RolloutStatus struct {
+	// Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off.
+	Phase string `json:"phase,omitempty"`
+	// Version being rolled out.
+	Target string `json:"target,omitempty"`
+	// Canary instance.
+	Canary string `json:"canary,omitempty"`
+	// Instances updated.
+	Updated int32 `json:"updated,omitempty"`
+	// Instances in the rollout.
+	Total int32 `json:"total,omitempty"`
+	// What to do while the rollout is awaiting promotion (operator's language).
+	Hint string `json:"hint,omitempty"`
+	// Phase in words (operator's language).
+	Message string `json:"message,omitempty"`
+}
+
+// ServerStatus is an upstream server across all instances.
+type ServerStatus struct {
+	// Upstream name.
+	Name string `json:"name"`
+	// healthy (on all instances), partial (on some), down (on none).
+	State string `json:"state,omitempty"`
+	// Number of instances it is healthy on.
+	Healthy int32 `json:"healthy"`
+	// Out of how many.
+	Total int32 `json:"total"`
+	// Actual exit address to the internet.
+	ExitIP string `json:"exitIP,omitempty"`
+	// Actual exit country.
+	ExitCountry string `json:"exitCountry,omitempty"`
+	// The bannin agent is reachable (null: no agent).
+	AgentReachable *bool `json:"agentReachable,omitempty"`
+	// Registration at the agent with the join token (agent.joinTokenSecretRef), as the running controller saw it: joined (the agent registered the controller's key), failed (the agent refused the token); empty: the token was not needed or not presented yet.
+	AgentJoin string `json:"agentJoin,omitempty"`
+	// Why the agent refused the join token (operator's language); never the token itself.
+	AgentJoinMessage string `json:"agentJoinMessage,omitempty"`
+}
+
+// PeersStatus is the connection to the bannin agents.
+type PeersStatus struct {
+	// Cluster in the slot names that the controller uses (spec.peers.cluster or its default), once applied.
+	Cluster string `json:"cluster,omitempty"`
+	// Secret with the controller's client key pair.
+	ClientSecretName string `json:"clientSecretName,omitempty"`
+	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
+	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
+	// Agents reachable.
+	ServersReachable int32 `json:"serversReachable"`
+	// Agents in total.
+	Servers int32 `json:"servers"`
+}
+
+// ControllerStatus describes the controller.
+type ControllerStatus struct {
+	// Controller replicas ready.
+	ReadyReplicas int32 `json:"readyReplicas"`
+	// URL of the full state (the controller's /status) inside the cluster.
+	StatusURL string `json:"statusURL,omitempty"`
+	// When the operator last received the controller state (RFC 3339).
+	LastPollTime string `json:"lastPollTime,omitempty"`
+	// Error receiving the state.
+	PollError string `json:"pollError,omitempty"`
+}
+
+// Condition is a condition in the usual Kubernetes form.
+type Condition struct {
+	// Type: Reconciled, Ready, Progressing, Degraded.
+	Type string `json:"type" egress:"required;maxLength=316"`
+	// True, False or Unknown.
+	Status string `json:"status" egress:"required;enum=True|False|Unknown"`
+	// Object generation it was set for.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// When the status last changed (RFC 3339).
+	LastTransitionTime string `json:"lastTransitionTime" egress:"required"`
+	// Machine-readable reason (CamelCase).
+	Reason string `json:"reason" egress:"required;maxLength=1024"`
+	// Reason in words, in the operator's language.
+	Message string `json:"message,omitempty" egress:"maxLength=32768"`
+}
+
+// Condition types.
+const (
+	CondReconciled  = "Reconciled"
+	CondReady       = "Ready"
+	CondProgressing = "Progressing"
+	CondDegraded    = "Degraded"
+	// CondCapacityLimited is True while more instances are requested than the
+	// nodes can take: the egress works, with fewer instances than asked for.
+	CondCapacityLimited = "CapacityLimited"
+)

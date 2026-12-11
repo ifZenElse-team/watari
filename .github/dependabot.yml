@@ -1,0 +1,28 @@
+# Weekly dependency updates.
+#
+# The Go version is written in three places that must stay equal: the golang
+# image of deploy/Dockerfile (updated here, "docker"), GO_VERSION in
+# .github/workflows/*.yml and E2E_GO_IMAGE in hack/e2e-k3d.sh (by hand, in the
+# same pull request).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /deploy
+    schedule:
+      interval: weekly

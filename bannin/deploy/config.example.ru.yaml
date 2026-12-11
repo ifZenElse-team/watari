@@ -1,0 +1,122 @@
+# Конфиг агента bannin — пример с пояснениями (/etc/bannin/config.yaml).
+# Английские комментарии: config.example.yaml (те же значения; тест следит за этим).
+# Неизвестный ключ — ошибка. Секретов здесь нет, только пути к файлам и
+# отпечатки открытых ключей.
+# Проверка: runuser -u bannin -- bannin check -config /etc/bannin/config.yaml
+#
+# Изменения применяются без перезапуска (systemctl reload bannin или сами, по
+# опросу этого файла и подключённых раз в 10 с): всё, кроме listen, state.dir, amnezia,
+# peers.reconcile_interval и peers.lease_check_interval — для них нужен
+# systemctl restart bannin. Ошибочный файл не применяется (работает прежний,
+# ошибка — в журнале).
+
+server:
+  name: vpn1                                    # имя сервера в ответах API и журнале (обязательно)
+  endpoint: vpn1.example.com                    # адрес для копий (хост[:порт]); без порта — ListenPort интерфейса
+  dns: [1.1.1.1, 1.0.0.1]                       # DNS для конфига копии
+  mtu: 0                                        # 0 — из конфига интерфейса (если там есть MTU), иначе не указывать
+  client_allowed_ips: "0.0.0.0/0, ::/0"         # AllowedIPs для конфига копии
+  persistent_keepalive: "25"                    # секунды или диапазон «25-35» (как в экспорте Amnezia)
+
+amnezia:
+  docker: /usr/bin/docker
+  container: ""                 # пусто — единственный запущенный контейнер, подходящий под container_pattern
+  container_pattern: "^amnezia-awg"
+  interface: ""                 # пусто — единственный интерфейс из `awg show interfaces` в контейнере
+  dir: /opt/amnezia/awg         # каталог файлов Amnezia внутри контейнера
+  config_file: ""               # пусто — {dir}/{interface}.conf
+  clients_table: ""             # пусто — {dir}/clientsTable
+  awg: awg                      # команда awg внутри контейнера
+  exec_timeout: 15s             # срок одной команды docker exec
+
+peers:
+  max_slots: 32                 # предел своих мест
+  lease_ttl: 24h                # не подтверждённое дольше — удаляется
+  startup_grace: 1h             # после запуска агента места не истекают раньше этого срока
+  name_template: "egress · {cluster} · {instance}"   # имя в таблице клиентов; есть ещё {label}
+  allocation: after_last        # after_last (совместимо с приложением Amnezia) | lowest_free
+  exclude: []                   # адреса, которые не выдавать
+  reconcile_interval: 1m
+  lease_check_interval: 1m
+
+state:
+  dir: /var/lib/bannin           # состояние (истина о своём), копии файлов сервера перед записью
+  backups: 20                   # сколько копий каждого файла хранить
+
+listen:
+  api: ":7443"                  # HTTPS, только mTLS
+  local: "127.0.0.1:9201"       # /healthz и /metrics — только loopback
+
+# Режим pinned (без центра сертификации): доверие — заранее переданный
+# отпечаток открытого ключа. Пара агента:
+# bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key
+# (самоподписанный, без срока); его отпечаток передать контроллеру.
+tls:                            # файлы перечитываются на лету при замене
+  mode: pinned                  # ca (если не задано) | pinned (без центра) | mixed (оба — на время перехода)
+  cert_file: /etc/bannin/tls/agent.crt
+  key_file: /etc/bannin/tls/agent.key   # секрет: root:bannin 0640
+
+# Разрешённые клиенты и кластеры, местами которых клиент управляет. Клиент не
+# может тронуть места другого кластера (403 forbidden_cluster). Кластер
+# принадлежит одному клиенту: одно значение у двух клиентов — ошибка конфига.
+clients:
+  - name: demo-controller                # метка в журнале: «demo-controller@sha256:…»
+    public_key_sha256:                   # отпечаток ключа контроллера (bannin keygen -client или keygen оператора);
+      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # два — на время замены ключа
+    clusters: [demo]
+    # max_slots: 16                      # предел мест в кластерах этого клиента (нет или 0 — только peers.max_slots)
+
+# Дополнительные файлы: шаблоны имён, абсолютные или относительно каталога
+# этого файла; файлы читаются в порядке имён. В подключаемом файле допустимы
+# только clients и allowed_sources — они добавляются к спискам этого файла и
+# проверяются вместе с ними (в сообщении об ошибке назван файл). Нет
+# подходящих файлов — не ошибка; ошибочный файл не применяется, как и
+# ошибочный основной.
+include: [clients.d/*.yaml]
+
+# Несколько кластеров Kubernetes на этом сервере: по клиенту на кластер — по
+# файлу на кластер в clients.d, у каждого свой ключ, свои значения clusters и
+# свой предел (пределы в сумме должны укладываться в peers.max_slots и в
+# свободные адреса). Файлы пишет команда
+#
+#   bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
+#   bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+#
+# (от root; bannin client list, bannin client remove), можно и вручную:
+#
+#   # /etc/bannin/clients.d/east.yaml (root:bannin 0640)
+#   clients:
+#     - name: east
+#       public_key_sha256: ["sha256:…"]
+#       clusters: [east-watari]
+#       max_slots: 12
+#   allowed_sources: [198.51.100.7/32]   # необязательно: откуда подключается этот контроллер
+
+# Режим ca — вместо разделов tls и clients выше:
+#
+# tls:
+#   mode: ca
+#   cert_file: /etc/bannin/tls/server.crt          # серверный сертификат от вашего центра (extKeyUsage serverAuth)
+#   key_file: /etc/bannin/tls/server.key
+#   client_ca_file: /etc/bannin/tls/client-ca.crt  # центр, выдающий сертификаты контроллеру (режимы ca и mixed)
+# clients:
+#   - uri: spiffe://example/demo/egress-controller   # точное значение URI SAN (предпочтительно) — или cn: <Common Name>
+#     clusters: [demo]
+#
+# Режим mixed — client_ca_file обязателен, в clients можно и uri/cn, и public_key_sha256.
+
+# Адреса, с которых принимаются соединения (адреса выхода контроллера в
+# интернет, например публичные адреса нод кластера). Остальные соединения
+# закрываются до TLS.
+allowed_sources:
+  - 203.0.113.0/24
+
+limits:
+  requests_per_minute: 120      # на клиента
+  burst: 30
+  max_body_bytes: 4096
+  max_renew_slots: 256
+
+read_only: false                # true — ничего не менять на сервере (первая установка)
+log_level: info                 # журнал всегда на английском (стабильные сообщения и поля)
+language: ru                    # язык вывода для людей: en | ru (команды, сообщения API); см. README.ru.md «Языки»

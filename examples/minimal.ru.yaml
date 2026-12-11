@@ -1,0 +1,31 @@
+# Минимальный Egress (русский вариант examples/minimal.yaml): две копии-прокси, один VPN-сервер AmneziaWG с агентом
+# peers. Ключи туннелей рождаются в копиях, места на сервере заводит
+# контроллер копий. Адреса и ключи — заглушки (example.com, RFC 5737).
+#
+# Создать в том namespace, где должен жить выход (kubectl -n <ns> apply -f ...;
+# сам оператор живёт в своём namespace). Затем отпечаток клиента контроллера
+# и кластер мест (по умолчанию его составляет оператор: «<имя>-<id>» или
+# «<namespace>-<имя>-<id>», где <id> обозначает ваш кластер Kubernetes,
+# например «watari-3fa9c1») —
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
+# добавить агенту bannin: clients[].public_key_sha256 и clients[].clusters.
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+spec:
+  language: ru                              # тексты копий и контроллера на русском (/status, веб-интерфейс, Telegram)
+  copies:
+    count: 2
+  servers:
+    - name: vpn-1
+      endpoint: vpn-1.example.com:51820     # адрес сервера AmneziaWG
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # `bannin check` или [Peer] PublicKey
+      agent:
+        url: https://vpn-1.example.com:7443
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # `bannin fingerprint` на сервере
+  proxy:
+    networkPolicy:
+      from:                                 # кто может ходить в прокси (кроме своего namespace)
+        - namespaceSelector:
+            matchLabels: {egress-access: "true"}

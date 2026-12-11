@@ -1,0 +1,556 @@
+package controller
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ifZenElse-team/watari/internal/config"
+	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/managed"
+	"github.com/ifZenElse-team/watari/internal/oneline"
+)
+
+// issues[] codes of managed connections (docs/reference.md, table of codes).
+const (
+	IssueAccountPending       = "account_pending"        // degraded: an instance's managed upstream has been waiting for parameters longer than pending_grace
+	IssueAccountRejected      = "account_rejected"       // degraded: the instance rejected the parameters (server key not equal to the pinned one, etc.)
+	IssueAccountLeaseExpiring = "account_lease_expiring" // degraded: the lease of a slot in use expires soon (renewal fails)
+	IssueAgentUnreachable     = "agent_unreachable"      // note: the bannin agent does not answer or answers with an error
+	IssueAgentJoinFailed      = "agent_join_failed"      // degraded: the agent refused the join token of the server (accounts.servers[].join_token_file)
+	IssueAccountError         = "account_error"          // note: the last registration or parameter delivery failed (retry with backoff)
+	IssueAccountOrphan        = "account_orphan"         // note: a slot is not in use and will be deleted (or deletion is blocked)
+)
+
+// defaultPendingGrace — the account_pending threshold when there is no accounts block.
+const defaultPendingGrace = 2 * time.Minute
+
+// Connection states of a tunnel (tunnels[].account.state).
+const (
+	AccountFile                = "file"                 // key from a file (key_source: file)
+	AccountActive              = "active"               // slot registered with the instance's key, parameters at the instance
+	AccountPendingRegistration = "pending_registration" // the agent has no slot with the instance's current key
+	AccountPendingDelivery     = "pending_delivery"     // the slot exists, the instance's parameters are not delivered or are stale
+	AccountRejected            = "rejected"             // the instance rejected the parameters sent to it
+	AccountUnknown             = "unknown"              // the agent was not polled (unreachable, not configured, manager disabled)
+)
+
+// TunnelAccount — tunnels[].account: the tunnel's connection on the server.
+type TunnelAccount struct {
+	KeySource  string `json:"key_source"` // file | managed
+	State      string `json:"state"`
+	StatusText string `json:"status_text"`
+	Slot       string `json:"slot"`       // slot at the agent "cluster/instance" ("" for file)
+	PublicKey  string `json:"public_key"` // the instance's public key (for managed)
+	// Registered — the agent has a slot with the instance's current key; null —
+	// unknown (the agent was not polled).
+	Registered *bool `json:"registered"`
+	// Delivered — the instance has this slot's parameters and the current server fingerprint.
+	Delivered        bool       `json:"delivered"`
+	Address          string     `json:"address"` // the instance's address in the server's network
+	RegisteredAt     *time.Time `json:"registered_at"`
+	ConfirmedAt      *time.Time `json:"confirmed_at"` // last confirmation at the agent (registration or renewal)
+	LeaseExpiresAt   *time.Time `json:"lease_expires_at"`
+	ParamsReceivedAt *time.Time `json:"params_received_at"` // when the instance received the parameters
+	WaitingSince     *time.Time `json:"waiting_since"`      // the instance has been waiting for parameters since then
+	LastError        string     `json:"last_error"`
+	LastErrorAt      *time.Time `json:"last_error_at"`
+	// LastErrorSource — where last_error comes from: self (this replica is the
+	// leader), leader (at the follower — from the leader) or unknown (a
+	// follower whose leader did not answer — errors of mutating calls are
+	// unknown); "" for a key from a file.
+	LastErrorSource string `json:"last_error_source"`
+}
+
+// UpstreamAgent — upstreams[].agent: the server's bannin agent.
+type UpstreamAgent struct {
+	URL         string      `json:"url"`
+	Reachable   bool        `json:"reachable"`
+	Version     string      `json:"version"`
+	ServerName  string      `json:"server_name"`
+	Fingerprint string      `json:"fingerprint"`
+	Slots       int         `json:"slots"`         // this cluster's slots at the agent
+	ForeignSlot int         `json:"foreign_slots"` // slots of other clusters in the response (should be none)
+	OrphanSlots []AgentSlot `json:"orphan_slots"`  // slots not in use
+	// LeaseExpiresAt — the earliest lease expiry among slots in use.
+	LeaseExpiresAt *time.Time `json:"lease_expires_at"`
+	LastRenewAt    *time.Time `json:"last_renew_at"`
+	RenewError     string     `json:"renew_error"`
+	// RenewSource — where last_renew_at and renew_error come from (the leader
+	// renews): self | leader | unknown.
+	RenewSource string     `json:"renew_source"`
+	LastOKAt    *time.Time `json:"last_ok_at"`
+	LastError   string     `json:"last_error"`
+	LastErrorAt *time.Time `json:"last_error_at"`
+
+	// Agent verification (peers v0.2.0): what it is verified with according
+	// to the configuration (ca | pin | ca+pin | none), the pinned
+	// fingerprints, what it was verified by in the last handshake (ca | pin;
+	// "" — no handshakes yet) and which key the agent presented.
+	TrustMode      string     `json:"trust_mode"`
+	Pins           []string   `json:"pins"`
+	VerifiedBy     string     `json:"verified_by"`
+	VerifiedAt     *time.Time `json:"verified_at"`
+	KeyFingerprint string     `json:"key_fingerprint"`
+	// RejectedKeyFingerprint — the agent's key in the last rejected handshake
+	// (not pinned and not verified by the CA); empty — no refusals, or the
+	// last handshake after a refusal succeeded.
+	RejectedKeyFingerprint string     `json:"rejected_key_fingerprint"`
+	RejectedAt             *time.Time `json:"rejected_at"`
+	// ServerInfoAt — when the server information (version, lease term) was read.
+	ServerInfoAt *time.Time `json:"server_info_at"`
+	// LeaseTTLSeconds — the lease term of slots at the agent; null — the agent
+	// does not report it (v0.1.0).
+	LeaseTTLSeconds *float64 `json:"lease_ttl_seconds"`
+	// RenewIntervalSeconds — the effective renewal interval for this agent.
+	RenewIntervalSeconds *float64 `json:"renew_interval_seconds"`
+	// LiveAt — when the slots' live data (handshakes) was last read.
+	LiveAt *time.Time `json:"live_at"`
+	// Join — registration with a join token (servers[].join_token_file);
+	// null — no token is configured for the server.
+	Join *AgentJoin `json:"join"`
+
+	// For the summary (text view): the first error and "… and N more"; not in JSON.
+	lastErrSummary, renewErrSummary string
+}
+
+// AgentSlot — a slot at the agent that is not in use.
+type AgentSlot struct {
+	Slot            string     `json:"slot"`
+	Reason          string     `json:"reason"`
+	Since           *time.Time `json:"since"`
+	DeleteAt        *time.Time `json:"delete_at"` // when it will be deleted (unless blocked)
+	Blocked         string     `json:"blocked"`   // why it is not deleted ("" — not blocked)
+	LastHandshakeAt *time.Time `json:"last_handshake_at"`
+	// Planned — the slot of an instance stopped as planned: released at once,
+	// without orphan_after and without waiting for the handshake
+	// (docs/reference.md, "Planned operations").
+	Planned bool `json:"planned"`
+}
+
+// AccountsInfo — the accounts block: the connection manager.
+type AccountsInfo struct {
+	Enabled    bool       `json:"enabled"` // the accounts block is in the configuration
+	Cluster    string     `json:"cluster"`
+	Leader     bool       `json:"leader"` // this controller replica makes the changes
+	LeaderNote string     `json:"leader_note"`
+	LastSyncAt *time.Time `json:"last_sync_at"`
+	Syncs      uint64     `json:"syncs"`
+	// IntervalSeconds, RenewIntervalSeconds — null when disabled.
+	IntervalSeconds      *float64 `json:"interval_seconds"`
+	RenewIntervalSeconds *float64 `json:"renew_interval_seconds"`
+	Servers              int      `json:"servers"`
+	ServersReachable     int      `json:"servers_reachable"`
+	TunnelsManaged       int      `json:"tunnels_managed"` // tunnels on a managed key at reachable instances
+	TunnelsActive        int      `json:"tunnels_active"`
+
+	// The controller's own key pair (tls.cert_file): the key fingerprint —
+	// agents in pinned/mixed mode pin it; the certificate's expiry; whether it
+	// is self-signed.
+	ClientKeyFingerprint string     `json:"client_key_fingerprint"`
+	ClientCertNotAfter   *time.Time `json:"client_cert_not_after"`
+	ClientCertSelfSigned bool       `json:"client_cert_self_signed"`
+	ClientCertError      string     `json:"client_cert_error"`
+	// AgentsCA — whether the agents' CA is set (tls.ca_file).
+	AgentsCA bool `json:"agents_ca"`
+	// ServerPinsFile — the agents' fingerprint file; null — not set.
+	ServerPinsFile *PinsFileInfo `json:"server_pins_file"`
+
+	// Decommission (accounts.decommission, additions only): Decommission — the
+	// mode is on; DecommissionRemaining — this cluster's slots at the agents
+	// according to the last lists; Decommissioned — every agent answered after
+	// the mode was switched on and has no slots of the cluster;
+	// DecommissionText — in words.
+	Decommission          bool   `json:"decommission"`
+	DecommissionRemaining int    `json:"decommission_remaining"`
+	Decommissioned        bool   `json:"decommissioned"`
+	DecommissionText      string `json:"decommission_text"`
+}
+
+// PinsFileInfo — accounts.server_pins_file: the state of the fingerprint file.
+type PinsFileInfo struct {
+	Path      string     `json:"path"`
+	OK        bool       `json:"ok"`        // the last read succeeded
+	Loaded    bool       `json:"loaded"`    // there is effective content (read successfully at least once)
+	LoadedAt  *time.Time `json:"loaded_at"` // when the effective content was read
+	Upstreams []string   `json:"upstreams"` // upstreams with fingerprints in the file
+	Error     string     `json:"error"`     // error of the last read (the previous content stays in effect)
+	ErrorAt   *time.Time `json:"error_at"`
+}
+
+func boolp(b bool) *bool { return &b }
+
+// errLine — err in language l on one line (all lines joined with "; "), for
+// detailed fields such as last_error.
+func errLine(l i18n.Lang, err error) string { return oneline.Join(i18n.Text(l, err)) }
+
+// errSummary — err in language l for summaries: the first line and "… and N
+// more".
+func errSummary(l i18n.Lang, err error) string { return oneline.SummaryIn(l, i18n.Text(l, err)) }
+
+// applyAccounts — the connection blocks of the report and its issues[]
+// entries. Texts are rendered in the report language (in.lang).
+func applyAccounts(rep *Report, in buildInput, rows []row) {
+	acc := in.cfg.Accounts
+	v := in.acc
+	now := in.now
+	l := in.lang
+	info := &rep.Accounts
+	info.Enabled = acc != nil
+	if acc != nil && acc.Decommission {
+		applyDecommission(info, acc, v, l)
+	}
+	if acc != nil {
+		info.Cluster = acc.Cluster
+		info.Leader = v.lead.leader
+		if !v.leadAt.IsZero() {
+			info.LeaderNote = leaderNote(v.lead).In(l)
+		}
+		info.LastSyncAt, info.Syncs = ptrTime(v.lastSync), v.syncs
+		info.IntervalSeconds, info.RenewIntervalSeconds = ptrF(acc.Interval.D().Seconds()), ptrF(acc.RenewInterval.D().Seconds())
+		info.Servers = len(acc.Servers)
+		info.AgentsCA = acc.TLS.CAFile != ""
+		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
+		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
+		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
+			fi := &PinsFileInfo{Path: acc.TLS.ServerPinsFile, OK: pf.err == nil && pf.loaded, Loaded: pf.loaded,
+				Upstreams: sortedKeysOf(pf.byUp), Error: flatText(l, pf.err)}
+			if pf.loaded {
+				fi.LoadedAt = ptrTime(pf.loadedAt)
+			}
+			if pf.err != nil {
+				fi.ErrorAt = ptrTime(pf.errAt)
+			}
+			info.ServerPinsFile = fi
+		}
+	}
+	grace := defaultPendingGrace
+	if acc != nil {
+		grace = acc.PendingGrace.D()
+	}
+	agentOf := func(up string) (AgentServer, bool) {
+		if acc == nil {
+			return AgentServer{}, false
+		}
+		i := slices.IndexFunc(acc.Servers, func(s AgentServer) bool { return s.Upstream == up })
+		if i < 0 {
+			return AgentServer{}, false
+		}
+		return acc.Servers[i], true
+	}
+
+	// Upstreams: the state of the agent.
+	type orphanIssue struct{ up, text, inst string }
+	var orphans, cleanups []orphanIssue
+	for i := range rep.Upstreams {
+		u := &rep.Upstreams[i]
+		srv, ok := agentOf(u.Name)
+		if !ok {
+			continue
+		}
+		st := v.servers[u.Name]
+		ag := &UpstreamAgent{URL: srv.Agent, Reachable: st.reachable, Fingerprint: st.fingerprint, ForeignSlot: st.foreign,
+			OrphanSlots: []AgentSlot{}, LastRenewAt: ptrTime(st.lastRenew), RenewError: errLine(l, st.renewErr),
+			LastOKAt: ptrTime(st.lastOK), LastError: errLine(l, st.lastErr),
+			lastErrSummary: errSummary(l, st.lastErr), renewErrSummary: errSummary(l, st.renewErr), RenewSource: in.leadSource()}
+		if st.lastErr != nil {
+			ag.LastErrorAt = ptrTime(st.lastErrAt)
+		}
+		if st.info != nil {
+			ag.Version, ag.ServerName = st.info.AgentVersion, st.info.Name
+			ag.ServerInfoAt = ptrTime(st.infoAt)
+			if st.info.LeaseTTLSeconds > 0 {
+				ag.LeaseTTLSeconds = ptrF(float64(st.info.LeaseTTLSeconds))
+			}
+		}
+		spec := serverTrust(acc, srv, v.pinsFile.byUp)
+		ag.TrustMode, ag.Pins = spec.mode(), spec.strings()
+		ag.RenewIntervalSeconds = ptrF(renewEvery(acc, st.info).Seconds())
+		ag.LiveAt = ptrTime(st.liveAt)
+		if tv, ok := v.trust[u.Name]; ok {
+			ag.VerifiedBy, ag.KeyFingerprint = tv.verifiedBy, tv.keyPin
+			if !tv.okAt.IsZero() {
+				ag.VerifiedAt = ptrTime(tv.okAt)
+			}
+			if tv.failedLast {
+				ag.RejectedKeyFingerprint, ag.RejectedAt = tv.failPin, ptrTime(tv.failAt)
+			}
+		}
+		if st.reachable {
+			info.ServersReachable++
+		}
+		var minExp time.Time
+		for _, p := range st.places {
+			ag.Slots++
+			if o, isOrphan := st.orphans[p.Slot.Instance]; isOrphan {
+				reason := o.reason
+				if o.fast {
+					reason = i18n.M("accounts.orphan.planned")
+				}
+				blocked := o.blocked.In(l)
+				as := AgentSlot{Slot: p.Slot.String(), Reason: reason.In(l), Since: ptrTime(o.since), Blocked: oneline.Join(blocked),
+					LastHandshakeAt: ptrTimeP(o.hs), Planned: o.fast}
+				if o.blocked.IsZero() {
+					as.DeleteAt = ptrTime(o.deleteAt)
+				}
+				ag.OrphanSlots = append(ag.OrphanSlots, as)
+				if o.fast {
+					text := i18n.T(l, "accounts.issue.cleanup", "upstream", u.Name, "slot", as.Slot)
+					if !o.blocked.IsZero() {
+						text = i18n.T(l, "accounts.issue.cleanup_blocked", "upstream", u.Name, "slot", as.Slot,
+							"blocked", oneline.SummaryIn(l, blocked))
+					}
+					cleanups = append(cleanups, orphanIssue{u.Name, text, p.Slot.Instance})
+					continue
+				}
+				var text string
+				if !o.blocked.IsZero() {
+					text = i18n.T(l, "accounts.issue.orphan_blocked", "upstream", u.Name, "slot", as.Slot, "reason", reason,
+						"blocked", oneline.SummaryIn(l, blocked))
+				} else {
+					text = i18n.T(l, "accounts.issue.orphan", "upstream", u.Name, "slot", as.Slot, "reason", reason,
+						"after", i18n.Age(max(o.deleteAt.Sub(now), 0)))
+				}
+				orphans = append(orphans, orphanIssue{u.Name, text, ""})
+				continue
+			}
+			if minExp.IsZero() || p.ExpiresAt.Before(minExp) {
+				minExp = p.ExpiresAt
+			}
+			if lease := p.ExpiresAt.Sub(p.ConfirmedAt); lease > 0 && p.ExpiresAt.Sub(now) < lease/4 {
+				renewText := errSummary(l, st.renewErr)
+				if renewText == "" {
+					renewText = i18n.T(l, "accounts.renew.never")
+				}
+				rep.add(SeverityDegraded, IssueAccountLeaseExpiring,
+					i18n.T(l, "accounts.issue.lease_expiring", "upstream", u.Name, "slot", p.Slot.String(),
+						"left", i18n.Age(max(p.ExpiresAt.Sub(now), 0)), "renew", renewText),
+					[]string{p.Slot.Instance}, []string{u.Name})
+			}
+		}
+		ag.LeaseExpiresAt = ptrTime(minExp)
+		if srv.JoinTokenFile != "" {
+			j := &AgentJoin{Source: in.leadSource()}
+			switch {
+			case st.join.err != nil:
+				j.State, j.At, j.Code, j.Error = JoinFailed, ptrTime(st.join.errAt), st.join.code, errLine(l, st.join.err)
+			case !st.join.joinedAt.IsZero():
+				j.State, j.At = JoinJoined, ptrTime(st.join.joinedAt)
+			}
+			ag.Join = j
+		}
+		u.Agent = ag
+		if st.checked && !st.reachable {
+			text := i18n.T(l, "accounts.issue.agent_unreachable",
+				"upstream", u.Name, "agent", srv.Agent, "error", errSummary(l, st.lastErr))
+			if st.join.waiting {
+				text += " " + i18n.T(l, "accounts.join.waiting")
+			}
+			rep.add(SeverityNote, IssueAgentUnreachable, text, nil, []string{u.Name})
+		}
+		if st.join.err != nil && !st.reachable {
+			rep.add(SeverityDegraded, IssueAgentJoinFailed, i18n.T(l, "accounts.issue.join_failed",
+				"upstream", u.Name, "agent", srv.Agent, "error", errSummary(l, st.join.err)), nil, []string{u.Name})
+		}
+	}
+
+	// Tunnels: the connection of each one.
+	ups := map[string]map[string]*upstreamStatus{}
+	usable := map[string]bool{}
+	for _, r := range rows {
+		if r.t.status == nil {
+			continue
+		}
+		name := r.t.displayName()
+		usable[name] = r.fresh && r.t.inDiscovery
+		m := map[string]*upstreamStatus{}
+		for i := range r.t.status.Upstreams {
+			m[r.t.status.Upstreams[i].Name] = &r.t.status.Upstreams[i]
+		}
+		ups[name] = m
+	}
+	type pend struct {
+		insts []string
+		parts []string
+	}
+	pending := map[string]*pend{}
+	for i := range rep.Tunnels {
+		t := &rep.Tunnels[i]
+		us := ups[t.Instance][t.Upstream]
+		if us == nil || us.KeySource == "" {
+			continue // no such upstream, or an instance of an older version
+		}
+		if us.KeySource == config.KeySourceFile || us.Managed == nil {
+			t.Account = &TunnelAccount{KeySource: config.KeySourceFile, State: AccountFile, StatusText: i18n.T(l, "accounts.status.file")}
+			continue
+		}
+		ms := us.Managed
+		// The instance's refusal text, rebuilt from its code and rendered in
+		// the report's language (an older instance: the text as received).
+		rejected := i18n.Decode(ms.LastRejectedErrorCode, ms.LastRejectedErrorParams, ms.LastRejectedError).In(l)
+		ta := &TunnelAccount{KeySource: config.KeySourceManaged, PublicKey: ms.PublicKey, Address: ms.Address,
+			ParamsReceivedAt: ptrTimeP(ms.ParamsReceivedAt), WaitingSince: ptrTimeP(ms.WaitingSince), LastErrorSource: in.leadSource()}
+		if acc != nil {
+			ta.Slot = acc.Cluster + "/" + t.Instance
+		}
+		srv, hasAgent := agentOf(t.Upstream)
+		st, synced := v.servers[t.Upstream]
+		ss := v.slots[t.Upstream+"/"+t.Instance]
+		lastErrShort := ""
+		if ss.lastErr != nil {
+			// The detailed field — the whole text on one line; summaries — the
+			// first error. The operation is a machine value (register, deliver).
+			ta.LastError, ta.LastErrorAt = ss.lastOp+": "+errLine(l, ss.lastErr), ptrTime(ss.lastErrAt)
+			lastErrShort = ss.lastOp + ": " + errSummary(l, ss.lastErr)
+		}
+		var reason string
+		switch {
+		case acc == nil:
+			reason = i18n.T(l, "accounts.reason.disabled")
+		case !hasAgent:
+			reason = i18n.T(l, "accounts.reason.no_agent", "upstream", t.Upstream)
+		case !synced || !st.reachable:
+			reason = i18n.T(l, "accounts.reason.not_polled", "agent", srv.Agent)
+			if synced && st.lastErr != nil {
+				reason = i18n.T(l, "accounts.reason.unreachable", "agent", srv.Agent, "error", errSummary(l, st.lastErr))
+			}
+		}
+		if synced && st.reachable {
+			var place *clientPeer
+			for j := range st.places {
+				if st.places[j].Slot.Instance == t.Instance {
+					p := st.places[j]
+					place = &p
+				}
+			}
+			reg := place != nil && place.PublicKey == ms.PublicKey
+			ta.Registered = boolp(reg)
+			if place != nil {
+				ta.RegisteredAt, ta.ConfirmedAt, ta.LeaseExpiresAt = ptrTime(place.CreatedAt), ptrTime(place.ConfirmedAt), ptrTime(place.ExpiresAt)
+				if ta.Address == "" {
+					ta.Address = place.Address
+				}
+			}
+			fp := st.fingerprint
+			if st.info != nil {
+				fp = st.info.Fingerprint
+			}
+			ta.Delivered = accountActive(place, ms, fp)
+		}
+		switch {
+		case ms.State == managed.StateRejected:
+			ta.State, ta.StatusText = AccountRejected, i18n.T(l, "accounts.status.rejected", "error", oneline.SummaryIn(l, rejected))
+		case ta.Registered == nil:
+			ta.State, ta.StatusText = AccountUnknown, reason
+			if reason == "" {
+				ta.StatusText = i18n.T(l, "accounts.status.not_polled")
+			}
+			if ms.State == managed.StateReady {
+				ta.StatusText = i18n.T(l, "accounts.status.params_present", "status", ta.StatusText)
+			}
+		case !*ta.Registered:
+			ta.State, ta.StatusText = AccountPendingRegistration, i18n.T(l, "accounts.status.pending_registration")
+		case !ta.Delivered:
+			ta.State, ta.StatusText = AccountPendingDelivery, i18n.T(l, "accounts.status.pending_delivery")
+		default:
+			ta.State, ta.StatusText = AccountActive, i18n.T(l, "accounts.status.active")
+		}
+		if lastErrShort != "" && ta.State != AccountActive {
+			ta.StatusText = i18n.T(l, "accounts.status.with_error", "status", ta.StatusText, "error", lastErrShort)
+		}
+		t.Account = ta
+		if !usable[t.Instance] {
+			continue
+		}
+		info.TunnelsManaged++
+		if ta.State == AccountActive {
+			info.TunnelsActive++
+		}
+		if ms.State == managed.StateRejected {
+			rep.add(SeverityDegraded, IssueAccountRejected, i18n.T(l, "accounts.issue.rejected", "upstream", t.Upstream,
+				"instance", t.Instance, "error", oneline.SummaryIn(l, rejected)), []string{t.Instance}, []string{t.Upstream})
+		} else if ms.State != managed.StateReady && ms.WaitingSince != nil && now.Sub(*ms.WaitingSince) >= grace {
+			p := pending[t.Upstream]
+			if p == nil {
+				p = &pend{}
+				pending[t.Upstream] = p
+			}
+			why := reason
+			if why == "" {
+				why = lastErrShort
+			}
+			part := i18n.T(l, "accounts.pending.part", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)))
+			if why != "" {
+				part = i18n.T(l, "accounts.pending.part_why", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)), "why", why)
+			}
+			p.insts = append(p.insts, t.Instance)
+			p.parts = append(p.parts, part)
+		}
+		if ss.lastErr != nil {
+			rep.add(SeverityNote, IssueAccountError, i18n.T(l, "accounts.issue.error", "upstream", t.Upstream, "instance", t.Instance,
+				"op", accOpText(ss.lastOp), "error", errSummary(l, ss.lastErr)), []string{t.Instance}, []string{t.Upstream})
+		}
+	}
+	for _, up := range sortedKeysOf(pending) {
+		p := pending[up]
+		rep.add(SeverityDegraded, IssueAccountPending, i18n.T(l, "accounts.issue.pending", "upstream", up,
+			"parts", strings.Join(p.parts, "; ")), p.insts, []string{up})
+	}
+	for _, o := range orphans {
+		rep.add(SeverityNote, IssueAccountOrphan, o.text, nil, []string{o.up})
+	}
+	for _, o := range cleanups {
+		rep.add(SeverityNote, IssueAccountCleanup, o.text, []string{o.inst}, []string{o.up})
+	}
+}
+
+// accOpText — the operation in words; an unknown one as is.
+func accOpText(op string) i18n.Message {
+	switch op {
+	case accOpRegister:
+		return i18n.M("accounts.op.register")
+	case accOpDeliver:
+		return i18n.M("accounts.op.deliver")
+	}
+	return i18n.Plain(op)
+}
+
+// applyDecommission — the state of decommission (accounts.decommission).
+func applyDecommission(info *AccountsInfo, acc *Accounts, v accountsView, l i18n.Lang) {
+	info.Decommission = true
+	done, waiting, errs := true, 0, []string{}
+	for _, srv := range acc.Servers {
+		st, ok := v.servers[srv.Upstream]
+		if !ok || v.decomSince.IsZero() || st.decomAt.Before(v.decomSince) {
+			done = false
+			waiting++
+			if ok && st.lastErr != nil {
+				errs = append(errs, srv.Upstream+": "+i18n.Text(l, st.lastErr))
+			}
+			continue
+		}
+		info.DecommissionRemaining += len(st.places)
+		if len(st.places) > 0 {
+			done = false
+		}
+		if st.decomErr != nil {
+			errs = append(errs, srv.Upstream+": "+i18n.Text(l, st.decomErr))
+		}
+	}
+	info.Decommissioned = done
+	switch {
+	case done:
+		info.DecommissionText = i18n.T(l, "accounts.decommission.done", "cluster", acc.Cluster, "servers", len(acc.Servers))
+	default:
+		info.DecommissionText = i18n.T(l, "accounts.decommission.progress",
+			"cluster", acc.Cluster, "remaining", info.DecommissionRemaining, "waiting", waiting, "errors", decomErrs(errs))
+	}
+}
+
+// decomErrs — "; …" with the errors for the text, or empty.
+func decomErrs(errs []string) string {
+	if len(errs) == 0 {
+		return ""
+	}
+	return "; " + oneline.Join(strings.Join(errs, "; "))
+}

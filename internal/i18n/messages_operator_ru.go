@@ -1,0 +1,71 @@
+package i18n
+
+// Operator area (Russian).
+func init() {
+	register(RU, "operator", map[string]string{
+		// Reconciliation result (Reconciled condition).
+		"op.reconciled":         "объекты созданы и приведены к spec (generation {generation})",
+		"op.invalid_spec":       "spec не принят: {error}",
+		"op.apply_failed":       "{kind} {name} не применён: {error}",
+		"op.owned_by_other":     "{kind} {name} уже принадлежит другому объекту ({owner}) — не трогаю; переименуйте Egress или удалите объект",
+		"op.adopt_failed":       "приём объекта прежней установки",
+		"op.rbac.role_mismatch": "RoleBinding {name} ссылается на {have}, а не на роль контроллера {want} (оператор не меняет и не удаляет RoleBinding) — удалите его, оператор создаст заново",
+		"op.peers_conflict":     "кластер мест peers {cluster} уже занят объектом Egress {other} через общий агент {agent}: контроллеры удаляли бы места друг друга, поэтому этот объект не применяется. Задайте здесь другой spec.peers.cluster (и разрешите его агенту) или уберите общий сервер",
+
+		// Rendering the configs.
+		"op.render.instance_config":   "конфигурация копий",
+		"op.render.controller_config": "конфигурация контроллера",
+
+		// Spec checks beyond the CRD schema.
+		"op.spec.agent_unverified": "servers[{server}]: агент не проверяется ничем — нужны agent.pins или peers.caSecretRef",
+		"op.spec.language":         "{field}: язык {lang} не поддерживается (есть: en, ru)",
+
+		// Events.
+		"op.adopted":              "{kind} {name} прежней установки взят под управление",
+		"op.secret_created":       "создан Secret {name}: {what}",
+		"op.secret.ui_session":    "ui session",
+		"op.agent_joined":         "сервер {server}: агент bannin зарегистрировал этот кластер по токену регистрации",
+		"op.agent_join_failed":    "сервер {server}: агент bannin не принял токен регистрации: {error}",
+		"op.client_key_generated": "создана клиентская пара для агентов bannin (Secret {name}); отпечаток {pin} — добавьте его агентам в clients[].public_key_sha256 с кластером {cluster}",
+
+		// Ready, Degraded and Progressing conditions, status.message.
+		"op.controller_unreachable": "состояние контроллера копий не получено: {error}",
+		"op.controller_starting":    "контроллер копий запускается",
+		"op.all_healthy":            "выход работает: копий готово {ready} из {desired}, все выходы исправны",
+		"op.rollout_in_progress":    "выпуск версии {version}: {phase}",
+		"op.rollout_waiting":        "выпуск версии {version}: пробная копия {canary} проверена и ждёт подтверждения — {hint}",
+		"op.change_in_progress":     "идёт плановое изменение: {text}",
+		"op.stable":                 "изменений нет",
+		"op.capacity_fits":          "запрошенное число копий помещается на нодах",
+
+		// Deletion (finalizer).
+		"op.slots_releasing":         "объект удаляется: места копий снимаются у агентов bannin ({text})",
+		"op.slots_released":          "места копий у агентов bannin сняты — объект удаляется",
+		"op.slots_release_timeout":   "места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_release_skipped":   "места у агентов не снимаются (spec.deletion.releaseSlots: false, связи с агентами нет или кластер мест ещё не применялся)",
+		"op.slots_release_abandoned": "Deployment контроллера копий удалён (удаляется namespace или удаление с foreground), места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_release_waiting":   "контроллер копий получает команду снять места",
+
+		// `watari operator` command line.
+		"op.cli.no_image":                 "не задан -image (EGRESS_IMAGE): образ оператора нужен для контроллера копий",
+		"op.cli.controller_role_required": "не задан -controller-role (EGRESS_CONTROLLER_ROLE): роль, к которой привязываются контроллеры копий",
+		"op.cli.controller_role_kind":     "-controller-role-kind {kind}: ClusterRole или Role; для наблюдения за всеми namespace нужна ClusterRole",
+		"op.cli.kube_api":                 "API Kubernetes",
+		"op.cli.cluster_name":             "-cluster-name (EGRESS_CLUSTER_NAME) {value}: нужен формат [a-z0-9-]{1,20} — имя этого кластера Kubernetes в кластере мест по умолчанию",
+		"op.flag.watch_namespace":         "namespace объектов Egress через запятую; пусто — все namespace",
+		"op.flag.namespace":               "свой namespace (Lease ведущей копии)",
+		"op.flag.image":                   "свой образ: образ контроллера копий и копий по умолчанию (обязателен)",
+		"op.flag.controller_role":         "роль, к которой привязывается контроллер копий каждого Egress (RoleBinding в namespace объекта; обязателен)",
+		"op.flag.controller_role_kind":    "вид -controller-role: ClusterRole | Role (Role должна быть в каждом наблюдаемом namespace)",
+		"op.flag.nodes_binding":           "ClusterRoleBinding чтения нод, список субъектов которого ведёт оператор; пусто — контроллеры нод не читают",
+		"op.flag.cluster_name":            "имя этого кластера Kubernetes, [a-z0-9-]{1,20}: кластер мест по умолчанию — <имя>-<объект> (<имя>-<namespace>-<объект>, если namespace назван не так, как объект); пусто — <объект>-<id> или <namespace>-<объект>-<id>, где <id> — 6 шестнадцатеричных знаков UID namespace kube-system",
+		"op.flag.lease":                   "имя Lease ведущей копии",
+		"op.flag.listen":                  "служебный порт: /healthz /readyz /metrics",
+		"op.flag.resync":                  "период сверки каждого объекта (status)",
+		"op.flag.kube_server":             "адрес API-сервера; пусто — изнутри кластера",
+		"op.flag.kube_token_file":         "файл токена; пусто — ServiceAccount пода",
+		"op.flag.kube_ca_file":            "центр API-сервера; пусто — ServiceAccount пода",
+		"op.flag.lang":                    "язык условий, событий и status.message и spec.language по умолчанию: en | ru",
+		"op.flag.log_level":               "debug | info | warn | error",
+	})
+}

@@ -1,0 +1,176 @@
+# egress StatefulSet: stable instance names (egress-0, egress-1, egress-2);
+# each instance picks its own key files by its name. Instances are spread
+# across nodes. Its pod template is the single source of the instance version
+# and settings: in daemonset mode the controller derives the DaemonSet
+# egress-node from it (it is not in git), and the StatefulSet itself then has
+# 0 instances.
+# No privileges at all: the AmneziaWG tunnels and the network stack live
+# inside the process.
+# It mirrors a production manifest (the namespace and the image digest are set
+# by your infrastructure).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: egress
+  labels:
+    app.kubernetes.io/name: egress
+spec:
+  serviceName: egress-headless
+  # replicas is NOT set: the controller owns the number of instances (the
+  # scaling block, scale subresource). If the field were here, GitOps would
+  # reset it to the written value on every sync. On an existing StatefulSet
+  # the field cannot simply be removed: if only the GitOps tool owns it, an
+  # apply without the field resets the number to 1; transfer ownership first
+  # (docs/reference.md, "Scaling"). Without the scaling block, put
+  # replicas: 3 here.
+  podManagementPolicy: Parallel # instances are independent and start together
+  # An instance counts as updated (and eligible for scale-down) after a
+  # minute of continuous readiness.
+  minReadySeconds: 60
+  # The controller runs rollouts (docs/reference.md, "Rollout"): git declares
+  # the version (the image in the template below), the controller recreates
+  # instances one at a time: canary, verification, promotion
+  # (rollout.promote), the rest. OnDelete: Kubernetes does not restart pods by
+  # itself. partition is no longer needed.
+  updateStrategy:
+    type: OnDelete
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: egress
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: egress
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-infra # the registry registry.example.com is private
+      enableServiceLinks: false
+      # > shutdown.timeout (25s) + preStop: open connections have time to finish.
+      terminationGracePeriodSeconds: 35
+      # At most one StatefulSet instance per node. The rule does not apply to
+      # DaemonSet instances (daemonset mode; their labels are these plus
+      # watari.ifzenelse.space/copies): while the mode is being switched a node may
+      # have two instances (docs/reference.md, "Scaling").
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: egress
+                matchExpressions:
+                  - key: watari.ifzenelse.space/copies
+                    operator: DoesNotExist
+              topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: egress
+          image: egress
+          args: ["-config", "/etc/egress/config/config.yaml"]
+          env:
+            - name: EGRESS_INSTANCE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # The cluster node: in /status (field node) and in the metric egress_instance_node_info.
+            - name: EGRESS_NODE
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # Soft Go heap limit below the container limit.
+            - name: GOMEMLIMIT
+              value: "200MiB"
+          ports:
+            - name: http-proxy
+              containerPort: 8888
+            - name: socks5
+              containerPort: 1080
+            - name: admin
+              containerPort: 9090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          # Benchmarks (docs/reference.md, "Benchmarks"): RSS at rest 9-24 MB;
+          # under load (200 requests, 20 at a time) up to 35-37 MB. CPU at rest
+          # ~0.2% of a core; a 20 MB download (38 Mbit/s) takes 1.3 s of CPU
+          # time, i.e. ~0.3 core per stream of that speed (Apple M; to be
+          # checked on amd64 nodes). The request is the idle load with headroom,
+          # the memory limit is three times the peak; CPU is not hard-limited
+          # (throttling hurts the latency of every connection).
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          startupProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 1
+            failureThreshold: 30
+          readinessProbe:
+            # Ready: at least one healthy tunnel. An instance without tunnels
+            # drops out of the Service, and clients go to the others.
+            httpGet: {path: /readyz, port: admin}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            # Only "the process is alive": a restart does not cure a failure of all tunnels.
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # While endpoints are updated, the pod still accepts connections.
+              sleep:
+                seconds: 5
+          volumeMounts:
+            - name: config
+              mountPath: /etc/egress/config
+              readOnly: true
+            - name: tunnels
+              mountPath: /etc/egress/tunnels
+              readOnly: true
+            - name: telegram
+              mountPath: /etc/egress/telegram
+              readOnly: true
+            # Keys of the managed upstreams (managed.state_dir): they survive a
+            # container restart but not a pod restart. Memory only (tmpfs);
+            # nothing is written to the node's disk.
+            - name: state
+              mountPath: /run/egress/state
+      volumes:
+        - name: config
+          configMap:
+            name: egress-config
+        # As a directory, not subPath: a secret update (swap of the ..data
+        # symlink) reaches the pod, and the service reloads the keys without a
+        # restart.
+        - name: tunnels
+          secret:
+            secretName: egress-tunnels
+            defaultMode: 0400
+        - name: telegram
+          secret:
+            secretName: egress-telegram
+            defaultMode: 0400
+            optional: true
+        # State directory of the managed upstreams: an in-memory emptyDir. Files
+        # are 0600 (written by the process itself, fsGroup 65534); size:
+        # kilobytes.
+        - name: state
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

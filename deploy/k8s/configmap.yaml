@@ -1,0 +1,121 @@
+# egress config. Mounted as a directory (not subPath), so an edit of the
+# ConfigMap reaches the pod and is applied on the fly (reload.interval).
+# No secrets here: tunnel keys and the bot token are files from Secrets.
+# It mirrors a production config (server addresses, the Telegram chat and
+# Redis are placeholders). Check without keys:
+#   watari -check-config -config <config.yaml file>
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: egress-config
+  labels:
+    app.kubernetes.io/name: egress
+data:
+  config.yaml: |
+    # Language of human-readable texts: /status and /check when a request does
+    # not ask for one (?lang=, Accept-Language), Telegram notifications,
+    # command output. en | ru; empty: en (EGRESS_LANG and the -lang flag
+    # override it). Logs are always English. Set language: ru to keep the
+    # Russian texts of an existing installation.
+    language: en
+    log_level: info
+    listen:
+      http: ":8888"      # HTTP proxy port
+      socks5: ":1080"
+      admin: ":9090"     # /healthz /readyz /status /metrics
+    tunnels:
+      # Each StatefulSet instance takes ITS OWN keys: {instance} = pod name.
+      config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+      dns: [1.1.1.1, 1.0.0.1]
+      # Server names are re-resolved with the system resolver (cluster DNS).
+      # When an address changes, the peer address changes on the fly, without
+      # recreating the tunnel.
+      endpoint_resolve_interval: 5m
+    # Upstreams. A server is described here once per upstream (not in nine key files):
+    #   endpoint: server address, name:port; OVERRIDES the Endpoint of the key
+    #              files (without a port: the port from the key file); empty:
+    #              the Endpoint from the file;
+    #   title, hosting, city: for people; country: the expected country
+    #              (ISO 3166-1 alpha-2), compared with the actual one. The
+    #              controller takes them from here.
+    #   key_source: where the key comes from: file (default, a file from a
+    #              Secret) or managed (the instance creates the key, the
+    #              controller sends the parameters; docs/reference.md,
+    #              "Managed connections"); managed requires
+    #              server_public_key, the pinned public key of the server.
+    upstreams:
+      - name: vpn-1
+        endpoint: "vpn-1.example.net"     # placeholder: name of server vpn-1
+        # key_source: managed
+        # server_public_key: "<public key of server vpn-1, base64>"
+        title: "VPN-01"
+        hosting: "HostCo"
+        city: "Amsterdam"
+        country: NL
+      - name: vpn-2
+        endpoint: "vpn-2.example.net:33355"
+        title: "VPN-02"
+        hosting: "HostCo"
+        city: "Stockholm"
+        country: SE
+      - name: vpn-3
+        endpoint: "vpn-3.example.net"
+        title: "VPN-03"
+        hosting: "HostCo"
+        city: "Paris"
+        country: FR
+    selection:
+      policy: round_robin
+    health:
+      # Neutral URLs of two independent networks: the services the traffic is
+      # really for are not polled with empty requests (real traffic goes to
+      # them, and a failed client connection triggers an extra probe anyway).
+      targets:
+        - https://www.cloudflare.com/cdn-cgi/trace
+        - https://www.gstatic.com/generate_204
+      interval: 15s
+      timeout: 5s
+      fall: 2
+      rise: 2
+    proxy:
+      max_connections: 1024
+      connect_timeout: 5s
+      idle_timeout: 10m
+      allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+      connect_ports: [443, 563]
+    shutdown:
+      timeout: 25s
+    # Managed upstreams: keys and the last parameters live in the state
+    # directory (an in-memory emptyDir, see statefulset.yaml): a container
+    # restart brings the tunnels up at once; a recreated pod means a new key
+    # and a new registration.
+    managed:
+      state_dir: /run/egress/state
+      alert_after: 10m       # waiting for parameters from the controller longer than this: ⚠️ in Telegram
+    # Detection of the actual exit of each tunnel (address and country): a
+    # request through the tunnel. Does not affect health. The block is
+    # optional: these are the defaults.
+    exit_detection:
+      enabled: true
+      url: https://www.cloudflare.com/cdn-cgi/trace
+      format: cloudflare-trace   # cloudflare-trace | plain-ip | json (+ json_fields)
+      interval: 5m
+      timeout: 10s
+    notify:
+      telegram:
+        enabled: false         # enable once the secret egress-telegram exists
+        token_file: /etc/egress/telegram/token
+        chat_id: "-100XXXXXXXXXX"
+        thread_id: 0
+        prefix: cluster-a
+        hold: 45s
+        min_interval: 10m
+        silent_recovery: true
+        # language: ru         # language of the notifications; empty: the language above
+      queue:
+        store: memory          # redis: a shared queue with deduplication across instances
+        # redis:
+        #   sentinel_addrs: [sentinel.redis.example:26379]
+        #   master_name: mymaster
+        #   password_file: /etc/egress/redis/password
+        #   key_prefix: "egress:"

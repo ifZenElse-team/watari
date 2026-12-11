@@ -1,0 +1,334 @@
+package controller
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Mode switches fixed <-> daemonset on a fake Kubernetes API.
+
+const fixed3 = "  mode: fixed\n  count: 3\n  manage: true\n"
+const dsMode = "  mode: daemonset\n  manage: true\n"
+
+var fleetNames = []string{"egress-0", "egress-1", "egress-2", "n1", "n2", "n3", "n4"}
+
+// switchInvariant, at every step: no fewer healthy instances than before the
+// start (minHealthy), verdict ok (a planned change does not look like a
+// breakage).
+func switchInvariant(t *testing.T, minHealthy int) func(r Report) {
+	return func(r Report) {
+		t.Helper()
+		if h := healthyCopies(r); len(h) < minHealthy {
+			t.Fatalf("healthy instances %d (%v) < %d; %s; issues %v", len(h), h, minHealthy, r.Reason, issueList(r))
+		}
+		if r.Verdict != VerdictOK {
+			t.Fatalf("verdict %s: %s; issues %v; planned %+v", r.Verdict, r.Reason, issueList(r), r.Planned.Changes)
+		}
+	}
+}
+
+func TestModeSwitchFixedToDaemonSetAndBack(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	r := e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 && r.Verdict == VerdictOK })
+	if r.Scaling.DaemonSet == nil || r.Scaling.DaemonSet.Exists || r.Scaling.Switch.InProgress {
+		t.Fatalf("no DaemonSet in fixed: %+v", r.Scaling.DaemonSet)
+	}
+
+	// fixed → daemonset.
+	e.reload(dsMode)
+	sawSwitch, sawCreate := false, false
+	r = e.run(80, 20*time.Second, func(r Report) {
+		switchInvariant(t, 3)(r)
+		if r.Scaling.Switch.InProgress {
+			sawSwitch = true
+			if !r.Changing || !slices.ContainsFunc(r.Planned.Changes, func(c PlannedChange) bool { return c.Kind == PlanKindModeSwitch }) {
+				t.Fatalf("the switch is not visible as a planned change: %+v", r.Planned.Changes)
+			}
+		}
+		if d := r.Scaling.DaemonSet; d != nil && d.Exists {
+			sawCreate = true
+		}
+	}, func(r Report) bool {
+		return !r.Scaling.Switch.InProgress && e.kube.replicas() == 0 && slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"})
+	})
+	if !sawSwitch || !sawCreate {
+		t.Fatal("no switch observed")
+	}
+	if got := e.kube.scalePuts(); !slices.Equal(got, []int{2, 1, 0}) {
+		t.Fatalf("the StatefulSet did not shrink one at a time: %v", got)
+	}
+	if r.Summary.InstancesExpected != 3 || r.Scaling.Mode != ScaleDaemonSet {
+		t.Fatalf("3 DaemonSet instances expected: %+v", r.Summary)
+	}
+	for _, ir := range r.Instances {
+		if strings.HasPrefix(ir.Name, "egress-") {
+			t.Fatalf("a StatefulSet instance remained in the report: %s", ir.Name)
+		}
+	}
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create"}) {
+		t.Fatalf("DaemonSet changes: %v", w)
+	}
+	// Another evaluation changes nothing.
+	e.tc.clk.Add(5 * time.Minute)
+	r = e.step()
+	if w := e.kube.dsWriteLog(); len(w) != 1 || len(e.kube.scalePuts()) != 3 || r.Changing {
+		t.Fatalf("a settled daemonset must not change: %v %v changing=%v %+v", w, e.kube.scalePuts(), r.Changing, r.Planned.Changes)
+	}
+
+	// Right after the switch a node without maintenance stopped responding:
+	// this is a failure (the transition must not cover it, although the
+	// switch deadline has not passed).
+	e.kube.updateNode("n2", func(n *kNode) { setReady(n, false) })
+	e.down["n2"] = true
+	e.tc.clk.Add(20 * time.Second)
+	e.step()
+	if r = e.step(); r.Verdict != VerdictDegraded || r.Changing {
+		t.Fatalf("NotReady after the switch: %s changing=%v %v %+v", r.Verdict, r.Changing, issueList(r), r.Planned.Changes)
+	}
+	e.kube.updateNode("n2", func(n *kNode) { setReady(n, true) })
+	delete(e.down, "n2")
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return r.Verdict == VerdictOK })
+
+	// daemonset → fixed.
+	backAt := e.tc.clk.Now()
+	e.reload(fixed3)
+	r = e.run(80, 20*time.Second, func(r Report) {
+		switchInvariant(t, 3)(r)
+		// The deadline of the switch back counts from its start, not from an old change of the number of instances.
+		if sw := r.Scaling.Switch; sw.InProgress && (sw.Since == nil || sw.Since.Before(backAt)) {
+			t.Fatalf("the switch back starts at %v, before the edit %v", sw.Since, backAt)
+		}
+	}, func(r Report) bool {
+		e.kube.mu.Lock()
+		noDS := e.kube.ds == nil
+		e.kube.mu.Unlock()
+		return noDS && !r.Scaling.Switch.InProgress && slices.Equal(healthyCopies(r), []string{"egress-0", "egress-1", "egress-2"})
+	})
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create", "update", "update", "update", "delete"}) {
+		t.Fatalf("the DaemonSet did not shrink one at a time: %v", w)
+	}
+
+	if got := e.kube.scalePuts(); got[len(got)-1] != 3 {
+		t.Fatalf("the StatefulSet is not scaled up to 3: %v", got)
+	}
+}
+
+// Rollback in the middle of a switch: editing the mode back reverses the
+// transition, a controller restart continues from the same place.
+func TestModeSwitchRollbackAndRestart(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 })
+	e.reload(dsMode)
+	// Until the first scale-down of the StatefulSet.
+	e.run(60, 20*time.Second, switchInvariant(t, 3), func(r Report) bool { return e.kube.replicas() == 2 })
+
+	// "Change of leader": a new controller without memory over the same API.
+	e2 := e.cloneController()
+	e2.reload(dsMode)
+	e2.run(60, 20*time.Second, switchInvariant(t, 3), func(r Report) bool { return e2.kube.replicas() == 1 })
+
+	// Rollback: back to fixed: the StatefulSet is 3 again, then the DaemonSet goes away.
+	e2.reload(fixed3)
+	e2.run(80, 20*time.Second, switchInvariant(t, 3), func(r Report) bool {
+		e2.kube.mu.Lock()
+		noDS := e2.kube.ds == nil
+		e2.kube.mu.Unlock()
+		return noDS && slices.Equal(healthyCopies(r), []string{"egress-0", "egress-1", "egress-2"})
+	})
+	r := e2.step()
+	if r.Scaling.Switch.InProgress || r.Verdict != VerdictOK || r.Changing && !slices.ContainsFunc(r.Planned.Changes, func(c PlannedChange) bool { return c.Kind == PlanKindCleanup }) {
+		t.Fatalf("the switch did not finish: %+v; %s %+v", r.Scaling.Switch, r.Verdict, r.Planned.Changes)
+	}
+}
+
+// cloneController is a second controller over the same API and instances (empty memory).
+func (e *fleetEnv) cloneController() *fleetEnv {
+	e.t.Helper()
+	n := &fleetEnv{t: e.t, kube: e.kube, inst: e.inst, verOf: e.verOf, broken: e.broken, podUID: e.podUID, extra: e.extra}
+	var addrs []string
+	for _, name := range strings.Split(e.live, ",") {
+		addrs = append(addrs, e.inst[name].addr())
+	}
+	n.tc = newCtlOpts(e.t, fleetCtlConfig(e.kube, e.extra, addrs), Options{})
+	n.live = e.live
+	n.tc.clk.Add(e.tc.clk.Now().Sub(n.tc.clk.Now()))
+	e.kube.mu.Lock()
+	e.kube.now = n.tc.clk.Now
+	e.kube.mu.Unlock()
+	return n
+}
+
+// Anti-affinity as in production (without DoesNotExist): the switch does not start, the reason is clear.
+func TestModeSwitchBlockedByAntiAffinity(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	e.setVersion("v1", stripAntiAffinityFix) // as in production: the same version, the template without the condition
+	e.run(20, 20*time.Second, nil, func(r Report) bool {
+		return len(healthyCopies(r)) == 3 && r.Rollout.Phase != RolloutCanary && r.Rollout.Phase != RolloutVerify && r.Rollout.Phase != RolloutPromoting &&
+			r.Rollout.Phase != RolloutWaiting
+	})
+	e.reload(dsMode + "rollout: {promote: auto}\n")
+	r := e.step()
+	d := r.Scaling.DaemonSet
+	if d == nil || d.Exists || d.Plan.Action != DSCreate || d.Plan.BlockedBy != BlockAffinity {
+		t.Fatalf("anti-affinity block expected: %+v; rollout %s", d, r.Rollout.PhaseText)
+	}
+	if !strings.Contains(d.Plan.BlockedText, "DoesNotExist") || r.Verdict != VerdictOK {
+		t.Fatalf("reason: %s; verdict %s", d.Plan.BlockedText, r.Verdict)
+	}
+	if len(e.kube.dsWriteLog()) != 0 {
+		t.Fatal("DaemonSet created despite the conflict")
+	}
+}
+
+func TestDaemonSetForeignAndDryRun(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 })
+	// Dry run: shows, does nothing.
+	e.reload("  mode: daemonset\n  manage: false\n")
+	r := e.step()
+	if d := r.Scaling.DaemonSet; d == nil || d.Plan.Action != DSCreate || d.Plan.BlockedBy != BlockDryRun {
+		t.Fatalf("dry run: %+v", d)
+	}
+	if len(e.kube.dsWriteLog()) != 0 || len(e.kube.scalePuts()) != 0 {
+		t.Fatal("dry run changed something")
+	}
+	// A foreign DaemonSet with the same name: not touched, degraded with manage.
+	e.kube.foreignDS()
+	e.reload(dsMode)
+	r = e.step()
+	if d := r.Scaling.DaemonSet; d == nil || !d.Foreign || d.Plan.BlockedBy != BlockDaemonSetForeign {
+		t.Fatalf("foreign DaemonSet: %+v", d)
+	}
+	if !hasKind(r, IssueDaemonSetForeign) || r.Verdict != VerdictDegraded {
+		t.Fatalf("degraded daemonset_foreign expected: %s %v", r.Verdict, issueList(r))
+	}
+	if len(e.kube.dsWriteLog()) != 0 || len(e.kube.scalePuts()) != 0 {
+		t.Fatal("foreign DaemonSet touched")
+	}
+}
+
+// The DaemonSet was deleted by hand: the controller creates it again; a
+// template change in git updates the DaemonSet (the instances: by a
+// rollout).
+func TestDaemonSetRecreatedAndUpdated(t *testing.T) {
+	e := newFleetEnv(t, 0, dsMode, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(20, 10*time.Second, nil, func(r Report) bool { return slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"}) })
+	e.kube.deleteDSByHand()
+	r := e.run(20, 10*time.Second, nil, func(r Report) bool { return slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"}) })
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create", "create"}) {
+		t.Fatalf("DaemonSet not recreated: %v", w)
+	}
+	_ = r
+}
+
+// daemonset mode: a new node means a new instance (planned), a deleted one
+// means the instance leaves gracefully; node maintenance: cordon: the
+// instance keeps running (a note, not degraded); cordon and the node off:
+// planned within maintenance_grace; NotReady without maintenance: a failure.
+func TestDaemonSetNodesAndMaintenance(t *testing.T) {
+	e := newFleetEnv(t, 0, dsMode, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(20, 10*time.Second, nil, func(r Report) bool { return slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"}) })
+
+	e.kube.slowStart = true
+	e.kube.addNode("n4", nil)
+	r := e.step()
+	if r.Verdict != VerdictOK || !slices.ContainsFunc(r.Planned.Changes, func(c PlannedChange) bool {
+		return c.Kind == PlanKindScaleUp && slices.Contains(c.Instances, "n4")
+	}) {
+		t.Fatalf("new node: %s %v %+v", r.Verdict, issueList(r), r.Planned.Changes)
+	}
+	e.kube.slowStart = false
+	e.kube.makeReady("egress-node-n4")
+	r = e.run(10, 10*time.Second, switchInvariant(t, 3), func(r Report) bool { return len(healthyCopies(r)) == 4 })
+	if r.Summary.InstancesExpected != 4 {
+		t.Fatalf("4 expected: %+v", r.Summary)
+	}
+
+	// cordon: the instance keeps running, a note "under maintenance".
+	e.kube.updateNode("n2", func(n *kNode) { n.Spec.Unschedulable = true })
+	r = e.step()
+	if r.Verdict != VerdictOK || len(healthyCopies(r)) != 4 {
+		t.Fatalf("cordon: %s %v", r.Verdict, issueList(r))
+	}
+	is := findIssue(r, IssueNodeMaintenance)
+	if is == nil || !strings.Contains(is.Text, "runs until the node shuts down") {
+		t.Fatalf("maintenance note: %+v", is)
+	}
+	if d := r.Scaling.DaemonSet; d == nil || !slices.Equal(d.Maintenance, []string{"n2"}) {
+		t.Fatalf("daemonset.maintenance: %+v", d)
+	}
+	// The node under maintenance is off: the instance is unavailable: planned.
+	e.kube.updateNode("n2", func(n *kNode) { setReady(n, false) })
+	e.down["n2"] = true
+	e.tc.clk.Add(20 * time.Second)
+	r = e.step()
+	r = e.step()
+	if r.Verdict != VerdictOK || !slices.ContainsFunc(r.Planned.Changes, func(c PlannedChange) bool {
+		return c.Kind == PlanKindMaintenance && slices.Contains(c.Instances, "n2")
+	}) {
+		t.Fatalf("maintenance with the node off: %s %v %+v", r.Verdict, issueList(r), r.Planned.Changes)
+	}
+	// Longer than maintenance_grace: degraded.
+	e.tc.clk.Add(31 * time.Minute)
+	if r = e.step(); r.Verdict != VerdictDegraded {
+		t.Fatalf("after maintenance_grace: %s %v", r.Verdict, issueList(r))
+	}
+	// The node is back.
+	e.kube.updateNode("n2", func(n *kNode) { setReady(n, true); n.Spec.Unschedulable = false })
+	delete(e.down, "n2")
+	r = e.run(10, 10*time.Second, nil, func(r Report) bool { return r.Verdict == VerdictOK && len(healthyCopies(r)) == 4 })
+
+	// NotReady without maintenance: a failure at once (not planned).
+	e.kube.updateNode("n3", func(n *kNode) { setReady(n, false) })
+	e.down["n3"] = true
+	e.tc.clk.Add(20 * time.Second)
+	e.step()
+	r = e.step()
+	if r.Verdict != VerdictDegraded || !hasKind(r, IssueInstanceUnreachable) && !hasKind(r, IssueInstanceNeverAnswered) {
+		t.Fatalf("NotReady: %s %v", r.Verdict, issueList(r))
+	}
+	e.kube.updateNode("n3", func(n *kNode) { setReady(n, true) })
+	delete(e.down, "n3")
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return r.Verdict == VerdictOK })
+
+	// The node is deleted: the instance leaves gracefully, its slot goes to cleanup at once.
+	e.kube.deleteNode("n4")
+	r = e.run(10, 10*time.Second, nil, func(r Report) bool { return r.Summary.InstancesExpected == 3 })
+	if r.Verdict != VerdictOK || findInstance(r, "n4") != nil {
+		t.Fatalf("deleted node: %s %v", r.Verdict, issueList(r))
+	}
+	if !e.tc.scale.plannedGone("n4") || e.tc.scale.plannedGone("n1") || e.tc.scale.plannedGone("egress-0") == false {
+		t.Fatalf("slot cleanup: n4=%v n1=%v egress-0=%v", e.tc.scale.plannedGone("n4"), e.tc.scale.plannedGone("n1"), e.tc.scale.plannedGone("egress-0"))
+	}
+	if !slices.ContainsFunc(r.Planned.Recent, func(ev PlannedEvent) bool { return ev.Kind == EventInstanceStopped && ev.Instance == "n4" }) {
+		t.Fatalf("recent: %+v", r.Planned.Recent)
+	}
+}
+
+// A DaemonSet instance before its first response: discovery has only the
+// address (SRV gives DaemonSet pods a dashed name), but the instance name
+// (the node) is known from the pod: it is in a planned transition, not "a
+// nameless address does not respond" (degraded).
+func TestDaemonSetCopyNamedByPodIP(t *testing.T) {
+	e := newFleetEnv(t, 0, dsMode, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(20, 10*time.Second, nil, func(r Report) bool { return slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"}) })
+	e.kube.podHook = func(p *kPod) {
+		if podNodeIntent(p) == "n4" {
+			p.Status.PodIP = "127.0.0.1"
+			p.Status.Conditions = []kCondition{{Type: "PodScheduled", Status: "True"}, {Type: "Ready", Status: "False", Reason: "ContainersNotReady"}}
+		}
+	}
+	e.down["n4"] = true // the n4 pod exists, the instance does not respond yet
+	e.kube.addNode("n4", nil)
+	e.step()
+	r := e.step()
+	if r.Verdict != VerdictOK {
+		t.Fatalf("new instance before its response: %s %v", r.Verdict, issueList(r))
+	}
+	in := findInstance(r, "n4")
+	if in == nil || in.NameSource != NameFromDNS || in.Planned != PlanKindScaleUp {
+		t.Fatalf("instance n4: %+v", in)
+	}
+}

@@ -1,0 +1,349 @@
+# A tag vX.Y.Z (or a pre-release vX.Y.Z-rc.N and the like) publishes a release
+# after the full set of checks (ci.yml):
+#
+#   image    ghcr.io/<owner>/<repository>:<tag> for linux/amd64 and linux/arm64
+#            (and :latest for a tag without a pre-release suffix), with SBOM and
+#            provenance attestations, signed with cosign (keyless);
+#   chart    oci://ghcr.io/<owner>/charts/watari, version X.Y.Z (the tag without
+#            "v"), appVersion the tag, default image: the image above;
+#   release  a GitHub Release with the watari and bannin binaries, the agent's
+#            unit, example configs and install.sh, the CRD, the chart archive
+#            and SHA256SUMS (signed with cosign: SHA256SUMS.sigstore.json).
+#
+# <owner> and <repository> are the lower-cased names of this repository, so a
+# fork publishes under its own name. A published version is never replaced: the
+# run fails at the start when the release already exists.
+#
+# No job here touches a cluster.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.5" # as in ci.yml
+  HELM_VERSION: v3.17.3 # as in ci.yml
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.names.outputs.tag }}
+      version: ${{ steps.names.outputs.version }}
+      prerelease: ${{ steps.names.outputs.prerelease }}
+      image: ${{ steps.names.outputs.image }}
+      charts: ${{ steps.names.outputs.charts }}
+    steps:
+      - name: Names
+        id: names
+        env:
+          TAG: ${{ github.ref_name }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::tag ${TAG} is not vX.Y.Z or vX.Y.Z-<pre-release>"
+            exit 1
+          fi
+          case "$TAG" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          # Registry paths are lower case.
+          repository=$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
+          {
+            echo "tag=${TAG}"
+            echo "version=${TAG#v}"
+            echo "prerelease=${prerelease}"
+            echo "image=ghcr.io/${repository}"
+            echo "charts=ghcr.io/${owner}/charts"
+          } >> "$GITHUB_OUTPUT"
+      - name: The version is not published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release ${TAG} already exists; a published version is not replaced"
+            exit 1
+          fi
+
+  ci:
+    name: checks
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  binaries:
+    name: binaries
+    needs: [prepare, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: .github/scripts/build-binaries.sh "$TAG" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-binaries
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  image:
+    name: image
+    # After the binaries: nothing is published when a build fails.
+    needs: [prepare, ci, binaries]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing and attestations
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.tag }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          # The binary reports the tag (deploy/Dockerfile: RELEASE wins over VERSION).
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.tag }}
+            RELEASE=${{ needs.prepare.outputs.tag }}
+          provenance: mode=max
+          sbom: true
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.prepare.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the image
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+  chart:
+    name: chart
+    needs: [prepare, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # keyless signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Package
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+        run: |
+          set -euo pipefail
+          # The default image of the published chart is the image of this release.
+          sed -i -E "s#^(  repository:) .*#\1 ${IMAGE}#" charts/watari/values.yaml
+          grep -qxF "  repository: ${IMAGE}" charts/watari/values.yaml ||
+            { echo "::error::charts/watari/values.yaml: image.repository was not rewritten"; exit 1; }
+          helm package charts/watari --version "$VERSION" --app-version "$TAG" -d dist
+      - name: Push
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHARTS: ${{ needs.prepare.outputs.charts }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          helm push "dist/watari-${VERSION}.tgz" "oci://${CHARTS}" 2>&1 | tee push.log
+          digest=$(awk '$1 == "Digest:" { print $2 }' push.log)
+          case "$digest" in
+            sha256:*) echo "digest=${digest}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::helm push did not print the digest of the chart"; exit 1 ;;
+          esac
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the chart
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          CHARTS: ${{ needs.prepare.outputs.charts }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | cosign login ghcr.io -u "$ACTOR" --password-stdin
+          cosign sign --yes "${CHARTS}/watari@${DIGEST}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-chart
+          path: dist/*.tgz
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: [prepare, binaries, image, chart]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+      id-token: write # keyless signing and attestations
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          # "<sha256>  <file>" lines, the format bannin/deploy/install.sh verifies.
+          sha256sum \
+            watari-linux-amd64 watari-linux-arm64 \
+            bannin-linux-amd64 bannin-linux-arm64 \
+            bannin.service config.example.yaml config.example.ru.yaml install.sh \
+            egresses.yaml "watari-${VERSION}.tgz" > SHA256SUMS
+          cat SHA256SUMS
+          [ "$(ls | wc -l)" -eq 11 ] || { echo "::error::unexpected files in the release"; ls -l; exit 1; }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the checksums
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+      - name: Attest build provenance of the files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Release notes
+        id: notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          CHARTS: ${{ needs.prepare.outputs.charts }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # The section of the tag in CHANGELOG.md; a pre-release without its own
+          # section takes "Unreleased"; otherwise GitHub generates the notes.
+          generate=false
+          if .github/scripts/changelog-section.sh "$TAG" > notes.md; then
+            :
+          elif [ "$PRERELEASE" = true ] && .github/scripts/changelog-section.sh Unreleased > notes.md; then
+            :
+          else
+            : > notes.md
+            generate=true
+          fi
+          echo "generate=${generate}" >> "$GITHUB_OUTPUT"
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          identity="${url}/.github/workflows/release.yml@refs/tags/${TAG}"
+          issuer="https://token.actions.githubusercontent.com"
+          {
+            echo
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "helm install watari oci://${CHARTS}/watari --version ${VERSION} -n watari-system --create-namespace"
+            echo '```'
+            echo
+            echo "Image: \`${IMAGE}:${TAG}\` (\`${DIGEST}\`), linux/amd64 and linux/arm64."
+            if [ "$PRERELEASE" = false ]; then
+              echo
+              echo "Agent on a VPN server (as root, \`install.sh\` from the files below):"
+              echo
+              echo '```sh'
+              echo "sh install.sh -v ${VERSION} -u '${url}/releases/download/v{version}/{file}'"
+              echo '```'
+            fi
+            echo
+            echo "## Verify"
+            echo
+            echo '```sh'
+            echo "cosign verify-blob --bundle SHA256SUMS.sigstore.json \\"
+            echo "  --certificate-identity ${identity} \\"
+            echo "  --certificate-oidc-issuer ${issuer} SHA256SUMS"
+            echo "sha256sum -c --ignore-missing SHA256SUMS"
+            echo "cosign verify ${IMAGE}@${DIGEST} \\"
+            echo "  --certificate-identity ${identity} \\"
+            echo "  --certificate-oidc-issuer ${issuer}"
+            echo '```'
+          } >> notes.md
+          cat notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          GENERATE: ${{ steps.notes.outputs.generate }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md)
+          if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
+          if [ "$GENERATE" = true ]; then args+=(--generate-notes); fi
+          gh release create "$TAG" "${args[@]}" dist/*

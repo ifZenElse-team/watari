@@ -1,0 +1,69 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/ifZenElse-team/watari/internal/i18n"
+)
+
+func TestLangArg(t *testing.T) {
+	cases := map[string][]string{
+		"ru": {"-image", "x", "-lang", "ru"},
+		"en": {"--lang=en"},
+		"":   {"-image", "lang"},
+	}
+	for want, args := range cases {
+		if got := langArg(args); got != want {
+			t.Errorf("langArg(%q) = %q, want %q", args, got, want)
+		}
+	}
+}
+
+// The operator language comes from -lang, then EGRESS_LANG; startup errors
+// are printed in it, and an unsupported language is rejected.
+func TestRunOperatorLanguage(t *testing.T) {
+	t.Setenv("EGRESS_IMAGE", "")
+	t.Setenv("EGRESS_LANG", "ru")
+	var out bytes.Buffer
+	if code := runOperator([]string{"-watch-namespace", "ns"}, &out); code != 2 || !strings.Contains(out.String(), i18n.T(i18n.RU, "op.cli.no_image")) {
+		t.Fatalf("EGRESS_LANG=ru: %d %q", code, out.String())
+	}
+	out.Reset()
+	if code := runOperator([]string{"-watch-namespace", "ns", "-lang", "en"}, &out); code != 2 || !strings.Contains(out.String(), "-image (EGRESS_IMAGE) is not set") {
+		t.Fatalf("-lang en: %d %q", code, out.String())
+	}
+	out.Reset()
+	if code := runOperator([]string{"-lang", "de"}, &out); code != 2 || !strings.Contains(out.String(), `"de"`) {
+		t.Fatalf("-lang de: %d %q", code, out.String())
+	}
+}
+
+// The watched namespaces are a comma-separated list (empty: all); the
+// controller role is required, and a Role only works with a list of
+// namespaces.
+func TestRunOperatorWatchAndRole(t *testing.T) {
+	if got := splitNamespaces(" a, b,,a "); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("splitNamespaces: %q", got)
+	}
+	if got := splitNamespaces(""); got != nil {
+		t.Fatalf("empty: %q", got)
+	}
+	t.Setenv("EGRESS_IMAGE", "example.com/egress:v1")
+	t.Setenv("EGRESS_LANG", "en")
+	t.Setenv("EGRESS_CONTROLLER_ROLE", "")
+	var out bytes.Buffer
+	if code := runOperator(nil, &out); code != 2 || !strings.Contains(out.String(), "-controller-role (EGRESS_CONTROLLER_ROLE) is not set") {
+		t.Fatalf("no role: %d %q", code, out.String())
+	}
+	for _, args := range [][]string{
+		{"-controller-role", "r", "-controller-role-kind", "Role"},
+		{"-controller-role", "r", "-controller-role-kind", "Group", "-watch-namespace", "a"},
+	} {
+		out.Reset()
+		if code := runOperator(args, &out); code != 2 || !strings.Contains(out.String(), "-controller-role-kind") {
+			t.Fatalf("%q: %d %q", args, code, out.String())
+		}
+	}
+}

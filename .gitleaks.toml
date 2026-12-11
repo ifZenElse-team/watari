@@ -1,0 +1,13 @@
+# gitleaks configuration: the default rules plus an allowlist for test
+# fixtures. Keys under testdata/ and the example fingerprint in deploy/ are
+# generated for tests and documentation — they are not secrets.
+title = "watari"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "test fixtures and documentation examples"
+paths = [
+  '''(^|/)testdata/''',
+]

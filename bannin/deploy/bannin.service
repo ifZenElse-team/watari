@@ -1,0 +1,92 @@
+# systemd unit of the bannin agent.
+#
+# The service runs `docker exec`, and access to the Docker socket is
+# effectively root on the host: no hardening below changes that. The agent is
+# kept narrow by its interface (a fixed set of commands, strict input
+# validation, no host shell); the hardening restricts everything else the
+# process could do on its own, without Docker.
+#
+# Documentation= is not set: add the project page here once it is published.
+[Unit]
+Description=peers — slot agent for an AmneziaWG server (egress)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=bannin
+Group=bannin
+SupplementaryGroups=docker
+ExecStart=/usr/local/bin/bannin serve -config /etc/bannin/config.yaml
+# Reload the config without a restart (clients, allowed_sources, read_only, limits, tls…):
+# systemctl reload bannin. The service also notices file changes itself (polled every 10 s).
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+
+# Directories: state (0700, owned by bannin). The config directory /etc/bannin is
+# created by deploy/install.sh: root:bannin 0750, files root:bannin 0640.
+StateDirectory=bannin
+StateDirectoryMode=0700
+UMask=0077
+Environment=HOME=/var/lib/bannin
+Environment=DOCKER_CONFIG=/var/lib/bannin/docker
+
+# Privileges
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+# Do not enable PrivateUsers=: the supplementary docker group would stop working.
+
+# Filesystem: everything read-only except StateDirectory.
+# Connecting to /run/docker.sock works on a read-only filesystem too.
+ProtectSystem=strict
+# Join tokens (bannin token create): when a token is used the service itself
+# writes the file of the new client into clients.d. The path is writable for
+# the service only if the directory lets its group write, which is not the
+# default (root:bannin 0750): `bannin token create`, run as root, turns it on.
+# "-": no error when the directory does not exist.
+ReadWritePaths=-/etc/bannin/clients.d
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+KeyringMode=private
+RemoveIPC=yes
+
+# Network and system calls
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @swap @reboot @module @raw-io @cpu-emulation @debug @obsolete
+SystemCallErrorNumber=EPERM
+
+# Limits
+LimitNOFILE=1024
+TasksMax=64
+MemoryMax=256M
+
+# Optional: also let only the cluster addresses reach the API port by means of
+# systemd (in addition to allowed_sources and the firewall). Add a drop-in:
+#   [Service]
+#   IPAddressDeny=any
+#   IPAddressAllow=localhost 203.0.113.0/24
+# The service needs no outgoing connections (docker is reached via a unix socket).
+
+[Install]
+WantedBy=multi-user.target

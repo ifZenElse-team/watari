@@ -1,0 +1,425 @@
+{{/* Page sections. Each is a template sec-<name>; the same HTML arrives in
+WebSocket messages and replaces the section in place. All times are <time>
+elements with the exact value in the tooltip; app.js updates the relative
+labels. Texts come from the catalog (t "ui.…") in the page language. */}}
+
+{{define "badge"}}<span class="badge s-{{.Class}}"><span aria-hidden="true">{{.Icon}}</span> {{.Label}}</span>{{end}}
+
+{{define "sec-warnings"}}{{if .Warnings}}
+<div class="warnbar" role="region" aria-label="{{t "ui.warnings.region"}}">
+{{range .Warnings}}<details class="warn-item" id="{{.ID}}">
+  <summary><span class="warn-icon" aria-hidden="true">!</span> <span class="warn-kind">{{t "ui.warnings.kind"}}</span> <span class="warn-title">{{.Title}}</span> <span class="warn-more">{{t "ui.warnings.more"}}</span></summary>
+  <div class="warn-body">
+    <p class="warn-fine"><span aria-hidden="true">✓</span> {{.Fine}}</p>
+    {{if .Details}}<ul class="plain">{{range .Details}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>{{.Text}}</p>{{end}}
+    {{if .Fix}}<p class="warn-fix-h">{{t "ui.warnings.fix"}}</p><ul class="plain warn-fix">{{range .Fix}}<li>{{.}}</li>{{end}}</ul>{{end}}
+    <p class="sub">{{t "ui.warnings.code" "kind" .Kind}}</p>
+  </div>
+</details>{{end}}
+</div>
+{{end}}{{end}}
+
+{{define "sec-planned"}}
+{{$p := .Planned}}
+<h2 id="h-planned">{{t "ui.planned.title"}}</h2>
+{{if not $p.P.Enabled}}<p class="muted small">{{if $p.P.Note}}{{$p.P.Note}}{{else}}{{t "ui.planned.disabled"}}{{end}}</p>
+{{else}}
+{{if $p.Changes}}<ul class="planned">{{range $p.Changes}}<li class="planned-item s-{{.State.Class}}">{{template "badge" .State}} <span class="planned-text">{{.C.Text}}</span>
+  <span class="sub">{{t "ui.planned.initiator" "who" .Initiator}}{{if .C.Since}} · {{t "ui.common.since" "at" (at .C.Since)}}{{end}}{{if .Left}} · {{t "ui.planned.left" "left" .Left}}{{end}}{{if .C.Suppressed}} · {{t "ui.planned.suppressed" "kinds" (join .C.Suppressed)}}{{end}}</span></li>{{end}}</ul>
+{{else}}<p class="ok-line"><span class="mark s-ok" aria-hidden="true">✓</span> {{t "ui.planned.none"}}</p>{{end}}
+<h3>{{t "ui.planned.recent"}}{{if $p.Keep}} <span class="sub">{{if $p.From}}{{t "ui.planned.recent_keep_from" "keep" $p.Keep "from" $p.From}}{{else}}{{t "ui.planned.recent_keep" "keep" $p.Keep}}{{end}}</span>{{end}}</h3>
+{{if $p.Recent}}<ol class="planned-recent">{{range $p.Recent}}<li><span class="mark s-ok" aria-hidden="true">✓</span> {{.E.Text}} <span class="sub">{{at .E.At}} · {{.Initiator}}</span></li>{{end}}</ol>
+{{else}}<p class="muted small">{{t "ui.planned.recent_none"}}</p>{{end}}
+{{end}}
+{{end}}
+
+{{define "sec-head"}}
+{{if .Rollout.Waiting}}{{$r := .Rollout.R}}<div class="actionbar" role="region" aria-label="{{t "ui.head.action_region"}}">
+  <p class="action-title"><span class="action-icon" aria-hidden="true">⏸</span> <span class="action-kind">{{t "ui.head.awaiting"}}</span> {{t "ui.head.awaiting_text" "version" $r.Target.Version "canary" (canaryLink $r.Canary) "healthy" (or .Rollout.HealthyFor (t "ui.head.healthy"))}}</p>
+  <p class="action-hint">{{t "ui.head.awaiting_hint" "hint" $r.PromoteHint}} <a href="#s-rollout">{{t "ui.head.awaiting_more"}}</a></p>
+</div>{{end}}
+<div class="verdict s-{{.Verdict.Class}}">
+  <p class="verdict-word"><span class="verdict-icon" aria-hidden="true">{{.Verdict.Icon}}</span> <span class="verdict-code">{{upper (dash .Rep.Verdict)}}</span> <span class="verdict-label">{{.Verdict.Label}}</span></p>
+  <p class="verdict-reason">{{dash .Rep.Reason}}</p>
+  {{if .Changing.Label}}<p class="verdict-changing"><a href="#s-planned" class="badge s-info"><span aria-hidden="true">{{.Changing.Icon}}</span> {{.Changing.Label}}</a>{{if .ChangingText}} <span class="sub">{{.ChangingText}}</span>{{end}}</p>{{end}}
+</div>
+<dl class="facts">
+  <div><dt>{{t "ui.head.data"}}</dt><dd>{{ago .Rep.GeneratedAt}}</dd></div>
+  <div><dt>{{t "ui.head.last_poll"}}</dt><dd>{{ago .Rep.LastPollAt}}{{if .Rep.Controller.PollIntervalSeconds}} · {{t "ui.common.every_s" "n" .Rep.Controller.PollIntervalSeconds}}{{end}}</dd></div>
+  <div><dt>{{t "ui.head.replica"}}</dt><dd>{{dash .Server.Replica}} · <span class="role role-{{.Server.Role}}"{{if .Server.RoleNote}} title="{{.Server.RoleNote}}"{{end}}>{{.Server.RoleText}}</span>{{if .Server.LeaderUnknown}} <span class="badge s-warn" title="{{.Server.LeaderData}}"><span aria-hidden="true">!</span> {{t "ui.head.leader_unknown"}}</span>{{else if .Server.LeaderData}} <span class="sub" title="{{.Server.LeaderData}}">· {{t "ui.head.leader_data"}}</span>{{end}}</dd></div>
+  <div><dt>{{t "ui.head.version"}}</dt><dd>{{dash .Rep.Controller.Version}}</dd></div>
+  <div><dt>{{t "ui.head.config"}}</dt><dd>{{if .Server.ConfigHash}}<code title="{{.Server.ConfigHash}}">{{short .Server.ConfigHash}}</code>{{else}}—{{end}}{{if .Server.ConfigSplit}}{{if .Server.ConfigSplitPlanned}} <span class="badge s-info" title="{{.Server.ConfigSplit}}"><span aria-hidden="true">⟳</span> {{t "ui.head.config_arriving"}}</span>{{else}} <span class="badge s-warn" title="{{.Server.ConfigSplit}}"><span aria-hidden="true">!</span> {{t "ui.head.config_split"}}</span>{{end}}{{end}}</dd></div>
+  <div><dt>{{t "ui.head.versions"}}</dt><dd>{{range $i, $g := .Rep.Versions}}{{if $i}}, {{end}}{{$g.Version}} × {{len $g.Instances}}{{else}}—{{end}}{{if .Rep.RolloutInProgress}} · {{if .Rollout.R.Enabled}}<a href="#s-rollout" class="badge s-info"><span aria-hidden="true">⟳</span> {{t "ui.head.rollout_running"}}</a>{{else}}<span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.common.rolling_update"}}</span>{{end}}{{end}}</dd></div>
+</dl>
+{{end}}
+
+{{define "sec-summary"}}
+{{$s := .Rep.Summary}}
+<ul class="tiles">
+  <li class="tile"><span class="tile-label">{{t "ui.summary.instances"}}</span><span class="tile-value">{{$s.InstancesReady}} <small>{{t "ui.common.of" "n" $s.InstancesExpected}}</small></span><span class="tile-sub">{{t "ui.summary.instances_sub" "reachable" $s.InstancesReachable "visible" $s.InstancesVisible}}{{if $s.InstancesMissing}}{{t "ui.summary.instances_missing" "n" $s.InstancesMissing}}{{end}}{{if $s.InstancesChanging}}{{t "ui.summary.instances_changing" "n" $s.InstancesChanging}}{{end}}</span></li>
+  {{with .Scale}}{{if .Enabled}}{{if .Short}}<li class="tile tile-notice"><span class="tile-label">{{t "ui.summary.sts"}}</span><span class="tile-value">{{with .S.Actual}}{{.Spec}}{{else}}?{{end}} <small>{{t "ui.summary.sts_short" "n" .Requested}}</small></span><span class="tile-sub">{{t "ui.summary.sts_short_sub" "n" .Desired}} · <a href="#s-warnings">{{t "ui.summary.why"}}</a></span></li>{{else if eq .S.Mode "daemonset"}}<li class="tile"><span class="tile-label">{{t "ui.summary.ds"}}</span><span class="tile-value">{{with .S.DaemonSet}}{{.CurrentScheduled}} <small>{{t "ui.summary.ds_of_nodes" "n" (len .ExpectedNodes)}}</small>{{else}}?{{end}}</span><span class="tile-sub">{{with .S.DaemonSet}}{{t "ui.summary.ready" "n" .Ready}} · {{end}}daemonset · {{if .S.Manage}}{{t "ui.summary.manage_on"}}{{else}}{{t "ui.summary.dry_run"}}{{end}}{{with .S.Actual}}{{if .Spec}} · {{t "ui.summary.sts_still" "n" .Spec}}{{end}}{{end}}</span></li>{{else}}<li class="tile"><span class="tile-label">{{t "ui.summary.sts"}}</span><span class="tile-value">{{with .S.Actual}}{{.Spec}}{{else}}?{{end}} <small>{{t "ui.summary.of_desired" "n" .Desired}}</small></span><span class="tile-sub">{{with .S.Actual}}{{t "ui.summary.ready" "n" .Ready}} · {{end}}{{.S.Mode}} · {{if .S.Manage}}{{t "ui.summary.manage_on"}}{{else}}{{t "ui.summary.dry_run"}}{{end}}{{if .S.Rollout.InProgress}} · {{t "ui.common.rolling_update"}}{{end}}</span></li>{{end}}{{end}}{{end}}
+  <li class="tile"><span class="tile-label">{{t "ui.summary.tunnels"}}</span><span class="tile-value">{{$s.TunnelsHealthy}} <small>{{t "ui.common.of" "n" $s.TunnelsTotal}}</small></span><span class="tile-sub">{{if $s.TunnelsUnhealthy}}{{t "ui.summary.t_unhealthy" "n" $s.TunnelsUnhealthy}} · {{end}}{{if $s.TunnelsUnavailable}}{{t "ui.summary.t_unavailable" "n" $s.TunnelsUnavailable}} · {{end}}{{if $s.TunnelsUnknown}}{{t "ui.summary.t_unknown" "n" $s.TunnelsUnknown}} · {{end}}{{if $s.TunnelsAbsent}}{{t "ui.summary.t_absent" "n" $s.TunnelsAbsent}} · {{end}}{{t "ui.summary.t_pairs"}}</span></li>
+  <li class="tile"><span class="tile-label">{{t "ui.summary.upstreams"}}</span><span class="tile-value">{{$s.UpstreamsHealthy}} <small>{{t "ui.common.of" "n" $s.UpstreamsTotal}}</small></span><span class="tile-sub">{{t "ui.summary.upstreams_sub" "partial" $s.UpstreamsPartial "down" $s.UpstreamsDown}}</span></li>
+  <li class="tile"><span class="tile-label">{{t "ui.summary.conns"}}</span><span class="tile-value">{{num $s.ConnectionsActive}} <small>{{t "ui.summary.now"}}</small></span><span class="tile-sub">{{t "ui.summary.conns_sub" "total" (num $s.ConnectionsTotal) "failed" (num $s.ConnectionsFailed)}}</span></li>
+  <li class="tile"><span class="tile-label">{{t "ui.summary.traffic"}}</span><span class="tile-value">{{bytes $s.BytesIn}}</span><span class="tile-sub">{{t "ui.summary.traffic_sub" "out" (bytes $s.BytesOut) "rx" (bytes $s.TunnelRxBytes) "tx" (bytes $s.TunnelTxBytes)}}</span></li>
+  <li class="tile"><span class="tile-label">{{t "ui.summary.discrepancies"}}</span><span class="tile-value">{{$s.Discrepancies}}</span><span class="tile-sub">{{if .Rep.Accounts.Enabled}}{{t "ui.summary.accounts" "active" .Rep.Accounts.TunnelsActive "managed" .Rep.Accounts.TunnelsManaged}}{{else}}{{t "ui.summary.accounts_off"}}{{end}}</span></li>
+</ul>
+<p class="muted small">{{t "ui.summary.counters"}}</p>
+{{end}}
+
+{{define "sec-matrix"}}
+<h2 id="h-matrix">{{t "ui.matrix.title"}}</h2>
+{{if and .Rows .Upstreams}}
+<div class="table-wrap">
+<table class="matrix">
+  <caption class="sr-only">{{t "ui.matrix.caption"}}</caption>
+  <thead><tr><th scope="col">{{t "ui.common.instance"}}</th>{{range .Upstreams}}<th scope="col"><a href="#u-{{.U.Name}}">{{.U.Name}}</a><span class="sub">{{dash .U.ExpectedCountry}}{{if .U.LatencyAvgMs}} · {{t "ui.matrix.avg" "ms" (ms .U.LatencyAvgMs)}}{{end}}</span></th>{{end}}</tr></thead>
+  <tbody>
+  {{range .Rows}}<tr>
+    <th scope="row"><span class="mark s-{{.State.Class}}" title="{{.State.Label}}"><span aria-hidden="true">{{.State.Icon}}</span><span class="sr-only">{{.State.Label}}</span></span> <a href="#i-{{.Inst.Name}}">{{.Inst.Name}}</a><span class="sub">{{dash .Inst.Node}}</span></th>
+    {{range .Cells}}<td><a class="cell s-{{.State.Class}}" href="#{{.Anchor}}" data-tunnel="{{.Anchor}}" title="{{.Hint}}"><span class="cell-icon" aria-hidden="true">{{.State.Icon}}</span><span class="cell-text">{{if .Latency}}{{ms .Latency}}{{else}}{{.State.Label}}{{end}}</span><span class="sr-only">, {{.State.Label}}</span></a></td>{{end}}
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+<p class="legend small muted">{{t "ui.matrix.legend"}}</p>
+{{else}}
+<p class="empty">{{t "ui.matrix.empty"}}</p>
+{{end}}
+{{end}}
+
+{{define "issue"}}<li class="issue s-{{.State.Class}}">{{template "badge" .State}} <span class="issue-text">{{.Text}}</span> <code class="code" title="{{t "ui.issues.kind_title"}}">{{.Kind}}</code>{{if .Instances}} <span class="sub">{{t "ui.issues.instances" "list" (join .Instances)}}</span>{{end}}{{if .Upstreams}} <span class="sub">{{t "ui.issues.upstreams" "list" (join .Upstreams)}}</span>{{end}}</li>{{end}}
+
+{{define "sec-issues"}}
+<h2 id="h-issues">{{t "ui.issues.title"}}</h2>
+{{if or .Problems .Notes}}
+{{if .Problems}}<h3>{{t "ui.issues.problems" "n" (len .Problems)}}</h3><ul class="issues">{{range .Problems}}{{template "issue" .}}{{end}}</ul>{{end}}
+{{if .Notes}}<h3>{{t "ui.issues.notes" "n" (len .Notes)}}</h3><ul class="issues">{{range .Notes}}{{template "issue" .}}{{end}}</ul>{{end}}
+{{else}}
+<p class="ok-line"><span class="mark s-ok" aria-hidden="true">✓</span> {{t "ui.issues.none"}}</p>
+{{end}}
+{{end}}
+
+{{define "sec-scaling"}}
+{{$v := .Scale}}
+<h2 id="h-scaling">{{t "ui.scaling.title"}}</h2>
+{{if not $v.Enabled}}
+<p class="muted">{{t "ui.scaling.disabled"}}</p>
+{{else}}{{$s := $v.S}}
+<div class="cards">
+<article class="card" aria-labelledby="sc-h">
+  <h3 id="sc-h">{{t "ui.scaling.count"}} <span class="sub">StatefulSet {{dash $s.StatefulSet}}{{if $s.Namespace}} · {{$s.Namespace}}{{end}}</span></h3>
+  <p>{{template "badge" $v.Manage}} {{template "badge" $v.Count}}{{if $s.Rollout.InProgress}} <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.common.rolling_update"}}</span>{{end}}</p>
+  <dl class="kv">
+    <dt>{{t "ui.scaling.mode"}}</dt><dd>{{$v.ModeText}}</dd>
+    <dt>{{t "ui.scaling.desired"}}</dt><dd>{{$v.Desired}} <span class="sub">{{dash $s.DesiredText}}{{if $s.DesiredSource}} · {{t "ui.scaling.from" "src" $s.DesiredSource}}{{end}}</span>{{if $s.Clamped}} <span class="badge s-warn"><span aria-hidden="true">!</span> {{$s.Clamped}}</span>{{end}}{{if $v.Short}} <a href="#s-warnings" class="badge s-notice"><span aria-hidden="true">!</span> {{t "ui.scaling.short" "n" $v.Requested}}</a>{{end}}</dd>
+    {{if eq $s.Mode "fixed"}}<dt>{{t "ui.scaling.capacity"}}</dt><dd>{{if $s.Capacity}}{{opt $s.Capacity}} <span class="sub">{{join $s.CapacityNodes}} · {{t "ui.scaling.one_per_node"}}</span>{{else}}<span class="sub">{{dash $s.CapacityText}}</span>{{end}}</dd>{{end}}
+    <dt>{{t "ui.scaling.limits"}}</dt><dd>{{if $s.Max}}{{t "ui.scaling.limits_text" "min" $s.Min "max" (opt $s.Max)}}{{else}}{{t "ui.scaling.limits_nomax" "min" $s.Min}}{{end}}</dd>
+    <dt>{{t "ui.scaling.actual"}}</dt><dd>{{with $s.Actual}}{{t "ui.scaling.actual_text" "spec" .Spec "current" .Current "ready" .Ready "min_ready" .MinReadySeconds "available" .Available "updated" .Updated}}{{else}}{{t "ui.scaling.sts_unread"}}{{end}}</dd>
+    <dt>{{t "ui.scaling.expected"}}</dt><dd>{{$s.ExpectedInstances}} <span class="sub">{{t "ui.scaling.from" "src" (dash $s.ExpectedSource)}}</span></dd>
+    <dt>{{t "ui.scaling.rolling"}}</dt><dd>{{if $s.Rollout.InProgress}}{{$s.Rollout.Text}}{{else}}{{t "ui.common.no"}}{{end}}{{with $s.Actual}} <span class="sub">· {{t "ui.scaling.revisions" "current" (dash .CurrentRevision) "update" (dash .UpdateRevision)}}{{if .Partition}} · partition {{.Partition}}{{end}}</span>{{end}}</dd>
+    <dt>{{t "ui.scaling.this_replica"}}</dt><dd>{{if $s.Leader}}{{t "ui.scaling.leader_changes"}}{{else}}{{t "ui.scaling.not_changes"}}{{end}}{{if $s.LeaderNote}} <span class="sub">· {{$s.LeaderNote}}</span>{{end}}</dd>
+  </dl>
+</article>
+<article class="card" aria-labelledby="sc-plan-h">
+  <h3 id="sc-plan-h">{{t "ui.scaling.plan_title"}}</h3>
+  <p>{{template "badge" $v.Plan}}{{if $v.Blocked}} <span class="badge s-{{$v.Plan.Class}}"><span aria-hidden="true">⏸</span> {{$v.Blocked}}</span>{{end}}</p>
+  <dl class="kv">
+    <dt>{{t "ui.scaling.plan"}}</dt><dd>{{dash $v.PlanHead}}{{if $s.Plan.Replacement}} <span class="sub">· {{t "ui.scaling.replacement"}}</span>{{end}}</dd>
+    {{if $s.Plan.Cause}}<dt>{{t "ui.scaling.why"}}</dt><dd>{{$s.Plan.Cause}} <span class="sub">· {{t "ui.planned.initiator" "who" (initiator $s.Plan.Initiator)}}</span></dd>{{end}}
+    {{if $s.Plan.ConfigWait}}<dt>{{t "ui.scaling.config"}}</dt><dd class="s-info">{{$s.Plan.ConfigWait}}</dd>{{end}}
+    {{if $s.Plan.BlockedText}}<dt>{{t "ui.scaling.why_not"}}</dt><dd>{{$s.Plan.BlockedText}} <code class="code" title="{{t "ui.common.code_title" "field" "plan.blocked_by"}}">{{$s.Plan.BlockedBy}}</code></dd>{{end}}
+    <dt>{{t "ui.scaling.interval"}}</dt><dd>{{t "ui.scaling.last_change" "at" (ago $s.Plan.LastChange)}}{{if $s.Plan.NextAllowed}} · {{t "ui.scaling.next_allowed" "at" (ago $s.Plan.NextAllowed)}}{{end}}</dd>
+    {{if $v.PlanFrom}}<dt>{{t "ui.common.source"}}</dt><dd class="sub">{{t "ui.scaling.plan_from" "from" $v.PlanFrom}}</dd>{{end}}
+    <dt>{{t "ui.scaling.eval"}}</dt><dd>{{ago $s.EvalAt}}</dd>
+  </dl>
+  <h4>{{t "ui.scaling.actions"}}</h4>
+  {{if $v.ActionsUnknown}}<p><span class="badge s-warn"><span aria-hidden="true">?</span> {{t "ui.common.unknown"}}</span> <span class="sub">{{$v.ActionsFrom}}</span></p>
+  {{else if $v.Actions}}{{if $v.ActionsFrom}}<p class="sub">{{$v.ActionsFrom}}</p>{{end}}<ol class="actions">{{range $v.Actions}}<li>{{template "badge" .State}} {{.Text}} <span class="sub">{{at .A.At}} · {{.A.By}}</span> <span class="sub">— {{if .A.Cause}}{{.A.Cause}} · {{initiator .A.Initiator}}{{else}}{{.A.Reason}}{{end}}</span>{{if .A.Error}} <span class="err">· {{.A.Error}}</span>{{end}}</li>{{end}}</ol>
+  {{else}}<p class="muted">{{if $v.ActionsFrom}}{{t "ui.scaling.actions_none_from" "from" $v.ActionsFrom}}{{else}}{{t "ui.scaling.actions_none"}}{{end}}</p>{{end}}
+</article>
+{{with .DS}}{{if .Show}}{{$d := .D}}<article class="card" aria-labelledby="sc-ds-h">
+  <h3 id="sc-ds-h">{{t "ui.ds.title"}} <span class="sub">{{$d.Name}} · {{t "ui.ds.naming"}}</span></h3>
+  <p>{{template "badge" .State}}{{if .Switch}} {{template "badge" .SwitchState}}{{end}}</p>
+  <dl class="kv">
+    {{if .Switch}}<dt>{{t "ui.ds.switch"}}</dt><dd>{{.Switch.Text}} <span class="sub">· {{t "ui.ds.switch_counts" "ready" .Switch.NewReady "total" .Switch.NewTotal "old" .Switch.OldLeft}}{{if .Switch.Since}} · {{t "ui.common.since" "at" (at .Switch.Since)}}{{end}}{{if .SwitchLeft}} · {{t "ui.planned.left" "left" .SwitchLeft}}{{end}}</span>{{if .Switch.NotReady}}<ul class="plain small">{{range .Switch.NotReady}}<li>{{.}}</li>{{end}}</ul>{{end}}</dd>{{end}}
+    <dt>{{t "ui.ds.nodes"}}</dt><dd>{{if $d.ExpectedNodes}}{{join $d.ExpectedNodes}}{{else}}—{{end}}{{if $d.Maintenance}} <span class="badge s-info"><span aria-hidden="true">⏸</span> {{t "ui.ds.maintenance" "nodes" (join $d.Maintenance)}}</span>{{end}}</dd>
+    {{if $d.Exists}}<dt>{{t "ui.ds.state"}}</dt><dd>{{t "ui.ds.state_text" "desired" $d.DesiredScheduled "current" $d.CurrentScheduled "ready" $d.Ready "available" $d.Available "updated" $d.UpdatedScheduled}}{{if $d.Misscheduled}} · {{t "ui.ds.misscheduled" "n" $d.Misscheduled}}{{end}} <span class="sub">· {{t "ui.ds.strategy" "strategy" (dash $d.UpdateStrategy)}}</span></dd>{{end}}
+    {{if $d.Excluded}}<dt>{{t "ui.ds.excluded"}}</dt><dd>{{join $d.Excluded}} <span class="sub">· {{t "ui.ds.excluded_note"}}</span></dd>{{end}}
+    {{if $d.BadNames}}<dt>{{t "ui.ds.bad_names"}}</dt><dd>{{join $d.BadNames}} <span class="sub">· {{t "ui.ds.bad_names_note"}}</span></dd>{{end}}
+    <dt>{{t "ui.ds.template"}}</dt><dd>{{if $d.Synced}}{{t "ui.ds.template_synced"}}{{else if $d.Exists}}{{t "ui.ds.template_differs"}}{{else}}—{{end}} <span class="sub">· {{t "ui.ds.hashes" "hash" (dash $d.TemplateHash) "target" (dash $d.TargetHash)}}</span></dd>
+    {{if $d.Error}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{$d.Error}}</dd>{{end}}
+    <dt>{{t "ui.ds.would"}}</dt><dd>{{template "badge" .Plan}}{{if .Blocked}} <span class="badge s-{{.Plan.Class}}"><span aria-hidden="true">⏸</span> {{.Blocked}}</span>{{end}} {{dash $d.Plan.Reason}}{{if $d.Plan.BlockedText}} <span class="sub">— {{t "ui.ds.not_doing" "why" $d.Plan.BlockedText}}</span> <code class="code" title="{{t "ui.common.code_title" "field" "daemonset.plan.blocked_by"}}">{{$d.Plan.BlockedBy}}</code>{{end}}</dd>
+  </dl>
+</article>{{end}}{{end}}
+<article class="card" aria-labelledby="sc-api-h">
+  <h3 id="sc-api-h">{{t "ui.api.title"}}</h3>
+  <p>{{template "badge" $v.API}}</p>
+  <dl class="kv">
+    {{if $s.API.Error}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{$s.API.Error}}</dd>{{end}}
+    {{with $s.API.StatefulSet}}<dt>StatefulSet</dt><dd>{{template "scList" .}}</dd>{{end}}
+    {{with $s.API.Pods}}<dt>{{t "ui.api.pods"}}</dt><dd>{{template "scList" .}}</dd>{{end}}
+    {{with $s.API.Nodes}}<dt>{{t "ui.api.nodes"}}</dt><dd>{{if .Used}}{{template "scList" .}}{{else}}{{t "ui.api.not_read"}}{{end}}</dd>{{end}}
+    {{with $s.API.DaemonSet}}{{if .Used}}<dt>DaemonSet</dt><dd>{{template "scList" .}}</dd>{{end}}{{end}}
+  </dl>
+</article>
+</div>
+{{if $v.Nodes}}
+<h3>{{t "ui.api.nodes"}}</h3>
+<div class="table-wrap">
+<table class="grid">
+  <caption class="sr-only">{{t "ui.nodes.caption"}}</caption>
+  <thead><tr><th scope="col">{{t "ui.nodes.node"}}</th><th scope="col">{{t "ui.nodes.for_instance"}}</th><th scope="col">{{t "ui.nodes.instances"}}</th><th scope="col">{{t "ui.nodes.details"}}</th></tr></thead>
+  <tbody>
+  {{range $v.Nodes}}<tr>
+    <th scope="row">{{.N.Name}}{{if not .N.Ready}} <span class="sub">NotReady</span>{{end}}{{if not .N.Schedulable}} <span class="sub">cordon</span>{{end}}</th>
+    <td>{{template "badge" .State}}{{if .N.ChangeAt}} <span class="sub">{{t "ui.nodes.until" "at" (at .N.ChangeAt)}}</span>{{end}}</td>
+    <td>{{if .N.Instances}}{{range $i, $x := .N.Instances}}{{if $i}}, {{end}}<a href="#i-{{$x}}">{{$x}}</a>{{end}}{{else}}—{{end}}</td>
+    <td>{{if .N.Reasons}}{{join .N.Reasons}}{{else}}—{{end}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{if $v.Pods}}
+<h3>{{t "ui.pods.title"}}</h3>
+<div class="table-wrap">
+<table class="grid">
+  <caption class="sr-only">{{t "ui.pods.caption"}}</caption>
+  <thead><tr><th scope="col">{{t "ui.common.instance"}}</th><th scope="col">{{t "ui.pods.set"}}</th><th scope="col">{{t "ui.nodes.node"}}</th><th scope="col">{{t "ui.common.state"}}</th><th scope="col">{{t "ui.common.version"}}</th></tr></thead>
+  <tbody>
+  {{range $v.Pods}}<tr>
+    <th scope="row">{{if .P.Instance}}{{.P.Instance}}{{else}}{{.P.Name}}{{end}}{{if and .P.Name (ne .P.Name .P.Instance)}} <span class="sub">{{.P.Name}}</span>{{end}}</th>
+    <td>{{if eq .P.Set "daemonset"}}DaemonSet{{else}}StatefulSet{{end}}</td>
+    <td>{{dash .P.Node}}</td>
+    <td>{{template "badge" .State}}{{if and .P.StatusText (ne .P.StatusText .State.Label)}} <span class="sub">{{.P.StatusText}}</span>{{end}}{{if .P.SchedulerMessage}}<details class="raw-msg"><summary class="sub">{{t "ui.pods.scheduler"}}</summary><code class="wrap">{{.P.SchedulerMessage}}</code></details>{{end}}</td>
+    <td>{{if .P.Version}}{{.P.Version}}{{else}}<code>{{dash .P.Revision}}</code>{{end}}{{if .P.OnTarget}} <span class="sub">· {{t "ui.pods.on_target"}}</span>{{end}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{end}}
+{{end}}
+
+{{define "sec-rollout"}}
+{{$v := .Rollout}}{{$r := $v.R}}
+<h2 id="h-rollout">{{t "ui.rollout.title"}}</h2>
+{{if not $v.Show}}<p class="muted">{{if $r.ModeText}}{{$r.ModeText}}{{else}}{{t "ui.rollout.off"}}{{end}}</p>
+{{else}}
+<div class="cards">
+<article class="card" aria-labelledby="ro-h">
+  <h3 id="ro-h">{{t "ui.rollout.now"}} <span class="sub">{{if eq $r.Set "daemonset"}}{{t "ui.rollout.set_ds"}}{{else}}{{t "ui.rollout.set_sts"}}{{end}}</span></h3>
+  <p>{{template "badge" $v.Phase}}</p>
+  {{if $r.PhaseText}}<p>{{$r.PhaseText}}</p>{{end}}
+  <dl class="kv">
+    <dt>{{t "ui.rollout.target"}}</dt><dd><strong>{{dash $r.Target.Version}}</strong>{{if $r.From}} <span class="sub">· {{t "ui.rollout.was" "version" $r.From}}</span>{{end}}{{if $r.Target.Image}}<br><code class="wrap small">{{$r.Target.Image}}</code>{{end}}</dd>
+    <dt>{{t "ui.rollout.updated"}}</dt><dd>{{t "ui.common.n_of" "a" $r.Updated "b" $r.Total}}</dd>
+    <dt>{{t "ui.rollout.canary"}}</dt><dd>{{dash $r.Canary}} <span class="sub">· {{t "ui.rollout.rule" "rule" (dash $r.CanaryRule)}}</span></dd>
+    {{if $r.Next}}<dt>{{t "ui.rollout.next"}}</dt><dd>{{$r.Next}}</dd>{{end}}
+    <dt>{{t "ui.rollout.gate"}}</dt><dd>{{$r.PromoteText}}{{if $r.PromotedBy}} <span class="sub">· {{$r.PromotedBy}}</span>{{end}}</dd>
+    {{if $r.Stopped}}<dt>{{t "ui.rollout.why_stopped"}}</dt><dd class="err">{{$r.Stopped}}</dd>{{end}}
+    {{if $r.BlockedText}}<dt>{{t "ui.rollout.waits"}}</dt><dd>{{$r.BlockedText}} <code class="code" title="{{t "ui.common.code_title" "field" "rollout.blocked_by"}}">{{$r.BlockedBy}}</code></dd>{{end}}
+    {{if $r.StartedAt}}<dt>{{t "ui.rollout.stages"}}</dt><dd>{{t "ui.rollout.started" "at" (at $r.StartedAt)}}{{if $r.CanaryAt}} · {{t "ui.rollout.canary_at" "at" (at $r.CanaryAt)}}{{end}}{{if $r.ProvenAt}} · {{t "ui.rollout.proven_at" "at" (at $r.ProvenAt)}}{{end}}{{if $r.PromotedAt}} · {{t "ui.rollout.promoted_at" "at" (at $r.PromotedAt)}}{{end}}</dd>{{end}}
+    <dt>{{t "ui.rollout.timings"}}</dt><dd>{{t "ui.rollout.timings_text" "soak" $r.SoakSeconds "pause" $r.PauseSeconds "verify" $r.VerifyTimeoutSeconds "min" $r.MinAvailable}}</dd>
+    {{if $v.Source}}<dt>{{t "ui.common.source"}}</dt><dd class="sub">{{$v.Source}}</dd>{{end}}
+  </dl>
+</article>
+{{if $r.Focus}}<article class="card" aria-labelledby="ro-chk-h">
+  <h3 id="ro-chk-h">{{t "ui.rollout.check" "name" $r.Focus}}{{if $v.HealthyFor}} <span class="sub">{{$v.HealthyFor}}</span>{{end}}</h3>
+  {{if $v.Checks}}<ul class="plain checks">{{range $v.Checks}}<li>{{template "badge" .State}} {{.C.Text}}</li>{{end}}</ul>{{end}}
+  {{if $r.Deadline}}<p class="sub">{{t "ui.rollout.deadline" "at" (at $r.Deadline)}}</p>{{end}}
+</article>{{end}}
+</div>
+{{if $v.Copies}}
+<div class="table-wrap">
+<table class="grid">
+  <caption class="sr-only">{{t "ui.rollout.copies_caption"}}</caption>
+  <thead><tr><th scope="col">{{t "ui.common.instance"}}</th><th scope="col">{{t "ui.nodes.node"}}</th><th scope="col">{{t "ui.common.version"}}</th><th scope="col">{{t "ui.rollout.build"}}</th></tr></thead>
+  <tbody>
+  {{range $v.Copies}}<tr>
+    <th scope="row"><a href="#i-{{.C.Name}}">{{.C.Name}}</a>{{if .C.Pod}}{{if ne .C.Pod .C.Name}} <span class="sub">{{.C.Pod}}</span>{{end}}{{end}}</th>
+    <td>{{dash .C.Node}}</td>
+    <td>{{template "badge" .State}}</td>
+    <td>{{dash .C.Version}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+<h3>{{t "ui.rollout.history"}}</h3>
+{{if $v.History}}<ol class="planned-recent">{{range $v.History}}<li>{{template "badge" .State}} {{.E.Version}}{{if .E.From}} <span class="sub">{{t "ui.rollout.from" "version" .E.From}}</span>{{end}} — {{.E.Text}} <span class="sub">{{at .E.FinishedAt}}{{if .E.Canary}} · {{t "ui.rollout.canary_name" "name" .E.Canary}}{{end}}{{if .E.PromotedBy}} · {{.E.PromotedBy}}{{end}}</span></li>{{end}}</ol>
+{{else}}<p class="muted small">{{t "ui.rollout.history_none"}}</p>{{end}}
+{{end}}
+{{end}}
+
+{{define "scList"}}{{if .Fresh}}<span class="s-ok">{{t "ui.api.fresh"}}</span>{{else if .Synced}}<span class="s-warn">{{t "ui.api.stale"}}</span>{{else}}<span class="s-warn">{{t "ui.api.not_received"}}</span>{{end}}{{if .Watching}} · watch{{else}} · {{t "ui.api.no_watch"}}{{end}}{{if .LastOKAt}} · {{ago .LastOKAt}}{{end}}{{if .Relists}} · relist {{.Relists}}{{end}}{{if .Forbidden}} · <span class="err">{{t "ui.api.forbidden"}}</span>{{end}}{{if .Error}} <span class="err">· {{.Error}}</span>{{end}}{{end}}
+
+{{define "sec-servers"}}
+<h2 id="h-servers">{{t "ui.servers.title"}}</h2>
+{{if .Upstreams}}<div class="cards">
+{{range .Upstreams}}{{$u := .U}}
+<article class="card" id="u-{{$u.Name}}" aria-labelledby="u-{{$u.Name}}-h">
+  <h3 id="u-{{$u.Name}}-h">{{$u.Name}} <span class="sub">{{dash $u.Title}}</span></h3>
+  <p>{{template "badge" .State}} <span class="sub">{{dash $u.StatusText}}</span></p>
+  <dl class="kv">
+    <dt>{{t "ui.servers.hosting"}}</dt><dd>{{dash $u.Hosting}}, {{dash $u.City}}</dd>
+    <dt>{{t "ui.servers.country"}}</dt><dd>{{t "ui.servers.country_text" "expected" (dash $u.ExpectedCountry) "actual" (dash $u.Exit.Country)}}{{if .Mismatch}} <span class="badge s-bad"><span aria-hidden="true">✕</span> {{t "ui.servers.mismatch"}}</span>{{end}}</dd>
+    <dt>{{t "ui.servers.address"}}</dt><dd><code>{{dash $u.Server.Host}}{{if $u.Server.Port}}:{{opt $u.Server.Port}}{{end}}</code>{{if $u.Server.Addresses}} → {{range $i, $a := $u.Server.Addresses}}{{if $i}}, {{end}}<code>{{$a}}</code>{{end}}{{end}}{{if $u.Server.ResolveErrors}} <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.servers.resolve_errors" "n" $u.Server.ResolveErrors}}</span>{{end}}</dd>
+    <dt>{{t "ui.servers.exit"}}</dt><dd>{{if $u.Exit.IP}}<code>{{$u.Exit.IP}}</code>{{if gt (len $u.Exit.IPs) 1}} {{t "ui.servers.exit_ips" "list" (join $u.Exit.IPs)}}{{end}}{{else}}{{t "ui.common.not_detected"}}{{end}}{{if $u.Exit.Colos}} · {{t "ui.servers.colo" "colo" (join $u.Exit.Colos)}}{{end}}{{if $u.Exit.DetectedAt}} · {{ago $u.Exit.DetectedAt}}{{end}}</dd>
+    <dt>{{t "ui.servers.healthy_on"}}</dt><dd>{{pct $u.HealthyInstances $u.TotalInstances}}{{if $u.UnhealthyOn}} · {{t "ui.servers.unhealthy_on" "list" (join $u.UnhealthyOn)}}{{end}}</dd>
+    <dt>{{t "ui.common.latency"}}</dt><dd>{{ms $u.LatencyMinMs}} / {{ms $u.LatencyAvgMs}} / {{ms $u.LatencyMaxMs}} <span class="sub">{{t "ui.servers.min_avg_max"}}</span></dd>
+    <dt>{{t "ui.summary.conns"}}</dt><dd>{{t "ui.common.conns" "active" (num $u.ConnectionsActive) "total" (num $u.ConnectionsTotal) "failed" (num $u.ConnectionsFailed)}}</dd>
+    <dt>{{t "ui.common.traffic"}}</dt><dd>{{t "ui.common.traffic_text" "in" (bytes $u.BytesIn) "out" (bytes $u.BytesOut)}}</dd>
+    {{if $u.LastError}}<dt>{{t "ui.common.last_error"}}</dt><dd class="err">{{$u.LastError}} <span class="sub">{{dash $u.LastErrorInstance}} · {{ago $u.LastErrorAt}}</span></dd>{{end}}
+  </dl>
+  {{with $u.Agent}}
+  <h4>{{t "ui.agent.title"}}</h4>
+  <dl class="kv">
+    <dt>{{t "ui.agent.agent"}}</dt><dd>{{if .Reachable}}<span class="badge s-ok"><span aria-hidden="true">✓</span> {{t "ui.agent.reachable"}}</span>{{else}}<span class="badge s-bad"><span aria-hidden="true">✕</span> {{t "ui.agent.unreachable"}}</span>{{end}} <code>{{.URL}}</code></dd>
+    <dt>{{t "ui.agent.version_name"}}</dt><dd>{{dash .Version}}, {{dash .ServerName}}{{if .ServerInfoAt}} <span class="sub">· {{t "ui.agent.read_at" "at" (ago .ServerInfoAt)}}</span>{{end}}</dd>
+    {{if .TrustMode}}<dt>{{t "ui.agent.trust"}}</dt><dd>{{template "badge" (trust .)}} <span class="sub">{{t "ui.agent.configured" "mode" .TrustMode}}{{if .VerifiedAt}} · {{t "ui.agent.handshake" "at" (ago .VerifiedAt)}}{{end}}</span></dd>
+    <dt>{{t "ui.agent.key"}}</dt><dd>{{if .KeyFingerprint}}<code class="wrap" title="{{.KeyFingerprint}}">{{short .KeyFingerprint}}</code>{{else}}—{{end}}{{if .Pins}} <span class="sub">· {{t "ui.agent.pinned"}} {{range $i, $p := .Pins}}{{if $i}}, {{end}}<code title="{{$p}}">{{short $p}}</code>{{end}}</span>{{end}}</dd>
+    {{if .RejectedKeyFingerprint}}<dt>{{t "ui.agent.rejected"}}</dt><dd class="err"><code class="wrap">{{.RejectedKeyFingerprint}}</code> <span class="sub">{{t "ui.agent.rejected_text" "at" (ago .RejectedAt)}}</span></dd>{{end}}{{end}}
+    <dt>{{t "ui.agent.params"}}</dt><dd><code class="wrap" title="{{t "ui.agent.params_title"}}">{{dash .Fingerprint}}</code></dd>
+    <dt>{{t "ui.agent.slots"}}</dt><dd>{{.Slots}}{{if .ForeignSlot}} · <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.agent.foreign" "n" .ForeignSlot}}</span>{{end}}{{if .OrphanSlots}} · {{t "ui.agent.orphans" "n" (len .OrphanSlots)}}{{end}}</dd>
+    <dt>{{t "ui.common.lease_until"}}</dt><dd>{{ago .LeaseExpiresAt}}{{if .LastRenewAt}} · {{t "ui.agent.renewed" "at" (ago .LastRenewAt)}}{{end}}{{if .RenewError}} <span class="err">· {{.RenewError}}</span>{{end}}{{if .LeaseTTLSeconds}} <span class="sub">· {{t "ui.agent.lease_ttl" "ttl" (secs .LeaseTTLSeconds) "every" (secs .RenewIntervalSeconds)}}</span>{{end}}{{if eq .RenewSource "unknown"}} <span class="badge s-warn"><span aria-hidden="true">?</span> {{t "ui.agent.renew_unknown"}}</span>{{else if eq .RenewSource "leader"}} <span class="sub">· {{t "ui.agent.renew_leader"}}</span>{{end}}</dd>
+    <dt>{{t "ui.agent.last_ok"}}</dt><dd>{{ago .LastOKAt}}</dd>
+    {{if .LastError}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{.LastError}} <span class="sub">{{ago .LastErrorAt}}</span></dd>{{end}}
+  </dl>
+  {{if .OrphanSlots}}<ul class="plain small">{{range .OrphanSlots}}<li><code>{{.Slot}}</code> — {{.Reason}}{{if .Planned}}{{if .Blocked}} · {{t "ui.agent.orphan_pending" "why" .Blocked}}{{end}}{{else if .Blocked}} · {{t "ui.agent.orphan_blocked" "why" .Blocked}}{{else if .DeleteAt}} · {{t "ui.agent.orphan_delete" "at" (ago .DeleteAt)}}{{end}}</li>{{end}}</ul>{{end}}
+  {{end}}
+  {{if $u.Discrepancies}}<h4>{{t "ui.summary.discrepancies"}}</h4><ul class="issues">{{range $u.Discrepancies}}<li class="issue">{{template "badge" (st "severity" .Severity)}} {{.Text}} <code class="code">{{.Kind}}</code></li>{{end}}</ul>{{end}}
+</article>
+{{end}}
+</div>{{else}}<p class="empty">{{t "ui.servers.none"}}</p>{{end}}
+{{end}}
+
+{{define "sec-instances"}}
+<h2 id="h-instances">{{t "ui.instances.title"}}</h2>
+{{if .Instances}}<div class="cards">
+{{range .Instances}}{{$i := .I}}
+<article class="card" id="i-{{$i.Name}}" aria-labelledby="i-{{$i.Name}}-h">
+  <h3 id="i-{{$i.Name}}-h">{{$i.Name}} <span class="sub">{{t "ui.common.node" "node" (dash $i.Node)}}</span></h3>
+  <p>{{template "badge" .State}} <span class="sub">{{dash $i.StatusText}}</span></p>
+  <dl class="kv">
+    {{if $i.PlannedText}}<dt>{{t "ui.instances.planned"}}</dt><dd>{{$i.PlannedText}}</dd>{{end}}
+    <dt>{{t "ui.common.version"}}</dt><dd>{{dash $i.Version}}</dd>
+    <dt>{{t "ui.instances.running"}}</dt><dd>{{if $i.StartedAt}}{{t "ui.common.since" "at" (at $i.StartedAt)}} · {{secs $i.UptimeSeconds}}{{else}}—{{end}}</dd>
+    <dt>{{t "ui.instances.ready"}}</dt><dd>{{yes $i.Ready}} · {{t "ui.instances.tunnels_healthy" "n" (pct $i.TunnelsHealthy $i.TunnelsTotal)}}{{if $i.Stopping}} · {{t "ui.instances.stopping"}}{{end}}</dd>
+    <dt>{{t "ui.summary.conns"}}</dt><dd>{{t "ui.common.conns" "active" (num $i.ConnectionsActive) "total" (num $i.ConnectionsTotal) "failed" (num $i.ConnectionsFailed)}}</dd>
+    <dt>{{t "ui.common.traffic"}}</dt><dd>{{t "ui.instances.traffic_text" "in" (bytes $i.BytesIn) "out" (bytes $i.BytesOut) "rx" (bytes $i.TunnelRxBytes) "tx" (bytes $i.TunnelTxBytes)}}</dd>
+    <dt>{{t "ui.instances.config"}}</dt><dd>{{with $i.Reload}}{{if .OK}}{{t "ui.instances.reloaded"}}{{else}}<span class="err">{{t "ui.instances.not_applied"}}</span>{{end}}{{if .LastAt}} {{ago .LastAt}}{{end}}{{if .LastError}} <span class="err">· {{.LastError}}</span>{{end}}{{else}}—{{end}}</dd>
+    <dt>{{t "ui.instances.notify"}}</dt><dd>{{with $i.Notify}}{{if .Enabled}}{{t "ui.instances.notify_on" "store" .Store}}{{if ne .Store .ActiveStore}} {{t "ui.instances.notify_active" "store" .ActiveStore}}{{end}}{{if .QueuedInMemory}} · {{t "ui.instances.notify_memory" "n" .QueuedInMemory}}{{end}}{{else}}{{t "ui.instances.notify_off"}}{{end}}{{else}}—{{end}}</dd>
+    <dt>{{t "ui.head.data"}}</dt><dd>{{if $i.LastSuccessAt}}{{t "ui.instances.answer" "at" (ago $i.LastSuccessAt)}}{{else}}{{t "ui.instances.no_answer"}}{{end}}{{if $i.PollError}} <span class="err">· {{$i.PollError}}</span>{{end}}</dd>
+    <dt>{{t "ui.instances.address"}}</dt><dd><code>{{dash $i.Address}}</code> <span class="sub">{{t "ui.instances.name_from" "src" $i.NameSource}}{{if not $i.InDiscovery}}{{t "ui.instances.not_discovered"}}{{end}}</span></dd>
+    <dt>{{t "ui.instances.policy"}}</dt><dd>{{dash $i.Policy}}</dd>
+  </dl>
+</article>
+{{end}}
+</div>{{else}}<p class="empty">{{t "ui.instances.none"}}</p>{{end}}
+{{end}}
+
+{{define "sec-tunnels"}}
+<h2 id="h-tunnels">{{t "ui.tunnels.title"}}</h2>
+{{if .Tunnels}}
+<p class="muted small">{{t "ui.tunnels.lead"}}</p>
+<div class="tunnels">
+{{range .Tunnels}}{{$t := .T}}
+<details class="tunnel" id="{{.Anchor}}">
+  <summary><span class="mark s-{{.State.Class}}"><span aria-hidden="true">{{.State.Icon}}</span><span class="sr-only">{{.State.Label}}</span></span> <strong>{{$t.Instance}} → {{$t.Upstream}}</strong> <span class="sub">{{dash $t.StatusText}}</span> <span class="lat">{{ms $t.LatencyMs}}</span></summary>
+  <div class="tunnel-body">
+    <dl class="kv">
+      <dt>{{t "ui.common.state"}}</dt><dd>{{template "badge" .State}} {{if $t.Since}}{{t "ui.tunnels.since" "at" (at $t.Since) "for" (dash $t.StateForText)}}{{end}}</dd>
+      <dt>{{t "ui.common.latency"}}</dt><dd>{{t "ui.tunnels.latency" "smooth" (ms $t.LatencyMs) "last" (ms $t.LatencyLastMs)}}</dd>
+      <dt>{{t "ui.tunnels.probes"}}</dt><dd>{{t "ui.tunnels.probes_text" "ok" (num $t.ProbesOK) "failed" (num $t.ProbesFailed) "at" (ago $t.LastProbeAt)}}{{if $t.LastProbeFailAt}} · {{t "ui.tunnels.probe_failed" "at" (ago $t.LastProbeFailAt)}}{{end}}</dd>
+      <dt>{{t "ui.tunnels.handshake"}}</dt><dd>{{ago $t.LastHandshakeAt}}</dd>
+      <dt>{{t "ui.summary.conns"}}</dt><dd>{{t "ui.common.conns" "active" (num $t.ConnectionsActive) "total" (num $t.ConnectionsTotal) "failed" (num $t.ConnectionsFailed)}}</dd>
+      <dt>{{t "ui.common.traffic"}}</dt><dd>{{t "ui.tunnels.traffic_text" "in" (bytes $t.BytesIn) "out" (bytes $t.BytesOut) "rx" (bytes $t.TunnelRxBytes) "tx" (bytes $t.TunnelTxBytes)}}</dd>
+      <dt>{{t "ui.common.instance"}}</dt><dd>{{$t.Instance}} · {{t "ui.common.node" "node" (dash $t.Node)}} · <code>{{dash $t.InstanceAddress}}</code>{{if $t.Stale}} · <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.common.data_stale"}}</span>{{end}}</dd>
+      <dt>{{t "ui.tunnels.server"}}</dt><dd>{{$t.Upstream}} · {{dash $t.Title}} · {{dash $t.Hosting}}, {{dash $t.City}}, {{t "ui.tunnels.expected" "country" (dash $t.ExpectedCountry)}}</dd>
+      {{with $t.Server}}<dt>{{t "ui.servers.address"}}</dt><dd><code>{{.Host}}:{{.Port}}</code> → <code>{{dash .Address}}</code> <span class="sub">{{if eq .Source "config"}}{{t "ui.tunnels.from_config"}}{{else}}{{t "ui.tunnels.from_keyfile"}}{{end}}{{if .ResolvedAt}} · {{t "ui.tunnels.resolved" "at" (ago .ResolvedAt)}}{{end}}{{if .Changes}} · {{t "ui.tunnels.changes" "n" .Changes}}{{end}}</span>{{if .ResolveError}} <span class="err">· {{.ResolveError}} {{ago .ResolveErrorAt}}</span>{{end}}{{if .PreviousAddress}} <span class="sub">· {{t "ui.tunnels.previous" "prev" .PreviousAddress "at" (ago .ChangedAt)}}</span>{{end}}</dd>{{end}}
+      {{with $t.Exit}}<dt>{{t "ui.tunnels.exit"}}</dt><dd>{{if .IP}}<code>{{.IP}}</code> · {{dash .Country}}{{if .CountryMismatch}} <span class="badge s-bad"><span aria-hidden="true">✕</span> {{t "ui.tunnels.wrong_country"}}</span>{{end}} · {{t "ui.servers.colo" "colo" (dash .Colo)}} · {{ago .DetectedAt}}{{if .Stale}} <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.tunnels.stale"}}</span>{{end}}{{else}}{{t "ui.common.not_detected"}}{{end}}{{if .Error}} <span class="err">· {{.Error}} {{ago .ErrorAt}}</span>{{end}}{{if .PreviousIP}} <span class="sub">· {{t "ui.tunnels.previous" "prev" .PreviousIP "at" (ago .ChangedAt)}}</span>{{end}}</dd>{{end}}
+      {{with $t.Account}}
+      <dt>{{t "ui.tunnels.account"}}</dt><dd>{{template "badge" (st "account" .State)}} <span class="sub">{{dash .StatusText}}</span></dd>
+      <dt>{{t "ui.tunnels.key"}}</dt><dd>{{if eq .KeySource "managed"}}{{t "ui.tunnels.key_managed"}}{{else}}{{t "ui.tunnels.key_file"}}{{end}}{{if .Slot}} · {{t "ui.tunnels.slot"}} <code>{{.Slot}}</code>{{end}}</dd>
+      {{if .PublicKey}}<dt>{{t "ui.tunnels.public_key"}}</dt><dd><code class="wrap">{{.PublicKey}}</code></dd>{{end}}
+      {{if .Address}}<dt>{{t "ui.tunnels.net_address"}}</dt><dd><code>{{.Address}}</code></dd>{{end}}
+      {{if eq .KeySource "managed"}}<dt>{{t "ui.tunnels.registration"}}</dt><dd>{{t "ui.tunnels.registration_text" "registered" (bp .Registered) "delivered" (yes .Delivered)}}{{if .RegisteredAt}} · {{t "ui.common.since" "at" (at .RegisteredAt)}}{{end}}{{if .ConfirmedAt}} · {{t "ui.tunnels.confirmed" "at" (ago .ConfirmedAt)}}{{end}}</dd>
+      <dt>{{t "ui.common.lease_until"}}</dt><dd>{{ago .LeaseExpiresAt}}{{if .ParamsReceivedAt}} · {{t "ui.tunnels.params_received" "at" (ago .ParamsReceivedAt)}}{{end}}{{if .WaitingSince}} · {{t "ui.tunnels.waiting_since" "at" (ago .WaitingSince)}}{{end}}</dd>{{end}}
+      {{if .LastError}}<dt>{{t "ui.tunnels.account_error"}}</dt><dd class="err">{{.LastError}} <span class="sub">{{ago .LastErrorAt}}{{if eq .LastErrorSource "leader"}} · {{t "ui.tunnels.from_leader"}}{{end}}</span></dd>{{else if eq .LastErrorSource "unknown"}}<dt>{{t "ui.tunnels.account_error"}}</dt><dd><span class="badge s-warn"><span aria-hidden="true">?</span> {{t "ui.common.unknown"}}</span> <span class="sub">{{t "ui.tunnels.errors_leader"}}</span></dd>{{end}}
+      {{end}}
+      {{if $t.Problem}}<dt>{{t "ui.tunnels.problem"}}</dt><dd class="err">{{$t.Problem}}</dd>{{end}}
+      {{if $t.LastError}}<dt>{{t "ui.common.last_error"}}</dt><dd class="err">{{$t.LastError}} <span class="sub">{{dash $t.LastErrorKind}} · {{ago $t.LastErrorAt}}</span></dd>{{end}}
+    </dl>
+  </div>
+</details>
+{{end}}
+</div>
+{{else}}<p class="empty">{{t "ui.tunnels.none"}}</p>{{end}}
+{{end}}
+
+{{define "sec-ctl"}}
+{{$c := .Rep.Controller}}{{$a := .Rep.Alert}}{{$acc := .Rep.Accounts}}
+<h2 id="h-ctl">{{t "ui.toc.controller"}}</h2>
+<div class="cards">
+<article class="card" aria-labelledby="ctl-h">
+  <h3 id="ctl-h">{{t "ui.ctl.poll_title"}}</h3>
+  <dl class="kv">
+    <dt>{{t "ui.common.version"}}</dt><dd>{{dash $c.Version}} · {{t "ui.ctl.started" "at" (ago $c.StartedAt)}}</dd>
+    <dt>{{t "ui.ctl.poll"}}</dt><dd>{{t "ui.ctl.poll_text" "every" $c.PollIntervalSeconds "polls" (num $c.Polls) "at" (ago .Rep.LastPollAt)}}</dd>
+    <dt>{{t "ui.ctl.thresholds"}}</dt><dd>{{t "ui.ctl.thresholds_text" "stale" $c.StaleAfterSeconds "unknown" $c.UnknownAfterSeconds}}</dd>
+    <dt>{{t "ui.ctl.discovery"}}</dt><dd>{{$c.Discovery.Mode}}{{if $c.Discovery.DNS}} · <code>{{$c.Discovery.DNS}}</code>{{end}}{{if $c.Discovery.PortName}} · SRV {{$c.Discovery.PortName}}{{end}}</dd>
+    <dt>{{t "ui.ctl.addresses"}}</dt><dd>{{range $i, $x := $c.Discovery.Addresses}}{{if $i}}, {{end}}<code>{{$x}}</code>{{else}}—{{end}}</dd>
+    {{if $c.Discovery.LastError}}<dt>{{t "ui.ctl.dns_error"}}</dt><dd class="err">{{$c.Discovery.LastError}}</dd>{{end}}
+    {{if $c.Discovery.SRVError}}<dt>SRV</dt><dd class="err">{{$c.Discovery.SRVError}}</dd>{{end}}
+    <dt>{{t "ui.ctl.degrade_on"}}</dt><dd>{{join $c.DegradeOn}}</dd>
+    {{if $c.ConfigError}}<dt>{{t "ui.instances.config"}}</dt><dd class="err">{{t "ui.ctl.config_error" "error" $c.ConfigError}}</dd>{{end}}
+  </dl>
+</article>
+<article class="card" aria-labelledby="ctl-rep-h">
+  <h3 id="ctl-rep-h">{{t "ui.ctl.replicas"}}</h3>
+  {{if $c.Replicas}}
+  <ul class="plain">{{range $c.Replicas}}<li>{{if .OK}}<span class="mark s-ok" aria-hidden="true">✓</span>{{else}}<span class="mark s-bad" aria-hidden="true">✕</span>{{end}} <strong>{{if .Replica}}{{.Replica}}{{else}}{{.Address}}{{end}}</strong>{{if .Self}} <span class="sub">{{t "ui.ctl.self"}}</span>{{end}}{{if .Leader}} · {{t "ui.role.leader"}}{{end}} · {{dash .Version}} · <code title="{{.ConfigHash}}">{{short .ConfigHash}}</code>{{if not .Self}}{{if .FetchedAt}} <span class="sub">· {{ago .FetchedAt}}</span>{{end}}{{end}}{{if .Error}} <span class="err">· {{.Error}}</span>{{end}}</li>{{end}}</ul>
+  {{if not $c.ConfigConsistent}}<p class="err small">{{$c.ConfigNote}}</p>{{end}}
+  <p class="muted small">{{t "ui.ctl.leader_data" "src" (or (and (eq $c.LeaderState.Source "self") (t "ui.ctl.leader_self")) (src $c.LeaderState.Source $c.LeaderState))}}</p>
+  {{else}}<p class="muted">{{t "ui.ctl.no_replicas"}}</p>{{end}}
+</article>
+<article class="card" aria-labelledby="alert-h">
+  <h3 id="alert-h">{{t "ui.alert.title"}}</h3>
+  {{if $a.Enabled}}
+  <p>{{if $a.Active}}<span class="badge s-bad"><span aria-hidden="true">✕</span> {{t "ui.alert.active" "at" (at $a.ActiveSince)}}</span>{{else if $a.CriticalSince}}<span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.alert.critical" "at" (at $a.CriticalSince)}}</span>{{else}}<span class="badge s-ok"><span aria-hidden="true">✓</span> {{t "ui.alert.none"}}</span>{{end}}</p>
+  <dl class="kv">
+    <dt>{{t "ui.alert.sender"}}</dt><dd>{{if $a.Sender}}{{t "ui.alert.this"}}{{else}}{{t "ui.alert.other"}}{{end}}{{if $a.SenderNote}} <span class="sub">· {{$a.SenderNote}}</span>{{end}}</dd>
+    {{if $a.Pending}}<dt>{{t "ui.alert.pending"}}</dt><dd>{{$a.Pending}} · {{t "ui.alert.attempt" "at" (ago $a.NextAttemptAt)}}</dd>{{end}}
+    <dt>{{t "ui.alert.last"}}</dt><dd>{{if $a.LastSentAt}}{{dash $a.LastSentKind}} {{ago $a.LastSentAt}}{{else}}{{t "ui.alert.never"}}{{end}}</dd>
+    <dt>{{t "ui.alert.path"}}</dt><dd>{{with $a.LastPath}}{{.Kind}} <code>{{.Address}}</code>{{else}}—{{end}}</dd>
+    {{if $a.LastError}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{$a.LastError}} <span class="sub">{{ago $a.LastErrorAt}}</span></dd>{{end}}
+  </dl>
+  {{else}}<p class="muted">{{t "ui.alert.off"}}</p>{{end}}
+</article>
+<article class="card" aria-labelledby="acc-h">
+  <h3 id="acc-h">{{t "ui.acc.title"}}</h3>
+  {{if $acc.Enabled}}
+  <dl class="kv">
+    <dt>{{t "ui.acc.cluster"}}</dt><dd>{{$acc.Cluster}}</dd>
+    <dt>{{t "ui.acc.this"}}</dt><dd>{{if $acc.Leader}}{{t "ui.acc.leader"}}{{else}}{{t "ui.acc.follower"}}{{end}}{{if $acc.LeaderNote}} <span class="sub">· {{$acc.LeaderNote}}</span>{{end}}</dd>
+    <dt>{{t "ui.acc.sync"}}</dt><dd>{{t "ui.acc.sync_text" "at" (ago $acc.LastSyncAt) "n" (num $acc.Syncs) "every" (secs $acc.IntervalSeconds) "renew" (secs $acc.RenewIntervalSeconds)}}</dd>
+    <dt>{{t "ui.acc.agents"}}</dt><dd>{{t "ui.acc.agents_text" "n" (pct $acc.ServersReachable $acc.Servers)}}{{if $acc.AgentsCA}} · {{t "ui.acc.ca"}}{{end}}</dd>
+    {{if $acc.ClientKeyFingerprint}}<dt>{{t "ui.acc.own_pair"}}</dt><dd><code class="wrap" title="{{$acc.ClientKeyFingerprint}}">{{short $acc.ClientKeyFingerprint}}</code> <span class="sub">{{if $acc.ClientCertSelfSigned}}{{t "ui.acc.self_signed"}}{{else}}{{t "ui.acc.from_ca"}}{{end}}{{if $acc.ClientCertNotAfter}} · {{t "ui.acc.until" "at" (at $acc.ClientCertNotAfter)}}{{end}}</span></dd>{{end}}
+    {{if $acc.ClientCertError}}<dt>{{t "ui.acc.own_pair"}}</dt><dd class="err">{{$acc.ClientCertError}}</dd>{{end}}
+    {{with $acc.ServerPinsFile}}<dt>{{t "ui.acc.pins_file"}}</dt><dd><code>{{.Path}}</code> · {{if .OK}}{{t "ui.acc.pins_read"}}{{else if .Loaded}}<span class="err">{{t "ui.acc.pins_not_applied"}}</span>{{else}}<span class="err">{{t "ui.acc.pins_not_read"}}</span>{{end}}{{if .Upstreams}} · {{join .Upstreams}}{{end}}{{if .Error}} <span class="err">· {{.Error}}</span>{{end}}</dd>{{end}}
+    <dt>{{t "ui.acc.tunnels"}}</dt><dd>{{t "ui.acc.tunnels_text" "active" $acc.TunnelsActive "managed" $acc.TunnelsManaged}}</dd>
+  </dl>
+  {{else}}<p class="muted">{{t "ui.acc.off"}}</p>{{end}}
+</article>
+</div>
+{{end}}
+
+{{define "cfgtree"}}<ul class="tree">{{range .}}<li>{{if eq .Kind "scalar"}}{{if .Key}}<span class="k">{{.Key}}</span>: {{else}}<span class="k">–</span> {{end}}<span class="v{{if .Redacted}} redacted{{end}}">{{if .Redacted}}{{if .Value}}{{t "ui.config.redacted_set"}}{{else}}{{t "ui.config.redacted_empty"}}{{end}}{{else}}{{.Value}}{{end}}</span>{{else}}<details{{if eq .Kind "map"}} open{{end}}><summary><span class="k">{{if .Key}}{{.Key}}{{else}}–{{end}}</span> <span class="sub">{{if eq .Kind "list"}}{{t "ui.config.list" "n" (len .Children)}}{{else}}{{t "ui.config.fields" "n" (len .Children)}}{{end}}</span></summary>{{template "cfgtree" .Children}}</details>{{end}}</li>{{end}}</ul>{{end}}
+
+{{define "sec-config"}}
+<h2 id="h-config">{{t "ui.config.title"}}</h2>
+<p class="muted small">{{t "ui.config.lead"}}</p>
+<details class="cfg"><summary>{{t "ui.config.show"}}</summary><div class="tree-root">{{template "cfgtree" .Config}}</div></details>
+{{end}}

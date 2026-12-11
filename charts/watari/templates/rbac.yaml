@@ -1,0 +1,294 @@
+{{- $group := include "egress.apiGroup" . -}}
+{{- $mode := include "egress.watchMode" . -}}
+{{- $all := eq $mode "all" -}}
+{{- $namespaces := splitList "," (include "egress.watchNamespaces" .) | compact -}}
+{{- $op := include "egress.operator" . -}}
+{{- $ctl := include "egress.controllerRole" . -}}
+{{- $nodes := include "egress.nodesRole" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "egress.operatorSA" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+{{- /*
+Operator permissions (docs/operator.md, "Permissions and threat model"): Egress
+objects and what it builds from them, in the watched namespaces (watch.mode
+all: a ClusterRole; own/list: a Role in each namespace); reading the
+kube-system Namespace object (the cluster identifier, see below). Secrets: create only
+(the peers client key pair, the UI session key); the operator cannot read
+secrets, exec into pods or create pods directly. RoleBindings: get and create
+only, and only to the controller role (bind with resourceNames); it can never
+change or delete a RoleBinding. Object names depend on the Egress names, so
+resourceNames are impossible for the rest (RBAC does not know the name on
+create).
+*/}}
+{{- define "egress.operatorRules" }}
+  - apiGroups: [{{ .group | quote }}]
+    resources: [egresses]
+    verbs: [get, list, watch, patch]
+  - apiGroups: [{{ .group | quote }}]
+    resources: [egresses/status, egresses/finalizers]
+    verbs: [update]
+  # update: only when taking over an object of a previous installation (full replacement).
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, create, patch, update]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [get, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create]
+  - apiGroups: [apps]
+    resources: [statefulsets, deployments]
+    verbs: [get, create, patch, update]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, update, delete]
+  # The controller of every Egress: its ServiceAccount and a RoleBinding to the controller role.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [rolebindings]
+    verbs: [get, create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [{{ .roles }}]
+    verbs: [bind]
+    resourceNames: [{{ .ctl | quote }}]
+{{- end }}
+{{- /* The node-reader binding: get and update by name, bind only the node-reader role. */}}
+{{- define "egress.nodesRules" }}
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings]
+    verbs: [get, update]
+    resourceNames: [{{ .nodes | quote }}]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles]
+    verbs: [bind]
+    resourceNames: [{{ .nodes | quote }}]
+{{- end }}
+{{- /*
+The cluster identifier: the operator reads the kube-system Namespace once (its
+UID identifies this Kubernetes cluster) and ends the default peers cluster
+with it, so that default installations in different Kubernetes clusters do
+not coincide at a shared VPN server. One object, by name, get only. In
+own/list modes the rule is part of the ClusterRole the chart already creates
+for controllerNodeAccess; without that ClusterRole (controllerNodeAccess:
+false) the operator has no cluster-wide permissions and the default has no
+identifier (docs/operator.md, "The peers cluster"). Not needed with
+clusterName, but granted all the same: the rules do not depend on it.
+*/}}
+{{- define "egress.clusterIDRules" }}
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get]
+    resourceNames: [kube-system]
+{{- end }}
+{{- if $all }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $op }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+rules:
+  {{- include "egress.operatorRules" (dict "group" $group "roles" "clusterroles" "ctl" $ctl) }}
+  {{- include "egress.clusterIDRules" . }}
+  {{- if .Values.controllerNodeAccess }}
+  {{- include "egress.nodesRules" (dict "nodes" $nodes) }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $op }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $op }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "egress.operatorSA" . }}
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+{{- range $ns := $namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $op }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+rules:
+  {{- include "egress.operatorRules" (dict "group" $group "roles" "roles" "ctl" $ctl) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $op }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $op }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "egress.operatorSA" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- if .Values.controllerNodeAccess }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $op }}-nodes-binding
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+rules:
+  {{- include "egress.nodesRules" (dict "nodes" $nodes) }}
+  {{- include "egress.clusterIDRules" . }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $op }}-nodes-binding
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $op }}-nodes-binding
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "egress.operatorSA" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}
+---
+# Lease of the operator leader: always in its own namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $op }}-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, update]
+    resourceNames: [{{ $op }}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $op }}-lease
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $op }}-lease
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "egress.operatorSA" . }}
+    namespace: {{ .Release.Namespace }}
+{{- /*
+Controller permissions (docs/operator.md, "Permissions and threat model"): the
+number of StatefulSet instances (scale subresource), the instances'
+DaemonSet, eviction during a rollout. It reads no Secrets or ConfigMaps and
+creates no pods. The operator binds the controller of every Egress to this
+role with a RoleBinding in the object's namespace (watch.mode all: a
+ClusterRole; own/list: a Role in each namespace).
+*/}}
+{{- define "egress.controllerRules" }}
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    verbs: [get, update]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list, watch, create, update, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods/eviction]
+    verbs: [create]
+{{- end }}
+{{- if $all }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $ctl }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+rules:
+  {{- include "egress.controllerRules" . }}
+{{- else }}
+{{- range $ns := $namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $ctl }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+rules:
+  {{- include "egress.controllerRules" $ }}
+{{- end }}
+{{- end }}
+{{- if .Values.controllerNodeAccess }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $nodes }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list, watch]
+---
+# The operator keeps the subjects equal to the controllers of the Egress
+# objects it sees (ServiceAccount egress-controller-<name> in the object's
+# namespace): added with the object, removed with it. The chart leaves the
+# subjects field out on purpose: the list belongs to the operator, and a field
+# the chart does not set is not contested on helm upgrade (with server-side
+# apply an empty list here was a conflict that needed --force-conflicts).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $nodes }}
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $nodes }}
+{{- end }}

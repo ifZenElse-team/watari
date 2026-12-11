@@ -1,0 +1,13 @@
+# Binaries and local runs
+/watari
+/run/
+*.test
+*.cover.out
+cover.out
+# AmneziaWG configs with keys never go into the repository
+*.conf
+
+# local builds and checks
+/watari-linux
+/watari
+*.test

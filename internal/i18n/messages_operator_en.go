@@ -1,0 +1,73 @@
+package i18n
+
+// Operator area: Egress conditions, events and status.message (rendered in
+// the operator language), spec checks, and the `watari operator` command
+// line.
+func init() {
+	register(EN, "operator", map[string]string{
+		// Reconciliation result (Reconciled condition).
+		"op.reconciled":         "objects created and brought in line with spec (generation {generation})",
+		"op.invalid_spec":       "spec rejected: {error}",
+		"op.apply_failed":       "{kind} {name} not applied: {error}",
+		"op.owned_by_other":     "{kind} {name} already belongs to another object ({owner}); leaving it alone. Rename the Egress or delete the object",
+		"op.adopt_failed":       "taking over an object of the previous installation",
+		"op.rbac.role_mismatch": "RoleBinding {name} refers to {have}, not to the controller role {want} (the operator never changes or deletes RoleBindings): delete it, the operator creates it again",
+		"op.peers_conflict":     "peers cluster {cluster} is already used by Egress {other} through the common agent {agent}: the slots of both would be deleted by each other's controller, so nothing of this object is applied. Set another spec.peers.cluster here (and allow it at the agent), or remove the common server",
+
+		// Rendering the configs.
+		"op.render.instance_config":   "instance config",
+		"op.render.controller_config": "controller config",
+
+		// Spec checks beyond the CRD schema.
+		"op.spec.agent_unverified": "servers[{server}]: the agent is not verified by anything; agent.pins or peers.caSecretRef is required",
+		"op.spec.language":         "{field}: unsupported language {lang} (supported: en, ru)",
+
+		// Events.
+		"op.adopted":              "{kind} {name} of the previous installation taken over",
+		"op.secret_created":       "created Secret {name}: {what}",
+		"op.secret.ui_session":    "UI session key",
+		"op.agent_joined":         "server {server}: the bannin agent registered this cluster with the join token",
+		"op.agent_join_failed":    "server {server}: the bannin agent refused the join token: {error}",
+		"op.client_key_generated": "created a client key pair for the bannin agents (Secret {name}); fingerprint {pin}: add it to the agents' clients[].public_key_sha256 with cluster {cluster}",
+
+		// Ready, Degraded and Progressing conditions, status.message.
+		"op.controller_unreachable": "controller state not received: {error}",
+		"op.controller_starting":    "the controller is starting",
+		"op.all_healthy":            "egress is up: {ready} of {desired} instances ready, all upstreams healthy",
+		"op.rollout_in_progress":    "rollout of {version}: {phase}",
+		"op.rollout_waiting":        "rollout of {version}: canary {canary} has been verified and is awaiting promotion. {hint}",
+		"op.change_in_progress":     "planned change in progress: {text}",
+		"op.stable":                 "no changes",
+		"op.capacity_fits":          "the requested number of instances fits on the nodes",
+
+		// Deletion (finalizer).
+		"op.slots_releasing":         "the object is being deleted: releasing the instances' slots at the bannin agents ({text})",
+		"op.slots_released":          "the instances' slots at the bannin agents are released; deleting the object",
+		"op.slots_release_timeout":   "slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest",
+		"op.slots_release_skipped":   "slots at the agents are not released (spec.deletion.releaseSlots: false, no connection to the agents, or no peers cluster was ever applied)",
+		"op.slots_release_abandoned": "the controller's Deployment is deleted (the namespace is being deleted, or foreground deletion), slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest",
+		"op.slots_release_waiting":   "the controller is receiving the command to release the slots",
+
+		// `watari operator` command line.
+		"op.cli.no_image":                 "-image (EGRESS_IMAGE) is not set: the controller needs the operator image",
+		"op.cli.controller_role_required": "-controller-role (EGRESS_CONTROLLER_ROLE) is not set: the role the controllers are bound to",
+		"op.cli.controller_role_kind":     "-controller-role-kind {kind}: ClusterRole or Role; watching all namespaces requires ClusterRole",
+		"op.cli.kube_api":                 "Kubernetes API",
+		"op.cli.cluster_name":             "-cluster-name (EGRESS_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
+		"op.flag.watch_namespace":         "namespaces of the Egress objects, comma-separated; empty: all namespaces",
+		"op.flag.namespace":               "own namespace (leader Lease)",
+		"op.flag.image":                   "own image: the image of the controller and the default image of the instances (required)",
+		"op.flag.controller_role":         "role the controller of every Egress is bound to (RoleBinding in the object's namespace; required)",
+		"op.flag.controller_role_kind":    "kind of -controller-role: ClusterRole | Role (a Role must exist in every watched namespace)",
+		"op.flag.nodes_binding":           "ClusterRoleBinding for reading nodes whose subjects the operator maintains; empty: the controllers do not read nodes",
+		"op.flag.cluster_name":            "name of this Kubernetes cluster, [a-z0-9-]{1,20}: the default peers cluster is <name>-<object> (<name>-<namespace>-<object> when the namespace is not named as the object); empty: <object>-<id> or <namespace>-<object>-<id>, where <id> is 6 hex characters of the UID of the kube-system namespace",
+		"op.flag.lease":                   "name of the leader Lease",
+		"op.flag.listen":                  "service port: /healthz /readyz /metrics",
+		"op.flag.resync":                  "reconciliation period of each object (status)",
+		"op.flag.kube_server":             "API server address; empty: from inside the cluster",
+		"op.flag.kube_token_file":         "token file; empty: the pod's ServiceAccount",
+		"op.flag.kube_ca_file":            "API server CA; empty: the pod's ServiceAccount",
+		"op.flag.lang":                    "language of conditions, events and status.message, and the default spec.language: en | ru",
+		"op.flag.log_level":               "debug | info | warn | error",
+	})
+}
