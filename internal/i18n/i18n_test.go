@@ -334,3 +334,42 @@ func TestContext(t *testing.T) {
 		t.Fatal("context")
 	}
 }
+
+// Codes and parameters are also decoded in the process that encoded them,
+// without a trip through JSON: a nested message is then still a WireMessage
+// and durations and numbers still hold integers. They must render exactly as
+// after JSON, never as a printed Go value.
+func TestWireWithoutJSON(t *testing.T) {
+	src := M("test.outer", "server", "s1", "inner", M("test.duration", "d", Age(65*time.Second)))
+	code, params := Encode(src)
+	if _, ok := params["inner"].(WireMessage); !ok {
+		t.Fatalf("the nested message is encoded as %T", params["inner"])
+	}
+	m := Decode(code, params, "fallback")
+	for _, l := range []Lang{EN, RU} {
+		got := m.In(l)
+		if got != src.In(l) {
+			t.Errorf("%s: %q, want %q", l, got, src.In(l))
+		}
+		if strings.Contains(got, "map[") || strings.Contains(got, "{test.") || strings.Contains(got, "duration_ms") {
+			t.Errorf("%s: a raw value in the text: %q", l, got)
+		}
+	}
+	// Twice: what a follower relays further.
+	code2, params2 := Encode(m)
+	if got := Decode(code2, params2, "").In(RU); got != src.In(RU) {
+		t.Errorf("encoded again: %q, want %q", got, src.In(RU))
+	}
+	// A number and a list.
+	code, params = Encode(M("test.inner", "max", Number(1200)))
+	if got, want := Decode(code, params, "").In(EN), M("test.inner", "max", Number(1200)).In(EN); got != want {
+		t.Errorf("number: %q, want %q", got, want)
+	}
+	// An error with a message as its cause.
+	code, params = EncodeErr(Wrap(Errorf("test.duration", "d", Age(3*time.Second)), "test.inner", "max", 4))
+	de := DecodeErr(code, params, "fallback")
+	want := Wrap(Errorf("test.duration", "d", Age(3*time.Second)), "test.inner", "max", 4)
+	if Text(RU, de) != Text(RU, want) || strings.Contains(Text(RU, de), "map[") {
+		t.Errorf("error: %q, want %q", Text(RU, de), Text(RU, want))
+	}
+}

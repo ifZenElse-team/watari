@@ -71,6 +71,7 @@ type engineReport struct {
 		PromoteHint string `json:"promote_hint"`
 		Target      *struct {
 			Version string `json:"version"`
+			Hash    string `json:"template_hash"` // hash of the pod template the instances are rolled out to
 		} `json:"target"`
 	} `json:"rollout"`
 	Versions []struct {
@@ -193,6 +194,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		p := in.prev
 		st.Verdict, st.Reason, st.Message, st.Changing = p.Verdict, p.Reason, p.Message, p.Changing
 		st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = p.Copies, p.Ready, p.Version, p.Rollout, p.Servers
+		keepPeers(st.Peers, p.Peers)
 		set(v1.CondProgressing, "Unknown", reason, m)
 		st.Conditions = conds
 		return st
@@ -206,6 +208,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		set(v1.CondProgressing, "Unknown", reason, m)
 		if in.prev != nil { // keep the last known state
 			st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = in.prev.Copies, in.prev.Ready, in.prev.Version, in.prev.Rollout, in.prev.Servers
+			keepPeers(st.Peers, in.prev.Peers)
 		}
 		st.Conditions = conds
 		return st
@@ -324,6 +327,17 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	}
 	st.Conditions = conds
 	return st
+}
+
+// keepPeers copies what only the controller tells about the peers (the
+// number of servers, how many are reachable, the client key fingerprint)
+// from the previous status: a controller that is silent does not mean they
+// are gone.
+func keepPeers(st, prev *v1.PeersStatus) {
+	if st == nil || prev == nil {
+		return
+	}
+	st.Servers, st.ServersReachable, st.ClientKeyFingerprint = prev.Servers, prev.ServersReachable, prev.ClientKeyFingerprint
 }
 
 // quietReason is the reason and the message for a controller that does not

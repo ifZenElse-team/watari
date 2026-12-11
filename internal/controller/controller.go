@@ -64,6 +64,8 @@ type instanceStatus struct {
 		LastError       string         `json:"last_error"`
 		LastErrorCode   string         `json:"last_error_code"`
 		LastErrorParams map[string]any `json:"last_error_params"`
+		// Added later: keys of its configuration the instance does not know.
+		UnknownConfigKeys []string `json:"unknown_config_keys"`
 	} `json:"reload"`
 	Notify struct {
 		Enabled     bool   `json:"enabled"`
@@ -229,7 +231,8 @@ type Controller struct {
 	cfgReadErr string
 	replica    string // the name of this replica (pod)
 	reloadMu   sync.Mutex
-	reloadErr  error // why the last changed configuration was not applied; nil — applied
+	reloadErr  error    // why the last changed configuration was not applied; nil — applied
+	cfgUnknown []string // keys of the active configuration this version does not know (under reloadMu)
 	reloadAt   time.Time
 
 	mu        sync.Mutex
@@ -290,7 +293,9 @@ func New(o Options) (*Controller, error) {
 	if err != nil {
 		return nil, i18n.Wrap(err, "report.config.read")
 	}
-	cfg, err := ParseConfig(data)
+	// Tolerant: a file written for a newer version (an upgrade in progress)
+	// must not keep this one from starting.
+	cfg, unknown, err := ParseConfigTolerant(data)
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +314,7 @@ func New(o Options) (*Controller, error) {
 	}
 	c.cfg.Store(cfg)
 	c.cfgApplied.Store(&appliedCfg{hash: hashText(c.cfgHash), at: o.Now()})
+	c.setUnknownKeys(unknown)
 	c.replica = o.Hostname
 	if c.replica == "" {
 		c.replica, _ = os.Hostname()
@@ -856,11 +862,12 @@ func (c *Controller) reloadOnce() {
 		return
 	}
 	c.cfgHash, c.cfgReadErr = h, ""
-	next, err := ParseConfig(data)
+	next, unknown, err := ParseConfigTolerant(data)
 	if err != nil {
 		c.recordReload(err)
 		return
 	}
+	c.setUnknownKeys(unknown)
 	cur := c.cfg.Load()
 	if cur.Listen != next.Listen {
 		c.log.Warn("listen changed; it takes effect after a restart")
@@ -873,6 +880,19 @@ func (c *Controller) reloadOnce() {
 	c.level.Set(parseLevel(next.LogLevel))
 	c.recordReload(nil)
 	c.log.Info("configuration applied", "expected_instances", next.ExpectedInstances, "discovery", discoveryMode(next), "scaling", scalingMode(next))
+}
+
+// setUnknownKeys remembers the keys of the active configuration that this
+// version does not know (they are skipped) and warns about them: once per
+// content of the file, since the file is parsed only when it changes.
+func (c *Controller) setUnknownKeys(keys []string) {
+	c.reloadMu.Lock()
+	c.cfgUnknown = keys
+	c.reloadMu.Unlock()
+	if len(keys) > 0 {
+		c.log.Warn("configuration has keys this version does not know; they are ignored, the rest is applied (written for a newer version?)",
+			"unknown_keys", keys, "version", c.opt.Version)
+	}
 }
 
 // appliedCfg is the active configuration: the file hash and when it was applied.

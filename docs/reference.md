@@ -68,7 +68,7 @@ matching a zoned address against denied networks is unreliable.
 | Package | Responsibility |
 |---|---|
 | `cmd/watari` | startup, signals, `-check` (check the config and keys), `-check-config` (config file only, for CI), `-version`, `-lang`; the `controller` subcommand (and `controller keygen`, `fingerprint`, `ui-password`) |
-| `internal/config` | YAML schema, defaults, validation (an unknown key is an error), key path template |
+| `internal/config` | YAML schema, defaults, validation (an unknown key is an error for the checks and a warning for the running service), key path template |
 | `internal/awg` | parsing an AmneziaWG client config into UAPI (keys base64→hex, on/off→true/false, ranges as is), bringing up a device with netstack, counters |
 | `internal/netstack` | a copy of `tun/netstack` from amneziawg-go with the race on close fixed (see [Our copy of netstack](#our-copy-of-netstack)) |
 | `internal/upstream` | upstream pool: tunnel lifecycle, probes with hysteresis, selection, connecting with retries, DNS cache, server address by name (`endpoint.go`), exit detection (`exit.go`), upstream metrics |
@@ -88,6 +88,24 @@ matching a zoned address against denied networks is unreliable.
 A single YAML file (`-config`, default `/etc/egress/config.yaml`).
 An unknown key, a second document or an invalid value is an error that lists
 all problems at once. Lists, when set, replace the defaults entirely.
+
+**Unknown keys: an error for the checks, a warning for the running
+service.** `-check` and `-check-config` (and `controller -check` for the
+controller file) refuse a file with a key this version does not know, so a
+typo is caught by a person or by CI. The running instance and the running
+controller, at start and on every reload, skip such keys and apply the
+rest: a file written for a newer version (an upgrade in progress, an older
+image next to a newer operator) must not keep an older binary from
+starting or from reloading. They say so, never silently: one `WARN` line in
+the log per content of the file (`configuration has keys this version does
+not know…`, field `unknown_keys` with the paths, e.g. `listen.quic`,
+`upstreams[0].weight`), `reload.unknown_config_keys` in the instance's
+`/status`, `controller.config_unknown_keys` and the note
+`config_unknown_keys` in the controller's `/status`. Only unknown keys are
+forgiven: a wrong type, a duplicate key, a second document or a value that
+fails validation is an error as before, also next to an unknown key (the
+file is refused, the previous configuration keeps working; at start the
+process exits).
 There are no secrets in the file — only paths to files. A full annotated
 example is `deploy/k8s/configmap.yaml` (a test checks that it passes validation).
 
@@ -251,6 +269,10 @@ symlink, and only re-reading sees that reliably.
 - An invalid config is not applied, the previous one keeps working:
   `egress_config_reloads_total{source="config",result="error"}`,
   `egress_config_last_reload_success 0`, `/status.reload.last_error`.
+- A config with keys this version does not know is applied without them (a
+  successful reload); the keys are listed in
+  `/status.reload.unknown_config_keys` and in one warning in the log (see
+  "Configuration").
 - The reload state is tracked **separately per source**: `config` (the config
   file) and `tunnel` (key files). The combined result (`/status.reload.ok`,
   `egress_config_last_reload_success`) is "ok" only if both are ok: a
@@ -1775,7 +1797,8 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
       "last_error": "",
       "srv_error": ""
     },
-    "config_error": ""
+    "config_error": "",
+    "config_unknown_keys": []
   }
 }
 ```
@@ -1842,13 +1865,14 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `discovery_error` | note | a DNS error, the address list is unchanged |
 | `discovery_no_names` | note | SRV gave no pod names, discovery by addresses |
 | `controller_config_error` | note | a new controller config was not applied |
+| `config_unknown_keys` | note | the active configuration of the controller, or of the instances listed in `instances`, has keys their version does not know; the keys are skipped and the rest is applied (the file was written for a newer version: see `docs/operator.md`, "Upgrades and version skew"). One entry for the controller, one per distinct set of keys for the instances |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
-| `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens; the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
+| `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens, or the token file exists but cannot be read (`join_token_unreadable`: permissions, not a token); the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
 | `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff) |
 | `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
 | `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
@@ -2060,7 +2084,7 @@ registration).
 | `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — the agent does not report it (v0.1.0) |
 | `renew_interval_seconds` | number / null | the effective renewal interval for this agent |
 | `live_at` | time / null | when live slot data (handshakes) was last read as a list |
-| `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
+| `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …; `join_token_unreadable` is the controller's own: the token file exists but cannot be read), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
 
 `tunnels[].account` — the tunnel's connection (`null` — the instance has no
 such upstream or runs an older version):
@@ -2116,7 +2140,10 @@ Everything else about the tunnel is in `tunnels[]` (`id` = `instance/upstream`).
 (`verdict.degrade_on`), `discovery` (`mode` dns|static, `dns` — `""` with
 static, `port` — `null` with static, `port_name`, `addresses`, `last_error`,
 `srv_error` — why there are no names from SRV), `config_error` (a new config
-was not applied — the previous one is working).
+was not applied — the previous one is working), `config_unknown_keys` (added
+later: the keys of the active config this version does not know and skips;
+`[]` — none). `instances[].reload.unknown_config_keys` is the same for an
+instance (absent when there are none).
 
 Added (additions only): `replica` — the controller replica that built the
 answer (pod name); `role` (`single` / `leader` / `follower` / `unknown` — not
@@ -2329,7 +2356,10 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
 ### Controller configuration
 
 A separate file (`-config`, default `/etc/egress-controller/controller.yaml`);
-an unknown key is an error, and all errors are reported at once. It is
+for `controller -check` an unknown key is an error, and all errors are
+reported at once; the running controller skips unknown keys with a warning
+(`controller.config_unknown_keys`, note `config_unknown_keys`; see
+"Configuration"). It is
 re-read every `reload.interval`; an invalid file is not applied (log,
 `controller.config_error`, note `controller_config_error`,
 `egress_controller_config_reloads_total{result="error"}`); `listen` and
@@ -2957,7 +2987,7 @@ scaling:
     token_file: ""     # "" = /var/run/secrets/kubernetes.io/serviceaccount/token
     ca_file: ""        # "" = …/serviceaccount/ca.crt
     request_timeout: 10s
-    stale_after: 90s   # API data older than this (watch broken) = "stale"
+    stale_after: 90s   # API data not confirmed for longer (watch broken or silent) = "stale"; the watch is reopened every stale_after/2 (at most 60s)
 ```
 
 - **daemonset**: instances of the `egress-node` DaemonSet, one on each

@@ -332,3 +332,69 @@ func TestDaemonSetCopyNamedByPodIP(t *testing.T) {
 		t.Fatalf("instance n4: %+v", in)
 	}
 }
+
+// fixed → daemonset: the controller creates the DaemonSet, Kubernetes starts
+// its pods at once and the new instances answer "not ready, no healthy
+// tunnels" for their first seconds. The poll cycle that sees them first may
+// come before the next scaling evaluation: the report must already treat
+// them as part of the planned mode switch, not as failed instances.
+func TestModeSwitchNewInstancesPlannedFromFirstReport(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 && r.Verdict == VerdictOK })
+
+	e.reload(dsMode)
+	e.kube.reconcile()
+	e.syncInstances()
+	e.waitAll()
+	e.tc.cycle(t.Context())
+	e.tc.scale.step(t.Context()) // the evaluation that creates the DaemonSet
+	if w := e.kube.dsWriteLog(); len(w) == 0 {
+		t.Fatalf("the DaemonSet was not created: %+v", dsPlanOf(e.tc.Report()))
+	}
+	// Kubernetes creates the pods; the instances start, their tunnels are not up yet.
+	e.kube.slowStart = true
+	e.kube.dsReconcile()
+	e.syncInstances()
+	for _, n := range []string{"n1", "n2", "n3"} {
+		e.inst[n].setUpstreams(map[string]bool{"vpn-1": false, "vpn-2": false})
+	}
+	e.waitAll()
+	e.tc.clk.Add(2 * time.Second)
+	// The poll cycle comes first, with no scaling evaluation in between
+	// (repeated until every new instance has answered: under load a poll of
+	// a fake instance may not fit its timeout).
+	waitUntil(t, "new instances polled", func() bool {
+		e.tc.cycle(t.Context())
+		r := e.tc.Report()
+		return findInstance(r, "n1") != nil && findInstance(r, "n2") != nil && findInstance(r, "n3") != nil
+	})
+	check := func(when string, r Report) {
+		t.Helper()
+		for _, n := range []string{"n1", "n2", "n3"} {
+			if findInstance(r, n) == nil {
+				t.Fatalf("%s: new instance %s is not in the report: %v", when, n, podNamesOf(r))
+			}
+		}
+		if r.Verdict != VerdictOK {
+			t.Fatalf("%s: verdict %s: %s; issues %v; planned %+v", when, r.Verdict, r.Reason, issueList(r), r.Planned.Changes)
+		}
+		i := slices.IndexFunc(r.Planned.Changes, func(c PlannedChange) bool { return c.Kind == PlanKindModeSwitch })
+		if !r.Changing || i < 0 {
+			t.Fatalf("%s: the mode switch is not a planned change: %+v", when, r.Planned.Changes)
+		}
+		for _, n := range []string{"n1", "n2", "n3"} {
+			if !slices.Contains(r.Planned.Changes[i].Instances, n) {
+				t.Fatalf("%s: %s is not among the instances of the mode switch: %+v", when, n, r.Planned.Changes[i])
+			}
+		}
+	}
+	check("first report after the pods appeared", e.tc.Report())
+	// And after the next evaluation, as before.
+	e.tc.scale.step(t.Context())
+	waitUntil(t, "new instances polled", func() bool {
+		e.tc.cycle(t.Context())
+		r := e.tc.Report()
+		return findInstance(r, "n1") != nil && findInstance(r, "n2") != nil && findInstance(r, "n3") != nil
+	})
+	check("after the next evaluation", e.tc.Report())
+}

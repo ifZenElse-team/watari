@@ -113,23 +113,27 @@ type scaler struct {
 	stopFn context.CancelFunc
 	kick   chan struct{}
 
-	mu       sync.Mutex
-	enabled  bool
-	key      string // the access settings the lists were started for
-	ns       string
-	kc       *kubeClient
-	kcErr    error
-	listStop context.CancelFunc
-	sts      *reflector[kStatefulSet]
-	pods     *reflector[kPod]
-	podsSel  string
-	podsStop context.CancelFunc
-	nodes    *reflector[kNode]
-	nodeStop context.CancelFunc
-	ds       *reflector[kDaemonSet]
-	dsName   string
-	tracks   map[string]*nodeTrack
-	tracked  bool // node grace tracking has started (the first list is taken without grace)
+	mu      sync.Mutex
+	enabled bool
+	key     string // the access settings the lists were started for
+	ns      string
+	kc      *kubeClient
+	kcErr   error
+	// kcBackoff and kcRetryAt: the pause after a failed attempt to create the
+	// API client and when the next one is due.
+	kcBackoff time.Duration
+	kcRetryAt time.Time
+	listStop  context.CancelFunc
+	sts       *reflector[kStatefulSet]
+	pods      *reflector[kPod]
+	podsSel   string
+	podsStop  context.CancelFunc
+	nodes     *reflector[kNode]
+	nodeStop  context.CancelFunc
+	ds        *reflector[kDaemonSet]
+	dsName    string
+	tracks    map[string]*nodeTrack
+	tracked   bool // node grace tracking has started (the first list is taken without grace)
 
 	lead       leadership
 	leadAt     time.Time
@@ -225,27 +229,44 @@ func namespaceOf(k KubeAPI) string {
 
 func accessKey(sc *Scaling) string {
 	k := sc.Kubernetes
-	return strings.Join([]string{k.Server, namespaceOf(k), k.tokenFile(), k.caFile(), k.RequestTimeout.D().String(), sc.StatefulSet, sc.DaemonSet}, "|")
+	return strings.Join([]string{k.Server, namespaceOf(k), k.tokenFile(), k.caFile(), k.RequestTimeout.D().String(), sc.StatefulSet, sc.DaemonSet,
+		watchLife(k.StaleAfter.D()).String()}, "|")
 }
 
 // ensure makes sure the lists run for the current settings (under s.mu).
 func (s *scaler) ensure(sc *Scaling) {
 	key := accessKey(sc)
-	if key != s.key {
+	// A client that could not be made (the CA file not there yet, for
+	// example) is tried again with a growing pause, not only when the
+	// settings change.
+	retry := s.kc == nil && s.kcErr != nil && !s.c.now().Before(s.kcRetryAt)
+	if key != s.key || retry {
+		if key != s.key {
+			s.kcBackoff = 0
+		}
 		s.stopListsLocked()
 		s.key, s.ns = key, namespaceOf(sc.Kubernetes)
 		kc, err := newKubeClient(sc.Kubernetes)
 		if err != nil {
+			if s.kcBackoff == 0 {
+				s.c.log.Warn("scaling: Kubernetes API unavailable, will retry", "error", err)
+			}
 			s.kcErr = err
-			s.c.log.Warn("scaling: Kubernetes API unavailable", "error", err)
+			s.kcBackoff = min(max(2*s.kcBackoff, kubeClientRetryMin), kubeClientRetryMax)
+			s.kcRetryAt = s.c.now().Add(s.kcBackoff)
 			return
 		}
-		s.kc, s.kcErr = kc, nil
+		if s.kcBackoff > 0 {
+			s.c.log.Info("scaling: Kubernetes API client created")
+		}
+		s.kc, s.kcErr, s.kcBackoff = kc, nil, 0
+		life := watchLife(sc.Kubernetes.StaleAfter.D())
 		ctx, cancel := context.WithCancel(s.base)
 		s.listStop = cancel
 		q := url.Values{"fieldSelector": {"metadata.name=" + sc.StatefulSet}}
 		s.sts = newReflector[kStatefulSet]("statefulset", "/apis/apps/v1/namespaces/"+s.ns+"/statefulsets", q, kc, s.c.now,
 			func(o *kStatefulSet) string { return o.Metadata.Name }, func(o *kStatefulSet) string { return o.Metadata.ResourceVersion })
+		s.sts.watchFor = life
 		hookOf(s, s.sts)
 		go s.sts.run(ctx)
 		// The instances' DaemonSet, in both modes: in daemonset the controller
@@ -255,6 +276,7 @@ func (s *scaler) ensure(sc *Scaling) {
 		dq := url.Values{"fieldSelector": {"metadata.name=" + sc.DaemonSet}}
 		s.ds = newReflector[kDaemonSet]("daemonset", "/apis/apps/v1/namespaces/"+s.ns+"/daemonsets", dq, kc, s.c.now,
 			func(o *kDaemonSet) string { return o.Metadata.Name }, func(o *kDaemonSet) string { return o.Metadata.ResourceVersion })
+		s.ds.watchFor = life
 		hookOf(s, s.ds)
 		go s.ds.run(ctx)
 	}
@@ -272,6 +294,7 @@ func (s *scaler) ensure(sc *Scaling) {
 			s.podsStop, s.podsSel = cancel, sel
 			s.pods = newReflector[kPod]("pods", "/api/v1/namespaces/"+s.ns+"/pods", url.Values{"labelSelector": {sel}}, s.kc, s.c.now,
 				func(o *kPod) string { return o.Metadata.Name }, func(o *kPod) string { return o.Metadata.ResourceVersion })
+			s.pods.watchFor = watchLife(sc.Kubernetes.StaleAfter.D())
 			hookOf(s, s.pods)
 			go s.pods.run(ctx)
 		}
@@ -285,6 +308,7 @@ func (s *scaler) ensure(sc *Scaling) {
 		s.nodeStop = cancel
 		s.nodes = newReflector[kNode]("nodes", "/api/v1/nodes", nil, s.kc, s.c.now,
 			func(o *kNode) string { return o.Metadata.Name }, func(o *kNode) string { return o.Metadata.ResourceVersion })
+		s.nodes.watchFor = watchLife(sc.Kubernetes.StaleAfter.D())
 		hookOf(s, s.nodes)
 		go s.nodes.run(ctx)
 	}
@@ -302,6 +326,12 @@ func hookOf[T any](s *scaler, r *reflector[T]) {
 		}
 	}
 }
+
+// Pauses between attempts to create the Kubernetes API client.
+const (
+	kubeClientRetryMin = 2 * time.Second
+	kubeClientRetryMax = time.Minute
+)
 
 func (s *scaler) stopListsLocked() {
 	for _, f := range []context.CancelFunc{s.listStop, s.podsStop, s.nodeStop} {
@@ -965,6 +995,11 @@ func podStateOf(in scaleInput, pod *kPod, instance string, minReadySec int, nk n
 func (s *scaler) step(ctx context.Context) {
 	cfg := s.c.cfg.Load()
 	sc := cfg.Scaling
+	// Read from the controller before taking s.mu: the two locks are never
+	// held together (a report takes them one after the other as well).
+	s.c.mu.Lock()
+	verdict := s.c.verdict
+	s.c.mu.Unlock()
 	s.mu.Lock()
 	if sc == nil {
 		if s.enabled || s.key != "" {
@@ -978,6 +1013,7 @@ func (s *scaler) step(ctx context.Context) {
 	s.ensure(sc)
 	in := s.inputLocked(cfg)
 	s.mu.Unlock()
+	in.verdict = verdict
 
 	plan := decide(in)
 	lead := s.c.leader(ctx)
@@ -1110,9 +1146,6 @@ func (s *scaler) inputLocked(cfg *Config) scaleInput {
 			in.tracks[k] = *v
 		}
 	}
-	s.c.mu.Lock()
-	in.verdict = s.c.verdict
-	s.c.mu.Unlock()
 	return in
 }
 
