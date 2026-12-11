@@ -727,7 +727,11 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   egress-operator` и управляющего владельца Egress (объект с
   несуществующим владельцем к тому же за секунды удалит сборщик мусора). Шаблоны
   подов: без `hostNetwork`/`hostPID`/`hostIPC`, без томов `hostPath`, без
-  привилегированных и init-контейнеров; Deployment контроллера — только под
+  привилегированных и init-контейнеров, без `allowPrivilegeEscalation: true`,
+  без чего-либо в `capabilities.add`, без `procMount` не `Default`, без
+  профилей seccomp и AppArmor `Unconfined` (поэтому при включённых политиках
+  такой `spec.copies.securityContext` отклоняется, даже если оператор
+  запущен с `allowUnsafeSecurityContext`); Deployment контроллера — только под
   своим ServiceAccount `egress-controller-<имя>`; StatefulSet копий — без
   токена ServiceAccount. Secret — только `kubernetes.io/tls` и `Opaque` (не
   токены ServiceAccount). RoleBinding — только `egress-controller-<x>`,
@@ -735,7 +739,11 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   контроллера.
 - **Контроллер копий** (ServiceAccount с именем `egress-controller-*` и
   `egress-controller` файловой установки): только DaemonSet копий
-  (аннотация владельца, метка набора, имя `*-node`).
+  (аннотация владельца, метка набора, имя `*-node`), и шаблон их пода
+  подчинён тем же правилам, что шаблоны подов оператора выше, и без токена
+  ServiceAccount (`automountServiceAccountToken: false`, без своего
+  ServiceAccount) — шаблон, который контроллер пишет на самом деле, это
+  копия шаблона StatefulSet копий, и он проходит.
 
 Параметров у политик нет намеренно: Kubernetes разрешает параметры
 привязки раньше её `matchConditions`, и привязка «в namespace должен быть
@@ -747,6 +755,16 @@ namespace (без `namespaceLabel` — в любом, кроме запрещё�
 пока его не уберёт сборщик мусора, если у него нет настоящего владельца
 Egress) под ServiceAccount с именем `egress-controller-…`, с любым образом и
 любым Secret этого namespace, а также менять и удалять объекты egress там.
+Украденный токен контроллера всё ещё может запустить непривилегированный
+под без токена ServiceAccount на каждой ноде, до которой дотянется его
+namespace (DaemonSet с именем `…-node`, любой образ, любой смонтированный
+Secret этого namespace, любые селектор нод и tolerations).
+«Непривилегированный» здесь значит: без пространств имён хоста, без
+`hostPath`, без добавленных capabilities, без явного повышения привилегий;
+политики не требуют `runAsNonRoot`, сброса capabilities и
+`allowPrivilegeEscalation: false` (шаблон может их не указать и работать от
+root с capabilities среды исполнения по умолчанию) — этого требует Pod
+Security Admission `restricted` на namespace.
 Проверено в сквозном прогоне (server-side dry run от имени оператора:
 Deployment в `kube-system`, Deployment в namespace без метки, Deployment
 без метки оператора, Secret `service-account-token`, Secret без метки,

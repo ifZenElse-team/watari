@@ -43,6 +43,20 @@
   documentation now says plainly that write access to Egress objects equals
   administering the namespace (any image, any Secret of the namespace
   mounted) and recommends Pod Security Admission `restricted` there.
+- **Security: the admission policies constrain the controller's DaemonSet
+  pod template** (`admissionPolicy.enabled`). The controller policy checked
+  only the owner annotation, the set label and the `-node` name, so a stolen
+  controller token could create a privileged `hostNetwork` DaemonSet. Its
+  pod template is now held to the rules of the operator's pod templates (no
+  host namespaces, `hostPath`, privileged or init containers) and must have
+  `automountServiceAccountToken: false` and no ServiceAccount of its own.
+  Both policies additionally deny `allowPrivilegeEscalation: true`, anything
+  in `capabilities.add`, a `procMount` other than `Default` and `Unconfined`
+  seccomp/AppArmor profiles (fields and the legacy AppArmor annotation).
+  With the policies on, an Egress with such a `spec.copies.securityContext`
+  is denied at apply time (`ApplyFailed`) even when the operator runs with
+  `allowUnsafeSecurityContext`. The "what remains" paragraph of
+  `docs/operator.md` says what a stolen controller token can still do.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

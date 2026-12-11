@@ -734,7 +734,11 @@ what RBAC cannot:
   egress-operator` and a controlling Egress owner (an object claiming a
   non-existent owner is also removed by the garbage collector within
   seconds). Pod templates: no `hostNetwork`/`hostPID`/`hostIPC`,
-  no `hostPath` volumes, no privileged or init containers; the controller
+  no `hostPath` volumes, no privileged or init containers, no
+  `allowPrivilegeEscalation: true`, nothing in `capabilities.add`, no
+  `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
+  profile (so with the policies on, such a `spec.copies.securityContext` is
+  denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
   Deployment runs as its own ServiceAccount `egress-controller-<name>` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
@@ -742,7 +746,11 @@ what RBAC cannot:
   the same namespace to the controller role.
 - **Controller** (ServiceAccounts named `egress-controller-*`, and
   `egress-controller` of a file-based installation): only the instance
-  DaemonSets (owner annotation, set label, name `*-node`).
+  DaemonSets (owner annotation, set label, name `*-node`), and their pod
+  template is held to the same rules as the operator's pod templates above,
+  without a ServiceAccount token (`automountServiceAccountToken: false`, no
+  ServiceAccount of its own) — the template the controller really writes is
+  a copy of the instance StatefulSet's and passes.
 
 The policies have no parameter resources on purpose: Kubernetes resolves
 the parameters of a binding before its `matchConditions`, so a binding
@@ -754,7 +762,15 @@ ones), a stolen operator token can still run a non-privileged pod
 (briefly, until the garbage collector removes it, if no Egress owns it)
 under a ServiceAccount named `egress-controller-…`, with any image and any
 Secret of that namespace mounted, and change or delete the egress objects
-there. Verified in the end-to-end run (server-side dry run as the
+there. A stolen controller token can still run a non-privileged pod
+without a ServiceAccount token on every node of its namespace's reach (a
+DaemonSet named `…-node`, any image, any Secret of that namespace mounted,
+any node selector and tolerations). "Non-privileged" here means: no host
+namespaces, no `hostPath`, no added capabilities, no explicit privilege
+escalation; the policies do not require `runAsNonRoot`, dropped
+capabilities or `allowPrivilegeEscalation: false` (a template may leave
+them out and run as root with the runtime's default capabilities) — Pod
+Security Admission `restricted` on the namespace does. Verified in the end-to-end run (server-side dry run as the
 operator: a Deployment in `kube-system`, a Deployment in an unlabelled
 namespace, a Deployment without the label, a `service-account-token`
 Secret, a Secret without the label, a RoleBinding of `default`, a
