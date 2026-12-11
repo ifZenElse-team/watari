@@ -27,6 +27,19 @@ type Elector struct {
 
 	leader   atomic.Bool
 	observed atomic.Value // string: the current holder
+
+	// seenRecord is the lease record (holder and its times) as last read and
+	// seenAt the local time it was first seen in this form; only Run's
+	// goroutine uses them.
+	seenRecord string
+	seenAt     time.Time
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 type lease struct {
@@ -58,7 +71,10 @@ func (e *Elector) Holder() string {
 }
 
 // Run works until ctx is cancelled; onStart is called when the lease is
-// acquired (with a context that is cancelled when the lease is lost).
+// acquired (with a context that is cancelled when the lease is lost). Only
+// one onStart runs at a time: after the lease is lost Run waits for it to
+// return before it competes for the lease again, and on a stop it waits for
+// it before the lease is given up.
 func (e *Elector) Run(ctx context.Context, onStart func(context.Context)) {
 	if e.LeaseDuration == 0 {
 		e.LeaseDuration = 15 * time.Second
@@ -73,33 +89,65 @@ func (e *Elector) Run(ctx context.Context, onStart func(context.Context)) {
 		e.Now = time.Now
 	}
 	path := Path("coordination.k8s.io", "v1", e.Namespace, "leases", e.Name)
-	cancelLead := context.CancelFunc(func() {})
-	defer func() { cancelLead() }()
-	lastRenew := time.Time{}
+	var (
+		cancelLead context.CancelFunc
+		leadDone   chan struct{}
+		lastRenew  time.Time
+	)
+	// stopLead cancels the leader's work and waits for it to end.
+	stopLead := func() {
+		if cancelLead == nil {
+			return
+		}
+		cancelLead()
+		<-leadDone
+		cancelLead, leadDone = nil, nil
+	}
+	defer stopLead()
 	t := time.NewTicker(e.RetryPeriod)
 	defer t.Stop()
 	for {
-		ok := e.tryAcquireOrRenew(ctx, path)
-		now := e.Now()
-		if ok {
-			lastRenew = now
-			if !e.leader.Load() {
-				e.leader.Store(true)
-				e.Log.Info("operator replica became the leader", "lease", e.Namespace+"/"+e.Name, "identity", e.Identity)
-				lctx, cancel := context.WithCancel(ctx)
-				cancelLead = cancel
-				go onStart(lctx)
+		// One attempt never outlives the renew deadline: an API that hangs
+		// (the client timeout is longer than the deadline) must not keep a
+		// leader that cannot renew.
+		started := e.Now()
+		limit := e.RenewDeadline
+		if e.leader.Load() {
+			limit = max(e.RenewDeadline-started.Sub(lastRenew), time.Millisecond)
+		}
+		actx, cancel := context.WithTimeout(ctx, limit)
+		ok := e.tryAcquireOrRenew(actx, path)
+		cancel()
+		if ctx.Err() == nil {
+			if ok {
+				// Counted from before the request: the others see the renewal
+				// no earlier than that.
+				lastRenew = started
+				if !e.leader.Load() {
+					e.leader.Store(true)
+					e.Log.Info("operator replica became the leader", "lease", e.Namespace+"/"+e.Name, "identity", e.Identity)
+					lctx, cancel := context.WithCancel(ctx)
+					done := make(chan struct{})
+					cancelLead, leadDone = cancel, done
+					go func() {
+						defer close(done)
+						onStart(lctx)
+					}()
+				}
+			} else if e.leader.Load() && e.Now().Sub(lastRenew) >= e.RenewDeadline {
+				e.leader.Store(false)
+				e.Log.Warn("operator replica is no longer the leader: lease not renewed", "lease", e.Namespace+"/"+e.Name)
+				stopLead()
 			}
-		} else if e.leader.Load() && now.Sub(lastRenew) > e.RenewDeadline {
-			e.leader.Store(false)
-			e.Log.Warn("operator replica is no longer the leader: lease not renewed", "lease", e.Namespace+"/"+e.Name)
-			cancelLead()
 		}
 		select {
 		case <-ctx.Done():
-			if e.leader.Load() {
+			// The work first, the lease after it: the next leader must not
+			// start while this one still writes.
+			was := e.leader.Swap(false)
+			stopLead()
+			if was {
 				e.release(path)
-				cancelLead()
 			}
 			return
 		case <-t.C:
@@ -135,16 +183,19 @@ func (e *Elector) tryAcquireOrRenew(ctx context.Context, path string) bool {
 		holder = *l.Spec.HolderIdentity
 	}
 	e.observed.Store(holder)
+	// The holder's clock is not compared with the local one (a skew larger
+	// than the lease duration would take a live lease away): the lease is
+	// alive for its duration after this replica last saw its record change.
+	rec := holder + "|" + deref(l.Spec.AcquireTime) + "|" + deref(l.Spec.RenewTime)
+	if rec != e.seenRecord || e.seenAt.IsZero() {
+		e.seenRecord, e.seenAt = rec, now
+	}
 	if holder != e.Identity && holder != "" {
-		renew := time.Time{}
-		if l.Spec.RenewTime != nil {
-			renew, _ = time.Parse(time.RFC3339Nano, *l.Spec.RenewTime)
-		}
 		d := e.LeaseDuration
 		if l.Spec.LeaseDurationSeconds != nil {
 			d = time.Duration(*l.Spec.LeaseDurationSeconds) * time.Second
 		}
-		if now.Before(renew.Add(d)) {
+		if now.Before(e.seenAt.Add(d)) {
 			return false // held by another replica, and the lease is alive
 		}
 	}

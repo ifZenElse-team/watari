@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Fixed: operator leader election.** A leader whose requests to the API
+  hung (the client timeout is 15 s, the renew deadline 10 s) kept leading
+  about 16 s too long; every attempt is now cut at the renew deadline. A lease
+  lost and acquired again could run two copies of the leader's work in one
+  process; the previous one is now waited for. The expiry of another
+  replica's lease was judged by comparing the holder's clock with the local
+  one, so a clock skew above 15 s took a live lease away; the lease now
+  expires when its record has not changed for the lease duration by the local
+  clock (as in client-go; a replica that starts next to an abandoned lease
+  therefore waits one lease duration, 15 s, before taking it). On a stop the
+  leader's work is cancelled and finished before the lease is released, not
+  after.
 - **Fixed: the operator could give a peers cluster to a second object right
   after its start.** The conflict check read the list of Egress objects before
   every watched namespace had been listed (`watch.mode: list`), and a new
