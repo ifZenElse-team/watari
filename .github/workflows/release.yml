@@ -8,7 +8,9 @@
 #            "v"), appVersion the tag, default image: the image above;
 #   release  a GitHub Release with the watari and bannin binaries, the agent's
 #            unit, example configs and install.sh, the CRD, the chart archive
-#            and SHA256SUMS (signed with cosign: SHA256SUMS.sigstore.json).
+#            and SHA256SUMS (signed with cosign: SHA256SUMS.sigstore.json);
+#            its notes are the section of the tag in CHANGELOG.md
+#            ("## vX.Y.Z[-rc.N] — date"); a tag without one fails at the start.
 #
 # <owner> and <repository> are the lower-cased names of this repository, so a
 # fork publishes under its own name. A published version is never replaced: the
@@ -77,6 +79,23 @@ jobs:
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::release ${TAG} already exists; a published version is not replaced"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Every release, a release candidate included, is made with its own
+      # section of CHANGELOG.md ("## vX.Y.Z[-rc.N] — date", CONTRIBUTING.md,
+      # "Releasing"); the notes of the release are that section. Without it
+      # nothing is built or published.
+      - name: The tag has its section in CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          .github/scripts/changelog-check.sh CHANGELOG.md
+          if ! .github/scripts/changelog-section.sh "$TAG" CHANGELOG.md > /dev/null; then
+            echo "::error file=CHANGELOG.md::no section \"## ${TAG} — <date>\" with entries in CHANGELOG.md at the tagged commit; rename \"## Unreleased\" to it in a release PR and tag the merge commit (CONTRIBUTING.md, \"Releasing\")"
             exit 1
           fi
 
@@ -307,18 +326,9 @@ jobs:
           DIGEST: ${{ needs.image.outputs.digest }}
         run: |
           set -euo pipefail
-          # The section of the tag in CHANGELOG.md; a pre-release without its own
-          # section takes "Unreleased"; otherwise GitHub generates the notes.
-          generate=false
-          if .github/scripts/changelog-section.sh "$TAG" > notes.md; then
-            :
-          elif [ "$PRERELEASE" = true ] && .github/scripts/changelog-section.sh Unreleased > notes.md; then
-            :
-          else
-            : > notes.md
-            generate=true
-          fi
-          echo "generate=${generate}" >> "$GITHUB_OUTPUT"
+          # The section of the tag in CHANGELOG.md (the prepare job has checked
+          # that it exists and has entries).
+          .github/scripts/changelog-section.sh "$TAG" CHANGELOG.md > notes.md
           url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
           identity="${url}/.github/workflows/release.yml@refs/tags/${TAG}"
           issuer="https://token.actions.githubusercontent.com"
@@ -358,10 +368,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
-          GENERATE: ${{ steps.notes.outputs.generate }}
         run: |
           set -euo pipefail
           args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md)
           if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
-          if [ "$GENERATE" = true ]; then args+=(--generate-notes); fi
           gh release create "$TAG" "${args[@]}" dist/*
