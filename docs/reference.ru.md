@@ -1736,9 +1736,9 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `scaling_nodes_stale` | note | данные о нодах устарели — уменьшение не делается |
 | `instance_unschedulable` | note | копия Pending: нет подходящей ноды (ждёт места); текст — понятной строкой («ждёт ноду: node-c на обслуживании, свободных подходящих нод нет»), сырой текст планировщика — в `scaling.pods[].scheduler_message` |
 | `planned_change` | note | идёт плановое изменение («Плановые операции»): что, кто инициировал, сколько длится и до какого срока; одна запись на изменение (= `planned.changes[]`) |
-| `node_maintenance` | note | нода на обслуживании (cordon или taint обслуживания) и что будет с копией на ней |
+| `node_maintenance` | note | нода на обслуживании (cordon или taint обслуживания) либо закрыта для новых копий другим taint, появившимся на памяти контроллера, и что будет с копией на ней. Нода control plane сюда не попадает никогда: это роль ноды, она «не для копий» |
 | `account_cleanup` | note | место штатно остановленной копии снимается с VPN-сервера (обычно — секунды; висит, если агент недоступен) |
-| `scaling_capacity` | **warning** | fixed: запрошено больше копий, чем можно разместить по правилу «одна копия на ноду» — «запрошено 5, размещается 3: подходящих нод 3 (…)»; daemonset: подходящих нод меньше `scaling.min` |
+| `scaling_capacity` | **warning** | fixed: запрошено больше копий, чем можно разместить по правилу «одна копия на ноду» — «запрошено 5, размещается 3: подходящих нод 3 (…) — уменьшите scaling.count до 3 или добавьте рабочую ноду. Не в счёт: cp-1 — нода control plane (taint …, шаблон пода не терпит)» (настройка в тексте названа `spec.copies.count`, если контроллером управляет оператор, см. `setting_names`; нод, которые не в счёт, названо не больше пяти, с причиной); daemonset: подходящих нод меньше `scaling.min` |
 | `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` — устарел, будет удалён в следующей версии; перевести на `daemonset` («Переход per-node → daemonset») |
 | `daemonset_node_name` | **warning** | daemonset: нода подходит для копии, но её имя не годится для имени копии (место на VPN-сервере — `[a-z0-9-]{1,63}`, или совпадает с `egress-N`) — копии на ней нет |
 | `daemonset_foreign` | degraded при `manage: true`, иначе note | режим daemonset, а DaemonSet с этим именем создан не контроллером (нет аннотации `watari.ifzenelse.space/owner`) — контроллер его не трогает, режим не включается |
@@ -2742,6 +2742,7 @@ scaling:
   maintenance_grace: 30m # fixed: сколько копия может ждать ноду, пока нода на обслуживании (1m … 168h)
   recent_keep: 15m     # сколько показывать завершённые плановые изменения (1m … 24h)
   config_wait: 2m      # ждать вторую копию контроллера с новой конфигурацией (10s … 30m)
+  setting_names: config # как тексты для людей называют эти настройки: config — ключами этого файла (scaling.count); egress — полями объекта Egress (spec.copies.count), ставит оператор
   kubernetes:
     server: ""         # "" — изнутри кластера ($KUBERNETES_SERVICE_HOST/PORT)
     namespace: ""      # "" — namespace ServiceAccount (иначе egress)
@@ -2761,7 +2762,7 @@ scaling:
   подходит под `node_selector`, `nodeSelector` и обязательную `nodeAffinity`
   шаблона (In, NotIn, Exists, DoesNotExist, Gt, Lt, `matchFields
   metadata.name`). Желаемое = число подходящих, в пределах `min`…`max`. На
-  cluster-a: три рабочие ноды; мастера с taint `control-plane:NoSchedule` не
+  cluster-a: три рабочие ноды; ноды control plane с taint `control-plane:NoSchedule` не
   подходят.
 - **fixed: ёмкость** (`respect_capacity`, по умолчанию `true`). Если шаблон
   пода требует «не больше одной копии на ноду» — обязательная
@@ -2771,11 +2772,15 @@ scaling:
   меньше `min`. Ёмкость — ноды, способные принять копию: подходят по меткам,
   `nodeSelector`, обязательной `nodeAffinity` и taint шаблона; cordon, taint
   обслуживания и NotReady ёмкость **не** уменьшают (обслуживание — не повод
-  убирать копию), пропавшая нода учитывается до конца `node_grace`. Заведомо
+  убирать копию), пропавшая нода учитывается до конца `node_grace`. Нода control plane
+  (taint `node-role.kubernetes.io/control-plane` или прежний `…/master`,
+  который шаблон не терпит) в ёмкость не входит никогда и «на обслуживании»
+  не бывает, когда бы taint ни появился: он «не для копий», причина —
+  «нода control plane (taint …, шаблон пода не терпит)». Заведомо
   неразмещаемые поды не создаются; когда нода появится — число вырастет само.
   Запрошено больше, чем можно разместить, — предупреждение `scaling_capacity`
-  (`severity: warning`, вердикт `ok`), в отчёте `scaling.requested`,
-  `capacity`, `capacity_nodes`. Нет anti-affinity в шаблоне, нет права list
+  (`severity: warning`, вердикт `ok`), в нём же названы ноды, которые не в
+  счёт, и почему; в отчёте `scaling.requested`, `capacity`, `capacity_nodes`. Нет anti-affinity в шаблоне, нет права list
   nodes или `respect_capacity: false` — как раньше (желаемое = `count`),
   почему — в `scaling.capacity_text`.
 - **Выдержка нод** (`node_grace`): нода пропала, появилась, стала NotReady,
@@ -2808,7 +2813,7 @@ scaling:
 | аннотации `watari.ifzenelse.space/owner: egress-controller`, `source`, `template-hash` (у DaemonSet и его подов — «на какой версии копия»), `spec-hash`, `excluded` | чей объект и в каком он состоянии; состояние живёт в самом объекте — переживает перезапуск и смену ведущей |
 
 nodeSelector, обязательная nodeAffinity и tolerations шаблона сохраняются:
-копии не появляются на мастерах с taint `control-plane:NoSchedule`, как и
+копии не появляются на нодах control plane с taint `control-plane:NoSchedule`, как и
 раньше. Остальное содержимое шаблона — без изменений.
 
 - **Владение.** DaemonSet с этим именем без аннотации владельца —
@@ -3038,7 +3043,7 @@ egress-controller`, `automountServiceAccountToken: true` (без блока `sca
 #### Контракт: `/status` → `scaling` (только добавление)
 
 Пример — прогон теста на подставном API Kubernetes (`per-node`, ноды
-node-a, node-b, node-c, мастер cp-1 с taint; node-b — cordon, копия на ней ещё
+node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon, копия на ней ещё
 работает); из `pods` и `nodes` показано по одному-два элемента, `api` сокращено:
 
 ```json
@@ -3170,7 +3175,7 @@ node-a, node-b, node-c, мастер cp-1 с taint; node-b — cordon, копи�
 | `expected_instances`, `expected_source` | число, строка | ожидаемое для вердикта (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | объект / null | StatefulSet по API: `spec`, `current` (подов), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` — не прочитан |
 | `pods[]` | объект | копии по API (и недостающие по `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (дольше `minReadySeconds`), `revision`, `scheduler_message` (сырой текст планировщика у Pending), `planned` (копия в плановом переходе) |
-| `nodes[]` | объект | ноды (в обоих режимах; в `fixed` без права list nodes — `[]`): `name`, `eligible` (учитывается), `eligible_now` (по текущим данным), `change_at` (когда `eligible` догонит `eligible_now`; `null` — совпадают), `reasons` (почему не подходит), `present`, `ready`, `schedulable`, `instances` (копии на ноде), `state`/`status_text` («подходит», «на обслуживании», «не готова», «не для копий», «нет в кластере»), `capable` (примет копию, когда обслуживание пройдёт) |
+| `nodes[]` | объект | ноды (в обоих режимах; в `fixed` без права list nodes — `[]`): `name`, `eligible` (учитывается), `eligible_now` (по текущим данным), `change_at` (когда `eligible` догонит `eligible_now`; `null` — совпадают), `reasons` (почему не подходит), `present`, `ready`, `schedulable`, `instances` (копии на ноде), `state`/`status_text` («подходит», «на обслуживании» или, с тем же `state: maintenance`, «закрыта по taint», «не готова», «не для копий», «нет в кластере»), `capable` (примет копию, когда обслуживание пройдёт) |
 | `rollout` | объект | `in_progress`, `text` — идёт выкатка версии (критерий выше) |
 | `plan` | объект | что сделал бы сейчас: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
 | `last_action`, `actions[]` | объект / null, [объект] | изменения этой копии контроллера (новые первыми, до 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (под контроллера), `result` (`ok`/`error`), `error` |
@@ -3265,10 +3270,14 @@ spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей
 добавление.
 
 **Нода на обслуживании** — cordon или taint обслуживания (ключ или значение
-со словами maint / drain / upgrade / reboot / cordon, либо любой taint у ноды,
-которая на памяти контроллера подходила). В `scaling.nodes[]` — `state:
-maintenance` «на обслуживании», а не «не подходит» / «пропала»; заметка
-`node_maintenance`:
+со словами maint / drain / upgrade / reboot / cordon). В `scaling.nodes[]` —
+`state: maintenance` «на обслуживании», а не «не подходит» / «пропала».
+Любой другой taint, появившийся у ноды, которая на памяти контроллера
+подходила, обрабатывается так же (ноду вывели: `state: maintenance`, копия
+остаётся), но ничто не говорит, что это обслуживание, поэтому слова другие:
+«закрыта по taint» и «нода node-c закрыта для новых копий (taint …)». Taint
+роли control plane сюда не относится: такая нода «не для копий», заметки о ней нет.
+Заметка `node_maintenance`:
 - **fixed**, копия на ноде работает: «работает на ноде node-c, выведенной на
   обслуживание (останется до выселения)»; заметка говорит, что будет после
   выселения: «переедет на свободную ноду node-b» или «будет ждать, пока нода
@@ -3351,7 +3360,7 @@ maintenance` «на обслуживании», а не «не подходит�
 
 | `kind` | Когда | Что сделать |
 |---|---|---|
-| `scaling_capacity` | fixed: `count` больше, чем нод может принять копию («запрошено 5, размещается 3: подходящих нод 3 (node-a, node-b, node-c)») | уменьшить `scaling.count` до числа нод или добавить рабочую ноду |
+| `scaling_capacity` | fixed: `count` больше, чем нод может принять копию («запрошено 5, размещается 3: подходящих нод 3 (node-a, node-b, node-c)») | уменьшить запрошенное число (`spec.copies.count` объекта Egress; без оператора — `scaling.count`) до числа нод или добавить рабочую ноду |
 | `scaling_mode_deprecated` | `scaling.mode: per-node` | перевести на `daemonset` («Переход per-node → daemonset») |
 | `daemonset_node_name` | daemonset: имя подходящей ноды не годится для имени копии | переименовать ноду или исключить её меткой (`node_selector`) |
 | `rollout_single_copy` | выпуск при одной копии — перерыв неизбежен | добавить копию или ноду |
@@ -3469,7 +3478,7 @@ PDB; `/check?rollout=…&release=…`; ведомая показывает вы�
 рабочие ноды; StatefulSet из подов-заглушек `pause`, подставные `/status`
 копий; контроллер снаружи кластера с токеном ServiceAccount и ролями из
 `deploy/k8s`): сухой режим; `fixed` 3 → 2 → 3 → 2 → 1 (уменьшение по одной,
-интервал); `per-node`: мастер исключён, новая нода — после выдержки 3 → 4,
+интервал); `per-node`: нода control plane исключена, новая нода — после выдержки 3 → 4,
 удаление ноды — 4 → 3 (ушла копия с этой ноды), cordon ноды с копией в
 середине — `no_gain`, после drain — перестановка 3 → 2 (ждущая копия заняла
 освободившуюся ноду), uncordon — 2 → 3; остановка API-сервера — `scaling_api_error`, число не меняется,

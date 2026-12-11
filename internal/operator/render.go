@@ -347,7 +347,10 @@ func controllerConfig(in *renderInput) (string, error) {
 		"statefulset": n.copies(), "daemonset": n.daemonSet(),
 		"change_interval": durOr(c.ChangeInterval, "2m"), "switch_grace": durOr(c.SwitchGrace, "20m"),
 		"start_grace": durOr(c.StartGrace, "3m"), "maintenance_grace": durOr(c.MaintenanceGrace, "30m"),
-		"kubernetes": obj{"namespace": n.ns}}
+		"kubernetes": obj{"namespace": n.ns},
+		// Texts for people name the fields of the Egress object
+		// (spec.copies.count), not the keys of this generated file.
+		"setting_names": "egress"}
 	if c.Mode == "fixed" {
 		sc["count"] = c.Count
 		sc["respect_capacity"] = c.RespectCapacity == nil || *c.RespectCapacity

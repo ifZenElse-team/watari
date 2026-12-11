@@ -513,7 +513,7 @@ func decide(in scaleInput) (p scalePlan) {
 	switch sc.Mode {
 	case ScaleFixed:
 		p.Desired, p.DesiredKnown, p.DesiredSource = sc.Count, true, "count"
-		p.setDesired(i18n.M("scaling.desired.count", "count", sc.Count))
+		p.setDesired(i18n.M("scaling.desired.count", "setting", sc.setting("count"), "count", sc.Count))
 		p.Requested = sc.Count
 		if in.nodesSt.synced {
 			p.Nodes, _ = nodesView(in)
@@ -618,7 +618,7 @@ func decide(in scaleInput) (p scalePlan) {
 	if sc.Mode == ScaleDaemonSet {
 		decideDaemonSetTarget(&p, in, sts, podsFresh)
 		if p.Action != ScaleNone && !sc.Manage {
-			p.block(BlockDryRun, i18n.M("scaling.block.dry_run"))
+			p.block(BlockDryRun, i18n.M("scaling.block.dry_run", "setting", sc.setting("manage")))
 		}
 		if p.Action == ScaleNone {
 			p.Blocked, p.BlockedText = "", i18n.Message{}
@@ -669,7 +669,7 @@ func decide(in scaleInput) (p scalePlan) {
 		decideDown(&p, in, podsFresh)
 	}
 	if !sc.Manage {
-		p.block(BlockDryRun, i18n.M("scaling.block.dry_run"))
+		p.block(BlockDryRun, i18n.M("scaling.block.dry_run", "setting", sc.setting("manage")))
 	}
 	return p
 }
@@ -817,6 +817,8 @@ func nodesView(in scaleInput) ([]ScalingNode, []string) {
 		switch {
 		case !tr.present:
 			n.State, n.status = NodeAbsent, i18n.M("scaling.node.absent")
+		case tr.maint && tr.closed:
+			n.State, n.status, n.closed = NodeMaintenance, i18n.M("scaling.node.state.closed"), true
 		case tr.maint:
 			n.State, n.status = NodeMaintenance, i18n.M("scaling.node.state.maintenance")
 		case tr.raw:

@@ -51,7 +51,7 @@ func init() {
 		"rollout.block.min_available": "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (rollout.min_available)",
 		"rollout.block.pdb": "PodDisruptionBudget не разрешил выселить под {pod} ({ago} назад, повтор через {retry}): {error} — " +
 			"проверьте PDB копий: у DaemonSet нужен minAvailable целым числом (README, «Права контроллера», PDB)",
-		"rollout.block.dry_run": "сухой режим (scaling.manage: false): только показываю",
+		"rollout.block.dry_run": "сухой режим ({setting}: false): только показываю",
 
 		// Next action (scaling action reason).
 		"rollout.reason.canary":  "пробная копия {instance} → {version}",
@@ -99,7 +99,7 @@ func init() {
 		"rollout.check.auto_warning": "rollout.promote: auto — после пробной копии выпуск идёт дальше без человека",
 
 		// Capacity (fixed, respect_capacity).
-		"planned.capacity.ignored":          "ёмкость нод не учитывается (scaling.respect_capacity: false)",
+		"planned.capacity.ignored":          "ёмкость нод не учитывается ({setting}: false)",
 		"planned.capacity.no_anti_affinity": "в шаблоне пода нет правила «одна копия на ноду» (обязательной podAntiAffinity по kubernetes.io/hostname) — ёмкость не ограничивает",
 		"planned.capacity.no_nodes":         "список нод не получен — ёмкость неизвестна, желаемое = count",
 		"planned.capacity.no_nodes_error":   "список нод не получен: {error} — ёмкость неизвестна, желаемое = count",
@@ -108,12 +108,13 @@ func init() {
 		"planned.capacity.nodes":            "подходящих нод {n} ({list})",
 
 		// Causes of a planned change (planned.changes[].cause).
-		"planned.cause.mode_switch_from_ds": "переключение режима с daemonset на {mode} (scaling.mode)",
+		"planned.cause.mode_switch_from_ds": "переключение режима с daemonset на {mode} ({setting})",
 		"planned.cause.list":                "{list}",
 		"planned.cause.clamped":             "пределы scaling.min / max",
 		"planned.cause.node_fits":           "нода может принять копию: {capacity} (запрошено {requested})",
 		"planned.cause.fewer_nodes":         "нод меньше, чем копий: {capacity} (запрошено {requested})",
-		"planned.cause.count":               "настройка scaling.count: {count} (конфигурация контроллера)",
+		"planned.cause.count":               "настройка {setting}: {count} (конфигурация контроллера)",
+		"planned.cause.count_egress":        "настройка {setting}: {count} (объект Egress)",
 		"planned.cause.node_free":           "нода {node} подходит и свободна",
 		"planned.cause.manual_replicas":     "spec.replicas StatefulSet изменено не контроллером: {replicas}",
 		"planned.cause.replicas":            "spec.replicas StatefulSet: {replicas}",
@@ -122,8 +123,8 @@ func init() {
 		"planned.cause.rollout_git":         "версия {version} в git",
 		"planned.cause.stopped":             "{instance} остановлена штатно",
 		"planned.cause.config":              "конфигурация контроллера изменена",
-		"planned.cause.ds_switch_away":      "переключение режима на {mode} (scaling.mode): копии DaemonSet уходят по одной",
-		"planned.cause.ds_switch_to":        "переключение режима на daemonset (scaling.mode)",
+		"planned.cause.ds_switch_away":      "переключение режима на {mode} ({setting}): копии DaemonSet уходят по одной",
+		"planned.cause.ds_switch_to":        "переключение режима на daemonset ({setting})",
 		"planned.cause.ds_excluded":         "нода {node} исключена из DaemonSet",
 		"planned.cause.ds_node_removed":     "нода {node} удалена из кластера",
 		"planned.cause.ds_node_unsuitable":  "нода {node} больше не подходит для копий",

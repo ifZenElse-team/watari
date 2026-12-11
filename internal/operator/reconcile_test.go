@@ -315,6 +315,42 @@ func TestCapacityLimitedCondition(t *testing.T) {
 	}
 }
 
+// kubectl get egress must not hide a shortage: with four instances requested
+// and three placed, READY (status.ready) is "3/4" and copies.requested is 4,
+// while copies.desired stays what the controller keeps and the verdict ok.
+func TestReadyShowsRequested(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	api.setEgress(t, sampleEgress())
+	for _, tt := range []struct {
+		name, report, ready string
+		desired, requested  int32
+	}{
+		{"fixed, capacity limits the count", `{"verdict":"ok","scaling":{"mode":"fixed","requested":4},
+			"issues":[{"severity":"warning","kind":"scaling_capacity","text":"scaling: requested 4, fits 3"}],
+			"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3}}`, "3/4", 3, 4},
+		{"fixed, everything fits", `{"verdict":"ok","scaling":{"mode":"fixed","requested":3},
+			"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3}}`, "3/3", 3, 3},
+		{"fixed, going up", `{"verdict":"ok","changing":true,"scaling":{"mode":"fixed","requested":4},
+			"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3}}`, "3/4", 3, 4},
+		{"fixed, going down: the current number stays the denominator", `{"verdict":"ok","changing":true,"scaling":{"mode":"fixed","requested":3},
+			"summary":{"instances_expected":4,"instances_visible":4,"instances_ready":4}}`, "4/4", 4, 3},
+		{"daemonset: requested is the number of eligible nodes", `{"verdict":"ok","scaling":{"mode":"daemonset","requested":null},
+			"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":2}}`, "2/3", 3, 3},
+		{"a controller without the scaling block", `{"verdict":"ok","summary":{"instances_expected":2,"instances_visible":2,"instances_ready":2}}`, "2/2", 2, 2},
+	} {
+		eng.set(tt.report)
+		if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+			t.Fatal(err)
+		}
+		st := api.egress(t, "egress", "egress").Status
+		if st.Ready != tt.ready || st.Copies.Desired != tt.desired || st.Copies.Requested != tt.requested || st.Verdict != "ok" {
+			t.Errorf("%s: ready %q, copies %+v, verdict %s; want %q, desired %d, requested %d", tt.name, st.Ready, st.Copies, st.Verdict,
+				tt.ready, tt.desired, tt.requested)
+		}
+	}
+}
+
 func TestCamel(t *testing.T) {
 	if camel("no_healthy_tunnels") != "NoHealthyTunnels" || camel("") != "" {
 		t.Fatal(camel("no_healthy_tunnels"))

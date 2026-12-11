@@ -51,7 +51,7 @@ func init() {
 		"rollout.block.min_available": "healthy instances other than {instance}: {healthy}, at least {need} required (rollout.min_available)",
 		"rollout.block.pdb": "PodDisruptionBudget did not allow evicting pod {pod} ({ago} ago, retry in {retry}): {error} — " +
 			"check the instances' PDB: a DaemonSet needs an integer minAvailable (docs/reference.md, \"Controller permissions\", PDB)",
-		"rollout.block.dry_run": "dry run (scaling.manage: false): reporting only",
+		"rollout.block.dry_run": "dry run ({setting}: false): reporting only",
 
 		// Next action (scaling action reason).
 		"rollout.reason.canary":  "canary {instance} → {version}",
@@ -99,7 +99,7 @@ func init() {
 		"rollout.check.auto_warning": "rollout.promote: auto — after the canary the rollout continues without a human",
 
 		// Capacity (fixed, respect_capacity).
-		"planned.capacity.ignored":          "node capacity is not taken into account (scaling.respect_capacity: false)",
+		"planned.capacity.ignored":          "node capacity is not taken into account ({setting}: false)",
 		"planned.capacity.no_anti_affinity": "the pod template has no \"one instance per node\" rule (required podAntiAffinity on kubernetes.io/hostname) — capacity does not limit",
 		"planned.capacity.no_nodes":         "node list not received — capacity unknown, desired = count",
 		"planned.capacity.no_nodes_error":   "node list not received: {error} — capacity unknown, desired = count",
@@ -108,12 +108,13 @@ func init() {
 		"planned.capacity.nodes":            "{n} suitable {n:node|nodes} ({list})",
 
 		// Causes of a planned change (planned.changes[].cause).
-		"planned.cause.mode_switch_from_ds": "mode switch from daemonset to {mode} (scaling.mode)",
+		"planned.cause.mode_switch_from_ds": "mode switch from daemonset to {mode} ({setting})",
 		"planned.cause.list":                "{list}",
 		"planned.cause.clamped":             "scaling.min / max limits",
 		"planned.cause.node_fits":           "a node can take an instance: {capacity} (requested {requested})",
 		"planned.cause.fewer_nodes":         "fewer nodes than instances: {capacity} (requested {requested})",
-		"planned.cause.count":               "scaling.count setting: {count} (controller configuration)",
+		"planned.cause.count":               "{setting} setting: {count} (controller configuration)",
+		"planned.cause.count_egress":        "{setting} setting: {count} (Egress object)",
 		"planned.cause.node_free":           "node {node} is suitable and free",
 		"planned.cause.manual_replicas":     "StatefulSet spec.replicas changed outside the controller: {replicas}",
 		"planned.cause.replicas":            "StatefulSet spec.replicas: {replicas}",
@@ -122,8 +123,8 @@ func init() {
 		"planned.cause.rollout_git":         "version {version} in git",
 		"planned.cause.stopped":             "{instance} stopped normally",
 		"planned.cause.config":              "controller configuration changed",
-		"planned.cause.ds_switch_away":      "mode switch to {mode} (scaling.mode): DaemonSet instances leave one by one",
-		"planned.cause.ds_switch_to":        "mode switch to daemonset (scaling.mode)",
+		"planned.cause.ds_switch_away":      "mode switch to {mode} ({setting}): DaemonSet instances leave one by one",
+		"planned.cause.ds_switch_to":        "mode switch to daemonset ({setting})",
 		"planned.cause.ds_excluded":         "node {node} excluded from the DaemonSet",
 		"planned.cause.ds_node_removed":     "node {node} removed from the cluster",
 		"planned.cause.ds_node_unsuitable":  "node {node} is no longer suitable for instances",

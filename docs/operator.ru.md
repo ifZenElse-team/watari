@@ -262,7 +262,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `observedGeneration` | generation, по которой построено состояние |
 | `verdict`, `reason`, `message` | вердикт контроллера (`ok`, `degraded`, `critical`, `unknown`); причина — машинный код CamelCase (код проблемы контроллера: `NoHealthyTunnels`, `UpstreamDown`, `RolloutFailed`…), `message` — словами, на языке оператора |
 | `changing` | идёт плановое изменение (выпуск, число копий, режим) |
-| `copies.mode`, `desired`, `total`, `ready`; `ready` (строка «2/3») | копии |
+| `copies.mode`, `desired`, `requested`, `total`, `ready`; `ready` (строка «2/3») | копии. `desired` — сколько контроллер держит сейчас, `requested` — сколько запрошено: `spec.copies.count` в режиме fixed, даже когда ноды принимают меньше (тогда `desired` меньше, а `CapacityLimited` — True); в режиме daemonset — то же, что `desired`. Строка `ready` — «готово/запрошено»: «3/4», пока готово меньше копий, чем запрошено |
 | `version` | версия копий из шаблона |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | выпуск; `hint` — команда подтверждения |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | выходы по всем копиям; `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен) |
@@ -271,7 +271,10 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
-ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. События (`kubectl describe
+ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые копии из
+запрошенного числа: при `spec.copies.count: 4` и трёх нодах, способных
+принять копию, там `ok` и `3/4` (выход работает, одной копии негде встать;
+причина — в условии `CapacityLimited`). События (`kubectl describe
 egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, созданные Secret, принятые
 объекты прежней установки, снятие мест при удалении; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с

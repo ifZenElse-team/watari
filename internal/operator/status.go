@@ -54,7 +54,8 @@ type engineReport struct {
 		DecommissionText      string `json:"decommission_text"`
 	} `json:"accounts"`
 	Scaling struct {
-		Mode string `json:"mode"`
+		Mode      string `json:"mode"`
+		Requested *int   `json:"requested"` // fixed: the count asked for; null in the other modes
 	} `json:"scaling"`
 	Planned struct {
 		Changes []struct {
@@ -159,7 +160,19 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	if st.Copies.Mode == "" {
 		st.Copies.Mode = in.eg.Spec.Copies.Mode
 	}
-	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, st.Copies.Desired)
+	// Requested: what was asked for. In fixed mode the controller reports
+	// it; it is more than desired while the nodes cannot take all the
+	// instances. In daemonset mode it is the number of eligible nodes, that
+	// is desired.
+	st.Copies.Requested = st.Copies.Desired
+	if q := r.Scaling.Requested; q != nil {
+		st.Copies.Requested = int32(*q)
+	}
+	// The list (kubectl get) must not hide a shortage: ready out of the
+	// requested number when that is more than the controller keeps. While
+	// the number goes down the denominator stays the current one ("4/4",
+	// then "3/3", never "4/3").
+	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, max(st.Copies.Desired, st.Copies.Requested))
 	if r.Rollout.Target != nil {
 		st.Version = r.Rollout.Target.Version
 	}

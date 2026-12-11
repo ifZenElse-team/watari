@@ -1838,9 +1838,9 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `scaling_nodes_stale` | note | node data is stale — no scaling down |
 | `instance_unschedulable` | note | the instance is Pending: no suitable node (waiting for room); the text is a clear line ("waiting for a node: node-c is under maintenance, no free suitable nodes"), the scheduler's raw text is in `scaling.pods[].scheduler_message` |
 | `planned_change` | note | a planned change is in progress ([Planned operations](#planned-operations)): what, who initiated it, how long it has been running and its deadline; one entry per change (= `planned.changes[]`) |
-| `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint) and what will happen to the instance on it |
+| `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint), or closed for new instances by another taint that appeared while the controller was watching, and what will happen to the instance on it. Never a control-plane node: that is the node's role, it is "not for instances" |
 | `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
-| `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, 3 fit: 3 suitable nodes (…)"; daemonset: fewer suitable nodes than `scaling.min` |
+| `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, fits 3: 3 suitable nodes (…); reduce scaling.count to 3 or add a worker node. Not counted: cp-1 — control-plane node (taint …, not tolerated by the pod template)" (the text names the setting as `spec.copies.count` under the operator, see `setting_names`, and up to five nodes that do not count, with the reason); daemonset: fewer suitable nodes than `scaling.min` |
 | `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `egress-N`) — there is no instance on it |
 | `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
@@ -2927,6 +2927,7 @@ scaling:
   maintenance_grace: 30m # fixed: how long an instance may wait for a node while the node is under maintenance (1m … 168h)
   recent_keep: 15m     # how long finished planned changes are shown (1m … 24h)
   config_wait: 2m      # wait for the other controller replica to get the new config (10s … 30m)
+  setting_names: config # how texts for people name these settings: config = by the keys of this file (scaling.count); egress = by the fields of the Egress object (spec.copies.count), set by the operator
   kubernetes:
     server: ""         # "" = from inside the cluster ($KUBERNETES_SERVICE_HOST/PORT)
     namespace: ""      # "" = the ServiceAccount's namespace (otherwise egress)
@@ -2958,11 +2959,15 @@ scaling:
   labels, `nodeSelector`, required `nodeAffinity` and taints; cordon,
   maintenance taints and NotReady do **not** reduce capacity (maintenance is
   no reason to remove an instance), and a vanished node counts until the end
-  of `node_grace`. Pods that certainly cannot be placed are not created;
+  of `node_grace`. A control-plane node (taint
+  `node-role.kubernetes.io/control-plane` or the former `…/master`, not
+  tolerated by the template) never counts and is never "under maintenance",
+  whenever the taint appeared: it is "not for instances", with the reason
+  "control-plane node (taint …, not tolerated by the pod template)". Pods that certainly cannot be placed are not created;
   when a node appears, the number grows by itself. Requesting more than can
   be placed gives the warning `scaling_capacity` (`severity: warning`,
-  verdict `ok`); the report has `scaling.requested`, `capacity`,
-  `capacity_nodes`. No anti-affinity in the template, no right to list
+  verdict `ok`), which also names the nodes that do not count and why; the
+  report has `scaling.requested`, `capacity`, `capacity_nodes`. No anti-affinity in the template, no right to list
   nodes, or `respect_capacity: false`: as before (desired = `count`), with
   the reason in `scaling.capacity_text`.
 - **Node grace period** (`node_grace`): a node vanished, appeared, became
@@ -3387,7 +3392,7 @@ the request language; the example is in English:
 | `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
-| `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
+| `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance" or, with the same `state: maintenance`, "closed by a taint", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
 | `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
 | `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
@@ -3489,10 +3494,15 @@ automation that needs to wait for changes to finish. The contract is
 additions only.
 
 **A node under maintenance** is cordoned or has a maintenance taint (a key
-or value containing the words maint / drain / upgrade / reboot / cordon, or
-any taint on a node that was suitable while the controller was watching).
+or value containing the words maint / drain / upgrade / reboot / cordon).
 In `scaling.nodes[]` it has `state: maintenance` "under maintenance", not
-"not suitable" / "vanished"; note `node_maintenance`:
+"not suitable" / "vanished". Any other taint that appears on a node that was
+suitable while the controller was watching is handled the same way (the
+node was taken out: `state: maintenance`, the instance stays), but nothing
+says it is maintenance, so the words are "closed by a taint" and "node
+node-c is closed for new instances (taint …)". The control-plane taint is
+not among them: such a node is "not for instances" and gets no note. Note
+`node_maintenance`:
 - **fixed**, the instance on the node is running: "running on node node-c,
   which is under maintenance (stays until eviction)"; the note says what
   will happen after eviction: "will move to the free node node-b" or "will
@@ -3584,7 +3594,7 @@ as a bar above the verdict.
 
 | `kind` | When | What to do |
 |---|---|---|
-| `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce `scaling.count` to the number of nodes or add a worker node |
+| `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce the requested number (`spec.copies.count` of the Egress object; without the operator, `scaling.count`) to the number of nodes or add a worker node |
 | `scaling_mode_deprecated` | `scaling.mode: per-node` | move to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
 | `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |
