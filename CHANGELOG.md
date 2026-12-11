@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Fixed: a recreated instance pod of the released version looked like a
+  rollout.** Deleting an instance pod (by hand, a drain) made the controller
+  count the terminating pod as "outdated": the rollout went `promoting`, then
+  `verify` ("rollout vX: promoting, updated 3 of 3; verifying <instance>") for
+  the pause time, and a "done" entry was added to the rollout history,
+  although no version was changing. This showed whenever the controller did
+  not remember a finished rollout of that version (after a controller
+  restart or a mode switch). A terminating pod of the target version is now
+  an instance on the target version whose pod is being recreated: the
+  rollout stays `idle`/`done`, the restart is covered by the ordinary start
+  grace.
+- **Fixed: a controller restart in the middle of a rollout could show the
+  rollout as `stopped`.** The memory of which instances had passed
+  verification is per process; after all controller replicas restarted, a
+  canary older than `rollout.verify_timeout` whose tunnel had come back less
+  than the soak time ago was declared failed at once. A pod first seen after
+  its verification time is now verified again from that moment.
 - **Fixed (controller), smaller things:**
   - Kubernetes API data counted as fresh for as long as a watch looked open,
     whatever `scaling.kubernetes.stale_after` said; a connection that died
