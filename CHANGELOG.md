@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Fixed: `helm upgrade --reuse-values` from an earlier chart failed.** An
+  upgrade of a release of 1.8.0-rc.7 (or 1.7.0) with only `clusterName` set
+  stopped at "egress.* is no longer supported": `--reuse-values` renders the
+  new chart with the values of the old one, its defaults included, so the
+  old `egress:` block (`create: false`, empty `spec`) was there although
+  nobody had set it, and the values added in 1.8.0 (`serviceAccount`,
+  `pdb`, the security contexts and others) were missing. Now:
+  - `egress.*` fails the install only when it asks for something:
+    `egress.create: true` or a non-empty `egress.spec`; the rest of the
+    block is ignored. `clusterWide` fails only when it disagrees with
+    `watch.mode` (`true`: `all`, `false`: `own`);
+  - values of a chart before 1.8.0 get the values added since with the
+    defaults of `values.yaml` (a value that is set is never changed), so
+    such an upgrade renders exactly what the current defaults give;
+  - `hack/chart-test.sh` renders the chart with the `values.yaml` of the
+    charts 1.6.0, 1.7.0 and 1.8.0-rc.7 (`charts/watari/tests/previous`),
+    both as `--reuse-values` does and with `-f`, and compares.
+
+  `--reset-then-reuse-values` (Helm ≥ 3.14) stays the recommended way: it
+  takes the new defaults; with `--reuse-values` a changed default keeps its
+  old value (`uiIngress.host`). `docs/operator.md`, "Upgrade", and the chart
+  README say so.
+- Documentation: the `global.imageRegistry` example uses the chart's
+  placeholder image (`registry.example.com/watari` →
+  `<imageRegistry>/watari`).
+
 ## v1.8.0-rc.8 — 2026-12-12
 
 ### Security

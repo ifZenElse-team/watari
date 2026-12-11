@@ -1,3 +1,4 @@
+{{- include "egress.fillValues" . -}}
 {{- $group := include "egress.apiGroup" . -}}
 {{- $mode := include "egress.watchMode" . -}}
 {{- $all := eq $mode "all" -}}

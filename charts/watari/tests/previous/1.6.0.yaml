@@ -1,0 +1,52 @@
+# values.yaml of the chart 1.6.0 (charts/egress at the tag v1.6.0), comments
+# removed. hack/chart-test.sh: "values of the previous chart render".
+image:
+  repository: registry.example.com/egress
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+replicaCount: 2
+crds:
+  enabled: true
+  keep: true
+clusterWide: false
+controllerNodeAccess: true
+lang: en
+logLevel: info
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 128Mi}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+podAnnotations: {}
+podLabels: {}
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+networkPolicy:
+  enabled: false
+  metricsFrom: []
+admissionPolicy:
+  enabled: false
+egress:
+  create: false
+  name: egress
+  annotations: {}
+  spec: {}
+uiIngress:
+  enabled: false
+  egressName: ""
+  className: ""
+  annotations: {}
+  host: egress.example.com
+  tls: []
+uiHTTPRoute:
+  enabled: false
+  egressName: ""
+  parentRefs: []
+  hostnames: []
