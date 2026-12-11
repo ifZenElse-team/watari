@@ -93,11 +93,13 @@ func TestUnknownBeforeFirstCycle(t *testing.T) {
 	}
 }
 
-// The first cycle completed and all instances are down: the controller is
-// ready (/readyz 200) and says critical — it must answer exactly then.
+// A cycle completed and all instances are down: the controller is ready
+// (/readyz 200) and says critical — it must answer exactly then. (The
+// controller is past its startup window, see startup_test.go.)
 func TestReadyWhenAllInstancesDown(t *testing.T) {
 	tc := newCtl(t, staticConfig(2, deadAddr(t), deadAddr(t)), nil)
 	srv := tc.serve(t)
+	tc.clk.Add(time.Minute)
 	r := tc.cycleNow(t)
 	wantVerdict(t, r, VerdictCritical, "no instance is answering")
 	if code, _ := get(t, srv.URL+"/readyz"); code != http.StatusOK {

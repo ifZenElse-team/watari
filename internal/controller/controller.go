@@ -239,6 +239,13 @@ type Controller struct {
 	lastCycle time.Time
 	changed   chan struct{} // closed and replaced after every poll cycle
 	verdict   string        // for logging verdict changes
+	// answered: some instance has answered a poll since this process
+	// started. Until then (within the startup window, see startupGrace)
+	// failed polls say nothing about the instances yet.
+	answered bool
+	// startupRetries: the delays of the quick re-polls after start while no
+	// instance has answered yet (tests shorten them).
+	startupRetries []time.Duration
 
 	started  time.Time
 	metrics  *metrics
@@ -297,6 +304,8 @@ func New(o Options) (*Controller, error) {
 		cfgHash: sha256.Sum256(data),
 		targets: map[string]*target{},
 		changed: make(chan struct{}),
+
+		startupRetries: []time.Duration{time.Second, 2 * time.Second},
 	}
 	c.cfg.Store(cfg)
 	c.cfgApplied.Store(&appliedCfg{hash: hashText(c.cfgHash), at: o.Now()})
@@ -465,19 +474,63 @@ func discoveryMode(cfg *Config) string {
 	return "static"
 }
 
+// startupGrace is the startup window: how long after its start a controller
+// that has not had a single answer from any instance reports "unknown, still
+// collecting" instead of "no instance is answering". It is poll.stale_after:
+// an instance that used to answer is given the same time before it counts
+// as unreachable.
+func startupGrace(cfg *Config) time.Duration { return cfg.Poll.StaleAfter.D() }
+
+// awaitingFirstAnswer reports whether the controller is in the startup
+// window with instances to poll and not a single answer yet.
+func (c *Controller) awaitingFirstAnswer() bool {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answered || now.Sub(c.started) > startupGrace(c.cfg.Load()) {
+		return false
+	}
+	for _, t := range c.targets {
+		if t.inDiscovery {
+			return true
+		}
+	}
+	return false
+}
+
 // loop polls at once and every poll.interval; reloads the configuration
 // every reload.interval.
+//
+// Right after the start the first poll may fail for every instance although
+// they are fine (the network has not admitted the new controller pod yet,
+// for example a NetworkPolicy that selects it by labels). So while no
+// instance has answered yet, the poll is repeated after startupRetries
+// instead of a whole interval; after that the usual pace applies.
 func (c *Controller) loop(ctx context.Context) {
 	cfg := c.cfg.Load()
 	pollEvery, reloadEvery := cfg.Poll.Interval.D(), cfg.Reload.Interval.D()
 	pollT, reloadT := time.NewTicker(pollEvery), time.NewTicker(reloadEvery)
 	defer pollT.Stop()
 	defer reloadT.Stop()
+	retries := c.startupRetries
+	var quick <-chan time.Time
+	arm := func() {
+		quick = nil
+		if len(retries) > 0 && c.awaitingFirstAnswer() {
+			c.log.Info("no instance has answered since the start, polling again soon", "after", retries[0].String())
+			quick = time.After(retries[0])
+			retries = retries[1:]
+		}
+	}
 	c.cycle(ctx)
+	arm()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-quick:
+			c.cycle(ctx)
+			arm()
 		case <-pollT.C:
 			c.cycle(ctx)
 		case <-reloadT.C:
@@ -707,6 +760,7 @@ func (c *Controller) applyResult(r pollResult) {
 	}
 	t.pollErr, t.pollErrAt = nil, time.Time{}
 	t.lastOK, t.status, t.name = r.at, r.st, r.st.Instance
+	c.answered = true
 }
 
 // prune removes addresses that no longer need to be shown (under c.mu):

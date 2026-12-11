@@ -111,6 +111,9 @@ type egState struct {
 	repErr   string
 	ctlReady int32
 	flags    map[string]bool
+	// quietSince: since when the controller has not told the state (it is
+	// unreachable or has just started); zero while it does.
+	quietSince time.Time
 	// claim is the peers cluster this leader decided to apply for the object
 	// (before its status shows it): the conflict check sees it at once.
 	claim string
@@ -219,6 +222,25 @@ func (o *Operator) report(n names) (*engineReport, string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return s.rep, s.repErr
+}
+
+// holdState reports whether the last known state of the object is to be
+// kept: the controller does not tell the state (rep is nil or "just
+// started") and has not for less than controllerQuietHold.
+func (o *Operator) holdState(n names, rep *engineReport) bool {
+	_, starting := rep.starting()
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if rep != nil && !starting {
+		s.quietSince = time.Time{}
+		return false
+	}
+	if s.quietSince.IsZero() {
+		s.quietSince = now
+	}
+	return now.Sub(s.quietSince) <= controllerQuietHold
 }
 
 func (o *Operator) setCtlReady(n names, v int32) {
