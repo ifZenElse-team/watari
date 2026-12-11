@@ -333,11 +333,14 @@ spec:
                   type: object
                   properties:
                     dns:
-                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.'
+                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.'
                       type: array
                       items:
                         type: string
                       maxItems: 4
+                    dnsFromServer:
+                      description: 'true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.'
+                      type: boolean
                     mtu:
                       description: 'Tunnel MTU; 0: from the parameters, or 1280.'
                       type: integer

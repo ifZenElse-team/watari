@@ -2,6 +2,7 @@ package operator
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -408,5 +409,44 @@ func TestRenderNoJoinToken(t *testing.T) {
 		if strings.Contains(string(b), "join") {
 			t.Errorf("%s/%s mentions join without a token: %s", d.kind(), d.name, b)
 		}
+	}
+}
+
+// instanceTunnelsDNS returns tunnels.dns of the rendered instance config.
+func instanceTunnelsDNS(t *testing.T, eg *v1.Egress) []string {
+	t.Helper()
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Tunnels.DNS
+}
+
+// The far-side DNS of an object with managed servers is always pinned in the
+// instance config, so the DNS of parameters delivered to the unauthenticated
+// service port is never used, unless the object asks for the server's DNS.
+// Objects with key files only keep the DNS line of the key file.
+func TestRenderTunnelsDNSPinned(t *testing.T) {
+	eg := sampleEgress()
+	if got := instanceTunnelsDNS(t, eg); !slices.Equal(got, []string{"1.1.1.1", "1.0.0.1"}) {
+		t.Errorf("default: tunnels.dns %v, want the built-in resolvers", got)
+	}
+	eg.Spec.Tunnels.DNS = []string{"192.0.2.53"}
+	eg.Spec.Tunnels.DNSFromServer = true
+	if got := instanceTunnelsDNS(t, eg); !slices.Equal(got, []string{"192.0.2.53"}) {
+		t.Errorf("explicit: tunnels.dns %v", got)
+	}
+	eg.Spec.Tunnels.DNS = nil
+	if got := instanceTunnelsDNS(t, eg); len(got) != 0 {
+		t.Errorf("dnsFromServer: tunnels.dns %v, want none", got)
+	}
+	eg = sampleEgress()
+	eg.Spec.Servers = eg.Spec.Servers[1:] // key files only
+	if got := instanceTunnelsDNS(t, eg); len(got) != 0 {
+		t.Errorf("key files only: tunnels.dns %v, want none (the DNS line of the key file)", got)
 	}
 }

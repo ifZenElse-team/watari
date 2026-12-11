@@ -210,8 +210,10 @@ type JoinTokenSecretRef struct {
 
 // TunnelsSpec describes the tunnels.
 type TunnelsSpec struct {
-	// DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.
+	// DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.
 	DNS []string `json:"dns,omitempty" egress:"maxItems=4"`
+	// true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.
+	DNSFromServer bool `json:"dnsFromServer,omitempty"`
 	// Tunnel MTU; 0: from the parameters, or 1280.
 	MTU int32 `json:"mtu,omitempty" egress:"min=0;max=9000"`
 	// Secret with key files for keySource: file; keys "<instance>.<upstream>.conf" (raw AmneziaVPN export).

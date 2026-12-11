@@ -11,6 +11,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/awg"
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
@@ -172,8 +173,19 @@ func copiesConfig(in *renderInput) (string, error) {
 		socks = fmt.Sprintf(":%d", p)
 	}
 	tunnels := obj{"config_file": tunnelsDir + "/{instance}.{upstream}.conf", "endpoint_resolve_interval": durOr(s.Tunnels.EndpointResolveInterval, "5m")}
-	if len(s.Tunnels.DNS) > 0 {
+	switch {
+	case len(s.Tunnels.DNS) > 0:
 		tunnels["dns"] = s.Tunnels.DNS
+	case in.managed() && !s.Tunnels.DNSFromServer:
+		// The parameters of a managed upstream arrive on the instance's
+		// service port, which has no authentication: unless the object asks
+		// for the server's DNS, the far-side DNS is pinned here, so a spoofed
+		// delivery cannot replace it.
+		dns := make([]string, 0, len(awg.DefaultDNS))
+		for _, a := range awg.DefaultDNS {
+			dns = append(dns, a.String())
+		}
+		tunnels["dns"] = dns
 	}
 	if s.Tunnels.MTU > 0 {
 		tunnels["mtu"] = s.Tunnels.MTU

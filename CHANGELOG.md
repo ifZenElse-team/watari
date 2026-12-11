@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- **Security: parameters delivered to an instance can no longer replace the
+  far-side DNS under the operator.** `PUT /v1/tunnels/{upstream}` on the
+  instance's service port has no authentication (the NetworkPolicy closes
+  it), and the instance used the DNS servers of the delivered parameters
+  whenever `tunnels.dns` was not set — which the operator left unset unless
+  `spec.tunnels.dns` was given. Whoever reached the port (a cluster without
+  NetworkPolicy support) could repeat a delivery with other DNS servers and
+  have the destination names of that upstream resolved by them. Now:
+  - the operator always writes `tunnels.dns` for an object with managed
+    servers: `spec.tunnels.dns`, or the built-in `1.1.1.1, 1.0.0.1` when it
+    is empty. **Behaviour change:** an object with an empty
+    `spec.tunnels.dns` used the DNS servers its bannin agent reports
+    (`server.dns` of the agent, `1.1.1.1, 1.0.0.1` unless changed there); if
+    your agent reports other servers and you want them, write them into
+    `spec.tunnels.dns`, or set the new `spec.tunnels.dnsFromServer: true`
+    (the previous behaviour; only with the NetworkPolicy in force). Objects
+    with key files only are unchanged (the `DNS` line of the key file);
+  - the instance's `/status` shows the DNS of the applied parameters:
+    `upstreams[].managed.server_dns`;
+  - `SECURITY.md` and the threat-model texts no longer claim that
+    substituting DNS never works: it does not when `tunnels.dns` is set.
+<!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write

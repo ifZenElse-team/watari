@@ -487,9 +487,19 @@ no new secrets in the instance pod:
   are networks; the config is then parsed by the same parser as key files;
 - a slot address, obfuscation or keepalive from a spoofed sender is only a
   denial of service for this upstream (the upstream stops being healthy; the
-  probe shows it, the other upstreams work). The far-side DNS from the
-  parameters is applied only if `tunnels.dns` is not set (in the samples it is
-  set — `1.1.1.1, 1.0.0.1`), so substituting DNS does not work either.
+  probe shows it, the other upstreams work);
+- the far-side DNS from the parameters is applied **only if `tunnels.dns` is
+  not set**. With it set, substituting DNS does not work. Without it, whoever
+  reaches the service port can read the instance's `/status` (public key,
+  slot, address, fingerprint) and deliver the same parameters with their own
+  DNS servers: destination names of this upstream are then resolved by them.
+  So `tunnels.dns` is set in the samples (`1.1.1.1, 1.0.0.1`), and the
+  operator always writes it for an object with managed servers (the built-in
+  `1.1.1.1, 1.0.0.1` when `spec.tunnels.dns` is empty) unless
+  `spec.tunnels.dnsFromServer: true` asks for the DNS of the agent. In that
+  case, and in a file-based installation without `tunnels.dns`, the
+  NetworkPolicy is what protects the DNS; the applied servers are in
+  `/status` (`upstreams[].managed.server_dns`).
 
 Rejected: "trust on first use and pin" — pinning in pod memory would be reset
 on every recreation (a window for substitution after every restart); a shared
@@ -795,7 +805,7 @@ reference only, it goes to `managed.params_from` and the log.
 | `upstreams[].key_source` | `file` or `managed` |
 | `upstreams[].config_file` | `""` for `managed` |
 | `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
+| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
 
 Instance metrics: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `egress_managed_waiting{upstream}` (1 — waiting for parameters). Notification:

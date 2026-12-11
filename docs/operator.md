@@ -216,7 +216,9 @@ API server (CRD schema) and by the operator, identically.
 | `servers[].agent.url`, `serverName`, `pins[]` | | bannin agent: `https://host:port`; fingerprints of its key (or `peers.caSecretRef`) |
 | `servers[].agent.joinTokenSecretRef`: `name`, `key` | `key`: `token` | Secret with a one-time join token of the agent (`bannin token create` on the server). When the agent does not know the controller's key, the controller presents the token once and the agent registers the key by itself. The outcome: `status.servers[].agentJoin` (`joined` / `failed`, with `agentJoinMessage`), events `AgentJoined` (Normal) and `AgentJoinFailed` (Warning), the controller's issue `agent_join_failed`. A refused token is not presented again until the value in the Secret changes; an agent without join tokens (an older version, or `tls.mode: ca`) is said to be so once. The Secret is mounted into the controller pod by the kubelet (optional: it may appear later and be deleted after the registration; a new value reaches the pod within about a minute) — the controller and the operator get no access to Secrets |
 | `servers[].title`, `hosting`, `city`, `country` | | human-readable description; `country` is the expected exit country |
-| `tunnels.dns`, `mtu`, `endpointResolveInterval` | from server parameters, `0`, `5m` | |
+| `tunnels.dns` | `1.1.1.1`, `1.0.0.1` | DNS servers on the far side of the tunnels. Empty with managed servers: the built-in pair, written into the instance configuration so that DNS never comes from the parameters delivered to the unauthenticated service port. Empty with key files only: the `DNS` line of the key file |
+| `tunnels.dnsFromServer` | `false` | `true` with `tunnels.dns` empty: managed tunnels use the DNS servers the bannin agent reports (`server.dns` of the agent). Only with the NetworkPolicy of the object in force: whoever reaches the instances' service port can then replace the DNS ([threat model](#threat-model-what-a-stolen-token-allows)) |
+| `tunnels.mtu`, `endpointResolveInterval` | `0` (from server parameters, or 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret with key files; required if any `keySource: file` |
 | `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; an object that already holds an earlier default keeps it ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
 | `peers.clientSecretName` | — | `kubernetes.io/tls` Secret with the controller's client key pair; empty — the operator creates a self-signed one (`X-peers-client`) |
@@ -659,8 +661,11 @@ end-to-end run: `update daemonsets` in another namespace — no).
   creates by default: instances accept only the controller of their own
   Egress; the controller accepts its replicas and the operator pods of the
   operator namespace. Spoofing tunnel parameters does not divert traffic
-  (the instance checks the server key against the pinned one) — what
-  remains is denial of service. For a CNI without NetworkPolicy, set
+  (the instance checks the server key against the pinned one) and does not
+  replace the far-side DNS (the operator pins `tunnels.dns` in the instance
+  configuration; with `tunnels.dnsFromServer: true` it does not, and the
+  DNS of that upstream can be replaced) — what remains is denial of
+  service. For a CNI without NetworkPolicy, set
   `proxy.networkPolicy.enabled: false`; the ports are then open to all pods
   in the cluster: this is a conscious risk.
 - **Metrics port.** Prometheus does not get the service port: with

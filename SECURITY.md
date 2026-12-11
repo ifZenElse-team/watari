@@ -22,8 +22,11 @@ Details: `docs/operator.md`, "Permissions and threat model", and
   authentication** (`/status`, `/metrics`, and `PUT /v1/tunnels/{upstream}`
   on an instance). They are closed by the same NetworkPolicy: an instance
   accepts only its controller. Spoofing tunnel parameters does not divert
-  traffic (the server key is pinned in the instance configuration) — what
-  remains is denial of service. **Without a NetworkPolicy** (the CNI does
+  traffic (the server key is pinned in the instance configuration). It can
+  replace the far-side DNS of an upstream only where `tunnels.dns` is not
+  set: the operator always sets it for managed servers unless
+  `spec.tunnels.dnsFromServer: true`; in a file-based installation set
+  `tunnels.dns` yourself. What remains otherwise is denial of service. **Without a NetworkPolicy** (the CNI does
   not support it, or a file-based installation without one) these ports are
   reachable by every pod in the cluster — close them some other way.
   Prometheus does not need them: `spec.metrics.enabled` serves `/metrics`

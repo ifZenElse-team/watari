@@ -457,9 +457,18 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
   конфиг затем разбирается тем же разбором, что файлы ключей;
 - адрес места, маскировка, keepalive от подменённого отправителя — это только
   отказ в обслуживании этого выхода (выход перестанет быть исправным; проба
-  это покажет, остальные выходы работают). DNS той стороны из параметров
-  применяется, только если не задан `tunnels.dns` (в образцах задан —
-  `1.1.1.1, 1.0.0.1`), так что подмена DNS тоже не проходит.
+  это покажет, остальные выходы работают);
+- DNS той стороны из параметров применяется, **только если не задан
+  `tunnels.dns`**. Если задан — подмена DNS не проходит. Если нет — тот, кто
+  дошёл до служебного порта, читает `/status` копии (публичный ключ, место,
+  адрес, отпечаток) и передаёт те же параметры со своими серверами DNS:
+  имена назначений этого выхода будут разрешать они. Поэтому в образцах
+  `tunnels.dns` задан (`1.1.1.1, 1.0.0.1`), а оператор всегда пишет его для
+  объекта с управляемыми серверами (встроенные `1.1.1.1, 1.0.0.1`, когда
+  `spec.tunnels.dns` пуст), если только `spec.tunnels.dnsFromServer: true` не
+  просит DNS агента. В этом случае, как и в файловой установке без
+  `tunnels.dns`, DNS защищает NetworkPolicy; применённые серверы видны в
+  `/status` (`upstreams[].managed.server_dns`).
 
 Отвергнуто: «доверять первому и закреплять» — в памяти пода закрепление
 сбрасывалось бы при каждом пересоздании (окно для подмены после каждого
@@ -745,7 +754,7 @@ watari controller -check -config controller.yaml      # по каждому се
 | `upstreams[].key_source` | `file` или `managed` |
 | `upstreams[].config_file` | у `managed` — `""` |
 | `upstreams[].server.source` | у `managed` — `managed` (адрес из параметров агента) или `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
+| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (DNS той стороны из применённых параметров, список; туннель использует его, только если не задан `tunnels.dns`), `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
 
 Метрики копии: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `egress_managed_waiting{upstream}` (1 — ждёт параметров). Оповещение:

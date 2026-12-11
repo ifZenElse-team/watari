@@ -384,11 +384,16 @@ type Status struct {
 	StateTextParams map[string]any `json:"state_text_params,omitempty"`
 	WaitingSince    *time.Time     `json:"waiting_since"` // waiting for parameters since (null — parameters are there)
 
-	Slot              string     `json:"slot"`
-	Address           string     `json:"address"` // the instance address in the server network
-	ServerName        string     `json:"server_name"`
-	ServerEndpoint    string     `json:"server_endpoint"`
-	ServerFingerprint string     `json:"server_fingerprint"`
+	Slot              string `json:"slot"`
+	Address           string `json:"address"` // the instance address in the server network
+	ServerName        string `json:"server_name"`
+	ServerEndpoint    string `json:"server_endpoint"`
+	ServerFingerprint string `json:"server_fingerprint"`
+	// ServerDNS is the far-side DNS of the applied parameters (never null
+	// while the state is ready), so that the controller can tell a delivery
+	// that differs only in DNS; the tunnel uses it only when tunnels.dns is
+	// not set.
+	ServerDNS         []string   `json:"server_dns"`
 	ParamsReceivedAt  *time.Time `json:"params_received_at"`
 	ParamsConfirmedAt *time.Time `json:"params_confirmed_at"` // the last delivery (including of the same parameters)
 	ParamsFrom        string     `json:"params_from"`         // who delivered them (a controller replica)
@@ -446,6 +451,7 @@ func (s *Store) Status(upstream string, l i18n.Lang) *Status {
 		st.State, text = StateReady, i18n.M("managed.state.ready")
 		st.Slot, st.Address = p.Slot, p.Address
 		st.ServerName, st.ServerEndpoint, st.ServerFingerprint = p.Server.Name, p.Server.Endpoint, p.Server.Fingerprint
+		st.ServerDNS = append([]string{}, p.Server.DNS...)
 		st.ParamsReceivedAt, st.ParamsConfirmedAt, st.ParamsFrom = tp(a.receivedAt), tp(a.confirmedAt), a.from
 	case len(a.rejected) > 0:
 		st.State, text = StateRejected, i18n.M("managed.waiting_rejected", "reason", WaitingReason, "error", summary(a.rejected))
