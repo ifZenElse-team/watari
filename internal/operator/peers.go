@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
 	"github.com/ifZenElse-team/watari/internal/kube"
@@ -109,15 +110,21 @@ func (o *Operator) resolveKubeID(ctx context.Context) error {
 	}
 	o.idMu.Lock()
 	defer o.idMu.Unlock()
-	if o.idKnown {
+	// Resolved without a value (no permission): asked again now and then,
+	// the permission may be given without an operator restart.
+	if o.idKnown && (o.id != "" || o.now().Sub(o.idAt) < kubeIDRetry) {
 		return nil
 	}
 	uid, err := o.kc.NamespaceUID(ctx, kubeIDNamespace)
+	o.idAt = o.now()
 	switch {
 	case err == nil && uid != "":
 		o.id = kubeIDFromUID(uid)
 		o.log.Info("cluster identifier for the default peers cluster", "id", o.id, "source", "UID of namespace "+kubeIDNamespace)
 	case err == nil, kube.IsDenied(err), kube.IsNotFound(err):
+		if o.idKnown {
+			return nil // said once already
+		}
 		reason := "the namespace has no UID"
 		if err != nil {
 			reason = err.Error()
@@ -125,11 +132,18 @@ func (o *Operator) resolveKubeID(ctx context.Context) error {
 		o.log.Warn("no cluster identifier: the default peers cluster has no suffix, so it is the same in every Kubernetes cluster with these object names; if several Kubernetes clusters use one VPN server, set the cluster name (-cluster-name, chart value clusterName) or spec.peers.cluster",
 			"namespace", kubeIDNamespace, "reason", reason)
 	default:
+		if o.idKnown {
+			return nil // works without the identifier as before; asked again later
+		}
 		return fmt.Errorf("cluster identifier (namespace %s): %w", kubeIDNamespace, err)
 	}
 	o.idKnown = true
 	return nil
 }
+
+// kubeIDRetry is how often an operator without the cluster identifier asks
+// for it again.
+const kubeIDRetry = 5 * time.Minute
 
 // kubeIDNamespace is the namespace whose UID identifies the Kubernetes
 // cluster.
@@ -165,11 +179,26 @@ func (o *Operator) peersCluster(eg *v1.Egress) string {
 		return eg.Spec.Peers.Cluster
 	}
 	ns, name := eg.Metadata.Namespace, eg.Metadata.Name
+	id := o.kubeID()
 	if held := heldCluster(eg); held != "" && o.opt.ClusterName == "" &&
-		(held == legacyPeersCluster(ns, name) || held == defaultPeersCluster("", "", ns, name)) {
+		(held == legacyPeersCluster(ns, name) || held == defaultPeersCluster("", "", ns, name) ||
+			(id == "" && heldDefaultWithID(held, ns, name))) {
 		return held
 	}
-	return defaultPeersCluster(o.opt.ClusterName, o.kubeID(), ns, name)
+	return defaultPeersCluster(o.opt.ClusterName, id, ns, name)
+}
+
+// heldDefaultWithID reports whether held is the default of this object with
+// some cluster identifier ("<base>-<6 hex>"). An operator that can no longer
+// read the identifier (the permission was taken away) keeps such a value:
+// it was the default when it could, and the cluster must not move under a
+// working controller.
+func heldDefaultWithID(held, ns, name string) bool {
+	if len(held) <= kubeIDLen || held[len(held)-kubeIDLen-1] != '-' {
+		return false
+	}
+	id := held[len(held)-kubeIDLen:]
+	return strings.Trim(id, "0123456789abcdef") == "" && held == defaultPeersCluster("", id, ns, name)
 }
 
 // heldCluster is the cluster the object's controller was given (status), ""

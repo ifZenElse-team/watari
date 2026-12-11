@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -94,6 +95,7 @@ type Operator struct {
 	idMu    sync.Mutex
 	id      string
 	idKnown bool
+	idAt    time.Time // the last attempt to read it
 
 	queue   chan string
 	pending map[string]bool
@@ -117,6 +119,12 @@ type egState struct {
 	// claim is the peers cluster this leader decided to apply for the object
 	// (before its status shows it): the conflict check sees it at once.
 	claim string
+	// expected is the last number of instances the controller told
+	// (expectedCopies); 0: none yet.
+	expected int
+	// secrets: when each generated Secret was last created or found to
+	// exist (secretDue).
+	secrets map[string]time.Time
 }
 
 type metrics struct {
@@ -176,20 +184,6 @@ func (o *Operator) st(n names) *egState {
 func (o *Operator) forget(ns, name string) {
 	o.mu.Lock()
 	delete(o.state, key(ns, name))
-	o.mu.Unlock()
-}
-
-func (o *Operator) known(n names, f string) bool {
-	s := o.st(n)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return s.flags[f]
-}
-
-func (o *Operator) remember(n names, f string) {
-	s := o.st(n)
-	o.mu.Lock()
-	s.flags[f] = true
 	o.mu.Unlock()
 }
 
@@ -304,7 +298,7 @@ func (o *Operator) Run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	close(o.ready)
+	go o.probeReady(ctx)
 	o.elector = &kube.Elector{Client: o.kc, Namespace: o.opt.OperatorNamespace, Name: o.opt.LeaseName, Identity: o.opt.Identity, Log: o.log}
 	o.elector.Run(ctx, func(lctx context.Context) {
 		o.metrics.leader.Set(1)
@@ -312,6 +306,37 @@ func (o *Operator) Run(ctx context.Context) error {
 		o.lead(lctx)
 	})
 	return nil
+}
+
+// probeReady makes the replica ready after the first successful list of the
+// Egress kind in every watch scope: an operator that cannot work at all (the
+// CRD is not installed, no permission to list) stays not ready, so
+// `helm install --wait` and the Deployment status show it. Every replica
+// probes, the leader or not.
+func (o *Operator) probeReady(ctx context.Context) {
+	backoff := time.Second
+	said := false
+	for ctx.Err() == nil {
+		var err error
+		for _, scope := range o.scopes() {
+			var list struct {
+				Kind string `json:"kind"`
+			}
+			if err = o.kc.Request(ctx, http.MethodGet, kube.Path(v1.Group, v1.Version, scope, v1.Plural, ""), url.Values{"limit": {"1"}}, "", nil, &list); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			close(o.ready)
+			return
+		}
+		if !said && ctx.Err() == nil {
+			said = true
+			o.log.Warn("not ready: Egress objects cannot be listed (is the CRD installed?), will retry", "error", err)
+		}
+		sleep(ctx, backoff)
+		backoff = min(backoff*2, 15*time.Second)
+	}
 }
 
 // Handler serves /healthz, /readyz and /metrics.
@@ -338,13 +363,13 @@ func (o *Operator) lead(ctx context.Context) {
 	if err := o.resolveKubeID(ctx); err != nil && ctx.Err() == nil {
 		o.log.Warn("cluster identifier not read yet, will retry", "error", err)
 	}
+	// Nothing of a previous leadership term is trusted: the workers start
+	// with an empty cache and an empty queue.
+	o.resetTerm()
 	var wg sync.WaitGroup
 	for range o.opt.Workers {
 		wg.Go(func() { o.worker(ctx) })
 	}
-	o.mu.Lock()
-	o.cache, o.synced = map[string]*v1.Egress{}, map[string]bool{}
-	o.mu.Unlock()
 	for _, ns := range o.scopes() {
 		wg.Go(func() { o.watch(ctx, ns) })
 	}
@@ -399,6 +424,29 @@ func (o *Operator) lead(ctx context.Context) {
 		}
 	})
 	wg.Wait()
+}
+
+// resetTerm forgets what a previous leadership term of this process knew
+// about the set of objects: the cache and its "listed" marks, the queued
+// keys and the peers clusters claimed in memory. Another replica led in
+// between, so a decision (the peers cluster conflict check first of all)
+// taken from them would be taken from stale data.
+func (o *Operator) resetTerm() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.cache, o.synced = map[string]*v1.Egress{}, map[string]bool{}
+	for {
+		select {
+		case <-o.queue:
+			continue
+		default:
+		}
+		break
+	}
+	clear(o.pending)
+	for _, s := range o.state {
+		s.claim = ""
+	}
 }
 
 // scopes are the watch scopes: the namespaces, or "" for all of them.
@@ -537,7 +585,11 @@ func (o *Operator) worker(ctx context.Context) {
 			delete(o.pending, k)
 			if o.running[k] {
 				o.mu.Unlock()
-				time.AfterFunc(time.Second, func() { o.enqueue(k) })
+				time.AfterFunc(time.Second, func() {
+					if ctx.Err() == nil {
+						o.enqueue(k)
+					}
+				})
 				continue
 			}
 			o.running[k] = true

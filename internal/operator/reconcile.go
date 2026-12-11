@@ -91,6 +91,13 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	work := withDefaults(&eg)
 	if managedSpec(&work.Spec) {
+		// The conflict check below reads the cache: until every watch scope
+		// has been listed by this leader the holder of the cluster may simply
+		// not be in it yet, and this object's controller would delete the
+		// holder's slots as orphans. Nothing is decided before that.
+		if !o.allSynced() {
+			return cacheSyncRetry, nil
+		}
 		cluster := o.peersCluster(&work)
 		if c := o.claimCluster(&eg, cluster); c != nil {
 			// Nothing is applied: the objects (and the controller, if it already
@@ -109,6 +116,10 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
 }
+
+// cacheSyncRetry is when an object with managed servers is reconciled again
+// while a watch scope has not been listed yet.
+const cacheSyncRetry = time.Second
 
 // withDefaults returns a copy of the object with the spec defaults applied
 // (the same as the CRD schema; an object written before a field existed gets
@@ -191,10 +202,28 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	}
 	rep, err := o.fetchReport(ctx, n)
 	o.setReport(n, rep, err)
-	if rep != nil {
-		in.expectedCopies = rep.Summary.InstancesExpected
-	}
+	in.expectedCopies = o.expectedCopies(eg, n, rep)
 	return in, "", i18n.Message{}
+}
+
+// expectedCopies is the number of instances the PodDisruptionBudget of the
+// instances is computed from: what the controller reports. A controller that
+// is not reachable or has just started does not know it; then the last
+// number it told stays (the operator's memory, after an operator restart the
+// object status), so that the budget is never lowered for lack of data. 0:
+// never known.
+func (o *Operator) expectedCopies(eg *v1.Egress, n names, rep *engineReport) int {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, starting := rep.starting(); rep != nil && !starting && rep.Summary.InstancesExpected > 0 {
+		s.expected = rep.Summary.InstancesExpected
+		return s.expected
+	}
+	if s.expected == 0 && eg.Status != nil {
+		s.expected = int(eg.Status.Copies.Desired)
+	}
+	return s.expected
 }
 
 // validateSpec runs the checks beyond the CRD schema (what the schema cannot
@@ -386,12 +415,40 @@ func (o *Operator) createStatefulSet(ctx context.Context, in *renderInput, d des
 	return o.kc.ApplyAs(ctx, path, replicasOwner, handover, nil)
 }
 
+// secretRecheck is how often the operator makes sure a Secret it generated
+// still exists. It cannot read Secrets (no get permission), so the check is
+// another create: 409 means "it is there". Without it a Secret deleted by
+// hand would stay missing, and the pods that mount it in ContainerCreating,
+// until the operator restarts.
+const secretRecheck = time.Minute
+
+// secretDue reports whether the generated Secret f is to be created (or
+// checked by a create) now.
+func (o *Operator) secretDue(n names, f string) bool {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	at, ok := s.secrets[f]
+	return !ok || o.now().Sub(at) >= secretRecheck
+}
+
+func (o *Operator) secretSeen(n names, f string) {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secrets == nil {
+		s.secrets = map[string]time.Time{}
+	}
+	s.secrets[f] = now
+}
+
 // ensureClientSecret creates the controller's self-signed client key pair
-// for the bannin agents once (409: it already exists). The operator never
-// reads it (it has no get permission on Secrets): the controller reports the
-// fingerprint.
+// for the bannin agents if it does not exist (409: it does), and makes sure
+// of that again every secretRecheck. The operator never reads it (it has no
+// get permission on Secrets): the controller reports the fingerprint.
 func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n names) error {
-	if o.known(n, "client-secret") {
+	if !o.secretDue(n, "client-secret") {
 		return nil
 	}
 	certPEM, keyPEM, pin, err := client.GenerateKeyPair(client.KeygenOptions{Name: n.egress + "-controller"})
@@ -409,12 +466,12 @@ func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n name
 	default:
 		return err
 	}
-	o.remember(n, "client-secret")
+	o.secretSeen(n, "client-secret")
 	return nil
 }
 
 func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n names) error {
-	if o.known(n, "ui-session") {
+	if !o.secretDue(n, "ui-session") {
 		return nil
 	}
 	b := make([]byte, 48)
@@ -429,7 +486,7 @@ func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n nam
 	} else if !kube.IsAlreadyExists(err) {
 		return err
 	}
-	o.remember(n, "ui-session")
+	o.secretSeen(n, "ui-session")
 	return nil
 }
 
@@ -509,8 +566,6 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
 		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
 		hold: o.holdState(in.n, rep)})
-	o.transitionEvents(ctx, eg, st, msgs)
-	o.joinEvents(ctx, eg, st)
 	if eg.Status != nil && sameStatus(eg.Status, st) {
 		return 0, nil
 	}
@@ -522,6 +577,11 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 		}
 		return 0, fmt.Errorf("status: %w", err)
 	}
+	// The events tell a change of the status, so they are written once it
+	// is stored: a write that failed (409: the object changed meanwhile) is
+	// repeated, and the events would be repeated with it.
+	o.transitionEvents(ctx, eg, st, msgs)
+	o.joinEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
 	}
@@ -610,6 +670,9 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	// object's slots.
 	cluster := heldCluster(eg)
 	if cluster == "" && spec.Peers != nil && in.managed() {
+		if !o.allSynced() {
+			return cacheSyncRetry, nil // the conflict check needs the whole cache
+		}
 		cluster = o.peersCluster(&work)
 		if o.claimCluster(eg, cluster) != nil {
 			cluster = ""

@@ -605,8 +605,10 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 		cfg = &cc
 	}
 	now := c.now()
-	c.mu.Lock()
+	// Lock order: c.mu and the scaler's lock are never held together (the
+	// scaler's evaluation reads the controller under its own lock released).
 	ipNames := c.scale.ipNames(cfg)
+	c.mu.Lock()
 	rows := make([]row, 0, len(c.targets))
 	for _, t := range c.targets {
 		cp := *t
@@ -858,7 +860,7 @@ func build(in buildInput) Report {
 	dupNames := map[string]bool{} // one name, several addresses in discovery (pod recreated)
 	var rows []row
 	ps := in.scale.planned
-	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions)
+	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created)
 	done := map[string]bool{}
 	for _, r := range in.rows {
 		name := r.t.displayName()

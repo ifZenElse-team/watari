@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
 )
@@ -387,5 +388,80 @@ func TestFinalizeReleasesHeldLegacy(t *testing.T) {
 		if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: watari-watari\n") {
 			t.Fatalf("cluster name %q: deletion must release the held cluster:\n%s", name, cm)
 		}
+	}
+}
+
+// The operator read the identifier once and the object holds the default
+// with it; then the permission is taken away (or the operator restarts
+// without it). The held value stays: the cluster does not move under a
+// working controller. A value that only looks similar is not kept.
+func TestHeldDefaultWithIDKeptWithoutIdentifier(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setKubeSystem(testKubeUID)
+	eng.set(engineOK)
+	op := newTestOperator(t, api, eng)
+	long := "a-very-long-namespace-name-for-the-team"
+	reconcileAll(t, op, api, egressIn("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"),
+		egressIn(long, "egress-europe-primary", "uid-b", "2026-12-10T10:00:01Z"))
+	wantCluster(t, api, "watari", "watari", "watari-"+testKubeID)
+	longHeld := api.egress(t, long, "egress-europe-primary").Status.Peers.Cluster
+	if !strings.HasSuffix(longHeld, "-"+testKubeID) {
+		t.Fatalf("long default: %q", longHeld)
+	}
+
+	api.forbid["GET "+kubeSystemPath] = true
+	denied := newTestOperator(t, api, eng)
+	reconcileAll(t, denied, api, api.egress(t, "watari", "watari"), api.egress(t, long, "egress-europe-primary"))
+	wantCluster(t, api, "watari", "watari", "watari-"+testKubeID)
+	wantCluster(t, api, long, "egress-europe-primary", longHeld)
+
+	for held, want := range map[string]bool{
+		"watari-3fa9c1": true, "watari-000000": true,
+		"watari-3fa9c": false, "watari-3fa9cz": false, "other-3fa9c1": false, "watari3fa9c1": false, "3fa9c1": false,
+	} {
+		if got := heldDefaultWithID(held, "watari", "watari"); got != want {
+			t.Errorf("heldDefaultWithID(%q) = %v, want %v", held, got, want)
+		}
+	}
+}
+
+// "Forbidden" is not for ever: the operator asks for the identifier again
+// every kubeIDRetry (not on every reconciliation) and says "no identifier"
+// once.
+func TestClusterIDForbiddenRetried(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setKubeSystem(testKubeUID)
+	api.forbid["GET "+kubeSystemPath] = true
+	op := newTestOperator(t, api, eng)
+	var logs bytes.Buffer
+	op.log = slog.New(slog.NewTextHandler(&logs, nil))
+	now := op.now()
+	op.now = func() time.Time { return now }
+	resolve := func() string {
+		t.Helper()
+		if err := op.resolveKubeID(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return op.kubeID()
+	}
+	if id := resolve(); id != "" {
+		t.Fatalf("identifier despite 403: %q", id)
+	}
+	now = now.Add(kubeIDRetry)
+	if id := resolve(); id != "" { // asked again, still forbidden
+		t.Fatalf("identifier despite 403: %q", id)
+	}
+	if n := strings.Count(logs.String(), "no cluster identifier"); n != 1 {
+		t.Fatalf("the log line about the missing identifier: %d times", n)
+	}
+	api.mu.Lock()
+	delete(api.forbid, "GET "+kubeSystemPath)
+	api.mu.Unlock()
+	if id := resolve(); id != "" {
+		t.Fatalf("asked again before kubeIDRetry passed: %q", id)
+	}
+	now = now.Add(kubeIDRetry)
+	if id := resolve(); id != testKubeID {
+		t.Fatalf("identifier after the permission was given: %q, want %q", id, testKubeID)
 	}
 }
