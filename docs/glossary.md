@@ -49,7 +49,7 @@ Kubernetes condition and event reasons) are never translated.
 | planned change | плановое изменение | an expected, temporary change: an instance starting, updating or waiting for a node |
 | under maintenance | на обслуживании | a node or instance taken out on purpose (cordon, a maintenance taint) |
 | closed by a taint | закрыта по taint | a node that got a taint without maintenance markers: no new instances on it |
-| control-plane node | мастер-нода | a node with the control-plane role taint: not for instances, never "under maintenance" |
+| control-plane node | нода control plane | a node with the control-plane role taint: not for instances, never "under maintenance" |
 | requested (instances) | запрошено (копий) | the number asked for (`spec.copies.count`), as opposed to the number the nodes can take |
 | reload | перечитывание | re-reading the config and key files without a restart |
 | notification | оповещение | a Telegram message from an instance |

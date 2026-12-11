@@ -47,7 +47,7 @@ func init() {
 		"scaling.node.not_ready":      "не готова (Ready={status})",
 		"scaling.node.cordon":         "cordon (unschedulable)",
 		"scaling.node.taint":          "taint {taint} (шаблон пода не терпит)",
-		"scaling.node.control_plane":  "мастер-нода (taint {taint}, шаблон пода не терпит)",
+		"scaling.node.control_plane":  "нода control plane (taint {taint}, шаблон пода не терпит)",
 		"scaling.node.label_selector": "нет метки {key}={value} (scaling.node_selector)",
 		"scaling.node.label_pod":      "нет метки {key}={value} (nodeSelector пода)",
 		"scaling.node.affinity":       "не подходит под обязательную nodeAffinity пода",
