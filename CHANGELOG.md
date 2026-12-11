@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Fixed: a raw value in a text for people** ("…; verifying n1 —
+  {rollout.verify.healthy map[for:map[duration_ms:54643 style:0] …]}" in the
+  `planned_change` note, the rollout phase, the web UI). A text that carries
+  another message as a parameter (the verification state with its durations,
+  the desired number in a scaling action) and was rebuilt from its code a
+  second time in the same process (a follower renders the leader's rollout in
+  its own language and then in the reader's) printed that parameter as a Go
+  value. Nested messages, durations and numbers now render the same whether
+  the codes came over JSON or stayed in memory.
 - **Fixed: a recreated instance pod of the released version looked like a
   rollout.** Deleting an instance pod (by hand, a drain) made the controller
   count the terminating pod as "outdated": the rollout went `promoting`, then
