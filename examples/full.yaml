@@ -14,7 +14,7 @@ metadata:
 spec:
   image:
     repository: ""                # empty: the operator image (default)
-    tag: ""                       # another instance version: a rollout with a canary and a promotion gate
+    # tag: v1.8.0                 # not set (default): the tag of the operator image; another instance version: a rollout with a canary and a promotion gate
     pullPolicy: IfNotPresent
   imagePullSecrets: []            # [{name: registry-credentials}]
   logLevel: info
@@ -109,7 +109,8 @@ spec:
       annotations: {}
     networkPolicy:
       enabled: true               # (default) turn off only if the CNI does not support NetworkPolicy
-      from:
+      allowSameNamespace: true    # (default) pods of this namespace may use the proxy; false: only "from"
+      from:                       # who else may use it (added to the own namespace)
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: apps}
 
@@ -122,7 +123,7 @@ spec:
     canary: ""
 
   notifications:
-    language: ""                  # language of the Telegram notifications and the alert; empty: spec.language
+    language: en                  # language of the Telegram notifications and the alert: en | ru; not set: spec.language
     telegram:
       tokenSecretRef: {name: watari-telegram, key: token}
       chatID: "-1000000000000"

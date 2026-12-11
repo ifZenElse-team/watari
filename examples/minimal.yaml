@@ -1,7 +1,8 @@
-# Minimal Egress: two proxy instances, one AmneziaWG VPN server with a peers
+# Minimal Egress: one proxy instance, one AmneziaWG VPN server with a bannin
 # agent. Tunnel keys are generated in the instances; the controller registers
 # the slots on the server. Addresses and keys are placeholders (example.com,
-# RFC 5737). A Russian variant: examples/minimal.ru.yaml.
+# RFC 5737): replace the three marked values with those of your server. A
+# Russian variant: examples/minimal.ru.yaml.
 #
 # Create it in the namespace where the egress should live (kubectl -n <ns>
 # apply -f ...; the operator itself lives in its own namespace). Then take
@@ -9,23 +10,31 @@
 # operator makes it up: "<name>-<id>" or "<namespace>-<name>-<id>", where
 # <id> identifies your Kubernetes cluster, for example "watari-3fa9c1")
 #   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# and add them to the bannin agent: clients[].public_key_sha256 and clients[].clusters.
+# and register them at the bannin agent (on the VPN server, as root):
+#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1
 apiVersion: watari.ifzenelse.space/v1alpha1
 kind: Egress
 metadata:
   name: watari
 spec:
   copies:
-    count: 2
+    # One instance per node (a hard rule), on nodes without a NoSchedule
+    # taint: a one-node cluster (kind, k3d, minikube) runs exactly one. Raise
+    # it on a cluster with more nodes; 2 or more keep the proxy up while one
+    # instance restarts.
+    count: 1
   servers:
     - name: vpn-1
-      endpoint: vpn-1.example.com:51820     # AmneziaWG server address
-      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # `bannin check` or [Peer] PublicKey
+      endpoint: vpn-1.example.com:51820     # replace: the AmneziaWG server address (UDP)
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # replace: `bannin check` or [Peer] PublicKey
       agent:
         url: https://vpn-1.example.com:7443
-        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # `bannin fingerprint` on the server
-  proxy:
-    networkPolicy:
-      from:                                 # who may use the proxy (besides its own namespace)
-        - namespaceSelector:
-            matchLabels: {egress-access: "true"}
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # replace: `bannin fingerprint` on the server
+  # The proxy is open to the pods of this object's own namespace (a
+  # NetworkPolicy). To admit other namespaces as well, list them here; they
+  # are added to the own namespace:
+  # proxy:
+  #   networkPolicy:
+  #     from:
+  #       - namespaceSelector:
+  #           matchLabels: {kubernetes.io/metadata.name: apps}

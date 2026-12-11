@@ -1,6 +1,7 @@
-# Минимальный Egress (русский вариант examples/minimal.yaml): две копии-прокси, один VPN-сервер AmneziaWG с агентом
-# peers. Ключи туннелей рождаются в копиях, места на сервере заводит
-# контроллер копий. Адреса и ключи — заглушки (example.com, RFC 5737).
+# Минимальный Egress (русский вариант examples/minimal.yaml): одна копия-прокси, один VPN-сервер AmneziaWG с агентом
+# bannin. Ключи туннелей рождаются в копиях, места на сервере заводит
+# контроллер копий. Адреса и ключи — заглушки (example.com, RFC 5737):
+# замените три отмеченных значения значениями своего сервера.
 #
 # Создать в том namespace, где должен жить выход (kubectl -n <ns> apply -f ...;
 # сам оператор живёт в своём namespace). Затем отпечаток клиента контроллера
@@ -8,7 +9,8 @@
 # «<namespace>-<имя>-<id>», где <id> обозначает ваш кластер Kubernetes,
 # например «watari-3fa9c1») —
 #   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# добавить агенту bannin: clients[].public_key_sha256 и clients[].clusters.
+# зарегистрировать у агента bannin (на VPN-сервере, от root):
+#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1
 apiVersion: watari.ifzenelse.space/v1alpha1
 kind: Egress
 metadata:
@@ -16,16 +18,23 @@ metadata:
 spec:
   language: ru                              # тексты копий и контроллера на русском (/status, веб-интерфейс, Telegram)
   copies:
-    count: 2
+    # На ноде не больше одной копии (жёсткое правило), и только на нодах без
+    # отметки (taint) NoSchedule: в кластере из одной ноды (kind, k3d,
+    # minikube) работает ровно одна. В кластере с несколькими нодами
+    # увеличьте: с 2 и более прокси доступен, пока одна копия перезапускается.
+    count: 1
   servers:
     - name: vpn-1
-      endpoint: vpn-1.example.com:51820     # адрес сервера AmneziaWG
-      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # `bannin check` или [Peer] PublicKey
+      endpoint: vpn-1.example.com:51820     # заменить: адрес сервера AmneziaWG (UDP)
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # заменить: `bannin check` или [Peer] PublicKey
       agent:
         url: https://vpn-1.example.com:7443
-        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # `bannin fingerprint` на сервере
-  proxy:
-    networkPolicy:
-      from:                                 # кто может ходить в прокси (кроме своего namespace)
-        - namespaceSelector:
-            matchLabels: {egress-access: "true"}
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # заменить: `bannin fingerprint` на сервере
+  # Прокси открыт подам своего namespace объекта (NetworkPolicy). Чтобы
+  # пустить ещё и другие namespace, перечислите их здесь — они добавляются к
+  # своему namespace:
+  # proxy:
+  #   networkPolicy:
+  #     from:
+  #       - namespaceSelector:
+  #           matchLabels: {kubernetes.io/metadata.name: apps}
