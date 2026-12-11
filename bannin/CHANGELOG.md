@@ -140,6 +140,11 @@ Fixes after the code and security review:
   `clientsTable` could be left truncated. The script now gets the sha256 of
   the new content and verifies the temporary file before the rename; on a
   mismatch nothing is written (the change is finished by reconciliation).
+- **Fixed: `allocation: after_last` refused new slots with a nearly empty
+  pool.** Once the highest address of the subnet was in use, every new slot
+  got `address_pool_exhausted`. The allocation now wraps around and takes the
+  lowest free address; the section with the highest address still stays last
+  in `awg0.conf`.
 
 ### Added
 

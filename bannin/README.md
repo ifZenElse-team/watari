@@ -192,8 +192,10 @@ How the agent copes:
   section with the highest address stays last in the file (a new section with
   a lower address goes before the last `[Peer]` section). So the app never
   hands a person an address already in use. Holes left by deleted clients are
-  not reused (`lowest_free` reuses them; safe only if people do not create
-  clients with the app on this server). The network address, the interface
+  not reused while there is an address above the highest used one; once the
+  top of the subnet is taken, the lowest free address is given (`lowest_free`
+  always reuses holes; safe only if people do not create clients with the app
+  on this server). The network address, the interface
   address, `.1` and the broadcast address are never assigned; the first
   address is `.2`, as in the app.
 - **File formats exactly as the app writes them:** `[Peer]` / `PublicKey` /
