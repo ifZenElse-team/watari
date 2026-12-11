@@ -1322,6 +1322,11 @@ Egress, потом namespace) (пока оператор работает; бе�
 (JSON); метрики оператора `egress_operator_reconciles_total{result}`,
 `egress_operator_egresses`, `egress_operator_leader` и всё, что отдают
 контроллер и копии (ниже).
+Если в кластере есть другой CRD вида `Egress` (во множественном числе
+`egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea,
+`kubectl` может понять `egress` как его: тогда пишите в командах этого
+документа полное имя `egresses.watari.ifzenelse.space`
+(`kubectl get egresses.watari.ifzenelse.space -A`).
 
 ### Метрики
 

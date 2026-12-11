@@ -256,6 +256,9 @@ notes() {
   fi
 }
 if notes "examples/minimal.yaml"; then
+  # The jsonpath command is printed as it is typed: a literal \n inside the
+  # quotes, on the same line, not a line break.
+  notes "{.status.peers.cluster}{\"\\n\"}'"
   notes "deploy/crd/egresses.yaml" --set crds.enabled=false
   notes "watch.namespaces (team-a) is ignored" --set 'watch.namespaces[0]=team-a'
   notes "namespaces: team-a,team-b" -f "$CH/ci/list-values.yaml"
