@@ -2,142 +2,146 @@
 
 ## Unreleased
 
-- **Wording under the operator:**
-  - The web UI warning "N instances requested, M can be placed" named both
-    `spec.copies.count` and `scaling.count`; it now names only the setting
-    the reader edits: `spec.copies.count` of the Egress object under the
-    operator (`scaling.setting_names: egress`), `scaling.count` otherwise —
-    as the other scaling texts do.
-  - `/check?release=` said "git has version …" for an operator-managed
-    installation, where the target version comes from the Egress object; it
-    now says "the Egress object has version …, … required" there.
-  - `status.message` of an Egress said "3 of 3 instances ready" while
-    `READY` showed `3/4` (ready of requested); when the requested number
-    differs from the number the controller keeps, the message now names it:
-    "3 of 3 instances ready (4 requested)".
-  - docs/operator.md: the two overlapping sections "Who may create Egress
-    objects" and "Who may write Egress objects" are one, "Who may create and
-    change Egress objects", in "Permissions and threat model"; the chart
-    README, `values.yaml` and SECURITY.md link to it.
-- **Tests: no timing-sensitive tests.** Tests of the notifier, the tunnel
-  pool, the proxy, the controller and the bannin API that depended on
-  narrow real-time windows (a sleep, a 200–500 ms Redis, probe or poll
-  timeout, a fixed 5 s wait) failed now and then on slow CI runners and on
-  loaded machines; they now wait for the condition itself with a generous
-  deadline (`internal/testwait`, scalable with
-  `WATARI_TEST_TIMEOUT_SCALE`), drive timers themselves, or use generous
-  timeouts where the timeout is not what is tested.
+### Fixed
 
-- **Fixed: a switch from fixed to daemonset briefly showed `degraded`.** The
-  controller creates the DaemonSet and Kubernetes starts its pods at once; a
-  poll cycle that saw the new instances ("<node> is not ready: no healthy
-  tunnels") before the next scaling evaluation had no planned transition for
-  them yet, so one report (and the Egress status for some seconds) said
-  `degraded` before "a planned change is in progress". The DaemonSet
-  instances of a mode switch are now part of the switch from their first
-  appearance in a report.
-- **Fixed: a raw value in a text for people** ("…; verifying n1 —
-  {rollout.verify.healthy map[for:map[duration_ms:54643 style:0] …]}" in the
-  `planned_change` note, the rollout phase, the web UI). A text that carries
-  another message as a parameter (the verification state with its durations,
-  the desired number in a scaling action) and was rebuilt from its code a
-  second time in the same process (a follower renders the leader's rollout in
-  its own language and then in the reader's) printed that parameter as a Go
-  value. Nested messages, durations and numbers now render the same whether
-  the codes came over JSON or stayed in memory.
-- **Fixed: a recreated instance pod of the released version looked like a
-  rollout.** Deleting an instance pod (by hand, a drain) made the controller
-  count the terminating pod as "outdated": the rollout went `promoting`, then
-  `verify` ("rollout vX: promoting, updated 3 of 3; verifying <instance>") for
-  the pause time, and a "done" entry was added to the rollout history,
-  although no version was changing. This showed whenever the controller did
-  not remember a finished rollout of that version (after a controller
-  restart or a mode switch). A terminating pod of the target version is now
-  an instance on the target version whose pod is being recreated: the
-  rollout stays `idle`/`done`, the restart is covered by the ordinary start
-  grace.
-- **Fixed: a controller restart in the middle of a rollout could show the
-  rollout as `stopped`.** The memory of which instances had passed
-  verification is per process; after all controller replicas restarted, a
-  canary older than `rollout.verify_timeout` whose tunnel had come back less
-  than the soak time ago was declared failed at once. A pod first seen after
-  its verification time is now verified again from that moment.
-- **Fixed (controller), smaller things:**
-  - Kubernetes API data counted as fresh for as long as a watch looked open,
-    whatever `scaling.kubernetes.stale_after` said; a connection that died
-    silently stayed "fresh" until the stream deadline, and the immediate
-    deletion of slots of instances stopped as planned relied on it. Data is
-    now fresh only if it was confirmed (a list, an event, a bookmark, a watch
-    opened or ended) within `stale_after`; a watch is reopened every
-    `stale_after/2` (at most a minute), so a healthy quiet one stays fresh;
-  - if the Kubernetes API client could not be created at start (for example
-    the CA file was not mounted yet), scaling stayed off until the settings
-    changed; it is retried with a growing pause (2 s to 1 min);
-  - a join token file that exists but cannot be read (permissions, not a
-    token) looked like "no token" and the controller silently never
-    registered; it is now `agent.join.state: failed` with the code
-    `join_token_unreadable` and the `agent_join_failed` issue names the file.
-- **Fixed: `watari -check` failed on every configuration with a managed
-  upstream.** It tried to read a key file for each upstream, also for
-  `key_source: managed`, which has none (the controller delivers the key).
-  Managed upstreams are now listed as such and not read; key file upstreams
-  are checked as before.
-- **Fixed (operator): the default peers cluster no longer moves when the
-  cluster identifier stops being readable.** An object that held the default
-  with the identifier (`<base>-<6 hex>`) lost it and got the identifier-less
-  default when the operator could no longer read the `kube-system` namespace
-  (RBAC tightened, `controllerNodeAccess: false`), which changes the slots at
-  the VPN servers under a working controller. Such a held value is now kept
-  while there is neither an identifier nor a cluster name. An operator that
-  was refused the identifier (403) asks again every 5 minutes instead of
-  never until restart; the warning is still logged once.
-- **Fixed (operator): the instances' PodDisruptionBudget dropped to
-  `minAvailable: 1` in daemonset mode whenever the controller was unreachable
-  or had just started.** The budget is "expected instances − 1" by the
-  controller's number; without a live report the number was taken as unknown.
-  The last number the controller told is now kept (in the operator's memory
-  and, across an operator restart, from `status.copies.desired`): the budget
-  is never lowered for lack of data.
-- **Fixed (operator), smaller things:**
-  - while the controller is silent (restart, unreachable), `status.peers`
-    keeps `servers`, `serversReachable` and `clientKeyFingerprint` instead of
-    showing them empty;
-  - a generated Secret (`<name>-peers-client`, the web UI session key) that
-    was deleted is created again within a minute, not only after an operator
-    restart (pods no longer hang in `ContainerCreating`); a recreated client
-    key pair is a new key, announced by the `ClientKeyGenerated` event;
-  - events about a status change are written after the status is stored, so
-    a write conflict (409) no longer repeats them;
-  - `/readyz` of the operator answers 200 only after the Egress kind was
-    listed successfully once: with the CRD missing the operator pod stays
-    not ready and `helm install --wait` shows it.
-- **Fixed: operator leader election.** A leader whose requests to the API
-  hung (the client timeout is 15 s, the renew deadline 10 s) kept leading
-  about 16 s too long; every attempt is now cut at the renew deadline. A lease
-  lost and acquired again could run two copies of the leader's work in one
-  process; the previous one is now waited for. The expiry of another
-  replica's lease was judged by comparing the holder's clock with the local
-  one, so a clock skew above 15 s took a live lease away; the lease now
-  expires when its record has not changed for the lease duration by the local
-  clock (as in client-go; a replica that starts next to an abandoned lease
-  therefore waits one lease duration, 15 s, before taking it). On a stop the
-  leader's work is cancelled and finished before the lease is released, not
-  after.
-- **Fixed: the operator could give a peers cluster to a second object right
-  after its start.** The conflict check read the list of Egress objects before
-  every watched namespace had been listed (`watch.mode: list`), and a new
-  leadership term started its workers on the queue and cache of the previous
-  one. An object reconciled before the namespace of the cluster's holder was
-  listed got the cluster, and its controller deleted the holder's slots at
-  the VPN servers as orphans. Objects with managed servers are now reconciled
-  only after every watched namespace has been listed by the current leader
-  (a namespace that cannot be listed holds them back; the operator log names
-  it), and a leadership term starts with an empty cache and queue.
-- **Fixed: the controller could hang for good (deadlock).** A report (the
-  poll loop, `/status`, `/healthz`, metrics) took the controller lock and then
-  the scaler's, a scaling evaluation took them in the opposite order; when the
-  two overlapped, the poll loop, `/status` and `/healthz` stopped answering
-  until the pod was restarted. The two locks are no longer held together.
+- **Fixed: `helm upgrade --reuse-values` from an earlier chart failed.** An
+  upgrade of a release of 1.8.0-rc.7 (or 1.7.0) with only `clusterName` set
+  stopped at "egress.* is no longer supported": `--reuse-values` renders the
+  new chart with the values of the old one, its defaults included, so the
+  old `egress:` block (`create: false`, empty `spec`) was there although
+  nobody had set it, and the values added in 1.8.0 (`serviceAccount`,
+  `pdb`, the security contexts and others) were missing. Now:
+  - `egress.*` fails the install only when it asks for something:
+    `egress.create: true` or a non-empty `egress.spec`; the rest of the
+    block is ignored. `clusterWide` fails only when it disagrees with
+    `watch.mode` (`true`: `all`, `false`: `own`);
+  - values of a chart before 1.8.0 get the values added since with the
+    defaults of `values.yaml` (a value that is set is never changed), so
+    such an upgrade renders exactly what the current defaults give;
+  - `hack/chart-test.sh` renders the chart with the `values.yaml` of the
+    charts 1.6.0, 1.7.0 and 1.8.0-rc.7 (`charts/watari/tests/previous`),
+    both as `--reuse-values` does and with `-f`, and compares.
+
+  `--reset-then-reuse-values` (Helm ≥ 3.14) stays the recommended way: it
+  takes the new defaults; with `--reuse-values` a changed default keeps its
+  old value (`uiIngress.host`). `docs/operator.md`, "Upgrade", and the chart
+  README say so.
+- Documentation: the `global.imageRegistry` example uses the chart's
+  placeholder image (`registry.example.com/watari` →
+  `<imageRegistry>/watari`).
+
+## v1.8.0-rc.8 — 2026-12-12
+
+### Security
+
+- **Security: parameters delivered to an instance can no longer replace the
+  far-side DNS under the operator.** `PUT /v1/tunnels/{upstream}` on the
+  instance's service port has no authentication (the NetworkPolicy closes
+  it), and the instance used the DNS servers of the delivered parameters
+  whenever `tunnels.dns` was not set — which the operator left unset unless
+  `spec.tunnels.dns` was given. Whoever reached the port (a cluster without
+  NetworkPolicy support) could repeat a delivery with other DNS servers and
+  have the destination names of that upstream resolved by them. Now:
+  - the operator always writes `tunnels.dns` for an object with managed
+    servers: `spec.tunnels.dns`, or the built-in `1.1.1.1, 1.0.0.1` when it
+    is empty. **Behaviour change:** an object with an empty
+    `spec.tunnels.dns` used the DNS servers its bannin agent reports
+    (`server.dns` of the agent, `1.1.1.1, 1.0.0.1` unless changed there); if
+    your agent reports other servers and you want them, write them into
+    `spec.tunnels.dns`, or set the new `spec.tunnels.dnsFromServer: true`
+    (the previous behaviour; only with the NetworkPolicy in force). Objects
+    with key files only are unchanged (the `DNS` line of the key file);
+  - the instance's `/status` shows the DNS of the applied parameters:
+    `upstreams[].managed.server_dns`, and the controller compares it with
+    the agent's: parameters that differ only in DNS are delivered again
+    (an instance that does not report the field is not compared);
+  - `SECURITY.md` and the threat-model texts no longer claim that
+    substituting DNS never works: it does not when `tunnels.dns` is set.
+- **Security: the operator refuses unsafe security contexts of the
+  instances.** `spec.copies.securityContext` and `podSecurityContext` are
+  passed to the instance pods as written (the CRD keeps them schemaless), so
+  whoever could write an Egress could ask for a privileged pod. **Behaviour
+  change — an existing Egress can be rejected after the upgrade:** an object
+  whose `spec.copies.securityContext` has `privileged: true`,
+  `allowPrivilegeEscalation: true`, a non-empty `capabilities.add`, a
+  `procMount` other than `Default`, `seccompProfile.type: Unconfined`,
+  `appArmorProfile.type: Unconfined` or `windowsOptions.hostProcess: true`,
+  or whose `spec.copies.podSecurityContext` has one of the last three, is no
+  longer applied: `Reconciled=False`, reason `InvalidSpec`, the field named
+  in the message, a Warning event. Its running pods are not touched, but no
+  later change of the object reaches them until the field is removed or the
+  cluster administrator starts the operator with
+  `-allow-unsafe-security-context` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT=true`,
+  chart value `allowUnsafeSecurityContext`). `runAsUser: 0` and a context
+  that leaves `allowPrivilegeEscalation` out are not refused. The
+  documentation now says plainly that write access to Egress objects equals
+  administering the namespace (any image, any Secret of the namespace
+  mounted) and recommends Pod Security Admission `restricted` there.
+- **Security: the admission policies constrain the controller's DaemonSet
+  pod template** (`admissionPolicy.enabled`). The controller policy checked
+  only the owner annotation, the set label and the `-node` name, so a stolen
+  controller token could create a privileged `hostNetwork` DaemonSet. Its
+  pod template is now held to the rules of the operator's pod templates (no
+  host namespaces, `hostPath`, privileged or init containers) and must have
+  `automountServiceAccountToken: false` and no ServiceAccount of its own.
+  Both policies additionally deny `allowPrivilegeEscalation: true`, anything
+  in `capabilities.add`, a `procMount` other than `Default` and `Unconfined`
+  seccomp/AppArmor profiles (fields and the legacy AppArmor annotation).
+  With the policies on, an Egress with such a `spec.copies.securityContext`
+  is denied at apply time (`ApplyFailed`) even when the operator runs with
+  `allowUnsafeSecurityContext`. The "what remains" paragraph of
+  `docs/operator.md` says what a stolen controller token can still do.
+- **Security: web UI cookies behind a TLS gateway.** New setting
+  `ui.secure_cookies` (`spec.ui.secureCookies`): `auto` (the default, as
+  before: `Secure` when a trusted proxy says the request is HTTPS), `always`,
+  `never`. In `auto`, the first login that arrives with `X-Forwarded-Proto:
+  https` from an address outside `ui.trusted_proxies` is logged as a warning
+  naming the address: without that setting the cookie has no `Secure` and
+  the login attempt limit counts every client as the gateway. The
+  documentation now requires `trustedProxies` whenever the UI is published
+  through an Ingress or Gateway.
+- **Security: a web UI logout ends the session on every controller
+  replica.** A logout was remembered only by the replica that served it, so
+  a copied cookie stayed valid on the other replica until `session_ttl`. The
+  replica now passes the logout to the addresses behind `replicas.dns`
+  (`POST /internal/revoke` on the UI port, signed with the session key; the
+  endpoint accepts nothing without the signature). Not covered: a replica
+  unreachable for three attempts (a warning in the log) or started after the
+  logout.
+- **Security: proxy limits against one client taking the whole instance.**
+  Both new limits are opt-in hardening: not set (or `0`), the proxy behaves
+  as before.
+  - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
+    concurrent connections of one client address (IPv6: a /64). A client
+    over it gets HTTP 503 with the reason or a SOCKS5 "general failure"
+    reply, counted as `result="client_limit"` in
+    `egress_proxy_connections_total` and logged once per 10 s. Recommended:
+    about half of `max_connections` (512 with the default 1024), unless all
+    clients reach the proxy from one address (a NodePort/LoadBalancer
+    Service without the client address) or one client pod needs most of the
+    connections.
+  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`):
+    a plain HTTP request to a destination that accepts it and never answers
+    hangs until the client gives up; with the timeout set it ends with 504.
+    Not set by default because a non-streaming request to an LLM API can
+    wait minutes for its headers; set it above the slowest such request
+    (for example `10m`), or `60s` when no client makes such requests.
+  - SOCKS5 clients refused over `max_connections` also get a failure reply
+    instead of a closed connection.
+- **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile
+  frontend (`docker/dockerfile:1`) and the builder image
+  (`golang:1.27.5-alpine`) by digest, so a moved tag cannot change what is
+  built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
+  older Go 1.27.x switches to the release CI uses instead of carrying the
+  standard library advisories fixed since.
+- **Security (documentation): the controller replicas do not authenticate
+  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
+  says what a pod with the controller's labels in the namespace of an
+  Egress can do (pose as the leader, reach the service port of the
+  instances: denial of service) and what it cannot. No change in behaviour.
+
+### Changed
+
 - **Fixed: an upgrade no longer hands a new configuration to pods of the
   previous version.** The operator rewrote the instance and controller
   ConfigMaps in the format of its own version at once, while the pods were
@@ -264,111 +268,165 @@
     when a finalizer hangs), GitOps (Flux, Argo CD, fields owned by the
     controllers, promotion), scrape configuration and alerts, what an
     instance restart does to long connections.
-- **Security: parameters delivered to an instance can no longer replace the
-  far-side DNS under the operator.** `PUT /v1/tunnels/{upstream}` on the
-  instance's service port has no authentication (the NetworkPolicy closes
-  it), and the instance used the DNS servers of the delivered parameters
-  whenever `tunnels.dns` was not set — which the operator left unset unless
-  `spec.tunnels.dns` was given. Whoever reached the port (a cluster without
-  NetworkPolicy support) could repeat a delivery with other DNS servers and
-  have the destination names of that upstream resolved by them. Now:
-  - the operator always writes `tunnels.dns` for an object with managed
-    servers: `spec.tunnels.dns`, or the built-in `1.1.1.1, 1.0.0.1` when it
-    is empty. **Behaviour change:** an object with an empty
-    `spec.tunnels.dns` used the DNS servers its bannin agent reports
-    (`server.dns` of the agent, `1.1.1.1, 1.0.0.1` unless changed there); if
-    your agent reports other servers and you want them, write them into
-    `spec.tunnels.dns`, or set the new `spec.tunnels.dnsFromServer: true`
-    (the previous behaviour; only with the NetworkPolicy in force). Objects
-    with key files only are unchanged (the `DNS` line of the key file);
-  - the instance's `/status` shows the DNS of the applied parameters:
-    `upstreams[].managed.server_dns`, and the controller compares it with
-    the agent's: parameters that differ only in DNS are delivered again
-    (an instance that does not report the field is not compared);
-  - `SECURITY.md` and the threat-model texts no longer claim that
-    substituting DNS never works: it does not when `tunnels.dns` is set.
-- **Security: the operator refuses unsafe security contexts of the
-  instances.** `spec.copies.securityContext` and `podSecurityContext` are
-  passed to the instance pods as written (the CRD keeps them schemaless), so
-  whoever could write an Egress could ask for a privileged pod. **Behaviour
-  change — an existing Egress can be rejected after the upgrade:** an object
-  whose `spec.copies.securityContext` has `privileged: true`,
-  `allowPrivilegeEscalation: true`, a non-empty `capabilities.add`, a
-  `procMount` other than `Default`, `seccompProfile.type: Unconfined`,
-  `appArmorProfile.type: Unconfined` or `windowsOptions.hostProcess: true`,
-  or whose `spec.copies.podSecurityContext` has one of the last three, is no
-  longer applied: `Reconciled=False`, reason `InvalidSpec`, the field named
-  in the message, a Warning event. Its running pods are not touched, but no
-  later change of the object reaches them until the field is removed or the
-  cluster administrator starts the operator with
-  `-allow-unsafe-security-context` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT=true`,
-  chart value `allowUnsafeSecurityContext`). `runAsUser: 0` and a context
-  that leaves `allowPrivilegeEscalation` out are not refused. The
-  documentation now says plainly that write access to Egress objects equals
-  administering the namespace (any image, any Secret of the namespace
-  mounted) and recommends Pod Security Admission `restricted` there.
-- **Security: the admission policies constrain the controller's DaemonSet
-  pod template** (`admissionPolicy.enabled`). The controller policy checked
-  only the owner annotation, the set label and the `-node` name, so a stolen
-  controller token could create a privileged `hostNetwork` DaemonSet. Its
-  pod template is now held to the rules of the operator's pod templates (no
-  host namespaces, `hostPath`, privileged or init containers) and must have
-  `automountServiceAccountToken: false` and no ServiceAccount of its own.
-  Both policies additionally deny `allowPrivilegeEscalation: true`, anything
-  in `capabilities.add`, a `procMount` other than `Default` and `Unconfined`
-  seccomp/AppArmor profiles (fields and the legacy AppArmor annotation).
-  With the policies on, an Egress with such a `spec.copies.securityContext`
-  is denied at apply time (`ApplyFailed`) even when the operator runs with
-  `allowUnsafeSecurityContext`. The "what remains" paragraph of
-  `docs/operator.md` says what a stolen controller token can still do.
-- **Security: web UI cookies behind a TLS gateway.** New setting
-  `ui.secure_cookies` (`spec.ui.secureCookies`): `auto` (the default, as
-  before: `Secure` when a trusted proxy says the request is HTTPS), `always`,
-  `never`. In `auto`, the first login that arrives with `X-Forwarded-Proto:
-  https` from an address outside `ui.trusted_proxies` is logged as a warning
-  naming the address: without that setting the cookie has no `Secure` and
-  the login attempt limit counts every client as the gateway. The
-  documentation now requires `trustedProxies` whenever the UI is published
-  through an Ingress or Gateway.
-- **Security: a web UI logout ends the session on every controller
-  replica.** A logout was remembered only by the replica that served it, so
-  a copied cookie stayed valid on the other replica until `session_ttl`. The
-  replica now passes the logout to the addresses behind `replicas.dns`
-  (`POST /internal/revoke` on the UI port, signed with the session key; the
-  endpoint accepts nothing without the signature). Not covered: a replica
-  unreachable for three attempts (a warning in the log) or started after the
-  logout.
-- **Security: proxy limits against one client taking the whole instance.**
-  Both new limits are opt-in hardening: not set (or `0`), the proxy behaves
-  as before.
-  - `proxy.max_connections_per_client` (`spec.proxy.maxConnectionsPerClient`):
-    concurrent connections of one client address (IPv6: a /64). A client
-    over it gets HTTP 503 with the reason or a SOCKS5 "general failure"
-    reply, counted as `result="client_limit"` in
-    `egress_proxy_connections_total` and logged once per 10 s. Recommended:
-    about half of `max_connections` (512 with the default 1024), unless all
-    clients reach the proxy from one address (a NodePort/LoadBalancer
-    Service without the client address) or one client pod needs most of the
-    connections.
-  - `proxy.response_header_timeout` (`spec.proxy.responseHeaderTimeout`):
-    a plain HTTP request to a destination that accepts it and never answers
-    hangs until the client gives up; with the timeout set it ends with 504.
-    Not set by default because a non-streaming request to an LLM API can
-    wait minutes for its headers; set it above the slowest such request
-    (for example `10m`), or `60s` when no client makes such requests.
-  - SOCKS5 clients refused over `max_connections` also get a failure reply
-    instead of a closed connection.
-- **Security: build inputs pinned.** `deploy/Dockerfile` pins the Dockerfile
-  frontend (`docker/dockerfile:1`) and the builder image
-  (`golang:1.27.5-alpine`) by digest, so a moved tag cannot change what is
-  built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
-  older Go 1.27.x switches to the release CI uses instead of carrying the
-  standard library advisories fixed since.
-- **Security (documentation): the controller replicas do not authenticate
-  each other.** The threat model (`docs/operator.md`, `SECURITY.md`) now
-  says what a pod with the controller's labels in the namespace of an
-  Egress can do (pose as the leader, reach the service port of the
-  instances: denial of service) and what it cannot. No change in behaviour.
+- Chart: `egress.create` and the other `egress.*` values are removed (see
+  "Chart and installation" above for how to keep an object a release
+  created).
+- **Instance draining follows `spec.copies.terminationGracePeriodSeconds`.**
+  The operator wrote `shutdown.timeout: 25s` whatever the grace period, so
+  raising it did not give open connections more time. The timeout is now
+  the grace period minus the 5 s `preStop` sleep and 5 s to exit, at least
+  25 s (the default 35 s gives 25 s as before).
+
+### Added
+
+- **Added: TLS to the Redis of the notification queue.**
+  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
+  `insecure_skip_verify`, off by default) and
+  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
+  `insecureSkipVerify`; the block present means TLS on). The server
+  certificate is verified against the CA file (or the system roots) and the
+  host of the address unless `insecure_skip_verify` is set explicitly; TLS
+  settings without `enabled: true` are a configuration error. Without TLS
+  the Redis password and the notification texts cross the cluster network
+  in the clear, as before.
+
+### Fixed
+
+- **Wording under the operator:**
+  - The web UI warning "N instances requested, M can be placed" named both
+    `spec.copies.count` and `scaling.count`; it now names only the setting
+    the reader edits: `spec.copies.count` of the Egress object under the
+    operator (`scaling.setting_names: egress`), `scaling.count` otherwise —
+    as the other scaling texts do.
+  - `/check?release=` said "git has version …" for an operator-managed
+    installation, where the target version comes from the Egress object; it
+    now says "the Egress object has version …, … required" there.
+  - `status.message` of an Egress said "3 of 3 instances ready" while
+    `READY` showed `3/4` (ready of requested); when the requested number
+    differs from the number the controller keeps, the message now names it:
+    "3 of 3 instances ready (4 requested)".
+  - docs/operator.md: the two overlapping sections "Who may create Egress
+    objects" and "Who may write Egress objects" are one, "Who may create and
+    change Egress objects", in "Permissions and threat model"; the chart
+    README, `values.yaml` and SECURITY.md link to it.
+- **Tests: no timing-sensitive tests.** Tests of the notifier, the tunnel
+  pool, the proxy, the controller and the bannin API that depended on
+  narrow real-time windows (a sleep, a 200–500 ms Redis, probe or poll
+  timeout, a fixed 5 s wait) failed now and then on slow CI runners and on
+  loaded machines; they now wait for the condition itself with a generous
+  deadline (`internal/testwait`, scalable with
+  `WATARI_TEST_TIMEOUT_SCALE`), drive timers themselves, or use generous
+  timeouts where the timeout is not what is tested.
+- **Fixed: a switch from fixed to daemonset briefly showed `degraded`.** The
+  controller creates the DaemonSet and Kubernetes starts its pods at once; a
+  poll cycle that saw the new instances ("<node> is not ready: no healthy
+  tunnels") before the next scaling evaluation had no planned transition for
+  them yet, so one report (and the Egress status for some seconds) said
+  `degraded` before "a planned change is in progress". The DaemonSet
+  instances of a mode switch are now part of the switch from their first
+  appearance in a report.
+- **Fixed: a raw value in a text for people** ("…; verifying n1 —
+  {rollout.verify.healthy map[for:map[duration_ms:54643 style:0] …]}" in the
+  `planned_change` note, the rollout phase, the web UI). A text that carries
+  another message as a parameter (the verification state with its durations,
+  the desired number in a scaling action) and was rebuilt from its code a
+  second time in the same process (a follower renders the leader's rollout in
+  its own language and then in the reader's) printed that parameter as a Go
+  value. Nested messages, durations and numbers now render the same whether
+  the codes came over JSON or stayed in memory.
+- **Fixed: a recreated instance pod of the released version looked like a
+  rollout.** Deleting an instance pod (by hand, a drain) made the controller
+  count the terminating pod as "outdated": the rollout went `promoting`, then
+  `verify` ("rollout vX: promoting, updated 3 of 3; verifying <instance>") for
+  the pause time, and a "done" entry was added to the rollout history,
+  although no version was changing. This showed whenever the controller did
+  not remember a finished rollout of that version (after a controller
+  restart or a mode switch). A terminating pod of the target version is now
+  an instance on the target version whose pod is being recreated: the
+  rollout stays `idle`/`done`, the restart is covered by the ordinary start
+  grace.
+- **Fixed: a controller restart in the middle of a rollout could show the
+  rollout as `stopped`.** The memory of which instances had passed
+  verification is per process; after all controller replicas restarted, a
+  canary older than `rollout.verify_timeout` whose tunnel had come back less
+  than the soak time ago was declared failed at once. A pod first seen after
+  its verification time is now verified again from that moment.
+- **Fixed (controller), smaller things:**
+  - Kubernetes API data counted as fresh for as long as a watch looked open,
+    whatever `scaling.kubernetes.stale_after` said; a connection that died
+    silently stayed "fresh" until the stream deadline, and the immediate
+    deletion of slots of instances stopped as planned relied on it. Data is
+    now fresh only if it was confirmed (a list, an event, a bookmark, a watch
+    opened or ended) within `stale_after`; a watch is reopened every
+    `stale_after/2` (at most a minute), so a healthy quiet one stays fresh;
+  - if the Kubernetes API client could not be created at start (for example
+    the CA file was not mounted yet), scaling stayed off until the settings
+    changed; it is retried with a growing pause (2 s to 1 min);
+  - a join token file that exists but cannot be read (permissions, not a
+    token) looked like "no token" and the controller silently never
+    registered; it is now `agent.join.state: failed` with the code
+    `join_token_unreadable` and the `agent_join_failed` issue names the file.
+- **Fixed: `watari -check` failed on every configuration with a managed
+  upstream.** It tried to read a key file for each upstream, also for
+  `key_source: managed`, which has none (the controller delivers the key).
+  Managed upstreams are now listed as such and not read; key file upstreams
+  are checked as before.
+- **Fixed (operator): the default peers cluster no longer moves when the
+  cluster identifier stops being readable.** An object that held the default
+  with the identifier (`<base>-<6 hex>`) lost it and got the identifier-less
+  default when the operator could no longer read the `kube-system` namespace
+  (RBAC tightened, `controllerNodeAccess: false`), which changes the slots at
+  the VPN servers under a working controller. Such a held value is now kept
+  while there is neither an identifier nor a cluster name. An operator that
+  was refused the identifier (403) asks again every 5 minutes instead of
+  never until restart; the warning is still logged once.
+- **Fixed (operator): the instances' PodDisruptionBudget dropped to
+  `minAvailable: 1` in daemonset mode whenever the controller was unreachable
+  or had just started.** The budget is "expected instances − 1" by the
+  controller's number; without a live report the number was taken as unknown.
+  The last number the controller told is now kept (in the operator's memory
+  and, across an operator restart, from `status.copies.desired`): the budget
+  is never lowered for lack of data.
+- **Fixed (operator), smaller things:**
+  - while the controller is silent (restart, unreachable), `status.peers`
+    keeps `servers`, `serversReachable` and `clientKeyFingerprint` instead of
+    showing them empty;
+  - a generated Secret (`<name>-peers-client`, the web UI session key) that
+    was deleted is created again within a minute, not only after an operator
+    restart (pods no longer hang in `ContainerCreating`); a recreated client
+    key pair is a new key, announced by the `ClientKeyGenerated` event;
+  - events about a status change are written after the status is stored, so
+    a write conflict (409) no longer repeats them;
+  - `/readyz` of the operator answers 200 only after the Egress kind was
+    listed successfully once: with the CRD missing the operator pod stays
+    not ready and `helm install --wait` shows it.
+- **Fixed: operator leader election.** A leader whose requests to the API
+  hung (the client timeout is 15 s, the renew deadline 10 s) kept leading
+  about 16 s too long; every attempt is now cut at the renew deadline. A lease
+  lost and acquired again could run two copies of the leader's work in one
+  process; the previous one is now waited for. The expiry of another
+  replica's lease was judged by comparing the holder's clock with the local
+  one, so a clock skew above 15 s took a live lease away; the lease now
+  expires when its record has not changed for the lease duration by the local
+  clock (as in client-go; a replica that starts next to an abandoned lease
+  therefore waits one lease duration, 15 s, before taking it). On a stop the
+  leader's work is cancelled and finished before the lease is released, not
+  after.
+- **Fixed: the operator could give a peers cluster to a second object right
+  after its start.** The conflict check read the list of Egress objects before
+  every watched namespace had been listed (`watch.mode: list`), and a new
+  leadership term started its workers on the queue and cache of the previous
+  one. An object reconciled before the namespace of the cluster's holder was
+  listed got the cluster, and its controller deleted the holder's slots at
+  the VPN servers as orphans. Objects with managed servers are now reconciled
+  only after every watched namespace has been listed by the current leader
+  (a namespace that cannot be listed holds them back; the operator log names
+  it), and a leadership term starts with an empty cache and queue.
+- **Fixed: the controller could hang for good (deadlock).** A report (the
+  poll loop, `/status`, `/healthz`, metrics) took the controller lock and then
+  the scaler's, a scaling evaluation took them in the opposite order; when the
+  two overlapped, the poll loop, `/status` and `/healthz` stopped answering
+  until the pod was restarted. The two locks are no longer held together.
 - **Fixed: a reload that removed the `ui` block while a web UI request was
   being served crashed the handler** (the handlers read the configuration
   again after the "UI enabled" check). A request is now served with the
@@ -403,21 +461,11 @@
   time left, at least 1 s; the last address gets all that is left), so the
   next address is still tried. A single address has the whole timeout, as
   before.
-- **Added: TLS to the Redis of the notification queue.**
-  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
-  `insecure_skip_verify`, off by default) and
-  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
-  `insecureSkipVerify`; the block present means TLS on). The server
-  certificate is verified against the CA file (or the system roots) and the
-  host of the address unless `insecure_skip_verify` is set explicitly; TLS
-  settings without `enabled: true` are a configuration error. Without TLS
-  the Redis password and the notification texts cross the cluster network
-  in the clear, as before.
-- **Instance draining follows `spec.copies.terminationGracePeriodSeconds`.**
-  The operator wrote `shutdown.timeout: 25s` whatever the grace period, so
-  raising it did not give open connections more time. The timeout is now
-  the grace period minus the 5 s `preStop` sleep and 5 s to exit, at least
-  25 s (the default 35 s gives 25 s as before).
+
+## v1.8.0-rc.7 — 2026-12-12
+
+### Fixed
+
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write
@@ -483,25 +531,9 @@
   Details: `docs/reference.md`, "The start of the controller";
   `docs/operator.md`, "A controller restart does not flip the object".
 
-- **An unreachable bannin agent: the retries are visible.** The controller
-  retried with a backoff (30 s … `accounts.retry_max`, 5 min) but said so
-  only at the first failure, so for minutes it looked as if it had stopped
-  trying. Now:
-  - the log has an `INFO` `bannin agent still unreachable` for every further
-    failed attempt (`attempt`, `since`, `unreachable_for`, `retry_in`; at the
-    cap one line per `retry_max`, never more than one a minute), and
-    `bannin agent reachable again` carries `unreachable_for`, `since` and
-    `failed_attempts`; the first `WARN` `bannin agent unreachable` also has
-    `attempt` and `since`;
-  - `/status` `upstreams[].agent` gets `unreachable_since`, `attempts` and
-    `next_try_at` (fields only added; absent while the agent answers);
-  - the `agent_unreachable` text says when the next attempt is ("next
-    attempt in 4m", whole minutes), the text table too;
-  - the web UI shows "Unreachable since", the failed attempts and "Next
-    attempt" for the server's agent.
+## v1.8.0-rc.6 — 2026-12-12
 
-  What makes an attempt at once and what `retry_max` means for the longest
-  wait: `docs/reference.md`, "Retries after an agent failure".
+### Changed
 
 - **Capacity wording and the READY column.** With more instances requested
   than the nodes can take (`spec.copies.count: 4`, three worker nodes and a
@@ -531,6 +563,33 @@
     before, what the controller keeps). The verdict stays `ok`. Update the
     CRD together with the operator (the chart does it; `deploy/crd/egresses.yaml`
     otherwise): without the new schema the API server drops the new field.
+
+### Added
+
+- **An unreachable bannin agent: the retries are visible.** The controller
+  retried with a backoff (30 s … `accounts.retry_max`, 5 min) but said so
+  only at the first failure, so for minutes it looked as if it had stopped
+  trying. Now:
+  - the log has an `INFO` `bannin agent still unreachable` for every further
+    failed attempt (`attempt`, `since`, `unreachable_for`, `retry_in`; at the
+    cap one line per `retry_max`, never more than one a minute), and
+    `bannin agent reachable again` carries `unreachable_for`, `since` and
+    `failed_attempts`; the first `WARN` `bannin agent unreachable` also has
+    `attempt` and `since`;
+  - `/status` `upstreams[].agent` gets `unreachable_since`, `attempts` and
+    `next_try_at` (fields only added; absent while the agent answers);
+  - the `agent_unreachable` text says when the next attempt is ("next
+    attempt in 4m", whole minutes), the text table too;
+  - the web UI shows "Unreachable since", the failed attempts and "Next
+    attempt" for the server's agent.
+
+  What makes an attempt at once and what `retry_max` means for the longest
+  wait: `docs/reference.md`, "Retries after an agent failure".
+
+## v1.8.0-rc.5 — 2026-12-11
+
+### Changed
+
 - **Breaking: the API group is now `watari.ifzenelse.space`.** The `Egress`
   type (kind `Egress`, version `v1alpha1`, plural `egresses`, the short
   names) is the same; the CRD is `egresses.watari.ifzenelse.space`, objects
@@ -562,7 +621,6 @@
   placeholder image repository `registry.example.com/watari`, so installing
   from the tree needs `--set image.repository=…`. The agent's `install.sh`
   downloads from the releases of the repository by default.
-
 - **The default peers cluster no longer repeats the name and differs between
   Kubernetes clusters by itself.** For an object without
   `spec.peers.cluster` (an explicit value is taken as is, as before) the
@@ -604,6 +662,10 @@
     for another reason than a refusal, objects are not reconciled (the
     default must not depend on a passing error).
 
+## v1.8.0-rc.4 — 2026-12-11
+
+### Changed
+
 - **Default names follow the product name.** The documentation, the examples
   and the chart comments now install the operator as release `watari` into
   namespace `watari-system` (was: release `egress`, namespace
@@ -619,10 +681,10 @@
     release name containing `watari` is used as is, like one containing
     `egress`; before, it would have been `watari-egress-operator…`). Every
     other release name renders exactly as before.
-
-- Chart: `egress.create` and the other `egress.*` values are removed (see
-  "Chart and installation" above for how to keep an object a release
-  created).
+- Chart: the default of `egress.name` is `watari` (was `egress`). If you
+  create the object from values (`egress.create: true`) without a name, set
+  `egress.name: egress` before upgrading: otherwise the chart replaces the
+  object `egress` with a new one named `watari`.
 - **A release build reports its tag.** The image and the `watari` binary
   built from a tag `vX.Y.Z` report `vX.Y.Z` (the "started" log lines,
   `-version`, `/status`, the build info metric) instead of the commit hash;
@@ -631,6 +693,10 @@
   re-tagging the image of `main` (its digest differs from the `:<short-sha>`
   one). `deploy/Dockerfile`: build argument `RELEASE` (wins over `VERSION`
   when not empty).
+
+## v1.8.0-rc.3 — 2026-12-11
+
+### Added
 
 - **A cluster registers itself at a bannin agent with a one-time join
   token**, like a CI runner. See `bannin/README.md`, "Registering a cluster
@@ -657,6 +723,24 @@
     follower), `op="join"` in `egress_controller_accounts_operations_total`.
   - Status: `status.servers[].agentJoin` / `agentJoinMessage`, events
     `AgentJoined` (Normal) and `AgentJoinFailed` (Warning).
+- **Agent: a cluster is registered with a command, not by editing YAML.**
+  `bannin client add -name east -key sha256:… -cluster east-egress-egress`
+  on the VPN server (the two values are in the Egress status) validates the
+  whole agent config with the new client and writes one file,
+  `/etc/bannin/clients.d/east.yaml`; the service applies it by itself.
+  `bannin client list` shows every client, its clusters, slots and file;
+  `bannin client remove NAME [-delete-slots -yes]` removes the file (and the
+  slots). Behind it: the agent config key `include` (glob patterns of files
+  that hold only `clients` and `allowed_sources`, e.g.
+  `include: [clients.d/*.yaml]`), followed by the live reload. An existing
+  agent config keeps working unchanged; `bannin client add` needs the
+  `include` line in it and prints it when it is missing. See
+  `bannin/README.md`, "Registering a cluster", and `bannin/CHANGELOG.md`.
+
+## v1.8.0-rc.2 — 2026-12-11
+
+### Changed
+
 - **Several Kubernetes clusters on one VPN server.** See `docs/operator.md`,
   "Several Kubernetes clusters on one VPN server", and `bannin/README.md`,
   "Several clusters on one server".
@@ -680,19 +764,9 @@
     protocol is unchanged.
   - Agent: `bannin delete -cluster NAME -yes` removes the slots of a cluster
     that is gone without waiting for the lease; `bannin list -cluster NAME`.
-- **Agent: a cluster is registered with a command, not by editing YAML.**
-  `bannin client add -name east -key sha256:… -cluster east-egress-egress`
-  on the VPN server (the two values are in the Egress status) validates the
-  whole agent config with the new client and writes one file,
-  `/etc/bannin/clients.d/east.yaml`; the service applies it by itself.
-  `bannin client list` shows every client, its clusters, slots and file;
-  `bannin client remove NAME [-delete-slots -yes]` removes the file (and the
-  slots). Behind it: the agent config key `include` (glob patterns of files
-  that hold only `clients` and `allowed_sources`, e.g.
-  `include: [clients.d/*.yaml]`), followed by the live reload. An existing
-  agent config keeps working unchanged; `bannin client add` needs the
-  `include` line in it and prints it when it is missing. See
-  `bannin/README.md`, "Registering a cluster", and `bannin/CHANGELOG.md`.
+
+### Added
+
 - **Metrics on a separate read-only port.** The service port (9090) of the
   instances and the controller also carries endpoints without
   authentication, so the operator's NetworkPolicies keep it closed, and
@@ -706,6 +780,11 @@
   through a rollout. Config keys behind it: `listen.metrics` (instance) and
   `metrics_listen` (controller), both empty by default; `/metrics` on the
   service port stays. See `docs/operator.md`, "Metrics".
+
+## v1.8.0-rc.1 — 2026-12-11
+
+### Changed
+
 - **The project is now watari** (渡り, *crossing*), one repository with the
   agent inside. **Breaking for builds and installs:** the binary is `watari`
   (`/watari` in the image), the chart is `charts/watari`, the Go module path
@@ -719,11 +798,18 @@
   metric prefix `bannin_`. One version for everything: a `vX.Y.Z` tag
   publishes the image, the chart, the `watari` binary and the agent files.
   The build no longer needs a private module.
+- The controller replicas must run on different nodes (a topology spread
+  constraint next to the preferred anti-affinity).
+- CI: the `deploy` and `promote` jobs are removed — no job touches a cluster.
+
+### Added
+
 - Object status: condition `CapacityLimited` (`ScalingCapacity` /
   `CapacityFits`) and an event when more instances are requested than the
   nodes can take.
-- The controller replicas must run on different nodes (a topology spread
-  constraint next to the preferred anti-affinity).
+
+### Fixed
+
 - Chart: the node-reader ClusterRoleBinding no longer sets `subjects` (the
   list belongs to the operator) — `helm upgrade` with server-side apply needs
   no `--force-conflicts`.
@@ -731,7 +817,12 @@
   controller restart, a network change or sleep; when the server comes back
   after an outage it returns to the WebSocket at once instead of polling
   for up to a minute.
-- CI: the `deploy` and `promote` jobs are removed — no job touches a cluster.
+
+## v1.7.0 — 2026-12-10
+
+The notes of v1.7.0-rc.1 and v1.7.0-rc.2 together (v1.7.0 is the commit of rc.2).
+
+### Changed
 
 - **Operator layout as in CloudNativePG**: the operator lives in its own
   namespace (`helm install … -n egress-system --create-namespace`) and
@@ -752,13 +843,6 @@
   cluster-wide objects, no clashes between same-named objects in different
   namespaces). Operator RBAC trimmed (`egresses` without `update`,
   `egresses/status` only `update`).
-- `spec.peers.cluster` is optional: by default `<namespace>-<name>` (within
-  the agent format, shortened with a hash when too long); `spec.peers` may be
-  omitted. A second Egress with the same cluster at a common agent (address
-  or server key) is not applied (`Reconciled=False`, reason
-  `PeersClusterConflict`, an event), the object that already holds the
-  cluster is not affected; a blocked object releases nothing on deletion.
-  `status.peers.cluster` is the cluster the controller was given.
 - Deletion: when the controller's Deployment is already gone or being deleted
   (namespace deletion, foreground cascade), the finalizer waits 30 s instead
   of `deletion.timeout` (event `SlotsReleaseAbandoned`).
@@ -774,6 +858,22 @@
 - Operator flags: `-watch-namespace` takes a comma-separated list;
   `-controller-role` and `-controller-role-kind` replace
   `-controller-service-account` and `-controller-cluster-role`.
+- Code comments, test names and messages are in English; the documentation
+  is in English with Russian versions (`README.ru.md`, `docs/*.ru.md`).
+- **Upgrade note:** the default language is now English. To keep Russian
+  output, set `language: ru` in the instance and controller configs
+  (file-based installation), or `spec.language: ru` in the `Egress` object /
+  chart value `lang: ru` (operator).
+
+### Added
+
+- `spec.peers.cluster` is optional: by default `<namespace>-<name>` (within
+  the agent format, shortened with a hash when too long); `spec.peers` may be
+  omitted. A second Egress with the same cluster at a common agent (address
+  or server key) is not applied (`Reconciled=False`, reason
+  `PeersClusterConflict`, an event), the object that already holds the
+  cluster is not affected; a blocked object releases nothing on deletion.
+  `status.peers.cluster` is the cluster the controller was given.
 - Chart: `egress.namespace` for the Egress object (and the UI Ingress/HTTPRoute)
   created from values.
 - End-to-end run: the default layout, several objects in one and in different
@@ -782,17 +882,6 @@
   1.7.0-rc.1 and back.
 - **License: MIT** (`LICENSE`; also in the image as `/licenses/LICENSE`, next to
   the third-party licenses; chart annotation `artifacthub.io/license: MIT`).
-- **Kubernetes operator** (`watari operator`) and the `Egress` type
-  (`watari.ifzenelse.space/v1alpha1`): Helm chart `charts/watari`, CRD from Go
-  types, instance and controller objects built from `spec`, `status` with
-  conditions, a finalizer that releases slots on VPN servers, adoption of
-  objects of a previous installation without recreation, leader election
-  through a Lease.
-- Controller: `accounts.decommission` (release all slots of its own
-  cluster), `rollout.promote_hint`, the instance DaemonSet inherits the
-  StatefulSet's owners; a message catalog for two languages (`internal/msg`).
-- End-to-end run `hack/e2e-k3d.sh` with a real AmneziaWG server and a peers
-  agent.
 - **Two languages for everything people read**: English (the default) and
   Russian by setting. `/status`, `/check` and `/v1/*` texts, the web UI,
   Telegram notifications and the controller alert, command output and
@@ -817,12 +906,22 @@
   and the follower controller replica show them in their own language.
   Older versions without these fields keep working: the text is shown as
   received.
-- Code comments, test names and messages are in English; the documentation
-  is in English with Russian versions (`README.ru.md`, `docs/*.ru.md`).
-- **Upgrade note:** the default language is now English. To keep Russian
-  output, set `language: ru` in the instance and controller configs
-  (file-based installation), or `spec.language: ru` in the `Egress` object /
-  chart value `lang: ru` (operator).
+
+## v1.6.0 — 2026-12-10
+
+### Added
+
+- **Kubernetes operator** (`watari operator`) and the `Egress` type
+  (`watari.ifzenelse.space/v1alpha1`): Helm chart `charts/watari`, CRD from Go
+  types, instance and controller objects built from `spec`, `status` with
+  conditions, a finalizer that releases slots on VPN servers, adoption of
+  objects of a previous installation without recreation, leader election
+  through a Lease.
+- Controller: `accounts.decommission` (release all slots of its own
+  cluster), `rollout.promote_hint`, the instance DaemonSet inherits the
+  StatefulSet's owners; a message catalog for two languages (`internal/msg`).
+- End-to-end run `hack/e2e-k3d.sh` with a real AmneziaWG server and a peers
+  agent.
 
 ## v1.5.0
 

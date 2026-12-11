@@ -11,6 +11,8 @@
 #     skipped with a warning, CI has it). The Egress CRD and the examples are
 #     checked by the Go tests (hack/gen, internal/operator);
 #   - values that must be rejected (messages of the templates and the schema);
+#   - values of the previous charts render (helm upgrade --reuse-values,
+#     charts/watari/tests/previous);
 #   - the chart as a subchart (global values), NOTES.txt, the package contents.
 #
 # PACKAGE=<chart.tgz> checks a packaged chart instead (the release workflow):
@@ -124,17 +126,33 @@ for pair in "egress:egress-operator" "my-watari:my-watari-operator" "prod:prod-e
 done
 
 # Values that must be rejected with a message (not rendered).
-reject() {
-  local want=$1; shift
-  if out=$(helm template egress "$CH" -n egress "$@" 2>&1); then
-    echo "accepted although it must fail: $*"; fail=1
+# reject_chart <chart> <message> <helm args...>; reject: the chart of the tree.
+reject_chart() {
+  local chart=$1 want=$2; shift 2
+  if out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
+    echo "accepted although it must fail: $chart $*"; fail=1
   elif ! grep -qF -- "$want" <<<"$out"; then
-    echo "rejected without the expected message ($want): $*"; printf '%s\n' "$out" | tail -3; fail=1
+    echo "rejected without the expected message ($want): $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
   fi
 }
-reject "clusterWide is no longer supported" --set clusterWide=true
+reject() { reject_chart "$CH" "$@"; }
+# accept_chart <chart> <helm args...>: renders; the output is in $out.
+accept_chart() {
+  local chart=$1; shift
+  if ! out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
+    echo "rejected although it must render: $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
+  fi
+}
+reject "clusterWide is no longer supported" --set clusterWide=true --set watch.mode=own
 reject "watch.mode: own" --set clusterWide=false
 reject "egress.* is no longer supported" --set egress.create=true
+reject "egress.* is no longer supported" --set egress.spec.copies.count=2
+reject "egress.* is no longer supported" --set egress=yes
+# A leftover that asks for nothing is ignored: clusterWide that agrees with
+# watch.mode, the egress block of the earlier defaults.
+accept_chart "$CH" --set clusterWide=true
+accept_chart "$CH" --set clusterWide=false --set watch.mode=own
+accept_chart "$CH" --set egress.create=false --set egress.name=watari --set egress.namespace= --set-json 'egress.spec={}'
 reject "watch.mode: list requires watch.namespaces" --set watch.mode=list
 reject "serviceAccount.create: false requires serviceAccount.name" --set serviceAccount.create=false
 # The web UI is exposed only with everything named: the object, its namespace, the host, TLS.
@@ -163,6 +181,52 @@ reject "parentRefs" --set 'uiHTTPRoute.parentRefs[0].nmae=gateway'
 reject "podselector" --set 'networkPolicy.metricsFrom[0].podselector.matchLabels.a=b'
 reject "anotations" --set serviceAccount.anotations.a=b
 reject "enable" --set pdb.enable=false
+
+# Values of the previous chart render. "helm upgrade --reuse-values" renders
+# the new chart with the values.yaml of the chart the release was installed
+# with (charts/watari/tests/previous/<version>.yaml) in place of its own: the
+# values added since are missing, the removed ones are there with their old
+# defaults. Such an upgrade must render exactly what the current defaults
+# give (only the old placeholder image differs), and fail only where the old
+# values ask for something this chart does not do. The same old values given
+# with -f (a copy of the old values.yaml kept as the values file) render too.
+reuse_chart() {
+  local dir="$tmp/reuse-$1"
+  if [ ! -d "$dir" ]; then
+    mkdir -p "$dir"
+    cp -R "$CH" "$dir/watari"
+    cp "$CH/tests/previous/$1.yaml" "$dir/watari/values.yaml"
+  fi
+  printf '%s\n' "$dir/watari"
+}
+for v in 1.7.0 1.8.0-rc.7; do
+  prev="$CH/tests/previous/$v.yaml"
+  old=$(reuse_chart "$v")
+  repo=$(awk '$1 == "repository:" { print $2; exit }' "$prev")
+  accept_chart "$old" --set clusterName=east
+  got=$out
+  accept_chart "$CH" --set clusterName=east --set image.repository="$repo"
+  if ! diff -u <(printf '%s\n' "$out") <(printf '%s\n' "$got") >/dev/null; then
+    echo "previous chart $v: --reuse-values renders something else than the defaults"
+    diff -u <(printf '%s\n' "$out") <(printf '%s\n' "$got") | head -40 || true
+    fail=1
+  fi
+  accept_chart "$CH" -f "$prev" --set clusterName=east
+  # What the old values ask for and this chart does not do.
+  reject_chart "$old" "egress.* is no longer supported" --set egress.create=true
+  reject_chart "$old" "egress.* is no longer supported" --set egress.spec.copies.count=2
+  reject_chart "$CH" "egress.* is no longer supported" -f "$prev" --set egress.create=true
+  # The web UI of 1.8.0 names the object (egressName defaulted to egress.name).
+  reject_chart "$old" "uiIngress.egressName" --set uiIngress.enabled=true --set 'uiIngress.tls[0].secretName=t'
+  reject_chart "$old" "uiHTTPRoute.egressName" --set uiHTTPRoute.enabled=true --set 'uiHTTPRoute.parentRefs[0].name=gateway'
+done
+# 1.6.0 had clusterWide: false (the operator watched only its own namespace):
+# that is watch.mode: own, and the upgrade says so until it is set.
+old=$(reuse_chart 1.6.0)
+reject_chart "$old" "watch.mode: own"
+reject_chart "$CH" "watch.mode: own" -f "$CH/tests/previous/1.6.0.yaml"
+accept_chart "$old" --set watch.mode=own
+accept_chart "$CH" -f "$CH/tests/previous/1.6.0.yaml" --set watch.mode=own
 
 # As a subchart: the root schema accepts the values a parent shares, and
 # global.imageRegistry and global.imagePullSecrets reach the operator pods.

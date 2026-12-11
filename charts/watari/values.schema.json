@@ -77,8 +77,8 @@
         "namespaces": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/namespace"}}
       }
     },
-    "clusterWide": {"description": "Removed in 1.7.0 (use watch.mode); accepted only to fail with an explanation."},
-    "egress": {"description": "Removed in 1.8.0 (the chart does not create Egress objects); accepted only to fail with an explanation."},
+    "clusterWide": {"description": "Removed in 1.7.0 (use watch.mode); ignored when it agrees with watch.mode (true: all, false: own), otherwise the install fails with an explanation."},
+    "egress": {"description": "Removed in 1.8.0 (the chart does not create Egress objects); ignored (the defaults of an earlier chart under --reuse-values) unless create is true or spec is not empty, which fails the install with an explanation."},
     "serviceAccount": {
       "type": "object", "additionalProperties": false,
       "properties": {

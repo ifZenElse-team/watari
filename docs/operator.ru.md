@@ -575,7 +575,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 
 | Значение | По умолчанию | Что |
 |---|---|---|
-| `global.imageRegistry` | `""` | адрес реестра, который заменяет реестр в `image.repository` (`ghcr.io/ifzenelse-team/watari` → `<imageRegistry>/ifzenelse-team/watari`); важнее реестра, записанного в `image.repository`. Для родительского чарта или зеркала |
+| `global.imageRegistry` | `""` | адрес реестра, который заменяет реестр в `image.repository` (`registry.example.com/watari` → `<imageRegistry>/watari`); важнее реестра, записанного в `image.repository`. Для родительского чарта или зеркала |
 | `global.imagePullSecrets` | `[]` | ставятся перед `imagePullSecrets`, повторы убираются; элементы — `{name: …}` или имена |
 | `image.repository`, `tag`, `digest`, `pullPolicy` | образ выпуска, appVersion | образ оператора (он же — контроллера и копий по умолчанию). В исходниках адрес — заглушка `registry.example.com/watari`; конвейер выпуска записывает в опубликованный чарт образ выпуска, так что у опубликованного чарта значение по умолчанию — `ghcr.io/ifzenelse-team/watari`. При установке из исходников образ называют явно (`--set image.repository=…`) |
 | `imagePullSecrets` | `[]` | секреты для образа подов оператора (поды объекта берут `spec.imagePullSecrets`) |
@@ -585,7 +585,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `crds.enabled`, `crds.keep` | `true`, `true` | ставить CRD чартом; не удалять при `helm uninstall` |
 | `watch.mode` | `all` | `all` — объекты Egress во всех namespace; `own` — только namespace релиза; `list` — namespace из `watch.namespaces` ([Раскладка и режимы наблюдения](#раскладка-и-режимы-наблюдения)) |
 | `watch.namespaces` | `[]` | для `list`: namespace (должны существовать; namespace релиза сам не добавляется). В остальных режимах не действует: об этом предупреждает текст после установки |
-| `clusterWide` | — | убран в 1.7.0: если задан, установка падает с объяснением (`true` → `watch.mode: all`, он по умолчанию; `false` → `watch.mode: own`) |
+| `clusterWide` | — | убран в 1.7.0: значение, которое расходится с `watch.mode`, роняет установку с объяснением (`true` → `watch.mode: all`, он по умолчанию; `false` → `watch.mode: own`); совпадающее не учитывается |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<основа>-operator` | `create: false` — взять существующий `serviceAccount.name` (тогда он обязателен); роли чарт привязывает к нему в любом случае |
 | `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
@@ -604,7 +604,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | три правила: вердикт, выпуск ждёт подтверждения, оператор без ведущей копии |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy подов оператора |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicy для контроллеров копий и оператора ([Политики допуска](#политики-допуска-необязательно)) |
-| `egress.*` | — | убрано в 1.8.0: если задано, установка падает с объяснением. Чарт больше не создаёт объект Egress (см. ниже) |
+| `egress.*` | — | убрано в 1.8.0: `egress.create: true` или непустой `egress.spec` роняют установку с объяснением; остальное в блоке (прежние значения по умолчанию, которые переносит `--reuse-values`) не учитывается. Чарт больше не создаёт объект Egress (см. ниже) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | выключен | то же через Gateway API; `egressName`, `egressNamespace` и `parentRefs` обязательны (TLS — у слушателя Gateway) |
 
@@ -705,8 +705,30 @@ helm install watari oci://registry.example.com/mirror/charts/watari --version <�
 ### Обновление
 
 ```sh
-helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <новая версия> -n watari-system
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <новая версия> -n watari-system \
+  --reset-then-reuse-values
 ```
+
+**Какие значения.** Передайте свои значения снова (`-f values.yaml`, как
+это делает GitOps) или пусть Helm возьмёт значения выпуска:
+
+- `--reset-then-reuse-values` (Helm ≥ 3.14), **рекомендуется**: значения по
+  умолчанию нового чарта плюс то, что вы задали раньше. Изменённое значение
+  по умолчанию доходит до выпуска.
+- `--reuse-values` тоже работает: тогда Helm отрисовывает новый чарт со
+  значениями чарта, которым выпуск ставили, *вместе с его значениями по
+  умолчанию*. Чарт дополняет значения, которых в том чарте не было, их
+  значениями по умолчанию и не учитывает остатки, которые ничего не просят
+  (блок `egress` из значений по умолчанию до 1.8.0, `clusterWide`, который
+  совпадает с `watch.mode`), так что обновление с 1.7.0 или с кандидата
+  1.8.0 даёт те же объекты. Но изменённое значение по умолчанию остаётся
+  прежним (например, `uiIngress.host`, до 1.8.0 — `egress.example.com`).
+
+В обоих случаях обновление падает с объяснением, когда сохранённое значение
+просит того, чего чарт больше не делает: `egress.create: true` или
+`egress.spec` (см. выше «Чарт не создаёт объекты Egress»), `clusterWide`,
+который расходится с `watch.mode`, `uiIngress` или `uiHTTPRoute` без
+значений, обязательных с 1.8.0.
 
 Что происходит, по порядку:
 

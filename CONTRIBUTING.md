@@ -101,6 +101,39 @@ To translate a text: add the key to `messages_<area>_en.go` and
 above. When the documentation changes, update both the English file and its
 `*.ru.md` counterpart.
 
+## Releasing
+
+Every release, a release candidate included, has its own section in
+[CHANGELOG.md](CHANGELOG.md), and the release is made with it:
+
+1. A pull request adds its entries under `## Unreleased` (the first
+   section, kept even when empty), grouped under `### Security`,
+   `### Changed` (what needs attention on upgrade; the reader sees it
+   first), `### Added`, `### Removed`, `### Deprecated`, `### Fixed`.
+2. A release pull request renames `## Unreleased` to
+   `## vX.Y.Z-rc.N — YYYY-MM-DD` (or `## vX.Y.Z — YYYY-MM-DD`) and adds a new
+   empty `## Unreleased` above it.
+3. After it is merged, the tag `vX.Y.Z[-rc.N]` is put on the merge commit.
+4. For the final release `vX.Y.Z` the release pull request also merges the
+   sections of its release candidates (`vX.Y.Z-rc.1` …) into the one section
+   `## vX.Y.Z — YYYY-MM-DD`: the consolidated notes of that release against
+   the previous final one. Entries that a later candidate replaced or undid
+   are dropped there; the rc sections are removed.
+
+The release workflow (`.github/workflows/release.yml`) publishes that
+section as the notes of the GitHub Release, followed by the install and
+verification commands. A tag whose commit has no section of its name with
+entries fails in the first job, before anything is built or published:
+delete the tag, add the section in a pull request, tag the merge commit.
+CI checks the shape of the file on every pull request:
+
+```sh
+.github/scripts/changelog-check.sh            # Unreleased first; headings well-formed and unique
+.github/scripts/changelog-section.sh v1.8.0   # the notes a tag would get
+```
+
+The agent's own `bannin/CHANGELOG.md` is not used by the release workflow.
+
 ## License
 
 watari is licensed under the MIT License (see [LICENSE](LICENSE)). By

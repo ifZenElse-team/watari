@@ -577,7 +577,7 @@ egress-operator`, `egress`, `egress-controller`), the metrics
 
 | Value | Default | Description |
 |---|---|---|
-| `global.imageRegistry` | `""` | registry host that replaces the host of `image.repository` (`ghcr.io/ifzenelse-team/watari` → `<imageRegistry>/ifzenelse-team/watari`); wins over the host written in `image.repository`. For a parent chart or a mirror |
+| `global.imageRegistry` | `""` | registry host that replaces the host of `image.repository` (`registry.example.com/watari` → `<imageRegistry>/watari`); wins over the host written in `image.repository`. For a parent chart or a mirror |
 | `global.imagePullSecrets` | `[]` | put in front of `imagePullSecrets`, duplicates dropped; items are `{name: …}` or names |
 | `image.repository`, `tag`, `digest`, `pullPolicy` | the image of the release, appVersion | operator image (also the default for the controller and the instances). In the source tree the repository is the placeholder `registry.example.com/watari`; the release workflow writes the image of the release into the published chart, so the published default is `ghcr.io/ifzenelse-team/watari`. Installing from a checkout names the image (`--set image.repository=…`) |
 | `imagePullSecrets` | `[]` | pull secrets of the operator pods (the pods of an object use `spec.imagePullSecrets`) |
@@ -587,7 +587,7 @@ egress-operator`, `egress`, `egress-controller`), the metrics
 | `crds.enabled`, `crds.keep` | `true`, `true` | install the CRD with the chart; do not delete it on `helm uninstall` |
 | `watch.mode` | `all` | `all` — Egress objects in every namespace; `own` — only the release namespace; `list` — the namespaces in `watch.namespaces` ([Layout and watch modes](#layout-and-watch-modes)) |
 | `watch.namespaces` | `[]` | for `list`: the namespaces (they must exist; the release namespace is not added implicitly). Ignored in the other modes: the install notes warn |
-| `clusterWide` | — | removed in 1.7.0: setting it fails the install with a message (`true` → `watch.mode: all`, the default; `false` → `watch.mode: own`) |
+| `clusterWide` | — | removed in 1.7.0: a value that disagrees with `watch.mode` fails the install with a message (`true` → `watch.mode: all`, the default; `false` → `watch.mode: own`); one that agrees is ignored |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<base>-operator` | `create: false` uses the existing `serviceAccount.name` (required then); the chart binds its roles to it either way |
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
@@ -606,7 +606,7 @@ egress-operator`, `egress`, `egress-controller`), the metrics
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
-| `egress.*` | — | removed in 1.8.0: setting it fails the install with a message. The chart no longer creates an Egress object (see below) |
+| `egress.*` | — | removed in 1.8.0: `egress.create: true` or a non-empty `egress.spec` fails the install with a message; the rest of the block (the earlier defaults, which `--reuse-values` carries over) is ignored. The chart no longer creates an Egress object (see below) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
@@ -709,8 +709,30 @@ namespace and take theirs from `spec.imagePullSecrets`.
 ### Upgrade
 
 ```sh
-helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new version> -n watari-system
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new version> -n watari-system \
+  --reset-then-reuse-values
 ```
+
+**Which values.** Give your values again (`-f values.yaml`, as a GitOps
+tool does) or let Helm reuse those of the release:
+
+- `--reset-then-reuse-values` (Helm ≥ 3.14), **recommended**: the defaults
+  of the new chart plus the values you set before. A changed default
+  reaches the release.
+- `--reuse-values` works too: Helm then renders the new chart with the
+  values of the chart the release was installed with, *its defaults
+  included*. The chart fills in the values that chart did not have with
+  their defaults and ignores leftovers that ask for nothing (the `egress`
+  block of the defaults before 1.8.0, a `clusterWide` that agrees with
+  `watch.mode`), so an upgrade from 1.7.0 or a 1.8.0 release candidate
+  renders the same objects. A default that changed stays at its old value,
+  though (for example `uiIngress.host`, `egress.example.com` before 1.8.0).
+
+Either way the upgrade fails with a message when a kept value asks for
+something the chart no longer does: `egress.create: true` or an
+`egress.spec` (see "The chart does not create Egress objects" above), a
+`clusterWide` that disagrees with `watch.mode`, a `uiIngress` or
+`uiHTTPRoute` without the values 1.8.0 requires.
 
 What happens, in order:
 
