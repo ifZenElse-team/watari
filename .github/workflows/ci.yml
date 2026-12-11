@@ -113,7 +113,9 @@ jobs:
           echo "${KUBECONFORM_SHA256}  kubeconform.tar.gz" | sha256sum -c -
           tar -xzf kubeconform.tar.gz kubeconform
           sudo install -m 0755 kubeconform /usr/local/bin/kubeconform
-      # helm lint, golden files of helm template, kubeconform.
+      # helm lint, golden files of helm template, kubeconform (also the custom
+      # resources of the chart against the CRDs catalog), rejected values, the
+      # chart as a subchart, the package contents.
       - run: hack/chart-test.sh
 
   licenses:

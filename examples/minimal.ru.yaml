@@ -26,7 +26,7 @@ spec:
   servers:
     - name: vpn-1
       endpoint: vpn-1.example.com:51820     # заменить: адрес сервера AmneziaWG (UDP)
-      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # заменить: `bannin check` или [Peer] PublicKey
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # заменить: `awg show awg0 public-key` на сервере или [Peer] PublicKey из клиентского конфига
       agent:
         url: https://vpn-1.example.com:7443
         pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # заменить: `bannin fingerprint` на сервере
