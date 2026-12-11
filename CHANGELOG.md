@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.10 — 2026-12-12
+
 ### Added
 
 - **`install.sh -p` installs a release candidate of the agent.** The script
