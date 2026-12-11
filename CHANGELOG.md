@@ -166,6 +166,78 @@
     to a version before 1.8.0 under a newer operator (when the configuration
     has a key that version does not know, the canary does not start and the
     rollout stops at it).
+- **Chart and installation.** A review of the chart and of the path from
+  nothing to a working proxy; what changes for an existing installation is
+  marked **Action**.
+  - **The proxy NetworkPolicy always admits the object's own namespace.**
+    `spec.proxy.networkPolicy.from` used to *replace* the own namespace, so
+    an object that listed other namespaces (as `examples/minimal.yaml` did,
+    with the comment "besides its own namespace") locked out the pods next
+    to it. Now the own namespace is admitted unless the new field
+    `spec.proxy.networkPolicy.allowSameNamespace` is `false` (default
+    `true`), and `from` adds to it. **Action:** an object that set `from` to
+    keep its own namespace *out* needs `allowSameNamespace: false`.
+  - **The chart no longer creates an Egress object.** `egress.create`
+    rendered the object in the release that also carries the CRD as a
+    template: a first install failed with `no matches for kind "Egress"`,
+    and `helm uninstall` deleted the object together with the operator that
+    had to release its slots. Setting any `egress.*` value now fails the
+    install with a message. **Action** if a release created the object:
+    `kubectl -n <ns> annotate egress <name> helm.sh/resource-policy=keep`,
+    then remove `egress.*` from the values and upgrade; without the
+    annotation the upgrade deletes the object and its instances.
+  - **`uiIngress` and `uiHTTPRoute` name the object and require TLS.** New
+    required values `egressName` and `egressNamespace` (they defaulted to
+    `egress.name` and the release namespace, where no object lives);
+    `uiIngress` also requires `host` and `tls` (the default host was
+    `egress.example.com`, and an Ingress without TLS was rendered although
+    the UI is plain HTTP); `uiHTTPRoute` requires `parentRefs`. **Action:**
+    set them before upgrading a release that exposes the UI.
+  - **Namespace owners can create Egress objects.** New aggregated
+    ClusterRoles `<base>-egress-edit` (to `admin` and `edit`) and
+    `<base>-egress-view` (to `view`), behind `rbac.aggregate` (default
+    `true`), rendered with the CRD. Write access to `Egress` equals
+    namespace admin (the object chooses the image and mounts Secrets), which
+    is why it goes to roles that already have that power. **Action:** set
+    `rbac.aggregate: false` where namespace editors must not create objects.
+  - **The chart works as a subchart**: the schema accepts `global`, and
+    `global.imageRegistry` (replaces the registry host of
+    `image.repository`) and `global.imagePullSecrets` (put in front of
+    `imagePullSecrets`) are honoured.
+  - **New values:** `nameOverride`, `fullnameOverride`, `commonLabels`,
+    `serviceAccount.create`/`name`/`annotations`, `extraArgs`, `extraEnv`,
+    `topologySpreadConstraints`, `strategy`, `podSecurityContext`,
+    `securityContext` (a key set to `null` is dropped: OpenShift),
+    `pdb.enabled`, `service.annotations`, `terminationGracePeriodSeconds`,
+    `metrics.serviceMonitor.namespace`/`scrapeTimeout`/`relabelings`/`metricRelabelings`,
+    `metrics.podMonitor.*` (one PodMonitor for the controllers and
+    instances), `metrics.prometheusRule.*` (alerts `WatariEgressVerdict`,
+    `WatariRolloutWaitingPromotion`, `WatariOperatorNoLeader`). The names of
+    the objects of an existing release do not change.
+  - **The values schema is strict where typos are likely** (`resources`,
+    `tolerations`, `imagePullSecrets`, `uiIngress.tls`, `parentRefs`,
+    `networkPolicy.metricsFrom`, `affinity`, `strategy`): a mistyped key
+    that used to be ignored is now an error at install time.
+  - **Examples.** `examples/full.yaml` was rejected by the CRD
+    (`image.tag: ""`, `notifications.language: ""`); a test now checks every
+    example against the schema of the generated CRD. `examples/minimal.yaml`
+    asks for one instance (instances are one per node, so "READY 2/2" was
+    out of reach on a one-node cluster) and no longer sets `from`.
+  - **Package.** `charts/watari/README.md`, an icon, maintainers and
+    Artifact Hub metadata; `ci/` and `tests/` are no longer packaged
+    (`.helmignore`); the release workflow lints and renders the archive it
+    is about to publish and checks its default image. The comment in
+    `values.yaml` about the image repository is true in the tree and in the
+    published chart alike.
+  - **Documentation.** The quick start (README, `docs/operator.md`) is one
+    numbered path with its assumptions (Kubernetes ≥ 1.30, a CNI that
+    enforces NetworkPolicy, one node per instance, the network). New
+    sections in `docs/operator.md`: who may create Egress objects, names
+    and several releases, verifying signatures and air-gapped install,
+    upgrade, uninstall (delete the objects before the operator; what to do
+    when a finalizer hangs), GitOps (Flux, Argo CD, fields owned by the
+    controllers, promotion), scrape configuration and alerts, what an
+    instance restart does to long connections.
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's
   `/status`, the web UI, planned changes) told the person to write
@@ -368,10 +440,9 @@
     `egress`; before, it would have been `watari-egress-operator…`). Every
     other release name renders exactly as before.
 
-- Chart: the default of `egress.name` is `watari` (was `egress`). If you
-  create the object from values (`egress.create: true`) without a name, set
-  `egress.name: egress` before upgrading: otherwise the chart replaces the
-  object `egress` with a new one named `watari`.
+- Chart: `egress.create` and the other `egress.*` values are removed (see
+  "Chart and installation" above for how to keep an object a release
+  created).
 - **A release build reports its tag.** The image and the `watari` binary
   built from a tag `vX.Y.Z` report `vX.Y.Z` (the "started" log lines,
   `-version`, `/status`, the build info metric) instead of the commit hash;

@@ -631,16 +631,20 @@ spec:
                       type: object
                       properties:
                         enabled:
-                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from "from" (and this Egress''s controller); the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
+                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from this Egress''s own namespace (allowSameNamespace), from "from" and from this Egress''s controller; the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
                           type: boolean
                           default: true
                         from:
-                          description: 'Who may reach the proxy (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). Empty: only pods in this Egress''s namespace.'
+                          description: 'Who may reach the proxy besides this Egress''s own namespace (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). The peers are added to the own namespace (allowSameNamespace); they do not replace it.'
                           type: array
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           maxItems: 64
+                        allowSameNamespace:
+                          description: 'Pods of this Egress''s own namespace may reach the proxy (yes by default). false: only the peers in "from" (and this Egress''s controller).'
+                          type: boolean
+                          default: true
                       default: {}
                   default: {}
                 rollout:
@@ -1175,6 +1179,43 @@ spec:
               reason: FieldValueRequired
               fieldPath: .spec.ui.passwordSecretRef
 ---
+# Source: watari/templates/rbac-aggregate.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-egress-edit
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+---
+# Source: watari/templates/rbac-aggregate.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-egress-view
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses, egresses/status]
+    verbs: [get, list, watch]
+---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -1584,16 +1625,17 @@ spec:
                     app.kubernetes.io/name: egress-operator
                     app.kubernetes.io/instance: egress
       securityContext:
+        runAsGroup: 65534
         runAsNonRoot: true
         runAsUser: 65534
-        runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
           image: "registry.example.com/watari:dev"
           imagePullPolicy: IfNotPresent
-          args: ["operator"]
+          args:
+            - operator
           env:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
@@ -1623,10 +1665,11 @@ spec:
               containerPort: 9090
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            privileged: false
             capabilities:
-              drop: ["ALL"]
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
           resources:
             limits:
               memory: 128Mi

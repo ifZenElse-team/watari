@@ -1,16 +1,46 @@
 # Values of the watari chart (the operator of Egress objects). Reference:
-# docs/operator.md, "Helm chart".
+# README.md of the chart and docs/operator.md, "Helm chart".
+#
+# The product was renamed to watari; identifiers keep the word "egress" on
+# purpose (the Egress kind, the labels app.kubernetes.io/name: egress-operator,
+# the metrics egress_operator_*, the EGRESS_* environment variables), so that
+# existing installations, selectors and dashboards keep working.
+
+# Values shared with a parent chart (the chart works as a subchart).
+global:
+  # Registry host that replaces the registry part of image.repository
+  # ("registry.example.com/team/watari" becomes "<imageRegistry>/team/watari").
+  # It wins over the registry written in image.repository; empty: unused.
+  imageRegistry: ""
+  # Added in front of imagePullSecrets (duplicates are dropped); items are
+  # {name: ...} or plain names.
+  imagePullSecrets: []
 
 # Operator image. It is also the image of the controller and (by default) of the instances.
 image:
-  # The only place of the default registry address: changed when the project is published.
+  # Registry and path of the image. The source tree keeps a placeholder
+  # here (registry.example.com/watari); the published chart
+  # (oci://ghcr.io/<owner>/charts/watari) has the image of its release, written
+  # by the release workflow. Set it to your mirror for an air-gapped install.
   repository: registry.example.com/watari
   # Empty: the chart appVersion.
   tag: ""
   # sha256:...; when set, the image is pulled by digest.
   digest: ""
   pullPolicy: IfNotPresent
+# Pull secrets of the operator pods ({name: ...}). The pods of an Egress
+# object take theirs from spec.imagePullSecrets of the object.
 imagePullSecrets: []
+
+# Base of the object names. By default the release name when it contains
+# "watari" or "egress", otherwise "<release>-egress"; the operator objects
+# are "<base>-operator...". nameOverride replaces the word "egress" in that
+# rule, fullnameOverride replaces the base as a whole. Changing either on an
+# existing release renames its objects (see "Upgrade" in the chart README).
+nameOverride: ""
+fullnameOverride: ""
+# Labels added to every object of the chart (not to pod selectors).
+commonLabels: {}
 
 # Operator replicas: one leader (Lease), the others wait.
 replicaCount: 2
@@ -33,10 +63,31 @@ watch:
   #        permissions: also set controllerNodeAccess: false and crds.enabled: false);
   # list - only the namespaces in watch.namespaces (a Role in each; they must exist).
   mode: all
-  # Namespaces for mode: list. The release namespace is not added implicitly.
+  # Namespaces for mode: list (ignored in the other modes). The release namespace is not added implicitly.
   namespaces: []
 # clusterWide was replaced by watch.mode in 1.7.0: setting it fails the
 # install with a message (true: watch.mode all; false: watch.mode own).
+
+serviceAccount:
+  # Create the operator ServiceAccount. false: name an existing one in
+  # serviceAccount.name (the chart still binds its roles to it).
+  create: true
+  # Empty: "<base>-operator".
+  name: ""
+  annotations: {}
+
+rbac:
+  # ClusterRoles that add Egress objects to the built-in roles (rendered
+  # with the CRD, crds.enabled): "<base>-egress-edit" aggregates to admin and
+  # edit (all verbs on egresses), "<base>-egress-view" to view (get, list,
+  # watch). Namespace owners then create Egress objects without cluster-admin.
+  # SECURITY: write access to Egress objects equals namespace admin: the
+  # object chooses the image the operator runs in that namespace and mounts
+  # Secrets of the namespace into it. That is why it aggregates to admin and
+  # edit, who already have that power, and to nobody else. Do not grant
+  # create/update on egresses to anyone you would not let run pods and read
+  # Secrets in the namespace.
+  aggregate: true
 
 # Controller: reading nodes (ClusterRole), needed by daemonset mode and by
 # capacity accounting in fixed mode. The operator keeps the subjects of the
@@ -66,6 +117,12 @@ clusterName: ""
 lang: en
 logLevel: info
 
+# Extra flags of `watari operator` (for example ["-resync=30s"]) and extra
+# environment variables of the operator container (EnvVar: name with value
+# or valueFrom).
+extraArgs: []
+extraEnv: []
+
 resources:
   requests: {cpu: 10m, memory: 32Mi}
   limits: {memory: 128Mi}
@@ -73,16 +130,83 @@ nodeSelector: {}
 tolerations: []
 # Empty: soft anti-affinity of the operator replicas across nodes.
 affinity: {}
+topologySpreadConstraints: []
 priorityClassName: ""
 podAnnotations: {}
 podLabels: {}
+terminationGracePeriodSeconds: 10
+# Deployment strategy; empty: the Kubernetes default (RollingUpdate).
+strategy: {}
+# Security contexts of the operator pod and container. To drop a key (for
+# example on OpenShift, where the restricted SCC assigns the user itself),
+# set it to null: --set podSecurityContext.runAsUser=null,podSecurityContext.runAsGroup=null
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  seccompProfile: {type: RuntimeDefault}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities: {drop: [ALL]}
+
+# PodDisruptionBudget of the operator pods (maxUnavailable: 1).
+pdb:
+  enabled: true
+
+# Service of the operator pods (metrics and probes, port 9090).
+service:
+  annotations: {}
 
 metrics:
+  # The operator's own metrics (egress_operator_*).
   serviceMonitor:
     # Requires the ServiceMonitor CRD (Prometheus Operator).
     enabled: false
+    # Empty: the release namespace.
+    namespace: ""
     interval: 30s
+    # Empty: the Prometheus default.
+    scrapeTimeout: ""
     labels: {}
+    relabelings: []
+    metricRelabelings: []
+  # Metrics of the controllers and the instances of the Egress objects that
+  # turn on spec.metrics.enabled (pod port "metrics", 9091): one PodMonitor
+  # for all of them (every namespace in watch.mode all, otherwise the watched
+  # namespaces). The label app_kubernetes_io_instance is the Egress name.
+  # With it, set spec.metrics.podAnnotations: false to avoid a double scrape,
+  # and admit Prometheus in spec.metrics.from.
+  podMonitor:
+    # Requires the PodMonitor CRD (Prometheus Operator).
+    enabled: false
+    # Empty: the release namespace.
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: ""
+    labels: {}
+    relabelings: []
+    metricRelabelings: []
+  # A minimal alert set (requires the PrometheusRule CRD): the verdict of an
+  # Egress is critical or unknown (needs podMonitor or another scrape of the
+  # controllers); a rollout waits for promotion; the operator has no leader
+  # (needs serviceMonitor).
+  prometheusRule:
+    enabled: false
+    # Empty: the release namespace.
+    namespace: ""
+    labels: {}
+    # How long each condition holds before the alert fires.
+    for:
+      verdict: 5m
+      promotion: 1h
+      leader: 5m
+    # Value of the "severity" label of the alerts.
+    severity:
+      verdict: critical
+      promotion: warning
+      leader: critical
 
 # NetworkPolicy of the operator pods: ingress only to the service port (metrics, probes).
 networkPolicy:
@@ -109,27 +233,30 @@ admissionPolicy:
   # except deniedNamespaces.
   namespaceLabel: ""
 
-# Create an Egress object from these values (otherwise kubectl apply your own, see examples/).
-egress:
-  create: false
-  name: watari
-  # Namespace of the object (and of uiIngress/uiHTTPRoute); empty: the release namespace.
-  namespace: ""
-  annotations: {}
-  # spec of the Egress object (reference: docs/operator.md, "Egress reference").
-  spec: {}
+# The chart does not create Egress objects (egress.create was removed in
+# 1.8.0: setting egress fails the install with a message). The CRD is part
+# of the same release, so an object in it could not be applied on the first
+# install and was deleted together with the operator on uninstall. Apply your
+# objects separately (kubectl apply, or a separate GitOps unit that depends
+# on this release); see examples/ and docs/operator.md, "GitOps".
 
-# Access to the controller web UI from outside (Service <egress>-controller-ui;
-# needs spec.ui.enabled). TLS only: the UI itself listens on plain HTTP.
+# Access to the controller web UI of one Egress object from outside (its
+# Service <egress>-controller-ui; needs spec.ui.enabled in the object). The
+# UI itself listens on plain HTTP, so the Ingress must terminate TLS: host
+# and tls are required, as are the name and the namespace of the Egress
+# object (the Ingress is created next to it; the namespace must exist).
 uiIngress:
   enabled: false
-  egressName: ""   # empty: egress.name
+  egressName: ""        # required: the Egress object
+  egressNamespace: ""   # required: its namespace
   className: ""
   annotations: {}
-  host: egress.example.com
-  tls: []          # [{secretName: …, hosts: [egress.example.com]}]
+  host: ""              # required, for example egress.example.com
+  tls: []               # required: [{secretName: egress-ui-tls, hosts: [egress.example.com]}]
+# The same through the Gateway API (TLS is terminated by the Gateway listener).
 uiHTTPRoute:
   enabled: false
-  egressName: ""
-  parentRefs: []   # [{name: gateway, namespace: gateway-system}]
+  egressName: ""        # required
+  egressNamespace: ""   # required
+  parentRefs: []        # required: [{name: gateway, namespace: gateway-system}]
   hostnames: []

@@ -1,0 +1,38 @@
+{{- /*
+Egress objects for the built-in roles (aggregation): without these only a
+cluster-admin can create an Egress. Rendered with the CRD, since the roles
+are about that resource and are cluster-wide like it.
+
+Write access to Egress objects equals namespace admin: the object chooses
+the image the operator runs in the namespace and mounts Secrets of the
+namespace into it. It therefore aggregates to admin and edit, who can
+already run pods and read Secrets there, and only reading goes to view (the
+spec holds no secret values, only references).
+*/}}
+{{- if and .Values.rbac.aggregate .Values.crds.enabled }}
+{{- $group := include "egress.apiGroup" . -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "egress.fullname" . }}-egress-edit
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: [egresses]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "egress.fullname" . }}-egress-view
+  labels:
+    {{- include "egress.labels" . | nindent 4 }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  - apiGroups: [{{ $group | quote }}]
+    resources: [egresses, egresses/status]
+    verbs: [get, list, watch]
+{{- end }}

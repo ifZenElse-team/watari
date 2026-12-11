@@ -1,67 +1,229 @@
 {
   "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "watari chart values",
+  "description": "Values of the watari operator chart (charts/watari/README.md).",
   "type": "object",
   "additionalProperties": false,
+  "definitions": {
+    "namespace": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"},
+    "optionalNamespace": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"},
+    "stringMap": {"type": "object", "additionalProperties": {"type": "string"}},
+    "duration": {"type": "string", "pattern": "^([0-9]+(ms|s|m|h|d|w|y))+$"},
+    "optionalDuration": {"type": "string", "pattern": "^(([0-9]+(ms|s|m|h|d|w|y))+)?$"},
+    "quantity": {"type": ["string", "integer", "number"]},
+    "resourceList": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "cpu": {"$ref": "#/definitions/quantity"},
+        "memory": {"$ref": "#/definitions/quantity"},
+        "ephemeral-storage": {"$ref": "#/definitions/quantity"}
+      }
+    },
+    "pullSecret": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": {"name": {"type": "string", "minLength": 1}}
+    },
+    "networkPolicyPeer": {
+      "type": "object", "additionalProperties": false, "minProperties": 1,
+      "properties": {"podSelector": {"type": "object"}, "namespaceSelector": {"type": "object"}, "ipBlock": {"type": "object"}}
+    },
+    "relabelings": {"type": "array", "items": {"type": "object"}},
+    "monitor": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "namespace": {"$ref": "#/definitions/optionalNamespace", "description": "Namespace of the monitor object; empty: the release namespace."},
+        "interval": {"$ref": "#/definitions/duration"},
+        "scrapeTimeout": {"$ref": "#/definitions/optionalDuration"},
+        "labels": {"$ref": "#/definitions/stringMap"},
+        "relabelings": {"$ref": "#/definitions/relabelings"},
+        "metricRelabelings": {"$ref": "#/definitions/relabelings"}
+      }
+    }
+  },
   "properties": {
+    "global": {
+      "title": "Values shared with a parent chart",
+      "type": "object",
+      "properties": {
+        "imageRegistry": {"type": "string", "description": "Replaces the registry host of image.repository."},
+        "imagePullSecrets": {
+          "type": "array", "description": "Added in front of imagePullSecrets.",
+          "items": {"oneOf": [{"type": "string", "minLength": 1}, {"$ref": "#/definitions/pullSecret"}]}
+        }
+      }
+    },
     "image": {
+      "title": "Operator image (also the controller's and, by default, the instances')",
       "type": "object", "additionalProperties": false, "required": ["repository"],
       "properties": {
         "repository": {"type": "string", "minLength": 1},
-        "tag": {"type": "string"},
+        "tag": {"type": "string", "description": "Empty: the chart appVersion."},
         "digest": {"type": "string", "pattern": "^(|sha256:[a-f0-9]{64})$"},
         "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
       }
     },
-    "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}}},
+    "imagePullSecrets": {"type": "array", "items": {"$ref": "#/definitions/pullSecret"}},
+    "nameOverride": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$", "description": "Replaces the word \"egress\" in the base of the object names."},
+    "fullnameOverride": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?)?$", "description": "Replaces the base of the object names."},
+    "commonLabels": {"$ref": "#/definitions/stringMap", "description": "Labels added to every object of the chart."},
     "replicaCount": {"type": "integer", "minimum": 1, "maximum": 5},
     "crds": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "keep": {"type": "boolean"}}},
     "watch": {
+      "title": "Which Egress objects the operator manages",
       "type": "object", "additionalProperties": false,
       "properties": {
         "mode": {"enum": ["all", "own", "list"]},
-        "namespaces": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}}
+        "namespaces": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/namespace"}}
       }
     },
     "clusterWide": {"description": "Removed in 1.7.0 (use watch.mode); accepted only to fail with an explanation."},
+    "egress": {"description": "Removed in 1.8.0 (the chart does not create Egress objects); accepted only to fail with an explanation."},
+    "serviceAccount": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "create": {"type": "boolean"},
+        "name": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)?$"},
+        "annotations": {"$ref": "#/definitions/stringMap"}
+      }
+    },
+    "rbac": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"aggregate": {"type": "boolean", "description": "ClusterRoles that add Egress objects to admin, edit and view. Write access to Egress equals namespace admin."}}
+    },
     "controllerNodeAccess": {"type": "boolean"},
     "clusterName": {"type": "string", "pattern": "^[a-z0-9-]{0,20}$"},
     "lang": {"enum": ["en", "ru"]},
     "logLevel": {"enum": ["debug", "info", "warn", "error"]},
-    "resources": {"type": "object"},
-    "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
-    "tolerations": {"type": "array"},
-    "affinity": {"type": "object"},
-    "priorityClassName": {"type": "string"},
-    "podAnnotations": {"type": "object", "additionalProperties": {"type": "string"}},
-    "podLabels": {"type": "object", "additionalProperties": {"type": "string"}},
-    "metrics": {
-      "type": "object", "additionalProperties": false,
-      "properties": {"serviceMonitor": {"type": "object", "additionalProperties": false,
-        "properties": {"enabled": {"type": "boolean"}, "interval": {"type": "string"}, "labels": {"type": "object"}}}}
-    },
-    "networkPolicy": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}, "metricsFrom": {"type": "array"}}},
-    "admissionPolicy": {"type": "object", "additionalProperties": false, "properties": {
-      "enabled": {"type": "boolean"},
-      "deniedNamespaces": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"}},
-      "namespaceLabel": {"type": "string", "pattern": "^([A-Za-z0-9./_-]+=[A-Za-z0-9._-]*)?$"}}},
-    "egress": {
-      "type": "object", "additionalProperties": false,
-      "properties": {
-        "create": {"type": "boolean"},
-        "name": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"},
-        "namespace": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)?$"},
-        "annotations": {"type": "object"},
-        "spec": {"type": "object"}
+    "extraArgs": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Extra flags of `watari operator`."},
+    "extraEnv": {
+      "type": "array", "description": "Extra environment variables of the operator container.",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["name"],
+        "properties": {"name": {"type": "string", "minLength": 1}, "value": {"type": "string"}, "valueFrom": {"type": "object"}}
       }
     },
-    "uiIngress": {
+    "resources": {
       "type": "object", "additionalProperties": false,
-      "properties": {"enabled": {"type": "boolean"}, "egressName": {"type": "string"}, "className": {"type": "string"},
-        "annotations": {"type": "object"}, "host": {"type": "string"}, "tls": {"type": "array"}}
+      "properties": {
+        "requests": {"$ref": "#/definitions/resourceList"},
+        "limits": {"$ref": "#/definitions/resourceList"}
+      }
+    },
+    "nodeSelector": {"$ref": "#/definitions/stringMap"},
+    "tolerations": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "key": {"type": "string"},
+          "operator": {"enum": ["Exists", "Equal"]},
+          "value": {"type": "string"},
+          "effect": {"enum": ["NoSchedule", "PreferNoSchedule", "NoExecute"]},
+          "tolerationSeconds": {"type": "integer"}
+        }
+      }
+    },
+    "affinity": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"nodeAffinity": {"type": "object"}, "podAffinity": {"type": "object"}, "podAntiAffinity": {"type": "object"}}
+    },
+    "topologySpreadConstraints": {
+      "type": "array",
+      "items": {"type": "object", "required": ["maxSkew", "topologyKey", "whenUnsatisfiable"]}
+    },
+    "priorityClassName": {"type": "string"},
+    "podAnnotations": {"$ref": "#/definitions/stringMap"},
+    "podLabels": {"$ref": "#/definitions/stringMap"},
+    "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+    "strategy": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"type": {"enum": ["RollingUpdate", "Recreate"]}, "rollingUpdate": {"type": "object"}}
+    },
+    "podSecurityContext": {"type": ["object", "null"], "description": "Pod securityContext of the operator; a key set to null is dropped."},
+    "securityContext": {"type": ["object", "null"], "description": "Container securityContext of the operator; a key set to null is dropped."},
+    "pdb": {"type": "object", "additionalProperties": false, "properties": {"enabled": {"type": "boolean"}}},
+    "service": {"type": "object", "additionalProperties": false, "properties": {"annotations": {"$ref": "#/definitions/stringMap"}}},
+    "metrics": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "serviceMonitor": {"$ref": "#/definitions/monitor", "title": "ServiceMonitor of the operator"},
+        "podMonitor": {"$ref": "#/definitions/monitor", "title": "PodMonitor of the controllers and the instances"},
+        "prometheusRule": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespace": {"$ref": "#/definitions/optionalNamespace"},
+            "labels": {"$ref": "#/definitions/stringMap"},
+            "for": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "verdict": {"$ref": "#/definitions/duration"},
+                "promotion": {"$ref": "#/definitions/duration"},
+                "leader": {"$ref": "#/definitions/duration"}
+              }
+            },
+            "severity": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "verdict": {"type": "string", "minLength": 1},
+                "promotion": {"type": "string", "minLength": 1},
+                "leader": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "metricsFrom": {"type": "array", "items": {"$ref": "#/definitions/networkPolicyPeer"}, "description": "NetworkPolicyPeer items; empty: everyone."}
+      }
+    },
+    "admissionPolicy": {"type": "object", "additionalProperties": false, "properties": {
+      "enabled": {"type": "boolean"},
+      "deniedNamespaces": {"type": "array", "items": {"$ref": "#/definitions/namespace"}},
+      "namespaceLabel": {"type": "string", "pattern": "^([A-Za-z0-9./_-]+=[A-Za-z0-9._-]*)?$"}}},
+    "uiIngress": {
+      "title": "Ingress for the web UI of one Egress object (TLS required)",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "egressName": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$"},
+        "egressNamespace": {"$ref": "#/definitions/optionalNamespace"},
+        "className": {"type": "string"},
+        "annotations": {"$ref": "#/definitions/stringMap"},
+        "host": {"type": "string"},
+        "tls": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "properties": {"secretName": {"type": "string"}, "hosts": {"type": "array", "items": {"type": "string", "minLength": 1}}}
+          }
+        }
+      }
     },
     "uiHTTPRoute": {
+      "title": "HTTPRoute for the web UI of one Egress object",
       "type": "object", "additionalProperties": false,
-      "properties": {"enabled": {"type": "boolean"}, "egressName": {"type": "string"}, "parentRefs": {"type": "array"}, "hostnames": {"type": "array"}}
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "egressName": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?)?$"},
+        "egressNamespace": {"$ref": "#/definitions/optionalNamespace"},
+        "parentRefs": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name"],
+            "properties": {
+              "group": {"type": "string"}, "kind": {"type": "string"}, "name": {"type": "string", "minLength": 1},
+              "namespace": {"$ref": "#/definitions/namespace"}, "sectionName": {"type": "string"}, "port": {"type": "integer"}
+            }
+          }
+        },
+        "hostnames": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
     }
   }
 }

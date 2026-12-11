@@ -1,4 +1,6 @@
 {{- $mode := include "egress.watchMode" . -}}
+{{- $ref := ternary "main" .Chart.AppVersion (eq .Chart.AppVersion "dev") -}}
+{{- $raw := printf "https://raw.githubusercontent.com/ifZenElse-team/watari/%s" $ref -}}
 watari operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}
 {{- if eq $mode "all" }}
 (watching Egress objects in all namespaces).
@@ -7,12 +9,29 @@ watari operator {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Na
 {{- else }}
 (watching Egress objects in namespaces: {{ include "egress.watchNamespaces" . }}).
 {{- end }}
+{{- if and (ne $mode "list") .Values.watch.namespaces }}
+
+WARNING: watch.namespaces ({{ join ", " .Values.watch.namespaces }}) is ignored with watch.mode: {{ $mode }};
+set watch.mode: list to watch only those namespaces.
+{{- end }}
+{{- if not .Values.crds.enabled }}
+
+The CRD is not part of this release (crds.enabled: false). Apply it yourself, now and before
+every upgrade of the chart (the schema changes with the version):
+
+     kubectl apply --server-side -f {{ $raw }}/deploy/crd/egresses.yaml
+{{- end }}
 
 Next steps (<ns> is the namespace of your Egress object; its instances and controller are created there):
 
-1. Describe your VPN servers in an Egress object (examples: examples/minimal.yaml, examples/full.yaml):
+1. Describe your VPN servers in an Egress object. Start from the example (replace the server
+   address, its public key and the agent fingerprint), or see examples/full.yaml for every field:
 
+     curl -fsSLo egress.yaml {{ $raw }}/examples/minimal.yaml
      kubectl -n <ns> apply -f egress.yaml
+
+   The chart does not create Egress objects: apply them separately (kubectl, or a GitOps unit
+   that depends on this release).
 
 2. Watch it converge:
 
@@ -37,14 +56,28 @@ Next steps (<ns> is the namespace of your Egress object; its instances and contr
    reason PeersClusterConflict).
 
 3. Use the proxy: http://<name>.<ns>.svc:8888 (HTTP CONNECT) or socks5://<name>.<ns>.svc:1080.
-   By default a NetworkPolicy lets in only pods of the Egress namespace; list client namespaces in
-   spec.proxy.networkPolicy.from.
+   A NetworkPolicy lets in the pods of the Egress namespace; list other client namespaces in
+   spec.proxy.networkPolicy.from (they are added to it). The CNI must enforce NetworkPolicy.
 
-4. A new version of the instances awaits promotion once the canary instance is verified
-   (the ready command is in status.rollout.hint):
+4. A new version of the instances awaits promotion once the canary instance is verified, also
+   after every upgrade of this chart (the ready command is in status.rollout.hint):
 
      kubectl -n <ns> annotate egress <name> {{ include "egress.apiGroup" . }}/promote=<version> --overwrite
 
 5. Language: conditions, events and status.message are in {{ ternary "Russian" "English" (eq .Values.lang "ru") }} (chart value lang).
    Instances and the controller use spec.language of each Egress (empty: the same language);
    set spec.language: ru to keep Russian texts.
+{{- if .Values.uiIngress.enabled }}
+
+Web UI of Egress {{ .Values.uiIngress.egressNamespace }}/{{ .Values.uiIngress.egressName }}: https://{{ .Values.uiIngress.host }}/
+(Ingress {{ .Values.uiIngress.egressName }}-controller-ui in namespace {{ .Values.uiIngress.egressNamespace }}; the object needs spec.ui.enabled: true
+and spec.ui.passwordSecretRef).
+{{- end }}
+{{- if .Values.uiHTTPRoute.enabled }}
+
+Web UI of Egress {{ .Values.uiHTTPRoute.egressNamespace }}/{{ .Values.uiHTTPRoute.egressName }}: HTTPRoute {{ .Values.uiHTTPRoute.egressName }}-controller-ui in namespace {{ .Values.uiHTTPRoute.egressNamespace }}
+{{- with .Values.uiHTTPRoute.hostnames }} ({{ join ", " . }}){{ end }}; the object needs spec.ui.enabled: true and spec.ui.passwordSecretRef.
+{{- end }}
+
+Uninstall: delete the Egress objects first and wait until they are gone (the slots on the VPN
+servers are released), then helm uninstall; see docs/operator.md, "Uninstall".

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="watari">
+  <title>watari</title>
+  <rect width="128" height="128" rx="24" fill="#1f2a37"/>
+  <!-- a gate: two posts and a lintel -->
+  <path d="M30 36h68M38 36v62M90 36v62" fill="none" stroke="#e5e7eb" stroke-width="10" stroke-linecap="round"/>
+  <!-- the crossing: an arrow through the gate -->
+  <path d="M14 72h92M88 56l18 16-18 16" fill="none" stroke="#5eb8a7" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

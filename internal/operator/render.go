@@ -775,17 +775,19 @@ func metricsRule(s *v1.EgressSpec) obj {
 	return rule
 }
 
-// copiesNetpol: the proxy is open to "from" (empty: this Egress's namespace)
-// and the controller; the instances' service port (it has PUT
+// copiesNetpol: the proxy is open to this Egress's own namespace (unless
+// allowSameNamespace is false), to "from" (added to it, not replacing it)
+// and to the controller; the instances' service port (it has PUT
 // /v1/tunnels/{upstream}) only to the controller; the metrics port (when
 // enabled) to spec.metrics.from.
 func copiesNetpol(in *renderInput) desired {
 	s := &in.eg.Spec
 	ctlPeer := obj{"podSelector": obj{"matchLabels": in.controllerSelector}}
-	from := rawList(s.Proxy.NetworkPolicy.From)
-	if len(from) == 0 {
-		from = []any{obj{"podSelector": obj{}}}
+	var from []any
+	if same := s.Proxy.NetworkPolicy.AllowSameNamespace; same == nil || *same {
+		from = append(from, obj{"podSelector": obj{}})
 	}
+	from = append(from, rawList(s.Proxy.NetworkPolicy.From)...)
 	from = append(from, ctlPeer)
 	proxyPorts := []obj{port(s.Proxy.HTTPPort)}
 	if p := socksPort(s); p > 0 {

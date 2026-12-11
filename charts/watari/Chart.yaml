@@ -7,8 +7,47 @@ version: 0.0.0-dev
 appVersion: "dev"
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/ifZenElse-team/watari
+icon: https://raw.githubusercontent.com/ifZenElse-team/watari/main/docs/assets/watari.svg
 sources:
   - https://github.com/ifZenElse-team/watari
-keywords: [egress, proxy, amneziawg, wireguard, operator]
+keywords: [egress, proxy, amneziawg, wireguard, vpn, operator]
+maintainers:
+  - name: ifZenElse-team
+    url: https://github.com/ifZenElse-team/watari
 annotations:
   artifacthub.io/license: MIT
+  artifacthub.io/operator: "true"
+  # The release workflow sets "true" for a pre-release tag (vX.Y.Z-rc.N) and
+  # writes the image of the release below.
+  artifacthub.io/prerelease: "false"
+  artifacthub.io/images: |
+    - name: watari
+      image: registry.example.com/watari:dev
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md
+    - name: Agent for VPN servers (bannin)
+      url: https://github.com/ifZenElse-team/watari/blob/main/bannin/README.md
+    - name: Changelog
+      url: https://github.com/ifZenElse-team/watari/blob/main/CHANGELOG.md
+  artifacthub.io/crds: |
+    - kind: Egress
+      version: v1alpha1
+      name: egresses.watari.ifzenelse.space
+      displayName: Egress
+      description: Cluster egress through AmneziaWG VPN servers - proxy instances, their controller and the slots on the servers.
+  artifacthub.io/crdsExamples: |
+    - apiVersion: watari.ifzenelse.space/v1alpha1
+      kind: Egress
+      metadata:
+        name: watari
+      spec:
+        copies:
+          count: 1
+        servers:
+          - name: vpn-1
+            endpoint: vpn-1.example.com:51820
+            serverPublicKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+            agent:
+              url: https://vpn-1.example.com:7443
+              pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
