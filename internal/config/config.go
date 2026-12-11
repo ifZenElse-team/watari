@@ -386,6 +386,24 @@ type Redis struct {
 	KeyPrefix    string `yaml:"key_prefix"`
 	// Timeout is the deadline of one operation (connect, read, write).
 	Timeout Duration `yaml:"timeout"`
+	// TLS is the encryption of the connections to Redis and Sentinel (off by
+	// default: the queue then goes over the cluster network in the clear,
+	// the password included).
+	TLS RedisTLS `yaml:"tls"`
+}
+
+// RedisTLS configures TLS to Redis (and Sentinel).
+type RedisTLS struct {
+	Enabled bool `yaml:"enabled"`
+	// CAFile is a PEM file with the certificate authorities the server
+	// certificate is checked against. Empty: the system roots of the image.
+	CAFile string `yaml:"ca_file"`
+	// ServerName is the name expected in the server certificate. Empty: the
+	// host of the address being connected to.
+	ServerName string `yaml:"server_name"`
+	// InsecureSkipVerify turns the certificate check off: encryption without
+	// authentication of the server. Off by default.
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
 }
 
 // Telegram configures notifications through the Bot API (sendMessage).
@@ -858,6 +876,9 @@ func (c *Config) Validate() error {
 			}
 			if qc.Redis.Timeout.D() <= 0 {
 				add(i18n.Errorf("config.redis_timeout"))
+			}
+			if t := qc.Redis.TLS; !t.Enabled && (t.CAFile != "" || t.ServerName != "" || t.InsecureSkipVerify) {
+				add(i18n.Errorf("config.redis_tls_disabled"))
 			}
 		default:
 			add(i18n.Errorf("config.one_of", "field", "notify.queue.store", "value", q(qc.Store),

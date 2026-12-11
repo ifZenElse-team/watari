@@ -104,6 +104,16 @@
   built; `go.mod` has `toolchain go1.27.5`, so a build from source with an
   older Go 1.27.x switches to the release CI uses instead of carrying the
   standard library advisories fixed since.
+- **Added: TLS to the Redis of the notification queue.**
+  `notify.queue.redis.tls` (`enabled`, `ca_file`, `server_name`,
+  `insecure_skip_verify`, off by default) and
+  `spec.notifications.queue.redis.tls` (`caSecretRef`, `serverName`,
+  `insecureSkipVerify`; the block present means TLS on). The server
+  certificate is verified against the CA file (or the system roots) and the
+  host of the address unless `insecure_skip_verify` is set explicitly; TLS
+  settings without `enabled: true` are a configuration error. Without TLS
+  the Redis password and the notification texts cross the cluster network
+  in the clear, as before.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

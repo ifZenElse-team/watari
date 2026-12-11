@@ -76,6 +76,19 @@ func (in *renderInput) fileKeys() bool {
 	return slices.ContainsFunc(in.eg.Spec.Servers, func(s v1.ServerSpec) bool { return s.KeySource == "file" })
 }
 
+// redisTLS is the TLS block of the notification queue's Redis when TLS is in
+// use (store: redis, the block present and not disabled); nil otherwise.
+func redisTLS(s *v1.EgressSpec) *v1.RedisTLSSpec {
+	q := s.Notifications.Queue
+	if q.Store != "redis" || q.Redis == nil || q.Redis.TLS == nil {
+		return nil
+	}
+	if t := q.Redis.TLS; t.Enabled == nil || *t.Enabled {
+		return t
+	}
+	return nil
+}
+
 func socksPort(s *v1.EgressSpec) int32 {
 	if s.Proxy.SOCKS5Port == nil {
 		return 1080
@@ -262,6 +275,19 @@ func copiesConfig(in *renderInput) (string, error) {
 		}
 		if q.Redis.PasswordSecretRef != nil {
 			r["password_file"] = redisDir + "/password"
+		}
+		if t := redisTLS(s); t != nil {
+			tl := obj{"enabled": true}
+			if t.CASecretRef != nil {
+				tl["ca_file"] = redisCADir + "/ca.crt"
+			}
+			if t.ServerName != "" {
+				tl["server_name"] = t.ServerName
+			}
+			if t.InsecureSkipVerify {
+				tl["insecure_skip_verify"] = true
+			}
+			r["tls"] = tl
 		}
 		notify["queue"] = obj{"store": "redis", "redis": r}
 	}
@@ -503,6 +529,10 @@ func statefulSet(in *renderInput) desired {
 	if q := s.Notifications.Queue; q.Store == "redis" && q.Redis != nil && q.Redis.PasswordSecretRef != nil {
 		mounts = append(mounts, obj{"name": "redis", "mountPath": redisDir, "readOnly": true})
 		vols = append(vols, secretVolume("redis", q.Redis.PasswordSecretRef.Name, keyItem(q.Redis.PasswordSecretRef.Key, "password")))
+	}
+	if t := redisTLS(s); t != nil && t.CASecretRef != nil {
+		mounts = append(mounts, obj{"name": "redis-ca", "mountPath": redisCADir, "readOnly": true})
+		vols = append(vols, secretVolume("redis-ca", t.CASecretRef.Name, keyItem(t.CASecretRef.Key, "ca.crt")))
 	}
 	ports := []obj{{"name": "http-proxy", "containerPort": s.Proxy.HTTPPort}}
 	if p := socksPort(s); p > 0 {

@@ -241,7 +241,7 @@ API server (CRD schema) and by the operator, identically.
 | `rollout.soak`, `pause`, `verifyTimeout`, `minAvailable`, `canary` | `2m`, `30s`, `10m`, `0`, — | `docs/reference.md`, "Rollout" |
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (the controller alert, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | language of the instances' Telegram notifications and the controller alert; written to `notify.telegram.language` and `alert.language` |
-| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
+| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS to Redis and Sentinel (the block present means on): `caSecretRef` (PEM of the CA; empty — the system roots), `serverName`, `insecureSkipVerify` (`false`). Without `tls` the password and the notification texts cross the cluster network in the clear |
 | `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash |
 | `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | created, object name, `12h` | |
 | `ui.trustedProxies` | — | addresses or networks of the Ingress/Gateway pods whose `X-Forwarded-For`/`-Proto`/`-Host` are trusted. **Set it whenever the UI is published through a TLS-terminating Ingress or Gateway** (chart values `uiIngress`, `uiHTTPRoute`): without it the session cookie has no `Secure` attribute and the login attempt limit counts all clients as the proxy's one address (four wrong passwords lock everyone out). The controller logs a warning naming the proxy address at the first such login |
@@ -647,8 +647,9 @@ not as a harmless "may configure the proxy":
 - `spec.image` is any image: the operator runs it as the instances (and the
   instances only; the controller always runs the operator's own image);
 - `spec.tunnels.keysSecretName` (a whole Secret, with a `keySource: file`
-  server), `notifications.telegram.tokenSecretRef` and
-  `notifications.queue.redis.passwordSecretRef` (one key each) name any
+  server), `notifications.telegram.tokenSecretRef`,
+  `notifications.queue.redis.passwordSecretRef` and
+  `notifications.queue.redis.tls.caSecretRef` (one key each) name any
   Secret of the namespace, and the kubelet mounts it into the instance
   pods — the pods of that image, so the author of the object can read every
   Secret of the namespace. (The other references — UI password and session

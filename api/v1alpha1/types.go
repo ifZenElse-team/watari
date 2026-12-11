@@ -396,6 +396,20 @@ type RedisSpec struct {
 	DB int32 `json:"db,omitempty" egress:"min=0;max=1024"`
 	// Key prefix.
 	KeyPrefix string `json:"keyPrefix,omitempty" egress:"maxLength=64"`
+	// TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).
+	TLS *RedisTLSSpec `json:"tls,omitempty"`
+}
+
+// RedisTLSSpec is TLS to the Redis of the notification queue.
+type RedisTLSSpec struct {
+	// Use TLS (yes when the block is present).
+	Enabled *bool `json:"enabled,omitempty" egress:"default=true"`
+	// CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.
+	CASecretRef *SecretKeyRef `json:"caSecretRef,omitempty"`
+	// Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).
+	ServerName string `json:"serverName,omitempty" egress:"maxLength=253"`
+	// Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.
+	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 }
 
 // UISpec is the controller's web UI.

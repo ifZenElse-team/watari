@@ -44,6 +44,7 @@ const (
 	tunnelsDir     = "/etc/egress/tunnels"
 	telegramDir    = "/etc/egress/telegram"
 	redisDir       = "/etc/egress/redis"
+	redisCADir     = "/etc/egress/redis-ca"
 	stateDir       = "/run/egress/state"
 	ctlConfDir     = "/etc/egress-controller/config"
 	ctlPeersTLSDir = "/etc/egress-controller/peers-tls"

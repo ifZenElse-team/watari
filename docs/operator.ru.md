@@ -240,7 +240,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `rollout.soak`, `pause`, `verifyTimeout`, `minAvailable`, `canary` | `2m`, `30s`, `10m`, `0`, — | `docs/reference.ru.md`, «Выпуск версии» |
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (аварийное оповещение контроллера, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | язык оповещений Telegram копий и аварийного оповещения контроллера; переносится в `notify.telegram.language` и `alert.language` |
-| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` или `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix` |
+| `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` или `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS к Redis и Sentinel (блок есть — значит включён): `caSecretRef` (PEM с CA; пусто — системные корни), `serverName`, `insecureSkipVerify` (`false`). Без `tls` пароль и тексты оповещений идут по сети кластера открыто |
 | `ui.enabled`, `passwordSecretRef` | `false` | веб-интерфейс контроллера (только просмотр); пароль — открытый или хеш bcrypt |
 | `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | создаётся, имя объекта, `12h` | |
 | `ui.trustedProxies` | — | адреса или сети подов Ingress/Gateway, чьим `X-Forwarded-For`/`-Proto`/`-Host` верить. **Задавайте всегда, когда интерфейс опубликован через Ingress или Gateway, завершающий TLS** (значения чарта `uiIngress`, `uiHTTPRoute`): без этого у cookie сессии нет атрибута `Secure`, а предел попыток входа считает всех клиентов одним адресом прокси (четыре неверных пароля закрывают вход всем). При первом таком входе контроллер пишет в лог предупреждение с адресом прокси |
@@ -643,8 +643,9 @@ can-i` в сквозном прогоне: `update daemonsets` в чужом nam
 - `spec.image` — любой образ: оператор запускает его как копии (и только
   копии; контроллер всегда работает на образе самого оператора);
 - `spec.tunnels.keysSecretName` (Secret целиком, при сервере с
-  `keySource: file`), `notifications.telegram.tokenSecretRef` и
-  `notifications.queue.redis.passwordSecretRef` (по одному ключу) называют
+  `keySource: file`), `notifications.telegram.tokenSecretRef`,
+  `notifications.queue.redis.passwordSecretRef` и
+  `notifications.queue.redis.tls.caSecretRef` (по одному ключу) называют
   любой Secret этого namespace, и kubelet монтирует его в поды копий — поды
   того самого образа, так что автор объекта может прочитать любой Secret
   namespace. (Остальные ссылки — пароль и ключ сессий интерфейса, пара

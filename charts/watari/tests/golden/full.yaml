@@ -851,6 +851,39 @@ spec:
                               description: Key prefix.
                               type: string
                               maxLength: 64
+                            tls:
+                              description: 'TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).'
+                              type: object
+                              properties:
+                                enabled:
+                                  description: Use TLS (yes when the block is present).
+                                  type: boolean
+                                  default: true
+                                caSecretRef:
+                                  description: 'CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.'
+                                  type: object
+                                  required:
+                                    - name
+                                    - key
+                                  properties:
+                                    name:
+                                      description: Name of the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                    key:
+                                      description: Key in the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                serverName:
+                                  description: 'Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).'
+                                  type: string
+                                  maxLength: 253
+                                insecureSkipVerify:
+                                  description: 'Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.'
+                                  type: boolean
                       x-kubernetes-validations:
                         - rule: '!has(self.store) || self.store != ''redis'' || (has(self.redis) && ((has(self.redis.addr) && self.redis.addr != '''') || (has(self.redis.sentinelAddrs) && size(self.redis.sentinelAddrs) > 0)))'
                           message: 'store: redis requires redis.addr or redis.sentinelAddrs'

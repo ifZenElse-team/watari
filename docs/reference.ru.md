@@ -193,6 +193,11 @@ notify:
       db: 0
       key_prefix: "egress:"
       timeout: 500ms
+      tls:                # TLS к Redis и Sentinel; выключен — пароль и тексты идут открыто
+        enabled: false
+        ca_file: ""       # PEM с CA сертификата сервера; "" — системные корни
+        server_name: ""   # имя, ожидаемое в сертификате; "" — хост из адреса
+        insecure_skip_verify: false  # без проверки сертификата (только для тестового Redis)
 ```
 
 ### Что применяется на лету

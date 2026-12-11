@@ -500,3 +500,49 @@ func TestRenderProxyLimits(t *testing.T) {
 		t.Fatalf("limits: %v %d\n%s", cfg.Proxy.ResponseHeaderTimeout.D(), cfg.Proxy.PerClientLimit(), text)
 	}
 }
+
+// spec.notifications.queue.redis.tls reaches the instance config, and the CA
+// Secret is mounted into the instances; without the block nothing about TLS
+// is written.
+func TestRenderRedisTLS(t *testing.T) {
+	eg := sampleEgress()
+	tok := v1.SecretKeyRef{Name: "tg", Key: "token"}
+	eg.Spec.Notifications.Telegram = &v1.TelegramSpec{TokenSecretRef: tok, ChatID: "-100123"}
+	eg.Spec.Notifications.Queue = v1.QueueSpec{Store: "redis", Redis: &v1.RedisSpec{Addr: "redis.example.com:6379"}}
+	v1.Default(&eg.Spec)
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "tls") {
+		t.Fatalf("TLS written without the block:\n%s", text)
+	}
+	eg.Spec.Notifications.Queue.Redis.TLS = &v1.RedisTLSSpec{CASecretRef: &v1.SecretKeyRef{Name: "redis-ca", Key: "ca.pem"}, ServerName: "redis.example.com"}
+	v1.Default(&eg.Spec)
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Notify.Queue.Redis.TLS; !got.Enabled || got.CAFile != "/etc/egress/redis-ca/ca.crt" || got.ServerName != "redis.example.com" || got.InsecureSkipVerify {
+		t.Fatalf("tls: %+v\n%s", got, text)
+	}
+	b, _ := json.Marshal(statefulSet(sampleInput(eg)).body)
+	for _, want := range []string{`"mountPath":"/etc/egress/redis-ca"`, `"secretName":"redis-ca"`, `"key":"ca.pem","path":"ca.crt"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("StatefulSet lacks %s", want)
+		}
+	}
+	off := false
+	eg.Spec.Notifications.Queue.Redis.TLS.Enabled = &off
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(statefulSet(sampleInput(eg)).body); strings.Contains(text, "tls") || strings.Contains(string(b), "redis-ca") {
+		t.Fatalf("TLS disabled but written:\n%s", text)
+	}
+}

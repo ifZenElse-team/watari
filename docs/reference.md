@@ -199,6 +199,11 @@ notify:
       db: 0
       key_prefix: "egress:"
       timeout: 500ms
+      tls:                # TLS to Redis and Sentinel; off: the password and the texts go in the clear
+        enabled: false
+        ca_file: ""       # PEM with the CA of the server certificate; "" — the system roots
+        server_name: ""   # name expected in the certificate; "" — the host of the address
+        insecure_skip_verify: false  # no certificate check (a test Redis only)
 ```
 
 `language` selects the language of everything the instance writes for people:

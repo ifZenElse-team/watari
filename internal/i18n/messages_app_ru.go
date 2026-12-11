@@ -45,6 +45,7 @@ func init() {
 		"config.connect_ports_empty":        "proxy.connect_ports: нужен хотя бы один порт",
 		"config.connect_port_zero":          "proxy.connect_ports: порт 0 недопустим",
 		"config.telegram_durations":         "notify.telegram: hold и min_interval не отрицательные, timeout больше нуля",
+		"config.redis_tls_disabled":         "notify.queue.redis.tls: ca_file, server_name и insecure_skip_verify требуют enabled: true",
 		"config.redis_addr":                 "notify.queue.redis: нужен либо addr, либо sentinel_addrs",
 		"config.redis_master_name":          "notify.queue.redis.master_name: обязателен с sentinel_addrs",
 		"config.redis_timeout":              "notify.queue.redis.timeout: больше нуля",
