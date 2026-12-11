@@ -11,3 +11,5 @@ cover.out
 /watari-linux
 /watari
 *.test
+# Test fixtures are part of the tree.
+!**/testdata/**
