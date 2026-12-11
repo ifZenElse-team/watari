@@ -377,6 +377,23 @@ func (s *Store) Redeem(ctx context.Context, text string, from netip.Addr,
 	return out, nil
 }
 
+// Unredeem takes back a Redeem whose registration could not be completed:
+// the token id, used by by, is active again (until it expires). It reports
+// whether the token was found in that state.
+func (s *Store) Unredeem(ctx context.Context, id, by string) (bool, error) {
+	found := false
+	err := s.update(ctx, func(f *file) (bool, error) {
+		for _, t := range f.Tokens {
+			if t.ID == id && t.UsedAt != nil && t.UsedBy == by {
+				t.UsedAt, t.UsedBy, t.UsedFrom = nil, "", ""
+				found = true
+			}
+		}
+		return found, nil
+	})
+	return found, err
+}
+
 // Cache answers, for the connection filter of the service, whether an
 // address may present a join token right now. It re-reads the file when its
 // size or modification time changes, checking at most once per CheckEvery;

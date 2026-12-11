@@ -724,3 +724,33 @@ func TestCompatClientV010(t *testing.T) {
 		t.Fatalf("v0.1.0 against an agent in mixed: %v", err)
 	}
 }
+
+// A config that could not be applied for a reason outside the config files
+// (here: a certificate file that is not there yet) is tried again by the
+// poll, without the config files changing, and reported once.
+func TestReloadRetriesAfterFailure(t *testing.T) {
+	e := newModeEnv(t, tlsCA, clientsCA)
+	later := `tls: {cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
+	if err := e.reload(later, clientsCA, ""); err == nil {
+		t.Fatal("a config with missing certificate files was applied")
+	}
+	if !e.reloader.Changed() {
+		t.Fatal("a failed reload is not tried again")
+	}
+	for range 3 {
+		e.reloader.Poll()
+	}
+	if n := strings.Count(e.logs.String(), "new config not applied"); n != 1 {
+		t.Fatalf("the same failure was reported %d times", n)
+	}
+	srv := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(time.Hour))
+	e.write("later.crt", srv.certPEM)
+	e.write("later.key", srv.keyPEM)
+	e.reloader.Poll()
+	if e.reloader.Changed() {
+		t.Fatal("still due after a successful reload")
+	}
+	if !strings.Contains(e.logs.String(), "config reloaded and applied") {
+		t.Fatal("the config was not applied once the cause was gone")
+	}
+}

@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,6 +31,9 @@ type joinEnv struct {
 	*modeEnv
 	store *tokens.Store
 	now   *fakeNow
+	// reloadFails — how many of the next config reloads of the join path fail
+	// (a transient failure: nothing is wrong with the files).
+	reloadFails atomic.Int32
 }
 
 type fakeNow struct {
@@ -56,7 +61,13 @@ func newJoinEnv(t *testing.T, tlsYAML, clientsYAML string, o api.JoinOptions) *j
 		t.Fatal(err)
 	}
 	e.store = &tokens.Store{Dir: e.dir, Now: e.now.now}
-	o.ConfigPath, o.Tokens, o.Reload, o.CheckEvery = e.cfgPath, e.store, e.reloader.Reload, -1
+	o.ConfigPath, o.Tokens, o.CheckEvery = e.cfgPath, e.store, -1
+	o.Reload = func(reason string) error {
+		if e.reloadFails.Add(-1) >= 0 {
+			return errors.New("injected reload failure")
+		}
+		return e.reloader.Reload(reason)
+	}
 	if o.RateBurst == 0 {
 		o.RatePerMinute, o.RateBurst = 6000, 1000
 	}
@@ -562,5 +573,45 @@ func TestJoinConcurrent(t *testing.T) {
 	}
 	if _, err := config.Load(e.cfgPath); err != nil {
 		t.Fatalf("the config after the race: %v", err)
+	}
+}
+
+// A reload that fails right after the registration must not use the token up:
+// the registration is taken back and the retry of the controller goes through.
+func TestJoinReloadFailureKeepsToken(t *testing.T) {
+	e := newPinnedJoinEnv(t)
+	ctx := context.Background()
+	cert, key, pin := e.newKey("east")
+	c := e.pinnedClient(cert, key, e.agentPin)
+	text, tok := e.token("east", []string{"east"})
+	file := filepath.Join(e.dir, "clients.d", "east.yaml")
+
+	e.reloadFails.Store(1)
+	if _, err := c.Join(ctx, text, ""); !client.IsCode(err, client.CodeInternal) {
+		t.Fatalf("join with a failing reload: %v", err)
+	}
+	if got := e.state(tok.ID); got != tokens.StateActive {
+		t.Fatalf("token after a failed reload: %s, want active", got)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("the client file of a failed registration stayed: %v", err)
+	}
+	if !strings.Contains(e.logs.String(), `"rolled_back":true`) {
+		t.Fatal("no log record about the rollback")
+	}
+	// The cause is gone: the same token works.
+	res, err := c.Join(ctx, text, "")
+	if err != nil || res.Name != "east" {
+		t.Fatalf("retry: %+v %v", res, err)
+	}
+	if got := e.state(tok.ID); got != tokens.StateUsed {
+		t.Fatalf("token after the retry: %s", got)
+	}
+	if _, err := c.List(ctx); err != nil {
+		t.Fatalf("list after the retry: %v", err)
+	}
+	l, _ := e.store.List()
+	if l[0].UsedBy != pin.String() {
+		t.Fatalf("%+v", l[0])
 	}
 }

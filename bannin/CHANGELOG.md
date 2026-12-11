@@ -121,6 +121,18 @@ The config split over files and a command to register a client (README,
   before, such a command left a `state.json` that the service user could not
   read.
 
+Fixes after the code and security review:
+
+- **Fixed: a join could use the token up and leave the controller
+  unregistered.** When the config reload right after `POST /v1/join` failed,
+  the agent answered 500 with the token already marked used, and every retry
+  got `invalid_join_token`. Now the registration is taken back (the client
+  file is removed, the token is valid again) and the retry goes through.
+- **Fixed: a config that failed to load was never tried again** until its
+  files changed. The poll (every 10 s) now retries it — the cause may be
+  outside the config files (a certificate file that is not there yet) — and
+  reports the same failure once, not every interval.
+
 ### Added
 
 - `LICENSE`: the project is released under the MIT license.

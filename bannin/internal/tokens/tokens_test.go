@@ -294,3 +294,29 @@ func TestCache(t *testing.T) {
 		t.Fatalf("a broken file: errors %v", errs)
 	}
 }
+
+func TestUnredeem(t *testing.T) {
+	s, _ := newStore(t)
+	ctx := context.Background()
+	text, tok, _ := s.Create(ctx, spec("east"))
+	if found, err := s.Unredeem(ctx, tok.ID, "sha256:by-east"); err != nil || found {
+		t.Fatalf("an unused token: %v %v", found, err)
+	}
+	if _, err := s.Redeem(ctx, text, local, ok); err != nil {
+		t.Fatal(err)
+	}
+	// Only the registration that used the token can take it back.
+	if found, _ := s.Unredeem(ctx, tok.ID, "sha256:someone-else"); found {
+		t.Fatal("taken back by another key")
+	}
+	if found, err := s.Unredeem(ctx, tok.ID, "sha256:by-east"); err != nil || !found {
+		t.Fatalf("unredeem: %v %v", found, err)
+	}
+	l, _ := s.List()
+	if l[0].State(s.now()) != StateActive || l[0].UsedBy != "" || l[0].UsedFrom != "" {
+		t.Fatalf("%+v", l[0])
+	}
+	if _, err := s.Redeem(ctx, text, local, ok); err != nil {
+		t.Fatalf("redeem after unredeem: %v", err)
+	}
+}
