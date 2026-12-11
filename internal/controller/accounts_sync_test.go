@@ -272,7 +272,7 @@ func TestAccountsAgentCertAppears(t *testing.T) {
 	c := startCopy(t, "egress-0", probe, copyOpts{pin: agent.ServerInfo().PublicKey})
 	dir := t.TempDir()
 	cert, key, ca := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "ca.crt")
-	cfg := staticConfig(1, c.admin()) + fmt.Sprintf(`accounts:
+	cfg := realTimePoll(staticConfig(1, c.admin())) + fmt.Sprintf(`accounts:
   cluster: cluster-a
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:

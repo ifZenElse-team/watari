@@ -28,12 +28,12 @@ func TestScalingAccountsCleanup(t *testing.T) {
 	var clk func() time.Time
 	kube := newFakeKube(t, func() time.Time { return clk() })
 	cfgText := func(count int, addrs ...string) string {
-		return scaleCtlConfig(kube, fmt.Sprintf("  mode: fixed\n  count: %d\n  manage: true\n", count), addrs...) + fmt.Sprintf(`accounts:
+		return realTimePoll(scaleCtlConfig(kube, fmt.Sprintf("  mode: fixed\n  count: %d\n  manage: true\n", count), addrs...) + fmt.Sprintf(`accounts:
   cluster: cluster-a
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}
-`, agent.CertFile, agent.KeyFile, agent.CAFile, agent.URL())
+`, agent.CertFile, agent.KeyFile, agent.CAFile, agent.URL()))
 	}
 	log := &syncBuf{}
 	tc := newCtlOpts(t, cfgText(2, c0.admin(), c1.admin()), Options{LogOutput: log}).realTime()

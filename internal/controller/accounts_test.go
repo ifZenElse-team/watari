@@ -29,6 +29,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/managed"
 	"github.com/ifZenElse-team/watari/internal/peerstest"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 	"github.com/ifZenElse-team/watari/internal/upstream/upstreamtest"
 )
 
@@ -73,7 +74,7 @@ upstreams:
 health:
   targets: ["http://probe.test:%d/"]
   interval: 50ms
-  timeout: 300ms
+  timeout: 10s
 proxy:
   allowed_destinations: [127.0.0.0/8]
 reload: {interval: 100ms}
@@ -155,6 +156,57 @@ func (c *copyApp) managedStatus(t *testing.T) managed.Status {
 	return managed.Status{}
 }
 
+// configAppliedAt is reload.sources.config.last_at of the instance's
+// /status ("" before the first reload).
+func (c *copyApp) configAppliedAt(t *testing.T) string {
+	t.Helper()
+	_, body := get(t, "http://"+c.admin()+"/status")
+	var r struct {
+		Reload struct {
+			Sources map[string]struct {
+				LastAt *time.Time `json:"last_at"`
+				OK     bool       `json:"ok"`
+			} `json:"sources"`
+		} `json:"reload"`
+	}
+	if err := json.Unmarshal([]byte(body), &r); err != nil {
+		t.Fatal(err)
+	}
+	src, ok := r.Reload.Sources["config"]
+	if !ok || src.LastAt == nil || !src.OK {
+		return ""
+	}
+	return src.LastAt.Format(time.RFC3339Nano)
+}
+
+// rewriteConfig writes the instance's configuration file and waits until the
+// instance has applied it (it re-reads the file every 100 ms; a fixed sleep
+// is not enough on a loaded machine).
+func (c *copyApp) rewriteConfig(t *testing.T, text string) {
+	t.Helper()
+	before := c.configAppliedAt(t)
+	writeConfig(t, c.cfgPath, text)
+	waitUntil(t, c.name+" applied the new configuration", func() bool {
+		at := c.configAppliedAt(t)
+		return at != "" && at != before
+	})
+}
+
+// waitHealthy waits until the instance reports the upstream healthy (its
+// first probes take a while after the start, longer on a loaded machine).
+func (c *copyApp) waitHealthy(t *testing.T, upstream string) {
+	t.Helper()
+	waitUntil(t, c.name+"/"+upstream+" healthy", func() bool {
+		ups, _ := c.status(t)["upstreams"].([]any)
+		for _, u := range ups {
+			if m, _ := u.(map[string]any); m["name"] == upstream {
+				return m["healthy"] == true
+			}
+		}
+		return false
+	})
+}
+
 func (c *copyApp) tunnelKey() string {
 	if tn := c.b.Tunnel("vpn-1"); tn != nil && !tn.Closed() {
 		return tn.PublicKey
@@ -162,13 +214,24 @@ func (c *copyApp) tunnelKey() string {
 	return ""
 }
 
+// ctlConfigText is the controller configuration of the tests with real
+// instances and an agent: the controller's clock follows real time there
+// (realTime), so poll.unknown_after (after which the cycle counts as stalled
+// and /healthz answers 503, which also makes the other replica take the
+// lead) is long: a cycle that is slow on a loaded machine is not a stall.
 func ctlConfigText(agent *peerstest.Agent, expected int, addrs ...string) string {
-	return staticConfig(expected, addrs...) + fmt.Sprintf(`accounts:
+	return realTimePoll(staticConfig(expected, addrs...)) + fmt.Sprintf(`accounts:
   cluster: cluster-a
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}
 `, agent.CertFile, agent.KeyFile, agent.CAFile, agent.URL())
+}
+
+// realTimePoll sets poll.unknown_after to a minute in a configuration made
+// by staticConfig (see ctlConfigText).
+func realTimePoll(cfg string) string {
+	return strings.Replace(cfg, "forget_after: 1m}", "forget_after: 1m, unknown_after: 1m}", 1)
 }
 
 // tune changes the controller's effective configuration bypassing validation (short periods for the test).
@@ -197,16 +260,11 @@ func (tc *testCtl) round(t *testing.T) Report {
 	return tc.Report()
 }
 
+// waitUntil waits for something that happens in real time (the instances,
+// the agent, the watches of the fake API); see testwait for the budget.
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for: %s", what)
+	testwait.For(t, what, cond)
 }
 
 func hasIssue(r Report, kind string) *Issue {
@@ -654,9 +712,8 @@ func TestAccountsServerParamsChanged(t *testing.T) {
 		t.Fatal("rejected parameters must not touch the working tunnel")
 	}
 	// The operator pinned the new server key — the parameters are accepted.
-	writeConfig(t, c.cfgPath, copyConfigText(filepath.Dir(c.cfgPath), e.probe, copyOpts{pin: newPub, stateDir: c.stateDir}))
-	time.Sleep(300 * time.Millisecond) // the instance re-reads its configuration every 100 ms
-	e.tc.clk.Add(10 * time.Minute)     // backoff after the error
+	c.rewriteConfig(t, copyConfigText(filepath.Dir(c.cfgPath), e.probe, copyOpts{pin: newPub, stateDir: c.stateDir}))
+	e.tc.clk.Add(10 * time.Minute) // backoff after the error
 	e.tc.round(t)
 	waitUntil(t, "tunnel on the new server key", func() bool {
 		tn := c.b.Tunnel("vpn-1")
@@ -899,7 +956,7 @@ func TestAccountsDisabledAndOldInstances(t *testing.T) {
 	probe := probePort(t)
 	c := startCopy(t, "egress-0", probe, copyOpts{pin: agent.ServerInfo().PublicKey})
 	old := newFake(t, "egress-1", "v1", map[string]bool{"vpn-1": true, "vpn-2": true})
-	tc := newCtlOpts(t, staticConfig(2, c.admin(), old.addr()), Options{}).realTime()
+	tc := newCtlOpts(t, realTimePoll(staticConfig(2, c.admin(), old.addr())), Options{}).realTime()
 	tc.cycleNow(t)
 	// Waiting longer than pending_grace (2 min): waiting_since is by the
 	// instance's clock, so we move the controller's "now".

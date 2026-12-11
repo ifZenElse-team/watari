@@ -128,6 +128,10 @@ func tokenFile(t *testing.T) string {
 }
 
 // alertCfg — the alert block: the paths are given as a whole by the paths string.
+// The failing paths of the tests fail at once (refused, a handshake error),
+// so the next path never needs the stagger; the stagger and the timeouts are
+// long so that a working path that answers slowly on a loaded machine is not
+// joined by the next one (tests check that the second server gets nothing).
 func alertCfg(t *testing.T, g *tgServer, paths string) string {
 	t.Helper()
 	return `
@@ -139,9 +143,9 @@ alert:
   prefix: cluster-a
   hold: 60s
   repeat: 30m
-  attempt_timeout: 2s
-  stagger: 200ms
-  round_timeout: 5s
+  attempt_timeout: 1m
+  stagger: 1m
+  round_timeout: 2m
   api_host: example.com
   api_port: ` + g.port() + `
   paths: ` + paths + `

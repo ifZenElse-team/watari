@@ -94,6 +94,10 @@ func TestReplicasAccountsFromLeader(t *testing.T) {
 	pin := agent.ServerInfo().PublicKey
 	c0 := startCopy(t, "egress-0", probe, copyOpts{pin: pin})
 	c1 := startCopy(t, "egress-1", probe, copyOpts{pin: pin})
+	// Both replicas poll the instances on their own: the tunnels on key files
+	// must be up before, or one replica may see them still starting.
+	c0.waitHealthy(t, "vpn-2")
+	c1.waitHealthy(t, "vpn-2")
 	cfg := ctlConfigText(agent, 2, c0.admin(), c1.admin()) + replicasYAML
 	p := newPair(t, cfg, cfg, Options{})
 	agent.SetPutError(client.CodeSlotLimit)
@@ -108,7 +112,11 @@ func TestReplicasAccountsFromLeader(t *testing.T) {
 		!strings.Contains(rb.Controller.LeaderNote, "10.0.0.1") {
 		t.Fatalf("roles: %+v / %+v", ra.Controller, rb.Controller)
 	}
-	ta, tb := findTunnel(ra, "egress-0/vpn-1").Account, findTunnel(rb, "egress-0/vpn-1").Account
+	tra, trb := findTunnel(ra, "egress-0/vpn-1"), findTunnel(rb, "egress-0/vpn-1")
+	if tra == nil || trb == nil || tra.Account == nil || trb.Account == nil {
+		t.Fatalf("egress-0/vpn-1 or its account missing: leader %+v, follower %+v", tra, trb)
+	}
+	ta, tb := tra.Account, trb.Account
 	if ta.LastError == "" || ta.LastErrorSource != SourceSelf {
 		t.Fatalf("the leader has no registration error: %+v", ta)
 	}
