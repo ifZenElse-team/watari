@@ -16,6 +16,11 @@ import (
 // arrives, the connection is taken over (CONNECT) or it closes. The timeout
 // in force is the one of the moment the connection became idle.
 
+// idleTimer is what the idle tracking needs of a timer (a *time.Timer).
+type idleTimer interface{ Stop() bool }
+
+func realAfterFunc(d time.Duration, f func()) idleTimer { return time.AfterFunc(d, f) }
+
 // idleConn is the part of an accepted connection the idle tracking needs.
 type idleConn interface {
 	startIdle(d time.Duration)
@@ -46,8 +51,8 @@ func (c *clientConn) startIdle(d time.Duration) {
 	if d <= 0 {
 		return
 	}
-	var t *time.Timer
-	t = time.AfterFunc(d, func() {
+	var t idleTimer
+	t = c.s.afterFunc(d, func() {
 		c.idleMu.Lock()
 		current := c.idleTimer == t
 		c.idleMu.Unlock()

@@ -116,6 +116,9 @@ type Server struct {
 	failure        atomic.Pointer[i18n.Message] // a listener stopped not because of Shutdown
 	base           context.Context              // cancelled on forced shutdown
 	cancel         context.CancelFunc
+	// afterFunc starts the keep-alive idle timers (idle.go): time.AfterFunc;
+	// tests replace it to expire a timer at a moment of their choosing.
+	afterFunc func(time.Duration, func()) idleTimer
 }
 
 // Options are the parameters set at start.
@@ -135,6 +138,7 @@ func New(d Dialer, p Policy, opt Options, log *slog.Logger) *Server {
 
 		perClient:     map[netip.Prefix]int{},
 		politeRejects: make(chan struct{}, 64),
+		afterFunc:     realAfterFunc,
 	}
 	s.base, s.cancel = context.WithCancel(context.Background())
 	if s.headerTO <= 0 {
@@ -246,7 +250,7 @@ type clientConn struct {
 
 	// Keep-alive idle timer of an HTTP proxy connection (idle.go).
 	idleMu    sync.Mutex
-	idleTimer *time.Timer
+	idleTimer idleTimer
 }
 
 func (c *clientConn) Close() error {

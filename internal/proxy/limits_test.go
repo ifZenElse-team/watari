@@ -22,14 +22,12 @@ import (
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/proxy"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 func waitIdle(t *testing.T, e *env, want int64) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for e.srv.ActiveConnections() != want && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Poll(t, testwait.Default, func() bool { return e.srv.ActiveConnections() == want })
 	if got := e.srv.ActiveConnections(); got != want {
 		t.Fatalf("active connections: %d, want %d", got, want)
 	}
@@ -59,7 +57,7 @@ func TestPerClientLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = c.Close() }()
-	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetDeadline(ioDeadline())
 	_, _ = fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
@@ -192,7 +190,9 @@ func TestPerClientLimitFromConfig(t *testing.T) {
 func TestResponseHeaderTimeout(t *testing.T) {
 	release := make(chan struct{})
 	delay := make(chan time.Duration, 1)
+	arrived := make(chan time.Time, 2) // when the request reached the destination
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- time.Now()
 		select {
 		case d := <-delay:
 			time.Sleep(d)
@@ -209,9 +209,8 @@ func TestResponseHeaderTimeout(t *testing.T) {
 	port := web.Listener.Addr().(*net.TCPAddr).Port
 	e := setup(t, opts{upstreams: []string{"a"}, policy: func(p *proxy.Policy) { p.ResponseHeaderTimeout = 150 * time.Millisecond }})
 	pu, _ := url.Parse("http://" + e.http)
-	cl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 10 * time.Second}
+	cl := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: testwait.Budget(testwait.Default)}
 
-	start := time.Now()
 	resp, err := cl.Get(fmt.Sprintf("http://web.test:%d/", port))
 	if err != nil {
 		t.Fatal(err)
@@ -220,8 +219,18 @@ func TestResponseHeaderTimeout(t *testing.T) {
 	if resp.StatusCode != http.StatusGatewayTimeout {
 		t.Fatalf("silent destination: %d, want 504", resp.StatusCode)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("answered after %v with a 150ms timeout", d)
+	// The 504 is the response header timeout, not a connect timeout: the
+	// request reached the destination, and the answer came soon after (the
+	// time to connect, which a loaded machine stretches, is not counted;
+	// the handler of the destination may itself start a little late).
+	answered := time.Now()
+	select {
+	case at := <-arrived:
+		if d := answered.Sub(at); d > 5*time.Second {
+			t.Fatalf("answered %v after the request reached the destination, with a 150ms timeout", d)
+		}
+	case <-time.After(testwait.Budget(testwait.Default)):
+		t.Fatal("504 without the request reaching the destination")
 	}
 	if v := testutil.ToFloat64(counter(t, e.reg, "egress_proxy_connections_total", "http", "timeout")); v != 1 {
 		t.Errorf("timeout metric = %v", v)
@@ -246,7 +255,7 @@ func TestResponseHeaderTimeout(t *testing.T) {
 // proxyGet sends one keep-alive request over an open proxy connection.
 func proxyGet(t *testing.T, c net.Conn, br *bufio.Reader, u string) {
 	t.Helper()
-	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = c.SetDeadline(ioDeadline())
 	_, _ = fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: web.test\r\n\r\n", u)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil {
@@ -293,21 +302,112 @@ func TestKeepAliveIdleTimeoutFollowsReload(t *testing.T) {
 	e.srv.SetPolicy(p)
 	// The next request is served, and the idle period after it uses the new value.
 	proxyGet(t, c, br, u)
-	if !closedWithin(c, 3*time.Second) {
+	if !closedWithin(c, testwait.Budget(testwait.Default)) {
 		t.Fatal("an idle keep-alive connection stayed open after idle_timeout was lowered to 100ms")
 	}
 	waitIdle(t, e, 0)
 
 	// A connection that is busy is not touched by the idle timer: a request
-	// right at the edge of the timeout is still answered.
-	c2, err := net.Dial("tcp", e.http)
+	// that arrives right at the edge of the timeout stops the timer, and its
+	// expiry after that does not close the connection. The timers are the
+	// test's own here (in real time "right at the edge" is a race with the
+	// scheduler): the test decides when a timer expires.
+	timers := &fakeTimers{}
+	srv := proxy.New(e.pool, p, proxy.Options{ReadHeaderTimeout: time.Second}, quietLog())
+	proxy.SetIdleTimers(srv, timers.after)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.ServeHTTP(l) }()
+	defer srv.Shutdown(t.Context())
+	c2, err := net.Dial("tcp", l.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = c2.Close() }()
 	br2 := bufio.NewReader(c2)
-	for range 5 {
-		proxyGet(t, c2, br2, u)
-		time.Sleep(30 * time.Millisecond)
+	proxyGet(t, c2, br2, u)
+	for range 4 {
+		// The connection went idle after the response: a timer of the
+		// current idle_timeout runs.
+		testwait.For(t, "the idle timer started", func() bool { return timers.armed() == 1 })
+		before := timers.list()
+		if d := before[len(before)-1].d; d != 100*time.Millisecond {
+			t.Fatalf("idle timer of %v, want the reloaded 100ms", d)
+		}
+		proxyGet(t, c2, br2, u) // the next request arrives before the timer expires...
+		timers.fire(before)     // ...and the timer expires right after it
+		if closedWithin(c2, 50*time.Millisecond) {
+			t.Fatal("a connection that received a request was closed by the idle timer started before it")
+		}
+	}
+	// Without a request the timer does close the connection.
+	testwait.For(t, "the idle timer started", func() bool { return timers.armed() == 1 })
+	timers.fire(timers.list())
+	if !closedWithin(c2, testwait.Budget(testwait.Default)) {
+		t.Fatal("the expired idle timer did not close the connection")
+	}
+}
+
+// fakeTimers are idle timers that expire when the test says so.
+type fakeTimers struct {
+	mu sync.Mutex
+	ts []*fakeTimer
+}
+
+type fakeTimer struct {
+	owner *fakeTimers
+	d     time.Duration
+	f     func()
+	done  bool // stopped or fired
+}
+
+func (ft *fakeTimers) after(d time.Duration, f func()) interface{ Stop() bool } {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	t := &fakeTimer{owner: ft, d: d, f: f}
+	ft.ts = append(ft.ts, t)
+	return t
+}
+
+func (t *fakeTimer) Stop() bool {
+	t.owner.mu.Lock()
+	defer t.owner.mu.Unlock()
+	was := !t.done
+	t.done = true
+	return was
+}
+
+// list is every timer started so far.
+func (ft *fakeTimers) list() []*fakeTimer {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	return append([]*fakeTimer(nil), ft.ts...)
+}
+
+// armed is the number of timers neither stopped nor fired.
+func (ft *fakeTimers) armed() int {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	n := 0
+	for _, t := range ft.ts {
+		if !t.done {
+			n++
+		}
+	}
+	return n
+}
+
+// fire expires the timers of ts that are still armed.
+func (ft *fakeTimers) fire(ts []*fakeTimer) {
+	for _, t := range ts {
+		ft.mu.Lock()
+		run := !t.done
+		t.done = true
+		ft.mu.Unlock()
+		if run {
+			t.f()
+		}
 	}
 }
