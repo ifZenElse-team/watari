@@ -14,7 +14,7 @@ type EgressStatus struct {
 	Changing bool `json:"changing,omitempty"`
 	// Instances.
 	Copies CopiesStatus `json:"copies,omitempty"`
-	// "ready/desired" for kubectl get.
+	// "ready/requested" for kubectl get: "3/4" while fewer instances are ready than were asked for (including the ones the nodes cannot take, see copies.requested).
 	Ready string `json:"ready,omitempty"`
 	// Instance version from the template (image tag or digest prefix).
 	Version string `json:"version,omitempty"`
@@ -34,8 +34,10 @@ type EgressStatus struct {
 type CopiesStatus struct {
 	// Mode: fixed or daemonset.
 	Mode string `json:"mode,omitempty"`
-	// How many instances there should be.
+	// How many instances there should be now: what the controller keeps and judges by (in fixed mode no more than the nodes can take).
 	Desired int32 `json:"desired"`
+	// How many instances were asked for: spec.copies.count in fixed mode, even when the nodes can take fewer (then desired is less, condition CapacityLimited); in daemonset mode the same as desired (one per eligible node).
+	Requested int32 `json:"requested"`
 	// Instances visible.
 	Total int32 `json:"total"`
 	// Instances ready.

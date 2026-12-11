@@ -287,7 +287,7 @@ func decideDaemonSetTarget(p *scalePlan, in scaleInput, sts *kStatefulSet, podsF
 	}
 	p.Action, p.To = ScaleDown, p.Current-1
 	p.Reason = i18n.M("fleet.reason.sts_down", "from", p.Current, "to", p.To)
-	p.Cause, p.Initiator = i18n.M("fleet.cause.switch_to", "mode", ScaleDaemonSet), InitConfig
+	p.Cause, p.Initiator = i18n.M("fleet.cause.switch_to", "mode", ScaleDaemonSet, "setting", sc.setting("mode")), InitConfig
 	gen := sts.Metadata.Generation != 0 && sts.Status.ObservedGeneration < sts.Metadata.Generation
 	extra := []string{}
 	for _, pd := range p.Pods {
@@ -335,7 +335,7 @@ func dsGate(in scaleInput, v dsView) (bool, i18n.Message) {
 	case !v.NodesKnown:
 		return false, i18n.M("fleet.gate.nodes_unknown", "err", errSuffixMsg(in.nodesSt.err))
 	case len(v.Expected) < need:
-		return false, i18n.M("fleet.gate.few_nodes", "n", len(v.Expected), "need", need)
+		return false, i18n.M("fleet.gate.few_nodes", "n", len(v.Expected), "need", need, "setting", in.sc.setting("min"))
 	}
 	ok, good, bad := in.health.setVerdict(v.Expected, v.Pods, in.now)
 	if ok {
@@ -426,7 +426,7 @@ func decideDS(p *scalePlan, in scaleInput) {
 	}
 	dsRetry(a, in)
 	if !sc.Manage {
-		a.block(BlockDryRun, i18n.M("scaling.block.dry_run"))
+		a.block(BlockDryRun, i18n.M("scaling.block.dry_run", "setting", sc.setting("manage")))
 	}
 }
 
