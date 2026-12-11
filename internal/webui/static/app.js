@@ -595,11 +595,14 @@
   }
 
   document.addEventListener("click", function (ev) {
-    var a = ev.target.closest && ev.target.closest("a[data-tunnel]");
+    // A link to a collapsed block (a tunnel, a warning) opens it: without
+    // that the jump lands on a closed line and looks like nothing happened.
+    var a = ev.target.closest && ev.target.closest("a[data-tunnel], a[data-open]");
     if (!a) return;
-    if (openTunnel(a.dataset.tunnel, true)) {
+    var id = a.dataset.tunnel || a.dataset.open;
+    if (openTunnel(id, true)) {
       ev.preventDefault();
-      history.replaceState(null, "", "#" + a.dataset.tunnel);
+      history.replaceState(null, "", "#" + id);
     }
   });
 
