@@ -58,9 +58,11 @@ var enWants = map[string][]string{
 		"by the pinned key", "key not pinned yet (transition)", "by the certificate authority", "sha256:47DEQpj8HBSa…",
 		"lease term 1d", "peers-pins.yaml", "Own key pair", "1.3 MB", "176 ms"},
 	"degraded": {"DEGRADED", "unreachable", "data is stale", "mismatch", "instance_unreachable", "demo/egress-3", "disabled"},
-	"critical": {"CRITICAL", "outage", "unhealthy", "parameters rejected", "no_healthy_tunnels", "direct_dns", "unreachable"},
-	"unknown":  {"UNKNOWN", "unknown", "poll_stalled"},
-	"empty":    {"UNKNOWN", "No instances or servers visible", "No servers in the report", "No tunnels in the report", "Disabled in the configuration", "Scaling is disabled"},
+	"critical": {"CRITICAL", "outage", "unhealthy", "parameters rejected", "no_healthy_tunnels", "direct_dns", "unreachable",
+		// an unreachable agent: since when, failed attempts, the next attempt
+		"Unreachable since", "4 failed attempts", "Next attempt"},
+	"unknown": {"UNKNOWN", "unknown", "poll_stalled"},
+	"empty":   {"UNKNOWN", "No instances or servers visible", "No servers in the report", "No tunnels in the report", "Disabled in the configuration", "Scaling is disabled"},
 	"scaling-dry": {"dry run — only shows", "of 2 desired", "would act, but does not", "scale down 3 → 2", "dry run (manage: false)",
 		"dry_run", "scaling_pending"},
 	"scaling-pernode": {"per-node — one instance per eligible node", "master-1", "not eligible", "control-plane:NoSchedule", "cordon (unschedulable)",
@@ -470,6 +472,71 @@ func TestRenderScalingPartial(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An unreachable agent shows since when it has not answered, how many
+// attempts failed and when the next one is: a relative time that app.js keeps
+// current (time[data-rel]) while it is ahead, and "due now" once it has
+// passed (the attempt is made by the next reconciliation). A reachable agent
+// and a report of an older controller (no such fields) show none of it.
+func TestRenderAgentRetry(t *testing.T) {
+	now := time.Date(2026, 12, 9, 22, 35, 0, 0, time.UTC)
+	tm := parseTemplates(func() time.Time { return now })
+	tp := func(t time.Time) *time.Time { return &t }
+	render := func(t *testing.T, l i18n.Lang, f func(a *controller.UpstreamAgent)) string {
+		t.Helper()
+		rep := scenario(t, "ok")
+		for i := range rep.Upstreams {
+			if a := rep.Upstreams[i].Agent; a != nil && rep.Upstreams[i].Name == "vpn-1" {
+				f(a)
+			}
+		}
+		v := buildView(l, &rep, "demo", "egress-controller-0", nil)
+		secs, err := renderSections(tm.in(l), v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return secs["servers"]
+	}
+	next := now.Add(3*time.Minute + 40*time.Second)
+	for _, l := range i18n.Supported {
+		t.Run(string(l), func(t *testing.T) {
+			since, tries, nextTry, due := i18n.T(l, "ui.agent.down_since"), i18n.T(l, "ui.agent.attempts", "n", 4),
+				i18n.T(l, "ui.agent.next_try"), i18n.T(l, "ui.agent.next_try_due")
+			html := render(t, l, func(a *controller.UpstreamAgent) {
+				a.Reachable, a.LastError = false, "dial tcp 192.0.2.10:7443: i/o timeout"
+				a.UnreachableSince, a.Attempts, a.NextTryAt = tp(now.Add(-8*time.Minute)), 4, tp(next)
+			})
+			rel := `<time datetime="` + next.Format(time.RFC3339Nano) + `"`
+			for _, w := range []string{since, tries, nextTry, rel, i18n.T(l, "ui.js.rel_future", "d", i18n.Compact(3*time.Minute+40*time.Second)),
+				i18n.T(l, "ui.js.rel_past", "d", i18n.Compact(8*time.Minute))} {
+				if !strings.Contains(html, w) {
+					t.Errorf("missing %q", w)
+				}
+			}
+			if i := strings.Index(html, rel); i < 0 || !strings.Contains(html[i:i+200], " data-rel>") {
+				t.Error("the next attempt is not a live relative time (data-rel)")
+			}
+			if strings.Contains(html, due) {
+				t.Errorf("%q shown while the attempt is still ahead", due)
+			}
+			// The time has passed: no "N ago" for an attempt that has not been made yet.
+			html = render(t, l, func(a *controller.UpstreamAgent) {
+				a.Reachable = false
+				a.UnreachableSince, a.Attempts, a.NextTryAt = tp(now.Add(-8*time.Minute)), 4, tp(now.Add(-10*time.Second))
+			})
+			if !strings.Contains(html, due) || !strings.Contains(html, nextTry) {
+				t.Errorf("a passed next attempt must read %q", due)
+			}
+			// Reachable (and an older controller): nothing.
+			html = render(t, l, func(*controller.UpstreamAgent) {})
+			for _, w := range []string{since, nextTry, due} {
+				if strings.Contains(html, w) {
+					t.Errorf("%q shown for a reachable agent", w)
+				}
+			}
+		})
 	}
 }
 

@@ -233,7 +233,11 @@ func writeAgents(b *strings.Builder, r Report, l i18n.Lang) {
 			if ag.RejectedKeyFingerprint != "" {
 				why += " " + i18n.T(l, "text.agents.presented_key", "fingerprint", ag.RejectedKeyFingerprint)
 			}
-			b.WriteString("  🔴 " + i18n.T(l, "text.agents.unreachable", "upstream", u.Name, "url", ag.URL, "why", shortText(l, why)) + "\n")
+			line := "  🔴 " + i18n.T(l, "text.agents.unreachable", "upstream", u.Name, "url", ag.URL, "why", shortText(l, why))
+			if ag.NextTryAt != nil {
+				line += "; " + retryMsg(*ag.NextTryAt, r.GeneratedAt).In(l)
+			}
+			b.WriteString(line + "\n")
 			continue
 		}
 		line := "  ✅ " + i18n.T(l, "text.agents.line", "upstream", u.Name, "url", ag.URL, "version", ag.Version,

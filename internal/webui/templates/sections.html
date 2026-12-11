@@ -286,6 +286,8 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
     <dt>{{t "ui.common.lease_until"}}</dt><dd>{{ago .LeaseExpiresAt}}{{if .LastRenewAt}} · {{t "ui.agent.renewed" "at" (ago .LastRenewAt)}}{{end}}{{if .RenewError}} <span class="err">· {{.RenewError}}</span>{{end}}{{if .LeaseTTLSeconds}} <span class="sub">· {{t "ui.agent.lease_ttl" "ttl" (secs .LeaseTTLSeconds) "every" (secs .RenewIntervalSeconds)}}</span>{{end}}{{if eq .RenewSource "unknown"}} <span class="badge s-warn"><span aria-hidden="true">?</span> {{t "ui.agent.renew_unknown"}}</span>{{else if eq .RenewSource "leader"}} <span class="sub">· {{t "ui.agent.renew_leader"}}</span>{{end}}</dd>
     <dt>{{t "ui.agent.last_ok"}}</dt><dd>{{ago .LastOKAt}}</dd>
     {{if .LastError}}<dt>{{t "ui.common.error"}}</dt><dd class="err">{{.LastError}} <span class="sub">{{ago .LastErrorAt}}</span></dd>{{end}}
+    {{if .UnreachableSince}}<dt>{{t "ui.agent.down_since"}}</dt><dd>{{ago .UnreachableSince}} <span class="sub">· {{t "ui.agent.attempts" "n" .Attempts}}</span></dd>{{end}}
+    {{if .NextTryAt}}<dt>{{t "ui.agent.next_try"}}</dt><dd>{{if future .NextTryAt}}{{ago .NextTryAt}}{{else}}{{t "ui.agent.next_try_due"}}{{end}}</dd>{{end}}
   </dl>
   {{if .OrphanSlots}}<ul class="plain small">{{range .OrphanSlots}}<li><code>{{.Slot}}</code> — {{.Reason}}{{if .Planned}}{{if .Blocked}} · {{t "ui.agent.orphan_pending" "why" .Blocked}}{{end}}{{else if .Blocked}} · {{t "ui.agent.orphan_blocked" "why" .Blocked}}{{else if .DeleteAt}} · {{t "ui.agent.orphan_delete" "at" (ago .DeleteAt)}}{{end}}</li>{{end}}</ul>{{end}}
   {{end}}

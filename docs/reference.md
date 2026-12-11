@@ -398,11 +398,64 @@ the log).
 |---|---|
 | the controller is down (both replicas) | working tunnels keep working (the instances have everything); a container restart too (state directory); **new** pods wait (`waiting`; after `managed.alert_after` — ⚠️ in Telegram from the instance through its other healthy tunnels). After `peers.lease_ttl` (24 h) without renewal the agent deletes the slots — the instances lose their tunnels to this server (the price of a lease; slots also go away this way if the cluster disappears completely) |
 | one controller replica | the other one takes over the leader role from the next reconciliation (the leader's `/healthz` does not answer) |
-| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. Once the connection is back, the backoffs of this upstream's slots are reset |
+| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 4m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
 | the agent answered a registration with an error (`public_key_in_use`, `slot_limit`, `forbidden_cluster`…) or the instance rejected the parameters | `tunnels[].account.last_error`, `issues[]` `account_error`, retries with a backoff. The backoff is bound to the situation — the slot, the instance's public key and pod address, the instance version, the server fingerprint, the operation (registration or passing parameters): if any of them changed (pod recreated, instance updated, server parameters changed), an attempt is made in the same reconciliation and the backoff starts over |
 | the Amnezia server was recreated (new server key → new fingerprint) | the controller passes the new parameters to the instances, and the instances **reject** them (server key ≠ pinned): working tunnels stay on the old parameters (and do not work, since the server key changed); `account_error`/`account_rejected`. The operator verifies the new key and updates `server_public_key` in the ConfigMap — the rest happens by itself |
 | a pod was recreated | a new key, a "key replacement" registration in the same entry within one reconciliation, then the parameters are passed; until then the upstream is `unavailable` (the instance's other upstreams work) |
 | an instance disappeared (pod deleted) | see "Cleanup" |
+
+#### Retries after an agent failure
+
+An agent that does not answer is retried with a backoff: the first retry is
+`accounts.interval` (30 s) after the failure, every next wait is twice as
+long — 30 s, 1 min, 2 min, 4 min — up to `accounts.retry_max` (5 min), and
+stays there until the agent answers. The attempt is made by the first
+reconciliation at or after `next_try_at`, and reconciliations run every
+`accounts.interval`, so **the longest wait between two attempts is
+`retry_max` plus one `interval`** — 5.5 min with the defaults. After a fix on
+the server (a firewall rule, a restarted service) the controller reconnects
+by itself within that time; nothing has to be restarted.
+
+Where the retries are visible while the agent is unreachable:
+
+- `/status`: `upstreams[].agent.unreachable_since` (the first failed
+  attempt), `attempts` (failed attempts since then), `next_try_at` (the
+  earliest time of the next one), next to `last_error`; the three fields are
+  absent while the agent answers;
+- `issues[]` `agent_unreachable`: the text ends with "next attempt in 4m",
+  "next attempt in less than a minute" or "retrying now". The countdown is in
+  whole minutes rounded up, so the text changes at most once a minute; the
+  issue is a note, so it is never the verdict, the `reason`, an alert text or
+  a condition of the Egress object, and nothing is re-sent or rewritten
+  because of it;
+- the web UI, "Servers": "Unreachable since", the number of failed attempts
+  and "Next attempt" as a live relative time;
+- the log: one `WARN` `bannin agent unreachable` at the first failure (and
+  again if the error changes), then an `INFO` `bannin agent still
+  unreachable` for every further failed attempt with `attempt`, `since`,
+  `unreachable_for` and `retry_in` — at the cap that is one line per
+  `retry_max`, and never more than one a minute — and an `INFO` `bannin
+  agent reachable again` with `unreachable_for` and `failed_attempts`.
+
+What makes an attempt at once, without the accumulated backoff:
+
+- a change of what the connection is made with: the agent address
+  (`servers[].agent`), `server_name`, the TLS files of the controller — their
+  paths or content (`tls.cert_file`, `key_file`, `ca_file`; for example, a
+  Secret with a certificate appeared or was rotated) — and the pinned
+  fingerprints of the agent (`servers[].pins`, the fingerprints file). The
+  log says `situation changed (address, TLS files); retrying now without
+  backoff`;
+- a restart of the controller pod: the backoff is kept in memory, by every
+  replica for itself. It is not worth restarting the controller for this:
+  the wait is at most `retry_max` plus `interval`.
+
+There is no command or endpoint for "retry now". `retry_max` is a key of the
+`accounts` block of the controller configuration (not less than `interval`);
+the same limit applies to the per-slot retries of registration and passing
+parameters. An installation managed by the operator uses the default:
+`spec.peers` of the Egress object has `interval` (the first step of the
+backoff), but no field for `retry_max`.
 
 ### Threat model of the parameters endpoint
 
@@ -1772,7 +1825,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
-| `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work) |
+| `agent_unreachable` | note | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
 | `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens; the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
 | `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff) |
 | `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
@@ -1975,6 +2028,7 @@ registration).
 | `lease_expires_at` | time / null | the nearest lease expiry among slots in use |
 | `last_renew_at`, `renew_error` | time / null, string | the last successful renewal; the error of the last one |
 | `last_ok_at`, `last_error`, `last_error_at` | time / null, string, time / null | the last successful poll; the error of the last one |
+| `unreachable_since`, `attempts`, `next_try_at` | time, number, time; absent while the agent answers | the current outage: the first failed attempt, the number of failed attempts since then, the earliest time of the next attempt — it is made by the first reconciliation at or after it ([Retries after an agent failure](#retries-after-an-agent-failure)) |
 | `trust_mode` | string | how the agent is verified according to the config: `ca` (CA), `pin` (fingerprint), `ca+pin` (either — a transition), `none` (no way — there will be no connection) |
 | `pins` | [string] | pinned fingerprints of the agent key (`servers[].pins` and the entry in the fingerprints file) |
 | `verified_by`, `verified_at` | string, time / null | how the agent was accepted in the last successful handshake: `ca` / `pin`; `""` — no handshakes yet |
@@ -2309,7 +2363,8 @@ accounts:                      # managed connections; no block = observation onl
   active_handshake: 3m         # a slot with a recent handshake is not deleted
   pending_grace: 2m            # waiting for registration longer than this = account_pending (not less than interval)
   request_timeout: 15s         # one request to an agent or an instance
-  retry_max: 5m                # backoff limit for retries after errors
+  retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
+                               # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
