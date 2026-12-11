@@ -7,9 +7,13 @@ latest release before reporting, if possible.
 
 ## Reporting a vulnerability
 
-Please report vulnerabilities **privately**, not in public issues:
+Please report vulnerabilities **privately**, not in public issues, through
+GitHub private vulnerability reporting of the repository:
 
-- Contact: `<SECURITY CONTACT — to be set by the maintainers>`
+- <https://github.com/ifZenElse-team/watari/security/advisories/new>
+  (the "Report a vulnerability" button on the repository's Security tab).
+
+The report is visible only to you and the maintainers.
 
 Include, as far as you can:
 
@@ -42,6 +46,17 @@ disclosure.
   authentication and must stay on loopback (the config refuses anything
   else).
 
+- **Several clusters on one server: give every client its own limits.** By
+  default a client has no slot limit of its own, so one cluster can take
+  every slot of `peers.max_slots`: set `clients[].max_slots`
+  (`bannin client add -max-slots`, `bannin token create -max-slots`);
+  `bannin check` and the service log warn while several clients share the
+  server and some have none. Register clients with their source addresses
+  (`bannin client add -source`, the `-source` of a join token): they become
+  the client's own `allowed_sources`, and its key is then accepted only from
+  there — not from the addresses of another cluster. A client written
+  without them is accepted from the whole common `allowed_sources`.
+
 - **Join tokens (`bannin token create`) open a narrow door on purpose.**
   While a token is active, connections from the token's source addresses are
   accepted even if they are not in `allowed_sources`, and a client with an
@@ -55,16 +70,55 @@ disclosure.
   `clients.d` only (not to the main config or the keys). Not available in
   `tls.mode: ca`.
 
+## Release integrity
+
+Every release file — the agent binaries, the systemd unit, the example
+configs, `install.sh` — is listed with its SHA-256 in `SHA256SUMS`, and
+`SHA256SUMS` is signed by the release workflow with cosign, keyless: the
+signature is made with a short-lived certificate that Sigstore issues to the
+workflow run and is recorded in the public transparency log; there is no
+long-lived signing key to steal. The signature is the release file
+`SHA256SUMS.sigstore.json`. A valid signature has
+
+- certificate identity
+  `https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v<version>`
+- certificate issuer `https://token.actions.githubusercontent.com`
+
+Verify by hand (cosign 2.4 or newer), next to the two files:
+
+```sh
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v1.2.3 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+`install.sh` does this itself when `cosign` is installed on the server, and
+a signature that does not verify — or a downloaded release whose signature
+file is missing — stops the installation. What to know:
+
+- **Without `cosign` the script only warns** (loudly, with the command
+  above) and installs after the checksum check, which then protects against
+  a corrupted download only, not against a compromised download source. Run
+  it with `-S` (or `BANNIN_REQUIRE_SIGNATURE=1`) to refuse to install without
+  a verified signature — recommended for unattended installs.
+- **`install.sh` cannot vouch for itself.** Take it from the release and
+  check it against the signed `SHA256SUMS` (the commands above) before
+  running it as root.
+- **A mirror or your own build** (`-u`, `BANNIN_URL`) is not verified unless
+  you name its signer with `-I` (and `BANNIN_SIGNER_ISSUER`); the script says
+  so. Files taken from a directory (`-d`) are verified against the project's
+  identity when `SHA256SUMS.sigstore.json` is among them.
+- **A download token never leaves the host it was given for.** With `-t`
+  the script follows redirects itself and sends the token header only to the
+  host and port of the download URL; a redirect elsewhere is fetched without
+  it, and a redirect to a non-HTTPS address is refused.
+- The signature proves that the files were built by the release workflow of
+  this repository at that tag. It does not protect against a compromise of
+  the repository or of the workflow itself.
+
 ## Known limitations
 
-- **Release integrity.** `install.sh` verifies every file against
-  `SHA256SUMS`, but `SHA256SUMS` is downloaded from the same source as the
-  binaries. This detects corrupted or partial downloads, not a compromised
-  download source or release. Releases are not signed yet; `install.sh` has a
-  placeholder (`verify_signature`) where verification of a signature over
-  `SHA256SUMS` (for example minisign, cosign or GPG) will be added. Until then,
-  compare `SHA256SUMS` with the one published on the release page over a
-  separate channel, or build from source.
 - **Pinned mode has no automatic revocation**: a stolen key works until its
   fingerprint is removed from every peer (see the README).
 

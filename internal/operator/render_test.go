@@ -2,10 +2,13 @@ package operator
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/apigroup"
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/controller"
 )
@@ -120,6 +123,33 @@ func TestRenderDecommissionAndPromote(t *testing.T) {
 	// The person edits the Egress object: the controller's texts name its fields.
 	if cfg.Scaling.SettingNames != controller.SettingNamesEgress {
 		t.Fatalf("scaling.setting_names: %q", cfg.Scaling.SettingNames)
+	}
+	// The same for the promotion: the texts say where on the object it is
+	// set. Here the value came from spec.rollout.promote.
+	if cfg.Rollout.PromoteSource != controller.PromoteSourceSpec {
+		t.Fatalf("rollout.promote_source: %q", cfg.Rollout.PromoteSource)
+	}
+	if want := "kubectl -n egress annotate egress egress " + AnnPromote + "={version} --overwrite"; cfg.Rollout.PromoteHint != want {
+		t.Fatalf("rollout.promote_hint: %q, want %q", cfg.Rollout.PromoteHint, want)
+	}
+	// The annotation the controller's texts name is the one the operator reads.
+	if AnnPromote != controller.PromoteAnnotation || AnnPromote != apigroup.Key("promote") {
+		t.Fatalf("promote annotation: operator %q, controller %q", AnnPromote, controller.PromoteAnnotation)
+	}
+	in.promoteAnnotated = true
+	if text, err = controllerConfig(in); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = controller.ParseConfig([]byte(text)); err != nil || cfg.Rollout.PromoteSource != controller.PromoteSourceAnnotation {
+		t.Fatalf("promoted by the annotation: %+v, %v", cfg, err)
+	}
+	// Nothing set on the object: the default gate, to be promoted on the object.
+	if text, err = controllerConfig(sampleInput(sampleEgress())); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = controller.ParseConfig([]byte(text)); err != nil || cfg.Rollout.Promote != controller.PromoteManual ||
+		cfg.Rollout.PromoteSource != controller.PromoteSourceSpec {
+		t.Fatalf("default gate: %+v, %v", cfg, err)
 	}
 }
 
@@ -379,6 +409,171 @@ func TestRenderNoJoinToken(t *testing.T) {
 		b, _ := json.Marshal(d.body)
 		if strings.Contains(string(b), "join") {
 			t.Errorf("%s/%s mentions join without a token: %s", d.kind(), d.name, b)
+		}
+	}
+}
+
+// instanceTunnelsDNS returns tunnels.dns of the rendered instance config.
+func instanceTunnelsDNS(t *testing.T, eg *v1.Egress) []string {
+	t.Helper()
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg.Tunnels.DNS
+}
+
+// The far-side DNS of an object with managed servers is always pinned in the
+// instance config, so the DNS of parameters delivered to the unauthenticated
+// service port is never used, unless the object asks for the server's DNS.
+// Objects with key files only keep the DNS line of the key file.
+func TestRenderTunnelsDNSPinned(t *testing.T) {
+	eg := sampleEgress()
+	if got := instanceTunnelsDNS(t, eg); !slices.Equal(got, []string{"1.1.1.1", "1.0.0.1"}) {
+		t.Errorf("default: tunnels.dns %v, want the built-in resolvers", got)
+	}
+	eg.Spec.Tunnels.DNS = []string{"192.0.2.53"}
+	eg.Spec.Tunnels.DNSFromServer = true
+	if got := instanceTunnelsDNS(t, eg); !slices.Equal(got, []string{"192.0.2.53"}) {
+		t.Errorf("explicit: tunnels.dns %v", got)
+	}
+	eg.Spec.Tunnels.DNS = nil
+	if got := instanceTunnelsDNS(t, eg); len(got) != 0 {
+		t.Errorf("dnsFromServer: tunnels.dns %v, want none", got)
+	}
+	eg = sampleEgress()
+	eg.Spec.Servers = eg.Spec.Servers[1:] // key files only
+	if got := instanceTunnelsDNS(t, eg); len(got) != 0 {
+		t.Errorf("key files only: tunnels.dns %v, want none (the DNS line of the key file)", got)
+	}
+}
+
+// spec.ui.secureCookies reaches the controller config; the default (auto) is
+// not written.
+func TestRenderUISecureCookies(t *testing.T) {
+	for mode, want := range map[string]string{"": "", "auto": "", "always": "always", "never": "never"} {
+		eg := sampleEgress()
+		eg.Spec.UI.Enabled = true
+		eg.Spec.UI.PasswordSecretRef = &v1.SecretKeyRef{Name: "ui", Key: "password"}
+		eg.Spec.UI.SecureCookies = mode
+		v1.Default(&eg.Spec)
+		text, err := controllerConfig(sampleInput(eg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := controller.ParseConfig([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.UI.SecureCookies != want || strings.Contains(text, "secure_cookies") != (want != "") {
+			t.Errorf("%q: secure_cookies %q, want %q\n%s", mode, cfg.UI.SecureCookies, want, text)
+		}
+	}
+}
+
+// The proxy limits added later reach the instance config only when the
+// object sets them (an older instance image rejects unknown keys); both are
+// opt-in, so an unset field leaves the instance without the limit.
+func TestRenderProxyLimits(t *testing.T) {
+	eg := sampleEgress()
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "response_header_timeout") || strings.Contains(text, "max_connections_per_client") {
+		t.Fatalf("unset limits are written:\n%s", text)
+	}
+	if cfg, err := config.Parse([]byte(text)); err != nil || cfg.Proxy.PerClientLimit() != 0 || cfg.Proxy.ResponseHeaderTimeout.D() != 0 {
+		t.Fatalf("unset limits must mean no limit: %v\n%s", err, text)
+	}
+	perClient := int32(300)
+	eg.Spec.Proxy.ResponseHeaderTimeout, eg.Spec.Proxy.MaxConnectionsPerClient = "90s", &perClient
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Proxy.ResponseHeaderTimeout.D().String() != "1m30s" || cfg.Proxy.PerClientLimit() != 300 {
+		t.Fatalf("limits: %v %d\n%s", cfg.Proxy.ResponseHeaderTimeout.D(), cfg.Proxy.PerClientLimit(), text)
+	}
+}
+
+// spec.notifications.queue.redis.tls reaches the instance config, and the CA
+// Secret is mounted into the instances; without the block nothing about TLS
+// is written.
+func TestRenderRedisTLS(t *testing.T) {
+	eg := sampleEgress()
+	tok := v1.SecretKeyRef{Name: "tg", Key: "token"}
+	eg.Spec.Notifications.Telegram = &v1.TelegramSpec{TokenSecretRef: tok, ChatID: "-100123"}
+	eg.Spec.Notifications.Queue = v1.QueueSpec{Store: "redis", Redis: &v1.RedisSpec{Addr: "redis.example.com:6379"}}
+	v1.Default(&eg.Spec)
+	text, err := copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "tls") {
+		t.Fatalf("TLS written without the block:\n%s", text)
+	}
+	eg.Spec.Notifications.Queue.Redis.TLS = &v1.RedisTLSSpec{CASecretRef: &v1.SecretKeyRef{Name: "redis-ca", Key: "ca.pem"}, ServerName: "redis.example.com"}
+	v1.Default(&eg.Spec)
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Notify.Queue.Redis.TLS; !got.Enabled || got.CAFile != "/etc/egress/redis-ca/ca.crt" || got.ServerName != "redis.example.com" || got.InsecureSkipVerify {
+		t.Fatalf("tls: %+v\n%s", got, text)
+	}
+	b, _ := json.Marshal(statefulSet(sampleInput(eg)).body)
+	for _, want := range []string{`"mountPath":"/etc/egress/redis-ca"`, `"secretName":"redis-ca"`, `"key":"ca.pem","path":"ca.crt"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("StatefulSet lacks %s", want)
+		}
+	}
+	off := false
+	eg.Spec.Notifications.Queue.Redis.TLS.Enabled = &off
+	text, err = copiesConfig(sampleInput(eg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(statefulSet(sampleInput(eg)).body); strings.Contains(text, "tls") || strings.Contains(string(b), "redis-ca") {
+		t.Fatalf("TLS disabled but written:\n%s", text)
+	}
+}
+
+// The instance shutdown timeout follows the pod's grace period: grace minus
+// the preStop sleep and a margin, never less than the 25s of the default 35.
+func TestRenderShutdownFollowsGrace(t *testing.T) {
+	ptr := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		grace *int64
+		want  time.Duration
+	}{{nil, 25 * time.Second}, {ptr(35), 25 * time.Second}, {ptr(20), 25 * time.Second},
+		{ptr(120), 110 * time.Second}, {ptr(600), 590 * time.Second}} {
+		eg := sampleEgress()
+		if tc.grace != nil {
+			eg.Spec.Copies.TerminationGracePeriodSeconds = tc.grace
+		}
+		text, err := copiesConfig(sampleInput(eg))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := config.Parse([]byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.Shutdown.Timeout.D(); got != tc.want {
+			t.Errorf("grace %v: shutdown.timeout %v, want %v", tc.grace, got, tc.want)
 		}
 	}
 }

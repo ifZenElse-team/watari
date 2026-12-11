@@ -67,7 +67,8 @@ type App struct {
 	cfg        atomic.Pointer[config.Config]
 	cfgHash    [32]byte
 	cfgReadErr string
-	cfgHashErr error // the outcome of parsing the content with hash cfgHash (nil — applied)
+	cfgHashErr error    // the outcome of parsing the content with hash cfgHash (nil — applied)
+	cfgUnknown []string // keys of the active configuration this version does not know (under reloadMu)
 	keyHashes  map[string][32]byte
 
 	addrMu sync.Mutex
@@ -134,7 +135,9 @@ func New(o Options) (*App, error) {
 	if err != nil {
 		return nil, i18n.Wrap(err, "config.read")
 	}
-	cfg, err := config.Parse(data)
+	// Tolerant: a file written for a newer version (an upgrade in progress)
+	// must not keep this one from starting.
+	cfg, unknown, err := config.ParseTolerant(data)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +162,7 @@ func New(o Options) (*App, error) {
 		reloads:   map[string]*reloadState{reloadConfig: {}, reloadTunnel: {}},
 		kick:      make(chan struct{}, 1),
 	}
+	a.setUnknownKeys(unknown)
 	a.managed = managed.New(managed.Options{Dir: cfg.Managed.StateDir, Log: log.With("component", "managed")})
 	a.cfg.Store(cfg)
 	a.mReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -519,7 +523,7 @@ func (a *App) reloadOnce(ctx context.Context) {
 	} else if h != a.cfgHash {
 		a.cfgHash = h
 		a.cfgReadErr = ""
-		next, perr := config.Parse(data)
+		next, unknown, perr := config.ParseTolerant(data)
 		if perr == nil {
 			if inst, ierr := config.ResolveInstance(next.Instance, a.opt.Getenv, a.opt.Hostname); ierr != nil {
 				perr = ierr
@@ -531,6 +535,7 @@ func (a *App) reloadOnce(ctx context.Context) {
 		if perr != nil {
 			a.recordReload(reloadConfig, perr)
 		} else {
+			a.setUnknownKeys(unknown)
 			a.warnRestartOnly(cur, next)
 			cur = next
 			cfgChanged = true
@@ -580,6 +585,19 @@ func (a *App) warnRestartOnly(cur, next *config.Config) {
 	}
 	if cur.Managed.StateDir != next.Managed.StateDir {
 		a.log.Warn("managed.state_dir changed, applied after a restart")
+	}
+}
+
+// setUnknownKeys remembers the keys of the active configuration that this
+// version does not know (they are skipped) and warns about them: once per
+// content of the file, since the file is parsed only when it changes.
+func (a *App) setUnknownKeys(keys []string) {
+	a.reloadMu.Lock()
+	a.cfgUnknown = keys
+	a.reloadMu.Unlock()
+	if len(keys) > 0 {
+		a.log.Warn("configuration has keys this version does not know; they are ignored, the rest is applied (written for a newer version?)",
+			"unknown_keys", keys, "version", Version)
 	}
 }
 
@@ -653,6 +671,9 @@ type NotifyReport struct {
 	Store       string `json:"store"`
 	ActiveStore string `json:"active_store"`
 	Queued      int    `json:"queued_in_memory"`
+	// RestartNeeded: notify.queue in the configuration differs from the one
+	// in use (Store is the one in use); it is applied only by a restart.
+	RestartNeeded bool `json:"restart_needed,omitempty"`
 }
 
 // ReloadReport is the reload state. ok — both sources are ok; last_error —
@@ -670,6 +691,9 @@ type ReloadReport struct {
 	// The field below was added later (additions only): the split by source
 	// — config (the configuration file) and tunnel (the key files).
 	Sources map[string]ReloadSource `json:"sources"`
+	// UnknownConfigKeys: keys of the active configuration that this version
+	// does not know and ignores (the file was written for a newer version).
+	UnknownConfigKeys []string `json:"unknown_config_keys,omitempty"`
 }
 
 // ReloadSource is the last reload of one source.
@@ -706,6 +730,7 @@ func (a *App) status(l i18n.Lang) StatusReport {
 	a.decorateStatus(cfg, r.Upstreams, l)
 	r.Notify.Enabled, r.Notify.Queued = a.notifier.Enabled(), a.notifier.QueueLen()
 	r.Notify.Store, r.Notify.ActiveStore = a.notifier.StoreState()
+	r.Notify.RestartNeeded = a.notifier.QueueRestartNeeded()
 	r.Reload = a.reloadReport(l)
 	return r
 }
@@ -713,7 +738,7 @@ func (a *App) status(l i18n.Lang) StatusReport {
 func (a *App) reloadReport(l i18n.Lang) ReloadReport {
 	a.reloadMu.Lock()
 	defer a.reloadMu.Unlock()
-	rep := ReloadReport{OK: true, Sources: make(map[string]ReloadSource, len(a.reloads))}
+	rep := ReloadReport{OK: true, Sources: make(map[string]ReloadSource, len(a.reloads)), UnknownConfigKeys: slices.Clone(a.cfgUnknown)}
 	var last time.Time
 	var errs []i18n.Message
 	for _, src := range []string{reloadConfig, reloadTunnel} {

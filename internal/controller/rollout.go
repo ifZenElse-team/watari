@@ -89,6 +89,9 @@ type rolloutPlan struct {
 	Image     string
 	Hash      string
 	From      string // the version the rollout started from (leader's memory or the instances' build)
+	// fromEgress: the settings come from an Egress object; the texts do not
+	// speak of git or of the configuration file.
+	fromEgress bool
 
 	Copies           []rolloutCopy
 	Updated          int
@@ -140,15 +143,28 @@ type rolloutMemView struct {
 	pdbErr   string
 	active   string // key of the running (unfinished) rollout
 	proven   map[string]bool
+	seen     map[string]time.Time // pod (uid|name) → when this process first saw it
 	lastDone map[string]string
 	evicted  map[string]time.Time // instance → when it was evicted (pod not created yet)
+}
+
+// restarting handles a pod of the target version that is being deleted (a
+// pod deleted by hand, a drain, an eviction): its replacement comes from the
+// same template, so the instance is on the target version with its pod not
+// there yet, exactly like an instance whose pod has not been created. It is
+// not "outdated": counting it so turned an ordinary restart of an instance
+// of the released version into a rollout ("promoting", then "verify").
+func (c *rolloutCopy) restarting() {
+	if c.Pod != nil && c.Pod.Metadata.DeletionTimestamp != nil {
+		c.Pod, c.OnTarget, c.Created = nil, true, time.Time{}
+	}
 }
 
 // decideRollout computes the rollout from the snapshot and the instance count plan.
 func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	rc := in.ro
 	sts := p.StatefulSet
-	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash}
+	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash, fromEgress: in.sc.fromEgress()}
 	if sts == nil {
 		r.ModeText = i18n.M("rollout.mode.no_statefulset")
 		return r
@@ -206,6 +222,9 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 				if pod.Metadata.CreationTimestamp != nil {
 					c.Created = *pod.Metadata.CreationTimestamp
 				}
+				if pod.Metadata.Labels["controller-revision-hash"] == sts.Status.UpdateRevision {
+					c.restarting()
+				}
 			}
 			r.Copies = append(r.Copies, c)
 		}
@@ -221,6 +240,9 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 				c.OnTarget = pod.Metadata.Annotations[AnnTemplateHash] == v.Desired.sourceHash && pod.Metadata.DeletionTimestamp == nil
 				if pod.Metadata.CreationTimestamp != nil {
 					c.Created = *pod.Metadata.CreationTimestamp
+				}
+				if pod.Metadata.Annotations[AnnTemplateHash] == v.Desired.sourceHash {
+					c.restarting()
 				}
 			}
 			r.Copies = append(r.Copies, c)
@@ -263,7 +285,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		r.CanaryBy = i18n.M("rollout.canary_rule.last_node")
 	}
 	if rc.Canary != "" {
-		r.CanaryBy = i18n.M("rollout.canary_rule.configured", "canary", rc.Canary, "fallback", r.CanaryBy)
+		if r.fromEgress {
+			r.CanaryBy = i18n.M("rollout.canary_rule.configured_egress", "canary", rc.Canary, "fallback", r.CanaryBy)
+		} else {
+			r.CanaryBy = i18n.M("rollout.canary_rule.configured", "canary", rc.Canary, "fallback", r.CanaryBy)
+		}
 	}
 	r.Canary = pick(r.Copies).Name
 	if len(outdated) == 0 && len(updated) > 0 && in.roMem.lastDone[set] == r.Hash {
@@ -282,10 +308,10 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	}
 	rollback := in.roMem.lastDone[set] != "" && in.roMem.lastDone[set] == r.Hash
 	switch {
-	case rc.Promote == PromoteAuto:
-		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.auto")
-	case promoteMatches(rc.Promote, r.Image, r.Hash):
-		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.git", "promote", rc.Promote)
+	case rc.Promote == PromoteAuto, promoteMatches(rc.Promote, r.Image, r.Hash):
+		r.PromoteOK, r.PromotedBy = true, rc.promotedBy()
+	case rollback && r.fromEgress:
+		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.revert_egress")
 	case rollback:
 		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.revert")
 	}
@@ -349,6 +375,18 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			} else {
 				created = in.now
 			}
+		} else if seen, ok := in.roMem.seen[uid]; !ok || seen.After(created.Add(rc.VerifyTimeout.D())) {
+			// This process first saw the pod when its verification time was
+			// already over (the controller restarted in the middle of a
+			// rollout): whether it had passed is not known here, so it is
+			// verified again, with the time counted from the first sight,
+			// instead of being declared failed at once.
+			if !ok {
+				seen = in.now
+			}
+			if seen.After(created.Add(rc.VerifyTimeout.D())) {
+				created = seen
+			}
 		}
 		deadline := created.Add(rc.VerifyTimeout.D())
 		if r.Focus == "" || r.Phase != RolloutStopped && in.now.After(deadline) {
@@ -372,7 +410,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	}
 	switch r.Phase {
 	case RolloutStopped:
-		r.PhaseText = i18n.M("rollout.phase.stopped", "version", versionMsg(r.Version), "reason", r.Stopped)
+		if r.fromEgress {
+			r.PhaseText = i18n.M("rollout.phase.stopped_egress", "version", versionMsg(r.Version), "reason", r.Stopped)
+		} else {
+			r.PhaseText = i18n.M("rollout.phase.stopped", "version", versionMsg(r.Version), "reason", r.Stopped)
+		}
 		return r
 	case RolloutVerify:
 		switch {
@@ -405,8 +447,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			if vd.ok {
 				r.HealthyFor = in.now.Sub(vd.since)
 			}
-			r.PhaseText = i18n.M("rollout.phase.waiting", "version", versionMsg(r.Version), "canary", r.Canary, "for", i18n.Age(r.HealthyFor),
-				"promote", strconv.Quote(cmp.Or(tagOf(r.Image), r.Version)))
+			r.PhaseText = rc.waitingText(versionMsg(r.Version), r.Canary, r.HealthyFor, cmp.Or(tagOf(r.Image), r.Version))
 			return r
 		}
 	}
@@ -440,7 +481,11 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			r.block(BlockAPI, i18n.M("rollout.block.api"))
 		}
 	case others < r.MinAvail:
-		r.block(BlockNotReady, i18n.M("rollout.block.min_available", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		if r.fromEgress {
+			r.block(BlockNotReady, i18n.M("rollout.block.min_available_egress", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		} else {
+			r.block(BlockNotReady, i18n.M("rollout.block.min_available", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
+		}
 	}
 	if !in.roMem.pdbAt.IsZero() && in.now.Sub(in.roMem.pdbAt) < pdbRetryAfter && r.Blocked == "" {
 		// Not a retry every second: the reason is visible, the retry comes after the back-off.
@@ -556,6 +601,7 @@ type rolloutMemory struct {
 	stopReason              i18n.Message
 	finished                bool
 	proven                  map[string]bool
+	seen                    map[string]time.Time // pod (uid|name) → first seen by this process
 	lastDone                map[string]string
 	lastVersion             map[string]string
 	evicted                 map[string]time.Time
@@ -565,11 +611,11 @@ type rolloutMemory struct {
 }
 
 func newRolloutMemory() rolloutMemory {
-	return rolloutMemory{proven: map[string]bool{}, lastDone: map[string]string{}, lastVersion: map[string]string{}, evicted: map[string]time.Time{}}
+	return rolloutMemory{proven: map[string]bool{}, seen: map[string]time.Time{}, lastDone: map[string]string{}, lastVersion: map[string]string{}, evicted: map[string]time.Time{}}
 }
 
 func (m *rolloutMemory) view() rolloutMemView {
-	v := rolloutMemView{proven: cloneMap(m.proven), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
+	v := rolloutMemView{proven: cloneMap(m.proven), seen: cloneMap(m.seen), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
 	if !m.finished {
 		v.active = m.key
 	}
@@ -588,7 +634,7 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 func (m *rolloutMemory) snapshot() rolloutMemory {
 	c := *m
 	c.history = slices.Clone(m.history)
-	c.proven, c.lastDone, c.lastVersion, c.evicted = nil, nil, nil, nil
+	c.proven, c.seen, c.lastDone, c.lastVersion, c.evicted = nil, nil, nil, nil, nil
 	return c
 }
 
@@ -606,6 +652,24 @@ func (m *rolloutMemory) push(e RolloutEvent) {
 func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 	for _, uid := range r.proven {
 		m.proven[uid] = true
+	}
+	live := map[string]bool{}
+	for _, c := range r.Copies {
+		if c.Pod == nil {
+			continue
+		}
+		uid := c.Pod.Metadata.UID + "|" + c.Pod.Metadata.Name
+		live[uid] = true
+		if _, ok := m.seen[uid]; !ok {
+			m.seen[uid] = now
+		}
+	}
+	if len(r.Copies) > 0 {
+		for uid := range m.seen {
+			if !live[uid] {
+				delete(m.seen, uid)
+			}
+		}
 	}
 	for name := range m.evicted {
 		for _, c := range r.Copies {
@@ -626,6 +690,9 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 			res, text := "superseded", i18n.M("rollout.history.superseded", "version", versionMsg(r.Version))
 			if m.lastDone[m.set] == r.Hash {
 				res, text = "reverted", i18n.M("rollout.history.reverted", "version", versionMsg(r.Version))
+				if r.fromEgress {
+					text = i18n.M("rollout.history.reverted_egress", "version", versionMsg(r.Version))
+				}
 			}
 			m.push(newRolloutEvent(RolloutEvent{Version: m.version, Set: m.set, Result: res, Canary: m.canary,
 				StartedAt: ptrTime(m.started), FinishedAt: now.UTC()}, text, m.from, m.promotedBy))
@@ -635,7 +702,7 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 			from = i18n.M("rollout.from_build", "build", build)
 		}
 		*m = rolloutMemory{key: r.Key, set: r.Set, hash: r.Hash, version: r.Version, from: from, started: now,
-			proven: m.proven, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, history: m.history}
+			proven: m.proven, seen: m.seen, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, history: m.history}
 	}
 	if m.key == r.Key && r.Key != "" {
 		if r.Canary != "" && m.canary == "" && r.Updated > 0 {
@@ -886,6 +953,9 @@ func rolloutInfo(cfg *Config, r rolloutPlan, m rolloutMemory, hs healthSnap, now
 	if r.Phase == RolloutWaiting {
 		ver := cmp.Or(tagOf(r.Image), r.Version)
 		ri.msg.promoteHint = i18n.M("rollout.promote_hint", "canary", r.Canary, "version", versionMsg(ver))
+		if rc.fromEgress() {
+			ri.msg.promoteHint = i18n.M("rollout.promote_hint_egress", "canary", r.Canary, "version", versionMsg(ver), "annotation", PromoteAnnotation)
+		}
 		if h := rc.PromoteHint; h != "" {
 			// A hint from the configuration (the operator's kubectl command)
 			// is not in the catalog: the same text in every language.

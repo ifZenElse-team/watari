@@ -47,6 +47,9 @@ type Config struct {
 	Language string `yaml:"language"`
 
 	sources []netip.Prefix
+	// admitted — allowed_sources and the allowed_sources of every client:
+	// what the connection filter lets through to TLS.
+	admitted []netip.Prefix
 	// Set by Load: the main file, the included files that were read (display
 	// names, in reading order) and, for each allowed_sources entry, the
 	// included file it comes from ("" — the main file).
@@ -149,8 +152,14 @@ type Client struct {
 	// MaxSlots — limit of slots in the clusters of this client (0: no own
 	// limit, only peers.max_slots).
 	MaxSlots int `yaml:"max_slots"`
+	// Sources — CIDRs this client connects from. When set, requests of the
+	// client are accepted only from them (not from the common
+	// allowed_sources, and not from the addresses of other clients); when
+	// absent, from the common allowed_sources.
+	Sources []string `yaml:"allowed_sources"`
 
-	pins []client.Pin
+	pins    []client.Pin
+	sources []netip.Prefix
 	// file — the included file the entry comes from (display name: relative
 	// to the directory of the main file when inside it); "" — the main file.
 	file string
@@ -470,6 +479,7 @@ func (c *Config) Validate() error {
 	// cluster as its own, so two clients of one cluster would delete each
 	// other's slots.
 	seenCluster := map[string]int{}
+	needCommon := len(c.Clients) == 0
 	for n := range c.Clients {
 		cl := &c.Clients[n]
 		// Problems name the entry by its index in its own file; for an
@@ -550,10 +560,24 @@ func (c *Config) Validate() error {
 		if cl.MaxSlots < 0 || cl.MaxSlots > 250 {
 			add(i18n.M("config.range", "field", fmt.Sprintf("clients[%d].max_slots", i), "range", "0…250"))
 		}
+		cl.sources = nil
+		for _, s := range cl.Sources {
+			pfx, err := netip.ParsePrefix(s)
+			if err != nil {
+				add(i18n.M("config.clients.source", "i", i, "value", fmt.Sprintf("%q", s)))
+				continue
+			}
+			cl.sources = append(cl.sources, pfx.Masked())
+		}
+		if len(cl.Sources) == 0 {
+			needCommon = true
+		}
 	}
 
+	// The common list may be empty only when every client has a list of
+	// its own.
 	c.sources = nil
-	if len(c.Sources) == 0 {
+	if len(c.Sources) == 0 && needCommon {
 		add(i18n.M("config.allowed_sources.none"))
 	}
 	for n, s := range c.Sources {
@@ -567,6 +591,10 @@ func (c *Config) Validate() error {
 			continue
 		}
 		c.sources = append(c.sources, pfx.Masked())
+	}
+	c.admitted = append([]netip.Prefix(nil), c.sources...)
+	for n := range c.Clients {
+		c.admitted = append(c.admitted, c.Clients[n].sources...)
 	}
 
 	l := &c.Limits
@@ -606,15 +634,46 @@ func (c *Config) Lang() i18n.Lang {
 	return i18n.Default
 }
 
-// SourceAllowed reports whether the source address is in allowed_sources.
-func (c *Config) SourceAllowed(a netip.Addr) bool {
+// SourceAllowed reports whether a connection from the address is accepted at
+// all: it is in allowed_sources or in the allowed_sources of some client.
+// Which client may use it is decided per request (ClientSourceAllowed).
+func (c *Config) SourceAllowed(a netip.Addr) bool { return contains(c.admitted, a) }
+
+// ClientSourceAllowed reports whether the client may make requests from the
+// address: a client with allowed_sources of its own — only from them; any
+// other client — only from the common allowed_sources. So the key of one
+// client is not accepted from the addresses listed for another.
+func (c *Config) ClientSourceAllowed(cl Client, a netip.Addr) bool {
+	if len(cl.sources) > 0 {
+		return contains(cl.sources, a)
+	}
+	return contains(c.sources, a)
+}
+
+func contains(list []netip.Prefix, a netip.Addr) bool {
 	a = a.Unmap()
-	for _, p := range c.sources {
+	for _, p := range list {
 		if p.Contains(a) {
 			return true
 		}
 	}
 	return false
+}
+
+// Unlimited returns the clients without max_slots when the server has more
+// than one client: each of them can take every slot of peers.max_slots and
+// leave the others none. Empty — one client, or every client has a limit.
+func (c *Config) Unlimited() []string {
+	if len(c.Clients) < 2 {
+		return nil
+	}
+	var out []string
+	for _, cl := range c.Clients {
+		if cl.MaxSlots == 0 {
+			out = append(out, cl.Identity())
+		}
+	}
+	return out
 }
 
 // ExcludedAddrs returns the addresses that are never allocated.

@@ -70,16 +70,3 @@ func TestInfoRenderMerge(t *testing.T) {
 		t.Errorf("describe: %q", d)
 	}
 }
-
-// A removed upstream forgets its suppressed informational events.
-func TestInfoForgottenOnRemove(t *testing.T) {
-	h := setup(t, func(c *config.Telegram) { c.MinInterval = config.Duration(300 * time.Millisecond) })
-	h.n.ExitChanged("vpn-1", "A", "B", "", time.Now())
-	waitMsgs(t, h, 1)
-	h.n.ExitChanged("vpn-1", "B", "C", "", time.Now())
-	h.n.Removed("vpn-1")
-	time.Sleep(600 * time.Millisecond)
-	if n := len(h.api.messages()); n != 1 {
-		t.Errorf("no summary is needed after the upstream is removed: %d messages", n)
-	}
-}

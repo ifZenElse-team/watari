@@ -12,6 +12,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   podSelector:
     matchLabels:
@@ -39,6 +40,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   maxUnavailable: 1
   selector:
@@ -59,6 +61,9 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+  annotations:
+    example.com/role: operator
 automountServiceAccountToken: true
 ---
 # Source: watari/templates/crd.yaml
@@ -74,6 +79,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
   annotations:
     helm.sh/resource-policy: keep
 spec:
@@ -149,7 +155,7 @@ spec:
                       type: string
                       maxLength: 512
                     tag:
-                      description: 'Tag. Empty: the tag of the operator image (if the repository is not set either).'
+                      description: 'Tag. Not set: the tag of the operator image (if the repository is not set either).'
                       type: string
                       maxLength: 128
                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
@@ -266,7 +272,7 @@ spec:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     terminationGracePeriodSeconds:
-                      description: 'terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.'
+                      description: terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
                       type: integer
                       format: int64
                       default: 35
@@ -399,11 +405,14 @@ spec:
                   type: object
                   properties:
                     dns:
-                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.'
+                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.'
                       type: array
                       items:
                         type: string
                       maxItems: 4
+                    dnsFromServer:
+                      description: 'true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.'
+                      type: boolean
                     mtu:
                       description: 'Tunnel MTU; 0: from the parameters, or 1280.'
                       type: integer
@@ -592,10 +601,20 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 5s
                     idleTimeout:
-                      description: Connection idle timeout.
+                      description: 'Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 10m
+                    responseHeaderTimeout:
+                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Not set or 0: no limit. A limit such as 60s ends requests to a destination that never answers, but a non-streaming request to an LLM API can wait minutes for its headers: set it above the slowest such request.'
+                      type: string
+                      pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
+                    maxConnectionsPerClient:
+                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set or 0: no limit. About half of maxConnections keeps one client from taking the whole instance; leave it unset when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 100000
                     allowedClients:
                       description: Client networks allowed to use the proxy.
                       type: array
@@ -658,16 +677,20 @@ spec:
                       type: object
                       properties:
                         enabled:
-                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from "from" (and this Egress''s controller); the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
+                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from this Egress''s own namespace (allowSameNamespace), from "from" and from this Egress''s controller; the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
                           type: boolean
                           default: true
                         from:
-                          description: 'Who may reach the proxy (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). Empty: only pods in this Egress''s namespace.'
+                          description: 'Who may reach the proxy besides this Egress''s own namespace (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). The peers are added to the own namespace (allowSameNamespace); they do not replace it.'
                           type: array
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           maxItems: 64
+                        allowSameNamespace:
+                          description: 'Pods of this Egress''s own namespace may reach the proxy (yes by default). false: only the peers in "from" (and this Egress''s controller).'
+                          type: boolean
+                          default: true
                       default: {}
                   default: {}
                 rollout:
@@ -838,6 +861,39 @@ spec:
                               description: Key prefix.
                               type: string
                               maxLength: 64
+                            tls:
+                              description: 'TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).'
+                              type: object
+                              properties:
+                                enabled:
+                                  description: Use TLS (yes when the block is present).
+                                  type: boolean
+                                  default: true
+                                caSecretRef:
+                                  description: 'CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.'
+                                  type: object
+                                  required:
+                                    - name
+                                    - key
+                                  properties:
+                                    name:
+                                      description: Name of the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                    key:
+                                      description: Key in the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                serverName:
+                                  description: 'Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).'
+                                  type: string
+                                  maxLength: 253
+                                insecureSkipVerify:
+                                  description: 'Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.'
+                                  type: boolean
                       x-kubernetes-validations:
                         - rule: '!has(self.store) || self.store != ''redis'' || (has(self.redis) && ((has(self.redis.addr) && self.redis.addr != '''') || (has(self.redis.sentinelAddrs) && size(self.redis.sentinelAddrs) > 0)))'
                           message: 'store: redis requires redis.addr or redis.sentinelAddrs'
@@ -897,11 +953,19 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 12h
                     trustedProxies:
-                      description: Networks of reverse proxies trusted for X-Forwarded-For.
+                      description: 'Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy''s address.'
                       type: array
                       items:
                         type: string
                       maxItems: 16
+                    secureCookies:
+                      description: 'Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.'
+                      type: string
+                      enum:
+                        - auto
+                        - always
+                        - never
+                      default: auto
                     service:
                       description: Service of the UI (<name>-ui).
                       type: object
@@ -1202,6 +1266,45 @@ spec:
               reason: FieldValueRequired
               fieldPath: .spec.ui.passwordSecretRef
 ---
+# Source: watari/templates/rbac-aggregate.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-egress-edit
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+rules:
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+---
+# Source: watari/templates/rbac-aggregate.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: egress-egress-view
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+rules:
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: [egresses, egresses/status]
+    verbs: [get, list, watch]
+---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -1214,6 +1317,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 rules:
   - apiGroups: ["watari.ifzenelse.space"]
     resources: [egresses]
@@ -1222,9 +1326,10 @@ rules:
     resources: [egresses/status, egresses/finalizers]
     verbs: [update]
   # update: only when taking over an object of a previous installation (full replacement).
+  # delete: the configurations of earlier operator versions, once no pod reads them (own objects only: the owner is checked).
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch, update, delete]
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch, update, delete]
@@ -1279,6 +1384,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 rules:
   - apiGroups: [apps]
     resources: [statefulsets]
@@ -1308,6 +1414,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 rules:
   - apiGroups: [""]
     resources: [nodes]
@@ -1325,6 +1432,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -1352,6 +1460,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -1371,6 +1480,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
@@ -1393,6 +1503,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -1415,6 +1526,9 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+  annotations:
+    example.com/scrape: "true"
 spec:
   selector:
     app.kubernetes.io/name: egress-operator
@@ -1437,9 +1551,14 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   replicas: 2
   revisionHistoryLimit: 3
+  strategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: RollingUpdate
   selector:
     matchLabels:
       app.kubernetes.io/name: egress-operator
@@ -1453,9 +1572,21 @@ spec:
       serviceAccountName: egress-operator
       automountServiceAccountToken: true
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 15
       imagePullSecrets:
+        - name: mirror-credentials
         - name: registry-credentials
+      tolerations:
+        - effect: NoSchedule
+          key: node-role.kubernetes.io/control-plane
+          operator: Exists
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: egress-operator
+          maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -1467,23 +1598,25 @@ spec:
                     app.kubernetes.io/name: egress-operator
                     app.kubernetes.io/instance: egress
       securityContext:
+        runAsGroup: 65534
         runAsNonRoot: true
         runAsUser: 65534
-        runAsGroup: 65534
         seccompProfile:
           type: RuntimeDefault
       containers:
         - name: operator
-          image: "registry.example.com/watari:v1.6.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          image: "mirror.example.com/team/watari:v1.6.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
           imagePullPolicy: IfNotPresent
-          args: ["operator"]
+          args:
+            - operator
+            - "-resync=30s"
           env:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
             - name: EGRESS_IMAGE
-              value: "registry.example.com/watari:v1.6.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              value: "mirror.example.com/team/watari:v1.6.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
             # Empty: all namespaces (watch.mode all).
             - name: EGRESS_WATCH_NAMESPACE
               value: ""
@@ -1493,6 +1626,8 @@ spec:
               value: "ClusterRole"
             - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
               value: "egress-operator-controller-nodes"
+            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+              value: "true"
             - name: EGRESS_CLUSTER_NAME
               value: "cluster-a"
             - name: EGRESS_LEASE
@@ -1503,15 +1638,18 @@ spec:
               value: "info"
             - name: GOMEMLIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}
+            - name: HTTPS_PROXY
+              value: http://proxy.example.com:3128
           ports:
             - name: metrics
               containerPort: 9090
           securityContext:
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            privileged: false
             capabilities:
-              drop: ["ALL"]
+              drop:
+              - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
           resources:
             limits:
               memory: 128Mi
@@ -1526,7 +1664,7 @@ spec:
             periodSeconds: 20
             failureThreshold: 3
 ---
-# Source: watari/templates/extras.yaml
+# Source: watari/templates/ui.yaml
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -1539,6 +1677,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   ingressClassName: nginx
   tls:
@@ -1556,39 +1695,7 @@ spec:
                 name: egress-controller-ui
                 port: {name: ui}
 ---
-# Source: watari/templates/extras.yaml
-apiVersion: watari.ifzenelse.space/v1alpha1
-kind: Egress
-metadata:
-  name: egress
-  namespace: team-a
-  labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/version: "dev"
-    helm.sh/chart: watari-0.0.0-dev
-spec:
-  copies:
-    mode: daemonset
-  peers:
-    cluster: my-cluster
-  servers:
-  - agent:
-      pins:
-      - sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      url: https://vpn-1.example.com:7443
-    endpoint: vpn-1.example.com:51820
-    name: vpn-1
-    serverPublicKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-  ui:
-    enabled: true
-    passwordSecretRef:
-      key: password
-      name: egress-ui
----
-# Source: watari/templates/extras.yaml
+# Source: watari/templates/ui.yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -1601,6 +1708,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   parentRefs:
     - name: gateway
@@ -1612,9 +1720,41 @@ spec:
         - name: egress-controller-ui
           port: 8080
 ---
-# Source: watari/templates/extras.yaml
+# Source: watari/templates/monitoring.yaml
+# Controllers and instances of the Egress objects with spec.metrics.enabled:
+# pods created by the operator that have the port "metrics" (9091). The
+# target label app_kubernetes_io_instance is the name of the Egress object.
 apiVersion: monitoring.coreos.com/v1
-kind: ServiceMonitor
+kind: PodMonitor
+metadata:
+  name: egress-operator-egresses
+  namespace: egress
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+    release: prometheus
+spec:
+  namespaceSelector:
+    any: true
+  selector:
+    matchLabels:
+      app.kubernetes.io/managed-by: egress-operator
+      app.kubernetes.io/part-of: egress
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [egress, egress-controller]}
+  podTargetLabels: [app.kubernetes.io/instance, app.kubernetes.io/name]
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 30s
+---
+# Source: watari/templates/monitoring.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
 metadata:
   name: egress-operator
   namespace: egress
@@ -1625,8 +1765,58 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
     release: prometheus
 spec:
+  groups:
+    - name: watari
+      rules:
+        # egress_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
+        - alert: WatariEgressVerdict
+          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the verdict is critical or unknown"
+            description: "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than 5m: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}"
+        - alert: WatariRolloutWaitingPromotion
+          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the rollout waits for promotion"
+            description: "The canary instance has been verified and the rollout has waited for promotion for more than 2h; the command is in status.rollout.hint of the object"
+        # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
+        - alert: WatariOperatorNoLeader
+          expr: (sum(egress_operator_leader{namespace="egress", job="egress-operator"}) or vector(0)) < 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "watari operator egress/egress-operator has no leader"
+            description: "No operator replica has been the leader for more than 5m: Egress objects are not reconciled (the proxies keep working)"
+---
+# Source: watari/templates/monitoring.yaml
+# The operator's own metrics (egress_operator_*).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: egress-operator
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: egress-operator
+    app.kubernetes.io/instance: egress
+    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
+    release: prometheus
+spec:
+  namespaceSelector:
+    matchNames: [egress]
   selector:
     matchLabels:
       app.kubernetes.io/name: egress-operator
@@ -1634,12 +1824,20 @@ spec:
   endpoints:
     - port: metrics
       interval: 30s
+      scrapeTimeout: 10s
+      relabelings:
+        - action: labeldrop
+          regex: endpoint
 ---
 # Source: watari/templates/extras.yaml
 # The controller may create and change only the instances' DaemonSet: with
-# the owner annotation and the set label (docs/operator.md, "Permissions and
-# threat model"). Controllers are recognized by their ServiceAccount name
-# (egress-controller-<Egress>; egress-controller of a file-based installation).
+# the owner annotation and the set label, and with a pod template held to
+# the same rules as the instances' StatefulSet: no host namespaces, hostPath,
+# privileged or init containers, no privilege escalation, added
+# capabilities, procMount or Unconfined profiles, no ServiceAccount token
+# (docs/operator.md, "Permissions and threat model"). Controllers are
+# recognized by their ServiceAccount name (egress-controller-<Egress>;
+# egress-controller of a file-based installation).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1651,6 +1849,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1663,6 +1862,9 @@ spec:
     - name: from-egress-controller
       expression: >-
         request.userInfo.username.matches('^system:serviceaccount:[^:]+:egress-controller(-[^:]+)?$')
+  variables:
+    - name: t
+      expression: object.spec.template.spec
   validations:
     - expression: >-
         has(object.metadata.annotations) && object.metadata.annotations[?'watari.ifzenelse.space/owner'].orValue('') == 'egress-controller' &&
@@ -1670,6 +1872,33 @@ spec:
         object.spec.template.metadata.labels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
         object.metadata.name.endsWith('-node')
       message: the egress copies controller may only manage DaemonSets of egress copies
+    - expression: >-
+        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
+        !(has(variables.t.hostPID) && variables.t.hostPID) &&
+        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
+        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
+      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
+        (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
+      message: egress instances run without a ServiceAccount token
 ---
 # Source: watari/templates/extras.yaml
 # The operator (its ServiceAccount only) may create, change and delete only
@@ -1681,8 +1910,9 @@ spec:
 # is split by resource (each policy type-checks against its own kinds):
 # objects - the label and the Egress owner on every object; pods - pod
 # templates without host namespaces, hostPath, privileged or init
-# containers, the controller Deployment as its own ServiceAccount, the
-# instances without a token; secrets - the tls and Opaque types only (not
+# containers, privilege escalation, added capabilities, procMount or
+# Unconfined profiles, the controller Deployment as its own ServiceAccount,
+# the instances without a token; secrets - the tls and Opaque types only (not
 # service-account-token); rolebindings - one controller ServiceAccount of
 # the same name bound to the controller role.
 apiVersion: admissionregistration.k8s.io/v1
@@ -1696,6 +1926,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1750,6 +1981,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1775,6 +2007,21 @@ spec:
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
       message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
     - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+    - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
         variables.t.serviceAccountName == 'egress-controller-' + object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-'))
@@ -1797,6 +2044,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1825,6 +2073,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -1856,6 +2105,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   policyName: egress-operator-controller-daemonsets
   validationActions: [Deny]
@@ -1872,6 +2122,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   policyName: egress-operator-operator-objects
   validationActions: [Deny]
@@ -1888,6 +2139,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   policyName: egress-operator-operator-pods
   validationActions: [Deny]
@@ -1904,6 +2156,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   policyName: egress-operator-operator-secrets
   validationActions: [Deny]
@@ -1920,6 +2173,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
+    example.com/team: net
 spec:
   policyName: egress-operator-operator-rolebindings
   validationActions: [Deny]

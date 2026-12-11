@@ -55,6 +55,10 @@ type Options struct {
 	// WatchInterval is how often to check the configuration (enabled,
 	// address, warnings); 0 — 1 s.
 	WatchInterval time.Duration
+	// Replicas returns the UI base URLs ("http://host:port") of the
+	// controller replicas a logout is shared with (tests); nil — the
+	// addresses behind replicas.dns with the port of ui.listen.
+	Replicas func(ctx context.Context) ([]string, error)
 }
 
 // Server is the web UI of one controller replica.
@@ -69,7 +73,15 @@ type Server struct {
 	creds   credCache
 	lim     *limiter
 	revoked revocations
-	hub     hub
+	// Sharing logouts with the other replicas (revoke.go): the background
+	// deliveries, their context (cancelled by Shutdown) and the HTTP client.
+	bg       sync.WaitGroup
+	bgCtx    context.Context
+	bgStop   context.CancelFunc
+	peerHTTP *http.Client
+	// proxyWarned: the "proxy is not in ui.trusted_proxies" warning was logged.
+	proxyWarned atomic.Bool
+	hub         hub
 	// bcrypt — at most two password checks at a time (controller CPU).
 	bcrypt chan struct{}
 	// failDelay is the delay of the answer to a wrong password (tests shorten it).
@@ -111,6 +123,14 @@ func New(src Source, opt Options) *Server {
 		src: src, opt: opt, log: opt.Log, now: opt.Now,
 		lim: newLimiter(), bcrypt: make(chan struct{}, 2), conns: map[*wsConn]struct{}{}, failDelay: failDelay,
 	}
+	s.bgCtx, s.bgStop = context.WithCancel(context.Background())
+	// Replicas are addressed directly: no proxy from the environment, no
+	// redirects, no connection reuse to pods that come and go.
+	s.peerHTTP = &http.Client{
+		Timeout:       3 * time.Second,
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 3 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	s.tmpl = parseTemplates(s.now)
 	s.dict = map[i18n.Lang]json.RawMessage{}
 	for _, l := range i18n.Supported {
@@ -148,6 +168,8 @@ func (s *Server) Shutdown(ctx context.Context) {
 		close(s.stop)
 		<-s.done
 	}
+	s.bgStop()
+	s.bg.Wait()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.closeLocked(ctx, "shutdown")
@@ -165,6 +187,20 @@ func (s *Server) uiConfig() *uiconfig.Config {
 		return c.UI
 	}
 	return nil
+}
+
+// uiKey is the context key of the ui block a request is served with.
+type uiKey struct{}
+
+// ui is the ui block of the request: read once when the request arrives
+// (secure) and used until the answer, so a reload that removes or changes
+// the block in between cannot leave a handler with half of each (or with
+// none: the handlers rely on it being there). Never nil behind secure.
+func (s *Server) ui(r *http.Request) *uiconfig.Config {
+	if ui, _ := r.Context().Value(uiKey{}).(*uiconfig.Config); ui != nil {
+		return ui
+	}
+	return s.uiConfig()
 }
 
 // serverLang is the controller language: EGRESS_LANG, then "language" of
@@ -289,6 +325,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", s.auth(s.handleConfig))
 	mux.HandleFunc("GET /api/session", s.auth(s.handleSession))
 	mux.HandleFunc("GET /ws", s.handleWS)
+	mux.HandleFunc("POST "+revokePath, s.handleRevoke)
 	static, _ := fs.Sub(staticFS, "static")
 	files := http.FileServerFS(static)
 	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
@@ -332,10 +369,12 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()")
-		if ui := s.uiConfig(); ui == nil || !ui.Enabled {
+		ui := s.uiConfig()
+		if ui == nil || !ui.Enabled {
 			http.Error(w, i18n.T(s.lang(r), "ui.err.disabled"), http.StatusServiceUnavailable)
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), uiKey{}, ui))
 		if s.switchLang(w, r) {
 			return
 		}
@@ -366,7 +405,7 @@ func (s *Server) switchLang(w http.ResponseWriter, r *http.Request) bool {
 	_, https := s.clientInfo(r)
 	http.SetCookie(w, &http.Cookie{
 		Name: i18n.CookieName, Value: string(l), Path: "/", MaxAge: langCookieAge,
-		HttpOnly: true, Secure: https, SameSite: http.SameSiteLaxMode,
+		HttpOnly: true, Secure: secureCookie(s.ui(r), https), SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
 	return true
@@ -395,7 +434,7 @@ func (s *Server) clientInfo(r *http.Request) (netip.Addr, bool) {
 	ap, _ := netip.ParseAddrPort(r.RemoteAddr)
 	addr := ap.Addr().Unmap()
 	https := r.TLS != nil
-	ui := s.uiConfig()
+	ui := s.ui(r)
 	if ui == nil || !s.trusted(ui, addr) {
 		return addr, https
 	}
@@ -420,6 +459,43 @@ func (s *Server) clientInfo(r *http.Request) (netip.Addr, bool) {
 	return addr, https
 }
 
+// secureCookie decides the Secure attribute of the UI cookies:
+// ui.secure_cookies always / never, or (auto) whether the request is HTTPS
+// as far as this replica can tell — its own TLS, or X-Forwarded-Proto of a
+// trusted proxy.
+func secureCookie(ui *uiconfig.Config, https bool) bool {
+	if ui != nil {
+		switch ui.SecureCookies {
+		case uiconfig.SecureCookiesAlways:
+			return true
+		case uiconfig.SecureCookiesNever:
+			return false
+		}
+	}
+	return https
+}
+
+// warnUntrustedProxy logs once, in the auto mode, that a login came through
+// a TLS-terminating proxy this replica does not trust: the session cookie is
+// then set without Secure and every client is counted as the proxy's address
+// by the login attempt limit. The log line names the address to add.
+func (s *Server) warnUntrustedProxy(ui *uiconfig.Config, r *http.Request) {
+	if ui.SecureCookies == uiconfig.SecureCookiesAlways || ui.SecureCookies == uiconfig.SecureCookiesNever || r.TLS != nil {
+		return
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	if !strings.EqualFold(proto, "https") {
+		return
+	}
+	ap, _ := netip.ParseAddrPort(r.RemoteAddr)
+	addr := ap.Addr().Unmap()
+	if s.trusted(ui, addr) || !s.proxyWarned.CompareAndSwap(false, true) {
+		return
+	}
+	s.log.Warn("web UI: a login came through an HTTPS proxy that is not in ui.trusted_proxies: the session cookie is set without Secure, and the login attempt limit counts all clients as this one address; add the proxy's address or network to ui.trusted_proxies (spec.ui.trustedProxies), or set ui.secure_cookies: always (spec.ui.secureCookies)",
+		"proxy", addr.String())
+}
+
 func (s *Server) trusted(ui *uiconfig.Config, a netip.Addr) bool {
 	for _, p := range ui.TrustedProxies {
 		if pf, err := uiconfig.ParsePrefix(p); err == nil && pf.Contains(a) {
@@ -437,18 +513,18 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, touch bool) (se
 		return sess, false
 	}
 	if touch && s.now().Sub(sess.seen) >= touchEvery {
-		ui := s.uiConfig()
+		ui := s.ui(r)
 		c, _ := s.creds.get(ui, s.now())
 		sess.seen = s.now()
 		_, https := s.clientInfo(r)
-		setCookie(w, sessionCookie, sess.encode(c.key), "/", int(ui.SessionTTL.D().Seconds()), https)
+		setCookie(w, sessionCookie, sess.encode(c.key), "/", int(ui.SessionTTL.D().Seconds()), secureCookie(ui, https))
 	}
 	return sess, true
 }
 
 // checkSession reads the session from the cookie; idle=false skips the idle check.
 func (s *Server) checkSession(r *http.Request, idle bool) (session, *creds, error) {
-	ui := s.uiConfig()
+	ui := s.ui(r)
 	if ui == nil {
 		return session{}, nil, errNoSession
 	}
@@ -511,7 +587,7 @@ type loginView struct {
 // error to show (the zero Message — none).
 func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, code int, msg i18n.Message) {
 	l := s.lang(r)
-	ui := s.uiConfig()
+	ui := s.ui(r)
 	c, _ := s.creds.get(ui, s.now())
 	v := loginView{Lang: l, Langs: langLinks(l), Title: s.title(s.src.CurrentConfig()), Error: msg.In(l), CSRF: randomToken()}
 	if !c.usable() {
@@ -520,7 +596,7 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, code int, m
 		v.Error = i18n.T(l, "ui.login.err.unusable")
 	}
 	_, https := s.clientInfo(r)
-	setCookie(w, csrfCookie, v.CSRF, "/login", 3600, https)
+	setCookie(w, csrfCookie, v.CSRF, "/login", 3600, secureCookie(ui, https))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	i18n.SetHeaders(w, l, true)
@@ -546,7 +622,7 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 // trusted proxy X-Forwarded-Host if present.
 func (s *Server) publicHost(r *http.Request) string {
 	h := r.Host
-	if ui := s.uiConfig(); ui != nil {
+	if ui := s.ui(r); ui != nil {
 		ap, _ := netip.ParseAddrPort(r.RemoteAddr)
 		if s.trusted(ui, ap.Addr().Unmap()) {
 			if fh := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0]); fh != "" {
@@ -585,7 +661,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.renderLogin(w, r, http.StatusBadRequest, i18n.M("ui.login.err.bad_request"))
 		return
 	}
+	ui := s.ui(r)
 	ip, https := s.clientInfo(r)
+	https = secureCookie(ui, https)
+	s.warnUntrustedProxy(ui, r)
 	ua := truncate(r.UserAgent(), 120)
 	ck, err := r.Cookie(csrfCookie)
 	if err != nil || !s.sameOrigin(r) || !equalToken(ck.Value, r.PostFormValue("csrf")) {
@@ -605,7 +684,6 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.renderLogin(w, r, http.StatusTooManyRequests, msg)
 		return
 	}
-	ui := s.uiConfig()
 	c, _ := s.creds.get(ui, s.now())
 	if !c.usable() {
 		s.renderLogin(w, r, http.StatusServiceUnavailable, i18n.Message{})
@@ -652,16 +730,18 @@ func (s *Server) verify(ctx context.Context, c *creds, pw string) (bool, error) 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, sess session) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	_ = r.ParseForm()
-	ui := s.uiConfig()
+	ui := s.ui(r)
 	c, _ := s.creds.get(ui, s.now())
 	if !s.sameOrigin(r) || !equalToken(logoutToken(c.key, sess), r.PostFormValue("csrf")) {
 		http.Error(w, i18n.T(s.lang(r), "ui.err.csrf"), http.StatusForbidden)
 		return
 	}
-	s.revoked.add(sess.id, sess.issued.Add(ui.SessionTTL.D()), s.now())
+	until := sess.issued.Add(ui.SessionTTL.D())
+	s.revoked.add(sess.id, until, s.now())
 	s.closeConns(&sess.id, "session")
+	s.announceRevocation(ui, c.key, sess.id, until)
 	ip, https := s.clientInfo(r)
-	setCookie(w, sessionCookie, "", "/", -1, https)
+	setCookie(w, sessionCookie, "", "/", -1, secureCookie(ui, https))
 	s.log.Info("web UI: logout", "client", ip.String(), "session", sess.idString()[:8])
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
@@ -682,8 +762,8 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.src.CurrentConfig()
 	rep := snap.rep
-	v := buildView(l, &rep, s.title(cfg), s.opt.Hostname, sanitizeConfig(l, cfg))
-	c, _ := s.creds.get(s.uiConfig(), s.now())
+	v := buildView(l, &rep, s.title(cfg), s.opt.Hostname, sanitizeConfig(l, cfg), cfg.SettingsFromEgress())
+	c, _ := s.creds.get(s.ui(r), s.now())
 	v.LogoutCSRF = logoutToken(c.key, sess)
 	v.Protocol = ProtocolVersion
 	v.Initial = json.RawMessage(snap.msg)
@@ -727,8 +807,8 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request, _ session)
 
 // handleSession tells how much time is left; it also extends the activity
 // (an open page calls it once a minute).
-func (s *Server) handleSession(w http.ResponseWriter, _ *http.Request, sess session) {
-	ui := s.uiConfig()
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request, sess session) {
+	ui := s.ui(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"expires_at":           sess.issued.Add(ui.SessionTTL.D()).UTC(),
 		"idle_timeout_seconds": ui.IdleTimeout.D().Seconds(),

@@ -74,6 +74,33 @@ proxy:
 	}
 }
 
+// The running services skip configuration keys they do not know (a file
+// written for a newer version), but the explicit checks stay strict: a typo
+// in a key is an error for -check-config, -check and `controller -check`.
+func TestChecksRefuseUnknownKeys(t *testing.T) {
+	instance := "upstreams: [{name: vpn-1}]\nhealht: {interval: 5s}\n"
+	controller := "listen: \":9090\"\nupstreams: [{name: vpn-1}]\ndiscovery: {static: [\"127.0.0.1:1\"]}\nexpected_instances: 1\npol: {interval: 5s}\n"
+	for name, c := range map[string]struct {
+		run  func(c *cli, path string) int
+		text string
+		want string
+	}{
+		"-check-config":     {(*cli).checkConfig, instance, "healht"},
+		"-check":            {(*cli).check, instance, "healht"},
+		"controller -check": {(*cli).controllerCheck, controller, "pol"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if code := c.run(testCLI(&out, &errOut), writeFile(t, c.text)); code != 1 {
+				t.Fatalf("code %d, stdout:\n%s", code, out.String())
+			}
+			if !strings.Contains(errOut.String(), c.want) {
+				t.Fatalf("the unknown key is not named:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
 // Warnings do not change the exit code.
 func TestCheckConfigWarnings(t *testing.T) {
 	text := `
@@ -90,5 +117,36 @@ health:
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
 		}
+	}
+}
+
+// -check with a managed upstream: there is no key file for it (the
+// controller delivers the key), so it is not read and the check passes; a
+// key file upstream next to it is still checked.
+func TestCheckSkipsManagedUpstreams(t *testing.T) {
+	dir := t.TempDir()
+	cfg := `
+instance: egress-0
+upstreams:
+  - {name: vpn-1, key_source: managed, server_public_key: "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="}
+managed: {state_dir: /run/egress/state}
+tunnels: {config_file: "` + dir + `/{instance}-{upstream}.conf"}
+`
+	var out, errOut bytes.Buffer
+	if code := testCLI(&out, &errOut).check(writeFile(t, cfg)); code != 0 {
+		t.Fatalf("code %d:\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "vpn-1") || !strings.Contains(out.String(), "managed: the key comes from the controller") || strings.Contains(out.String(), "unreadable") {
+		t.Errorf("output:\n%s", out.String())
+	}
+
+	// A key file upstream without its file still fails the check.
+	out.Reset()
+	cfg = strings.Replace(cfg, "managed: {state_dir", "  - {name: vpn-2}\nmanaged: {state_dir", 1)
+	if code := testCLI(&out, &errOut).check(writeFile(t, cfg)); code != 2 {
+		t.Fatalf("code %d, want 2:\n%s%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "egress-0-vpn-2.conf: unreadable") {
+		t.Errorf("output:\n%s", out.String())
 	}
 }

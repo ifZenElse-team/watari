@@ -390,6 +390,10 @@ func (c *cli) serve(args []string) int {
 	go rl.Run(ctx, configPollInterval, hup)
 	e.log.Info("bannin started", "version", version.Version, "api", e.cfg.Listen.API, "local", e.cfg.Listen.Local,
 		"read_only", e.ag.ReadOnly(), "server", e.cfg.Server.Name, "tls_mode", e.cfg.TLS.Mode, "language", string(e.cfg.Lang()))
+	if open := e.cfg.Unlimited(); len(open) > 0 {
+		e.log.Warn("several clients share this server and some have no max_slots: one of them can take every slot",
+			"clients", strings.Join(open, ", "), "peers_max_slots", e.cfg.Peers.MaxSlots)
+	}
 	code := 0
 	select {
 	case <-ctx.Done():
@@ -433,6 +437,9 @@ func (c *cli) check(args []string) int {
 	}
 	if e.cfg.ReadOnly {
 		warn(i18n.M("check.read_only"))
+	}
+	if open := e.cfg.Unlimited(); len(open) > 0 {
+		warn(i18n.M("check.clients_unlimited", "n", len(e.cfg.Clients), "clients", strings.Join(open, ", "), "max", e.cfg.Peers.MaxSlots))
 	}
 
 	// TLS

@@ -64,12 +64,16 @@ type instanceStatus struct {
 		LastError       string         `json:"last_error"`
 		LastErrorCode   string         `json:"last_error_code"`
 		LastErrorParams map[string]any `json:"last_error_params"`
+		// Added later: keys of its configuration the instance does not know.
+		UnknownConfigKeys []string `json:"unknown_config_keys"`
 	} `json:"reload"`
 	Notify struct {
 		Enabled     bool   `json:"enabled"`
 		Store       string `json:"store"`
 		ActiveStore string `json:"active_store"`
 		Queued      int    `json:"queued_in_memory"`
+		// Added later: notify.queue changed, applied only by a restart.
+		RestartNeeded bool `json:"restart_needed"`
 	} `json:"notify"`
 	// The second version of the instance's /status.
 	Node          string     `json:"node"`
@@ -229,7 +233,8 @@ type Controller struct {
 	cfgReadErr string
 	replica    string // the name of this replica (pod)
 	reloadMu   sync.Mutex
-	reloadErr  error // why the last changed configuration was not applied; nil — applied
+	reloadErr  error    // why the last changed configuration was not applied; nil — applied
+	cfgUnknown []string // keys of the active configuration this version does not know (under reloadMu)
 	reloadAt   time.Time
 
 	mu        sync.Mutex
@@ -239,6 +244,13 @@ type Controller struct {
 	lastCycle time.Time
 	changed   chan struct{} // closed and replaced after every poll cycle
 	verdict   string        // for logging verdict changes
+	// answered: some instance has answered a poll since this process
+	// started. Until then (within the startup window, see startupGrace)
+	// failed polls say nothing about the instances yet.
+	answered bool
+	// startupRetries: the delays of the quick re-polls after start while no
+	// instance has answered yet (tests shorten them).
+	startupRetries []time.Duration
 
 	started  time.Time
 	metrics  *metrics
@@ -283,7 +295,9 @@ func New(o Options) (*Controller, error) {
 	if err != nil {
 		return nil, i18n.Wrap(err, "report.config.read")
 	}
-	cfg, err := ParseConfig(data)
+	// Tolerant: a file written for a newer version (an upgrade in progress)
+	// must not keep this one from starting.
+	cfg, unknown, err := ParseConfigTolerant(data)
 	if err != nil {
 		return nil, err
 	}
@@ -297,9 +311,12 @@ func New(o Options) (*Controller, error) {
 		cfgHash: sha256.Sum256(data),
 		targets: map[string]*target{},
 		changed: make(chan struct{}),
+
+		startupRetries: []time.Duration{time.Second, 2 * time.Second},
 	}
 	c.cfg.Store(cfg)
 	c.cfgApplied.Store(&appliedCfg{hash: hashText(c.cfgHash), at: o.Now()})
+	c.setUnknownKeys(unknown)
 	c.replica = o.Hostname
 	if c.replica == "" {
 		c.replica, _ = os.Hostname()
@@ -465,19 +482,63 @@ func discoveryMode(cfg *Config) string {
 	return "static"
 }
 
+// startupGrace is the startup window: how long after its start a controller
+// that has not had a single answer from any instance reports "unknown, still
+// collecting" instead of "no instance is answering". It is poll.stale_after:
+// an instance that used to answer is given the same time before it counts
+// as unreachable.
+func startupGrace(cfg *Config) time.Duration { return cfg.Poll.StaleAfter.D() }
+
+// awaitingFirstAnswer reports whether the controller is in the startup
+// window with instances to poll and not a single answer yet.
+func (c *Controller) awaitingFirstAnswer() bool {
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.answered || now.Sub(c.started) > startupGrace(c.cfg.Load()) {
+		return false
+	}
+	for _, t := range c.targets {
+		if t.inDiscovery {
+			return true
+		}
+	}
+	return false
+}
+
 // loop polls at once and every poll.interval; reloads the configuration
 // every reload.interval.
+//
+// Right after the start the first poll may fail for every instance although
+// they are fine (the network has not admitted the new controller pod yet,
+// for example a NetworkPolicy that selects it by labels). So while no
+// instance has answered yet, the poll is repeated after startupRetries
+// instead of a whole interval; after that the usual pace applies.
 func (c *Controller) loop(ctx context.Context) {
 	cfg := c.cfg.Load()
 	pollEvery, reloadEvery := cfg.Poll.Interval.D(), cfg.Reload.Interval.D()
 	pollT, reloadT := time.NewTicker(pollEvery), time.NewTicker(reloadEvery)
 	defer pollT.Stop()
 	defer reloadT.Stop()
+	retries := c.startupRetries
+	var quick <-chan time.Time
+	arm := func() {
+		quick = nil
+		if len(retries) > 0 && c.awaitingFirstAnswer() {
+			c.log.Info("no instance has answered since the start, polling again soon", "after", retries[0].String())
+			quick = time.After(retries[0])
+			retries = retries[1:]
+		}
+	}
 	c.cycle(ctx)
+	arm()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-quick:
+			c.cycle(ctx)
+			arm()
 		case <-pollT.C:
 			c.cycle(ctx)
 		case <-reloadT.C:
@@ -707,6 +768,7 @@ func (c *Controller) applyResult(r pollResult) {
 	}
 	t.pollErr, t.pollErrAt = nil, time.Time{}
 	t.lastOK, t.status, t.name = r.at, r.st, r.st.Instance
+	c.answered = true
 }
 
 // prune removes addresses that no longer need to be shown (under c.mu):
@@ -802,11 +864,12 @@ func (c *Controller) reloadOnce() {
 		return
 	}
 	c.cfgHash, c.cfgReadErr = h, ""
-	next, err := ParseConfig(data)
+	next, unknown, err := ParseConfigTolerant(data)
 	if err != nil {
 		c.recordReload(err)
 		return
 	}
+	c.setUnknownKeys(unknown)
 	cur := c.cfg.Load()
 	if cur.Listen != next.Listen {
 		c.log.Warn("listen changed; it takes effect after a restart")
@@ -819,6 +882,19 @@ func (c *Controller) reloadOnce() {
 	c.level.Set(parseLevel(next.LogLevel))
 	c.recordReload(nil)
 	c.log.Info("configuration applied", "expected_instances", next.ExpectedInstances, "discovery", discoveryMode(next), "scaling", scalingMode(next))
+}
+
+// setUnknownKeys remembers the keys of the active configuration that this
+// version does not know (they are skipped) and warns about them: once per
+// content of the file, since the file is parsed only when it changes.
+func (c *Controller) setUnknownKeys(keys []string) {
+	c.reloadMu.Lock()
+	c.cfgUnknown = keys
+	c.reloadMu.Unlock()
+	if len(keys) > 0 {
+		c.log.Warn("configuration has keys this version does not know; they are ignored, the rest is applied (written for a newer version?)",
+			"unknown_keys", keys, "version", c.opt.Version)
+	}
 }
 
 // appliedCfg is the active configuration: the file hash and when it was applied.

@@ -1,14 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	iofs "io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -145,6 +148,8 @@ type clientView struct {
 	Keys     []string `json:"public_key_sha256,omitempty"`
 	Clusters []string `json:"clusters"`
 	MaxSlots int      `json:"max_slots"`
+	// Sources — the client's own allowed_sources (absent: the common list).
+	Sources []string `json:"allowed_sources,omitempty"`
 	// Slots — own slots in the clusters of the client by the state file;
 	// null when the state cannot be read.
 	Slots *int `json:"slots"`
@@ -205,7 +210,7 @@ func (c *cli) clientList(args []string) int {
 	views := make([]clientView, 0, len(cfg.Clients))
 	for _, cl := range cfg.Clients {
 		v := clientView{Name: cl.Name, URI: cl.URI, CN: cl.CN, Keys: cl.PublicKeySHA256, Clusters: cl.Clusters,
-			MaxSlots: cl.MaxSlots, Slots: slotCount(st, cl.Clusters), File: cl.File()}
+			MaxSlots: cl.MaxSlots, Sources: cl.Sources, Slots: slotCount(st, cl.Clusters), File: cl.File()}
 		_, v.Managed = managedName(cl.File())
 		if v.File == "" {
 			v.File = filepath.Base(*path)
@@ -339,15 +344,40 @@ func (c *cli) clientRemove(args []string) int {
 		c.say(c.stderr, "client.remove.would_break", "path", file)
 		return 1
 	}
+	// With -delete-slots the client goes first and its slots after the
+	// service has dropped it: a controller that is still running would
+	// register slots again for as long as its key gets in. Everything that
+	// can fail without changing anything is done before the file is removed.
+	var e *env
+	reloads, running := 0, false
 	if *deleteSlots {
-		e, err := setup(*path, false, c.stderr)
-		if err != nil {
+		if e, err = setup(*path, false, c.stderr); err != nil {
 			fmt.Fprintln(c.stderr, c.errText(err))
 			return 1
 		}
+		if _, err := e.store.Load(); err != nil {
+			fmt.Fprintln(c.stderr, c.errText(err))
+			return 1
+		}
+		reloads, running = serviceReloads(cfg.Listen.Local)
+	}
+	if err := os.Remove(file); err != nil { // #nosec G703 -- as above: clients.d/<validated name>.yaml
+		c.fileError(file, err)
+		return 1
+	}
+	c.say(c.stdout, "client.remove.removed", "path", file)
+	if *deleteSlots {
+		if running {
+			c.say(c.stdout, "client.remove.waiting", "timeout", clientDropTimeout)
+			if !waitServiceReload(c.ctx(context.Background()), cfg.Listen.Local, reloads) {
+				c.say(c.stderr, "client.remove.not_dropped", "timeout", clientDropTimeout)
+			}
+		}
+		// The slots as they are now, with the client gone.
 		st, err := e.store.Load()
 		if err != nil {
 			fmt.Fprintln(c.stderr, c.errText(err))
+			c.say(c.stderr, "client.remove.slots_failed", "path", file, "clusters", strings.Join(clusters, ", "))
 			return 1
 		}
 		var slots []client.Slot
@@ -357,15 +387,11 @@ func (c *cli) clientRemove(args []string) int {
 		ctx, cancel := context.WithTimeout(c.ctx(context.Background()), 5*time.Minute)
 		defer cancel()
 		if code := c.deleteSlots(ctx, e, slots, true); code != 0 {
-			c.say(c.stderr, "client.remove.slots_failed", "path", file)
+			c.say(c.stderr, "client.remove.slots_failed", "path", file, "clusters", strings.Join(clusters, ", "))
 			return code
 		}
+		return 0
 	}
-	if err := os.Remove(file); err != nil { // #nosec G703 -- as above: clients.d/<validated name>.yaml
-		c.fileError(file, err)
-		return 1
-	}
-	c.say(c.stdout, "client.remove.removed", "path", file)
 	c.say(c.stdout, "client.applies", "interval", configPollInterval)
 	if !*deleteSlots {
 		st, err := (&state.Store{Dir: cfg.State.Dir}).Load()
@@ -383,6 +409,61 @@ func (c *cli) clientRemove(args []string) int {
 		}
 	}
 	return 0
+}
+
+// clientDropTimeout — how long `client remove -delete-slots` waits for the
+// running service to reload its config without the removed client: two
+// polls of the config files and a margin.
+const clientDropTimeout = 2*configPollInterval + 2*time.Second
+
+// serviceReloads asks the running service, on its local port, how many
+// config reloads it has applied (bannin_config_reloads_total{result="ok"});
+// ok is false when nothing answers there — the service is not running.
+// Replaced in tests.
+var serviceReloads = func(local string) (n int, ok bool) {
+	hc := &http.Client{Timeout: 2 * time.Second}
+	resp, err := hc.Get("http://" + local + "/metrics")
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return 0, false
+	}
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if v, found := strings.CutPrefix(sc.Text(), `bannin_config_reloads_total{result="ok"} `); found {
+			f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			if err != nil {
+				return 0, false
+			}
+			return int(f), true
+		}
+	}
+	return 0, sc.Err() == nil // no reload applied yet: the line is absent
+}
+
+// reloadPollEvery — how often waitServiceReload asks (shortened in tests).
+var reloadPollEvery = 500 * time.Millisecond
+
+// waitServiceReload waits until the service has applied a config reload
+// after the count before; false — it did not within clientDropTimeout.
+func waitServiceReload(ctx context.Context, local string, before int) bool {
+	ctx, cancel := context.WithTimeout(ctx, clientDropTimeout)
+	defer cancel()
+	t := time.NewTicker(reloadPollEvery)
+	defer t.Stop()
+	for {
+		if n, ok := serviceReloads(local); !ok || n > before {
+			// Applied — or the service stopped: nobody lets the client in.
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-t.C:
+		}
+	}
 }
 
 // deleteSlots deletes own slots through the agent (the path of `bannin

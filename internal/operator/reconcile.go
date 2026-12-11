@@ -30,7 +30,9 @@ import (
 type existing struct {
 	Metadata struct {
 		UID             string            `json:"uid"`
+		Generation      int64             `json:"generation"`
 		Labels          map[string]string `json:"labels"`
+		Annotations     map[string]string `json:"annotations"`
 		OwnerReferences []struct {
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
@@ -42,9 +44,15 @@ type existing struct {
 		Selector *struct {
 			MatchLabels map[string]string `json:"matchLabels"`
 		} `json:"selector"`
+		// Template is the pod template of a StatefulSet or Deployment as the
+		// API returned it (the ConfigMap it mounts, its hash).
+		Template json.RawMessage `json:"template"`
 	} `json:"spec"`
 	Status struct {
-		ReadyReplicas int32 `json:"readyReplicas"`
+		ReadyReplicas      int32 `json:"readyReplicas"`
+		Replicas           int32 `json:"replicas"`
+		UpdatedReplicas    int32 `json:"updatedReplicas"`
+		ObservedGeneration int64 `json:"observedGeneration"`
 	} `json:"status"`
 }
 
@@ -91,6 +99,13 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	work := withDefaults(&eg)
 	if managedSpec(&work.Spec) {
+		// The conflict check below reads the cache: until every watch scope
+		// has been listed by this leader the holder of the cluster may simply
+		// not be in it yet, and this object's controller would delete the
+		// holder's slots as orphans. Nothing is decided before that.
+		if !o.allSynced() {
+			return cacheSyncRetry, nil
+		}
 		cluster := o.peersCluster(&work)
 		if c := o.claimCluster(&eg, cluster); c != nil {
 			// Nothing is applied: the objects (and the controller, if it already
@@ -109,6 +124,10 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
 }
+
+// cacheSyncRetry is when an object with managed servers is reconciled again
+// while a watch scope has not been listed yet.
+const cacheSyncRetry = time.Second
 
 // withDefaults returns a copy of the object with the spec defaults applied
 // (the same as the CRD schema; an object written before a field existed gets
@@ -134,20 +153,27 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in := &renderInput{eg: eg, n: n, opNS: o.opt.OperatorNamespace, decommission: decommission, lang: o.opt.Lang,
 		copiesImage: copiesImage(eg.Spec.Image, o.opt.Image), controllerImage: o.opt.Image,
 		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp),
-		serviceAccount: n.controllerSA()}
+		serviceAccount: n.controllerSA(), configGen: configGeneration(o.opt.Image, o.opt.Version)}
 	if err := validateSpec(&eg.Spec); err != nil {
 		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
+	}
+	if !o.opt.AllowUnsafeSecurityContext {
+		if errs := unsafeSecurityContexts(&eg.Spec); len(errs) > 0 {
+			return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", specErrors(errs))
+		}
 	}
 	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
 	// is used (this is how the operator takes over the objects of a previous
 	// installation); objects owned by someone else are left alone.
+	var sts, dep existing
 	for _, it := range []struct {
 		group, res, name string
 		sel              *map[string]string
 		kind             string
+		ex               *existing
 	}{
-		{"apps", "statefulsets", n.copies(), &in.copiesSelector, "StatefulSet"},
-		{"apps", "deployments", n.controller(), &in.controllerSelector, "Deployment"},
+		{"apps", "statefulsets", n.copies(), &in.copiesSelector, "StatefulSet", &sts},
+		{"apps", "deployments", n.controller(), &in.controllerSelector, "Deployment", &dep},
 	} {
 		var ex existing
 		err := o.kc.Get(ctx, kube.Path(it.group, "v1", n.ns, it.res, it.name), &ex)
@@ -163,7 +189,13 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		if ex.Spec.Selector != nil && len(ex.Spec.Selector.MatchLabels) > 0 {
 			*it.sel = ex.Spec.Selector.MatchLabels
 		}
+		*it.ex = ex
 	}
+	// Pods started from earlier templates read the configuration of their
+	// own generation (configs.go).
+	in.controllerLiveConfig = configVolume(dep.Spec.Template)
+	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
+	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
 	if eg.Spec.Peers != nil && in.managed() {
 		in.clientSecret = eg.Spec.Peers.ClientSecretName
 		if in.clientSecret == "" {
@@ -184,17 +216,54 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	}
 	in.promote = eg.Spec.Rollout.Promote
 	if v := strings.TrimSpace(eg.Metadata.Annotations[AnnPromote]); v != "" {
-		in.promote = v
+		in.promote, in.promoteAnnotated = v, true
 	}
 	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
 		return in, reason, m
 	}
 	rep, err := o.fetchReport(ctx, n)
 	o.setReport(n, rep, err)
-	if rep != nil {
-		in.expectedCopies = rep.Summary.InstancesExpected
+	in.expectedCopies = o.expectedCopies(eg, n, rep)
+	if decommission {
+		return in, "", i18n.Message{}
+	}
+	// The previous configurations are deleted once no pod can read them;
+	// until then spec changes do not reach the pods that do (applyAll says so).
+	if len(in.prevControllerConfigs) > 0 {
+		if workloadSettled(&dep, in.controllerCM()) {
+			in.prevControllerConfigs = o.retireConfigs(ctx, eg, in, in.prevControllerConfigs)
+		} else {
+			in.oldControllers = true
+		}
+	}
+	if len(in.prevCopiesConfigs) > 0 {
+		if workloadSettled(&sts, in.copiesCM()) && instancesSettled(&sts, rep) {
+			in.prevCopiesConfigs = o.retireConfigs(ctx, eg, in, in.prevCopiesConfigs)
+		} else {
+			in.oldCopies = true
+		}
 	}
 	return in, "", i18n.Message{}
+}
+
+// expectedCopies is the number of instances the PodDisruptionBudget of the
+// instances is computed from: what the controller reports. A controller that
+// is not reachable or has just started does not know it; then the last
+// number it told stays (the operator's memory, after an operator restart the
+// object status), so that the budget is never lowered for lack of data. 0:
+// never known.
+func (o *Operator) expectedCopies(eg *v1.Egress, n names, rep *engineReport) int {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, starting := rep.starting(); rep != nil && !starting && rep.Summary.InstancesExpected > 0 {
+		s.expected = rep.Summary.InstancesExpected
+		return s.expected
+	}
+	if s.expected == 0 && eg.Status != nil {
+		s.expected = int(eg.Status.Copies.Desired)
+	}
+	return s.expected
 }
 
 // validateSpec runs the checks beyond the CRD schema (what the schema cannot
@@ -276,6 +345,14 @@ func (o *Operator) applyAll(ctx context.Context, eg *v1.Egress, in *renderInput)
 			}
 		}
 	}
+	// Reconciled, but not everywhere in effect yet: the pods of the previous
+	// generation keep their configuration until they are replaced.
+	switch {
+	case in.oldCopies:
+		return ReasonReconciled, i18n.M("op.reconciled.copies", "generation", eg.Metadata.Generation)
+	case in.oldControllers:
+		return ReasonReconciled, i18n.M("op.reconciled.ctl", "generation", eg.Metadata.Generation)
+	}
 	return ReasonReconciled, i18n.M("op.reconciled", "generation", eg.Metadata.Generation)
 }
 
@@ -316,7 +393,7 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	if d.kind() == "Deployment" && err == nil {
 		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
 	}
-	if d.resource == "configmaps" && d.name == in.n.controllerConfig() && in.eg.Spec.Peers != nil && in.managed() {
+	if d.resource == "configmaps" && d.name == in.controllerCM() && in.eg.Spec.Peers != nil && in.managed() {
 		in.appliedCluster = in.eg.Spec.Peers.Cluster
 	}
 	return nil
@@ -386,12 +463,40 @@ func (o *Operator) createStatefulSet(ctx context.Context, in *renderInput, d des
 	return o.kc.ApplyAs(ctx, path, replicasOwner, handover, nil)
 }
 
+// secretRecheck is how often the operator makes sure a Secret it generated
+// still exists. It cannot read Secrets (no get permission), so the check is
+// another create: 409 means "it is there". Without it a Secret deleted by
+// hand would stay missing, and the pods that mount it in ContainerCreating,
+// until the operator restarts.
+const secretRecheck = time.Minute
+
+// secretDue reports whether the generated Secret f is to be created (or
+// checked by a create) now.
+func (o *Operator) secretDue(n names, f string) bool {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	at, ok := s.secrets[f]
+	return !ok || o.now().Sub(at) >= secretRecheck
+}
+
+func (o *Operator) secretSeen(n names, f string) {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secrets == nil {
+		s.secrets = map[string]time.Time{}
+	}
+	s.secrets[f] = now
+}
+
 // ensureClientSecret creates the controller's self-signed client key pair
-// for the bannin agents once (409: it already exists). The operator never
-// reads it (it has no get permission on Secrets): the controller reports the
-// fingerprint.
+// for the bannin agents if it does not exist (409: it does), and makes sure
+// of that again every secretRecheck. The operator never reads it (it has no
+// get permission on Secrets): the controller reports the fingerprint.
 func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n names) error {
-	if o.known(n, "client-secret") {
+	if !o.secretDue(n, "client-secret") {
 		return nil
 	}
 	certPEM, keyPEM, pin, err := client.GenerateKeyPair(client.KeygenOptions{Name: n.egress + "-controller"})
@@ -409,12 +514,12 @@ func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n name
 	default:
 		return err
 	}
-	o.remember(n, "client-secret")
+	o.secretSeen(n, "client-secret")
 	return nil
 }
 
 func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n names) error {
-	if o.known(n, "ui-session") {
+	if !o.secretDue(n, "ui-session") {
 		return nil
 	}
 	b := make([]byte, 48)
@@ -429,7 +534,7 @@ func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n nam
 	} else if !kube.IsAlreadyExists(err) {
 		return err
 	}
-	o.remember(n, "ui-session")
+	o.secretSeen(n, "ui-session")
 	return nil
 }
 
@@ -507,9 +612,8 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 		}
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
-		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs})
-	o.transitionEvents(ctx, eg, st, msgs)
-	o.joinEvents(ctx, eg, st)
+		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
+		hold: o.holdState(in.n, rep)})
 	if eg.Status != nil && sameStatus(eg.Status, st) {
 		return 0, nil
 	}
@@ -521,6 +625,11 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 		}
 		return 0, fmt.Errorf("status: %w", err)
 	}
+	// The events tell a change of the status, so they are written once it
+	// is stored: a write that failed (409: the object changed meanwhile) is
+	// repeated, and the events would be repeated with it.
+	o.transitionEvents(ctx, eg, st, msgs)
+	o.joinEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
 	}
@@ -609,6 +718,9 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	// object's slots.
 	cluster := heldCluster(eg)
 	if cluster == "" && spec.Peers != nil && in.managed() {
+		if !o.allSynced() {
+			return cacheSyncRetry, nil // the conflict check needs the whole cache
+		}
 		cluster = o.peersCluster(&work)
 		if o.claimCluster(eg, cluster) != nil {
 			cluster = ""
@@ -633,12 +745,18 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	}
 	in, reason, text := o.prepare(ctx, &work, n, true)
 	if reason == "" {
-		// Only the controller config (with decommission): nothing else is touched.
+		// Only the controller config (with decommission): nothing else is
+		// touched. It goes to the ConfigMap the Deployment mounts now: the
+		// Deployment is not applied here, so right after an operator upgrade
+		// that is still the one of the previous generation.
 		objs, err := render(in)
 		if err == nil {
 			for _, d := range objs {
-				if d.resource == "configmaps" && d.name == n.controllerConfig() {
-					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", d.name), d.body, nil)
+				if d.resource == "configmaps" && d.name == in.controllerCM() {
+					name := cmp.Or(in.controllerLiveConfig, d.name)
+					body := clone(d.body)
+					body["metadata"].(map[string]any)["name"] = name
+					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", name), body, nil)
 				}
 			}
 		}

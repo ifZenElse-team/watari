@@ -11,19 +11,22 @@ func init() {
 		"rollout.mode.controller":       "выпуск ведёт контроллер: пробная копия, проверка, ворота, остальные по одной",
 
 		// Rollout phase (rollout.phase_text).
-		"rollout.phase.mode_switch":      "идёт переключение режима — выпуск версии начнётся после него",
-		"rollout.phase.partition":        "выпуск через partition: {detail}",
-		"rollout.phase.sts_converging":   "контроллер StatefulSet ещё не обработал новый шаблон",
-		"rollout.phase.ds_converging":    "DaemonSet обновляется до шаблона StatefulSet",
-		"rollout.phase.stopped":          "выпуск {version} остановлен: {reason}. Остальные копии работают на прежней версии; исправить — новой версией или revert в git",
-		"rollout.phase.verify_canary":    "выпуск {version}: пробная копия {instance} — {check}",
-		"rollout.phase.verify_promoting": "выпуск {version}: продвижение, обновлено {updated} из {total}; проверка {instance} — {check}",
-		"rollout.phase.verify":           "выпуск {version}: проверка {instance} — {check}",
-		"rollout.phase.blocked":          "выпуск {version}: обновлено {updated} из {total}; ждёт: {why}",
-		"rollout.phase.waiting":          "выпуск {version}: пробная копия {canary} исправна {for}, ждёт подтверждения — rollout.promote: {promote} в конфигурации контроллера (задание CI promote)",
-		"rollout.phase.canary":           "выпуск {version}: пробная копия {instance}",
-		"rollout.phase.promoting":        "выпуск {version}: продвижение, обновлено {updated} из {total}, следующая {instance}",
-		"rollout.phase.with_wait":        "{phase} — ждёт: {why}",
+		"rollout.phase.mode_switch":               "идёт переключение режима — выпуск версии начнётся после него",
+		"rollout.phase.partition":                 "выпуск через partition: {detail}",
+		"rollout.phase.sts_converging":            "контроллер StatefulSet ещё не обработал новый шаблон",
+		"rollout.phase.ds_converging":             "DaemonSet обновляется до шаблона StatefulSet",
+		"rollout.phase.stopped":                   "выпуск {version} остановлен: {reason}. Остальные копии работают на прежней версии; исправить — новой версией или revert в git",
+		"rollout.phase.stopped_egress":            "выпуск {version} остановлен: {reason}. Остальные копии работают на прежней версии; исправить — новой версией или возвратом прежней",
+		"rollout.phase.verify_canary":             "выпуск {version}: пробная копия {instance} — {check}",
+		"rollout.phase.verify_promoting":          "выпуск {version}: продвижение, обновлено {updated} из {total}; проверка {instance} — {check}",
+		"rollout.phase.verify":                    "выпуск {version}: проверка {instance} — {check}",
+		"rollout.phase.blocked":                   "выпуск {version}: обновлено {updated} из {total}; ждёт: {why}",
+		"rollout.phase.waiting":                   "выпуск {version}: пробная копия {canary} исправна {for}, ждёт подтверждения — rollout.promote: {promote} в конфигурации контроллера",
+		"rollout.phase.waiting_egress":            "выпуск {version}: пробная копия {canary} исправна {for}, ждёт подтверждения: поставьте объекту Egress аннотацию {annotation}={tag} (или задайте spec.rollout.promote: {promote})",
+		"rollout.phase.waiting_egress_annotation": "выпуск {version}: пробная копия {canary} исправна {for}, ждёт подтверждения: задайте объекту Egress аннотацию {annotation}={tag} (сейчас она {current} и перекрывает spec.rollout.promote)",
+		"rollout.phase.canary":                    "выпуск {version}: пробная копия {instance}",
+		"rollout.phase.promoting":                 "выпуск {version}: продвижение, обновлено {updated} из {total}, следующая {instance}",
+		"rollout.phase.with_wait":                 "{phase} — ждёт: {why}",
 
 		// Verification of an updated instance.
 		"rollout.verify.waiting":   "ждём: {check} (срок до {deadline})",
@@ -34,21 +37,28 @@ func init() {
 		"rollout.proven_unhealthy": "{instance} (уже на новой версии) сейчас неисправна: {why}",
 
 		// Canary selection rule (rollout.canary_rule).
-		"rollout.canary_rule.highest":    "копия с наибольшим номером",
-		"rollout.canary_rule.last_node":  "последняя по имени ноды",
-		"rollout.canary_rule.configured": "rollout.canary: {canary} (если её нет — {fallback})",
+		"rollout.canary_rule.highest":           "копия с наибольшим номером",
+		"rollout.canary_rule.last_node":         "последняя по имени ноды",
+		"rollout.canary_rule.configured":        "rollout.canary: {canary} (если её нет — {fallback})",
+		"rollout.canary_rule.configured_egress": "spec.rollout.canary: {canary} (если её нет — {fallback})",
 
 		// Who promoted the rollout (rollout.promoted_by).
-		"rollout.promoted_by.auto":   "автоматически (rollout.promote: auto)",
-		"rollout.promoted_by.git":    "подтверждено в git: rollout.promote: {promote}",
-		"rollout.promoted_by.revert": "возврат к последней выпущенной версии (revert в git) — без ворот",
+		"rollout.promoted_by.auto":          "автоматически (rollout.promote: auto)",
+		"rollout.promoted_by.git":           "подтверждено в git: rollout.promote: {promote}",
+		"rollout.promoted_by.revert":        "возврат к последней выпущенной версии (revert в git) — без ворот",
+		"rollout.promoted_by.auto_egress":   "автоматически ({source})",
+		"rollout.promoted_by.egress":        "подтверждено в объекте Egress: {source}",
+		"rollout.promoted_by.revert_egress": "возврат к последней выпущенной версии — без ворот",
+		"rollout.promote_source.spec":       "spec.rollout.promote: {value}",
+		"rollout.promote_source.annotation": "аннотация {annotation}={value}",
 
 		// What the next step waits for (rollout.blocked_text).
-		"rollout.block.recreating":    "{instance} уже пересоздаётся",
-		"rollout.block.verdict":       "вердикт {verdict} — копии не трогаю",
-		"rollout.block.api":           "состояние подов из API неизвестно или устарело",
-		"rollout.block.api_error":     "состояние подов из API неизвестно или устарело: {error}",
-		"rollout.block.min_available": "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (rollout.min_available)",
+		"rollout.block.recreating":           "{instance} уже пересоздаётся",
+		"rollout.block.verdict":              "вердикт {verdict} — копии не трогаю",
+		"rollout.block.api":                  "состояние подов из API неизвестно или устарело",
+		"rollout.block.api_error":            "состояние подов из API неизвестно или устарело: {error}",
+		"rollout.block.min_available":        "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (rollout.min_available)",
+		"rollout.block.min_available_egress": "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (spec.rollout.minAvailable)",
 		"rollout.block.pdb": "PodDisruptionBudget не разрешил выселить под {pod} ({ago} назад, повтор через {retry}): {error} — " +
 			"проверьте PDB копий: у DaemonSet нужен minAvailable целым числом (README, «Права контроллера», PDB)",
 		"rollout.block.dry_run": "сухой режим ({setting}: false): только показываю",
@@ -58,9 +68,10 @@ func init() {
 		"rollout.reason.promote": "обновить {instance} → {version} ({n} из {total})",
 
 		// Rollout history (rollout.history[].text).
-		"rollout.history.superseded": "прерван новой версией {version}",
-		"rollout.history.reverted":   "отменён: в git возвращена версия {version}",
-		"rollout.history.done":       "выпуск {version} завершён: обновлено {updated} из {total} за {took}",
+		"rollout.history.superseded":      "прерван новой версией {version}",
+		"rollout.history.reverted":        "отменён: в git возвращена версия {version}",
+		"rollout.history.reverted_egress": "отменён: возвращена версия {version}",
+		"rollout.history.done":            "выпуск {version} завершён: обновлено {updated} из {total} за {took}",
 
 		// Instance in a rollout (rollout.copies[].text).
 		"rollout.copy.updating": "пересоздаётся",
@@ -69,8 +80,9 @@ func init() {
 		"rollout.copy.stopping": "останавливается для обновления",
 		"rollout.copy.outdated": "на прежней версии",
 
-		"rollout.from_build":   "сборка {build}",
-		"rollout.promote_hint": "проверьте пробную копию {canary} и подтвердите выпуск: rollout.promote: \"{version}\" в конфигурации контроллера; остальные копии работают на прежней версии",
+		"rollout.from_build":          "сборка {build}",
+		"rollout.promote_hint":        "проверьте пробную копию {canary} и подтвердите выпуск: rollout.promote: \"{version}\" в конфигурации контроллера; остальные копии работают на прежней версии",
+		"rollout.promote_hint_egress": "проверьте пробную копию {canary} и подтвердите выпуск: поставьте объекту Egress аннотацию {annotation}={version}; остальные копии работают на прежней версии",
 
 		// Status line of the text view.
 		"rollout.status.idle":           "выпуск: все копии на {version}",
@@ -79,16 +91,18 @@ func init() {
 		"rollout.status.trim":           "выпуск ",
 
 		// Promotion gate in words (rollout.promote_text).
-		"rollout.promote.manual":  "после пробной копии — ждать подтверждения (rollout.promote: <версия> в git)",
-		"rollout.promote.auto":    "после пробной копии — дальше сам, когда она исправна {soak}",
-		"rollout.promote.version": "подтверждена версия {version}; другая версия — ждёт подтверждения",
+		"rollout.promote.manual":        "после пробной копии — ждать подтверждения (rollout.promote: <версия> в git)",
+		"rollout.promote.manual_egress": "после пробной копии — ждать подтверждения (аннотация {annotation}=<версия> у объекта Egress или spec.rollout.promote)",
+		"rollout.promote.auto":          "после пробной копии — дальше сам, когда она исправна {soak}",
+		"rollout.promote.version":       "подтверждена версия {version}; другая версия — ждёт подтверждения",
 
 		// Configuration errors.
-		"rollout.config.need_scaling":  "rollout: нужен блок scaling — выпуск версии идёт через API Kubernetes",
-		"rollout.config.promote":       "rollout.promote: {value} — manual, auto или версия (тег образа, digest)",
-		"rollout.config.range":         "rollout.{name}: от {min} до {max}",
-		"rollout.config.min_available": "rollout.min_available: 0 (все остальные копии) или больше",
-		"rollout.config.canary":        "rollout.canary: {value} — имя копии",
+		"rollout.config.need_scaling":   "rollout: нужен блок scaling — выпуск версии идёт через API Kubernetes",
+		"rollout.config.promote":        "rollout.promote: {value} — manual, auto или версия (тег образа, digest)",
+		"rollout.config.promote_source": "rollout.promote_source: {value}: допустимы spec и annotation",
+		"rollout.config.range":          "rollout.{name}: от {min} до {max}",
+		"rollout.config.min_available":  "rollout.min_available: 0 (все остальные копии) или больше",
+		"rollout.config.canary":         "rollout.canary: {value} — имя копии",
 
 		// controller -check.
 		"rollout.check.daemonset": "режим daemonset: копии — DaemonSet {daemonset} (создаёт и ведёт контроллер; " +
@@ -121,6 +135,7 @@ func init() {
 		"planned.cause.rollout_detail":      "выпуск версии: {detail}",
 		"planned.cause.rollout_version":     "выпуск версии {version}",
 		"planned.cause.rollout_git":         "версия {version} в git",
+		"planned.cause.rollout_egress":      "версия {version} объекта Egress",
 		"planned.cause.stopped":             "{instance} остановлена штатно",
 		"planned.cause.config":              "конфигурация контроллера изменена",
 		"planned.cause.ds_switch_away":      "переключение режима на {mode} ({setting}): копии DaemonSet уходят по одной",

@@ -67,6 +67,9 @@ func (s *scaler) applyDS(ctx context.Context, cfg *Config, plan scalePlan) {
 	case DSUpdate:
 		action = ActionDSUpdate
 		cause = i18n.M("fleet.cause.template")
+		if sc.fromEgress() {
+			cause = i18n.M("fleet.cause.template_egress")
+		}
 		err = kc.updateDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.ResourceVersion, a.desired.obj)
 	case DSExclude:
 		action, to = ActionDSExclude, len(v.Pods)-1

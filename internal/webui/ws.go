@@ -45,7 +45,7 @@ func (c *wsConn) kickReason() string {
 // (the read limit is only for control frames). The connection has the
 // language of the page (?lang=, the language cookie, Accept-Language).
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	ui := s.uiConfig()
+	ui := s.ui(r)
 	l := s.lang(r)
 	i18n.SetHeaders(w, l, true)
 	sess, cr, err := s.checkSession(r, true)

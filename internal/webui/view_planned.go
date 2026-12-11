@@ -86,9 +86,12 @@ type plannedView struct {
 }
 
 // initiatorLabel tells who initiated a change.
-func initiatorLabel(l i18n.Lang, code string) string {
+func initiatorLabel(l i18n.Lang, code string, egress bool) string {
 	switch code {
 	case controller.InitConfig:
+		if egress {
+			return i18n.T(l, "ui.initiator.config_egress")
+		}
 		return i18n.T(l, "ui.initiator.config")
 	case controller.InitNode:
 		return i18n.T(l, "ui.initiator.node")
@@ -102,7 +105,7 @@ func initiatorLabel(l i18n.Lang, code string) string {
 	return code
 }
 
-func buildPlannedView(l i18n.Lang, rep *controller.Report) plannedView {
+func buildPlannedView(l i18n.Lang, rep *controller.Report, egress bool) plannedView {
 	p := &rep.Planned
 	v := plannedView{P: p}
 	if p.RecentKeepSeconds != nil {
@@ -112,7 +115,7 @@ func buildPlannedView(l i18n.Lang, rep *controller.Report) plannedView {
 		v.From = i18n.T(l, "ui.planned.from_leader")
 	}
 	for _, c := range p.Changes {
-		cv := plannedChangeView{C: c, Initiator: initiatorLabel(l, c.Initiator), State: stateView{"changing", i18n.T(l, "ui.planned.state_running"), "⟳", "info"}}
+		cv := plannedChangeView{C: c, Initiator: initiatorLabel(l, c.Initiator, egress), State: stateView{"changing", i18n.T(l, "ui.planned.state_running"), "⟳", "info"}}
 		if c.Overdue {
 			cv.State = stateView{"overdue", i18n.T(l, "ui.planned.state_overdue"), "!", "warn"}
 		} else if c.Deadline != nil {
@@ -123,7 +126,7 @@ func buildPlannedView(l i18n.Lang, rep *controller.Report) plannedView {
 		v.Changes = append(v.Changes, cv)
 	}
 	for _, e := range p.Recent {
-		v.Recent = append(v.Recent, plannedEventView{E: e, Initiator: initiatorLabel(l, e.Initiator)})
+		v.Recent = append(v.Recent, plannedEventView{E: e, Initiator: initiatorLabel(l, e.Initiator, egress)})
 	}
 	return v
 }

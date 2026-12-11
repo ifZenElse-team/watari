@@ -283,7 +283,7 @@ if has managed; then
   msg=$(jp $NS e2e '{.status.message}')
   echo "  status.message: $msg"
   printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~]' && fail "status.message is not English (operator default language)"
-  echo "  status.rollout.hint / promote command: $(K -n $NS get cm e2e-controller-config -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
+  echo "  status.rollout.hint / promote command: $(K -n $NS get cm "$(K -n $NS get deploy e2e-controller -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
 fi
 
 if has multi; then
@@ -374,9 +374,11 @@ if has conflict; then
   [ "$(pc $NS e2e)" = "$CA" ] || fail "$NS/e2e lost its cluster $CA"
   K -n e2e-c get events --field-selector reason=PeersClusterConflict -o custom-columns=REASON:.reason,OBJECT:.involvedObject.name --no-headers | head -2
   sleep 40 # several slot reconciliations of the first object
-  for o in deploy/clash-controller sts/clash cm/clash-controller-config sa/egress-controller-clash; do
+  for o in deploy/clash-controller sts/clash sa/egress-controller-clash; do
     gone -n e2e-c get $o || fail "e2e-c: $o created despite the conflict"
   done
+  # The ConfigMap names carry the operator's configuration generation: by label.
+  [ -z "$(K -n e2e-c get cm -l app.kubernetes.io/instance=clash -o name)" ] || fail "e2e-c: a ConfigMap created despite the conflict"
   after=$(slots "$CA")
   [ "$after" = "$before" ] && verdict_is $NS e2e 2/2 || fail "$NS/e2e affected by the conflicting object: slots $before -> $after"
   echo "  nothing of e2e-c/clash applied; $NS/e2e keeps its $after slots, verdict ok"

@@ -23,7 +23,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/api"
-	"github.com/ifZenElse-team/watari/bannin/internal/compat/clientv010"
+	"github.com/ifZenElse-team/watari/bannin/internal/compat/testdata/clientv010"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
@@ -393,6 +393,10 @@ func forgedURI(t *testing.T) tls.Certificate {
 // Key rotation without downtime: of the client (controller) and of the agent.
 // Requests run continuously; none may fail.
 func TestKeyRotationNoDowntime(t *testing.T) {
+	// Both sides look at their files at most once per period; the periods
+	// are shortened so that a step of the procedure is not seconds long.
+	const period = 100 * time.Millisecond
+	t.Cleanup(api.SetCertCheckEvery(period))
 	e := newPinnedEnv(t)
 	oldCtl, err := tls.LoadX509KeyPair(e.ctlPinned[0], e.ctlPinned[1])
 	if err != nil {
@@ -400,7 +404,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	}
 	pinsFile := e.path("agent.pins")
 	_ = os.WriteFile(pinsFile, []byte(e.agentPin.String()+"\n"), 0o644)
-	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile})
+	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile, CheckEvery: period})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,10 +431,10 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 				failures.Add(1)
 				lastErr.Store(err.Error())
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	}()
-	step := func() { time.Sleep(2500 * time.Millisecond) } // the client re-reads at most every 2 s
+	step := func() { time.Sleep(5 * period) } // each side re-reads at most once per period
 
 	// --- client key ---
 	// 1. a new pair next to the old one; its pin is added at the agent
@@ -468,7 +472,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	time.Sleep(6 * time.Second) // the agent checks files at most every 5 s
+	step() // the agent checks its files at most once per period
 	// 3. the old agent pin is removed at the client
 	_ = os.WriteFile(pinsFile, []byte(newAgentPin.String()+"\n"), 0o644)
 	step()
@@ -722,5 +726,100 @@ func TestCompatClientV010(t *testing.T) {
 	c2, _ := clientv010.New("https://"+e.addr, tc)
 	if _, err := c2.List(ctx); err != nil {
 		t.Fatalf("v0.1.0 against an agent in mixed: %v", err)
+	}
+}
+
+// A config that could not be applied for a reason outside the config files
+// (here: a certificate file that is not there yet) is tried again by the
+// poll, without the config files changing, and reported once.
+func TestReloadRetriesAfterFailure(t *testing.T) {
+	e := newModeEnv(t, tlsCA, clientsCA)
+	later := `tls: {cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
+	if err := e.reload(later, clientsCA, ""); err == nil {
+		t.Fatal("a config with missing certificate files was applied")
+	}
+	if !e.reloader.Changed() {
+		t.Fatal("a failed reload is not tried again")
+	}
+	for range 3 {
+		e.reloader.Poll()
+	}
+	if n := strings.Count(e.logs.String(), "new config not applied"); n != 1 {
+		t.Fatalf("the same failure was reported %d times", n)
+	}
+	srv := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(time.Hour))
+	e.write("later.crt", srv.certPEM)
+	e.write("later.key", srv.keyPEM)
+	e.reloader.Poll()
+	if e.reloader.Changed() {
+		t.Fatal("still due after a successful reload")
+	}
+	if !strings.Contains(e.logs.String(), "config reloaded and applied") {
+		t.Fatal("the config was not applied once the cause was gone")
+	}
+}
+
+// clients[].allowed_sources is enforced per request: the listener admits the
+// addresses of every client, but a key works only from the addresses of its
+// own client — not from another client's, and not from the common list when
+// it has a list of its own.
+func TestClientSourcesPerRequest(t *testing.T) {
+	e := newModeEnv(t, tlsPinned, clientsPinned(client.Pin{9}))
+	otherCert, otherKey := e.path("other.crt"), e.path("other.key")
+	otherPin, err := client.WriteKeyPair(otherCert, otherKey, client.KeygenOptions{Name: "other"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tests connect from 127.0.0.1.
+	base := e.baseYAML
+	conf := func(common, demo, other string) {
+		t.Helper()
+		e.baseYAML = strings.Replace(base, "allowed_sources: [127.0.0.0/8]", "allowed_sources: ["+common+"]", 1)
+		clients := "clients:\n" +
+			"  - {name: demo-ctl, public_key_sha256: [\"" + e.ctlPin.String() + "\"], clusters: [demo]" + demo + "}\n" +
+			"  - {name: other-ctl, public_key_sha256: [\"" + otherPin.String() + "\"], clusters: [other]" + other + "}\n"
+		if err := e.reload(tlsPinned, clients, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	demo := func() error {
+		_, err := e.pinnedClient(e.ctlPinned[0], e.ctlPinned[1], e.agentPin).List(ctx, client.WithoutLive())
+		return err
+	}
+	other := func() error {
+		_, err := e.pinnedClient(otherCert, otherKey, e.agentPin).List(ctx, client.WithoutLive())
+		return err
+	}
+	forbidden := func(err error) bool { return client.IsCode(err, client.CodeForbiddenSource) }
+
+	// No lists of their own: the common list decides, as before.
+	conf("127.0.0.0/8", "", "")
+	if err := demo(); err != nil {
+		t.Fatalf("common list: %v", err)
+	}
+	// demo has its own list without this address; the common list no longer
+	// helps it, the other client still uses the common list.
+	conf("127.0.0.0/8", ", allowed_sources: [192.0.2.0/24]", "")
+	if err := demo(); !forbidden(err) {
+		t.Fatalf("a client outside its own allowed_sources: %v", err)
+	}
+	if err := other(); err != nil {
+		t.Fatalf("a client of the common list: %v", err)
+	}
+	var metricsText strings.Builder
+	_, _ = e.m.WriteTo(&metricsText)
+	if !strings.Contains(e.logs.String(), "rejected: source address not allowed for this client") ||
+		!strings.Contains(metricsText.String(), `bannin_rejected_total{reason="client_source"}`) {
+		t.Fatal("the rejection is not in the log or the metrics")
+	}
+	// The address is listed for demo only: the listener lets the connection
+	// in, demo works, the key of the other client is not accepted from there.
+	conf("192.0.2.0/24", ", allowed_sources: [127.0.0.1/32]", "")
+	if err := demo(); err != nil {
+		t.Fatalf("a client from its own allowed_sources: %v", err)
+	}
+	if err := other(); !forbidden(err) {
+		t.Fatalf("a key used from the address of another client: %v", err)
 	}
 }

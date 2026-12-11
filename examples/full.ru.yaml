@@ -13,7 +13,7 @@ metadata:
 spec:
   image:
     repository: ""                # пусто — образ оператора (по умолчанию)
-    tag: ""                       # другая версия копий — выпуск с пробной копией и воротами
+    # tag: v1.8.0                 # не задано (по умолчанию) — тег образа оператора; другая версия копий — выпуск с пробной копией и воротами
     pullPolicy: IfNotPresent
   imagePullSecrets: []            # [{name: registry-credentials}]
   logLevel: info
@@ -108,7 +108,8 @@ spec:
       annotations: {}
     networkPolicy:
       enabled: true               # (по умолчанию) выключать — только если CNI не поддерживает NetworkPolicy
-      from:
+      allowSameNamespace: true    # (по умолчанию) поды своего namespace могут ходить в прокси; false — только «from»
+      from:                       # кто ещё может (добавляется к своему namespace)
         - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: apps}
 
@@ -121,7 +122,7 @@ spec:
     canary: ""
 
   notifications:
-    language: ""                  # язык оповещений Telegram и аварийного оповещения; пусто — spec.language
+    language: ru                  # язык оповещений Telegram и аварийного оповещения: en | ru; не задано — spec.language
     telegram:
       tokenSecretRef: {name: watari-telegram, key: token}
       chatID: "-1000000000000"

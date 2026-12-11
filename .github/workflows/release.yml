@@ -198,13 +198,31 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           IMAGE: ${{ needs.prepare.outputs.image }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           # The default image of the published chart is the image of this release.
           sed -i -E "s#^(  repository:) .*#\1 ${IMAGE}#" charts/watari/values.yaml
           grep -qxF "  repository: ${IMAGE}" charts/watari/values.yaml ||
             { echo "::error::charts/watari/values.yaml: image.repository was not rewritten"; exit 1; }
+          # The Artifact Hub metadata names the same image and says whether
+          # this is a pre-release.
+          sed -i -E \
+            -e "s#^(      image:) .*#\1 ${IMAGE}:${TAG}#" \
+            -e "s#^(  artifacthub.io/prerelease:) .*#\1 \"${PRERELEASE}\"#" charts/watari/Chart.yaml
+          grep -qxF "      image: ${IMAGE}:${TAG}" charts/watari/Chart.yaml ||
+            { echo "::error::charts/watari/Chart.yaml: artifacthub.io/images was not rewritten"; exit 1; }
+          grep -qxF "  artifacthub.io/prerelease: \"${PRERELEASE}\"" charts/watari/Chart.yaml ||
+            { echo "::error::charts/watari/Chart.yaml: artifacthub.io/prerelease was not rewritten"; exit 1; }
           helm package charts/watari --version "$VERSION" --app-version "$TAG" -d dist
+      # The archive that is about to be published, not the tree: lint, render,
+      # the default image, no test files inside.
+      - name: Test the package
+        env:
+          PACKAGE: dist/watari-${{ needs.prepare.outputs.version }}.tgz
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          APP_VERSION: ${{ needs.prepare.outputs.tag }}
+        run: hack/chart-test.sh
       - name: Push
         id: push
         env:

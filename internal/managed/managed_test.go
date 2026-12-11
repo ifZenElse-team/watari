@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,28 @@ func TestStoreOfferAndDesired(t *testing.T) {
 	st = s.Status("vpn-1", i18n.EN)
 	if st.State != StateReady || st.ServerFingerprint != "sha256:def" || st.ParamsFrom != "ctl" || st.WaitingSince != nil {
 		t.Fatalf("status: %+v", st)
+	}
+	// The applied far-side DNS is in the status: a delivery that differs only
+	// in DNS (same key, slot, address and fingerprint) is visible to the
+	// controller. Never null while ready, so "no DNS" differs from an
+	// instance that does not report the field.
+	if !slices.Equal(st.ServerDNS, p.Server.DNS) || st.ServerDNS == nil {
+		t.Fatalf("status server_dns: %v, want %v", st.ServerDNS, p.Server.DNS)
+	}
+	spoofed := p
+	spoofed.Server.DNS = []string{"198.51.100.53"}
+	if res, _ := s.Offer("vpn-1", spoofed, pin, "", "other", nil); res != ResultApplied {
+		t.Fatalf("other DNS: %s", res)
+	}
+	if st = s.Status("vpn-1", i18n.EN); !slices.Equal(st.ServerDNS, []string{"198.51.100.53"}) {
+		t.Fatalf("status server_dns after another delivery: %v", st.ServerDNS)
+	}
+	spoofed.Server.DNS = nil
+	if res, _ := s.Offer("vpn-1", spoofed, pin, "", "other", nil); res != ResultApplied {
+		t.Fatalf("no DNS: %s", res)
+	}
+	if b, _ := json.Marshal(s.Status("vpn-1", i18n.EN)); !bytes.Contains(b, []byte(`"server_dns":[]`)) {
+		t.Fatalf("status without DNS must carry an empty list: %s", b)
 	}
 	// Stale ones (another instance key): key_mismatch, the state is not "rejected".
 	stale := testParams(t, genPub(t), pin)

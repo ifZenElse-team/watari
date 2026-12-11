@@ -2,6 +2,12 @@ module github.com/ifZenElse-team/watari
 
 go 1.27.0
 
+// The release the binaries are built with (CI: GO_VERSION, the image:
+// deploy/Dockerfile). A build from source with an older 1.27.x would carry
+// the standard library advisories fixed since: the go command switches to
+// this toolchain or newer by itself.
+toolchain go1.27.5
+
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261116

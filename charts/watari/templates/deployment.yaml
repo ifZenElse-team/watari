@@ -8,6 +8,10 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 3
+  {{- with .Values.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "egress.selector" . | nindent 6 }}
@@ -26,10 +30,10 @@ spec:
       serviceAccountName: {{ include "egress.operatorSA" . }}
       automountServiceAccountToken: true
       enableServiceLinks: false
-      terminationGracePeriodSeconds: 10
-      {{- with .Values.imagePullSecrets }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with include "egress.imagePullSecrets" . }}
       imagePullSecrets:
-        {{- toYaml . | nindent 8 }}
+        {{- . | nindent 8 }}
       {{- end }}
       {{- with .Values.priorityClassName }}
       priorityClassName: {{ . }}
@@ -40,6 +44,10 @@ spec:
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       affinity:
@@ -55,17 +63,19 @@ spec:
                   matchLabels:
                     {{- include "egress.selector" . | nindent 20 }}
         {{- end }}
+      {{- with .Values.podSecurityContext }}
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 65534
-        runAsGroup: 65534
-        seccompProfile:
-          type: RuntimeDefault
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: operator
           image: {{ include "egress.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          args: ["operator"]
+          args:
+            - operator
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
           env:
             - name: POD_NAME
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
@@ -84,6 +94,10 @@ spec:
             - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
               value: {{ include "egress.nodesRole" . | quote }}
             {{- end }}
+            {{- if .Values.allowUnsafeSecurityContext }}
+            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+              value: "true"
+            {{- end }}
             {{- if .Values.clusterName }}
             - name: EGRESS_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}
@@ -96,15 +110,16 @@ spec:
               value: {{ .Values.logLevel | quote }}
             - name: GOMEMLIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - name: metrics
               containerPort: 9090
+          {{- with .Values.securityContext }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            privileged: false
-            capabilities:
-              drop: ["ALL"]
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           readinessProbe:
@@ -114,6 +129,7 @@ spec:
             httpGet: {path: /healthz, port: metrics}
             periodSeconds: 20
             failureThreshold: 3
+{{- if .Values.pdb.enabled }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -127,6 +143,7 @@ spec:
   selector:
     matchLabels:
       {{- include "egress.selector" . | nindent 6 }}
+{{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -135,6 +152,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "egress.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   selector:
     {{- include "egress.selector" . | nindent 4 }}

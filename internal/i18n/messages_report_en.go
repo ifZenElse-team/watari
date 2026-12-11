@@ -17,6 +17,7 @@ func init() {
 		// issues[] texts.
 		"report.issue.no_poll_yet":             "the instance poll has not completed even once yet (the controller started {age} ago)",
 		"report.issue.poll_stalled":            "the poll cycle has not completed for {age} (poll.unknown_after threshold {limit}): the state is unknown, the last known state is shown below",
+		"report.issue.no_answer_yet":           "the controller has just started ({age} ago) and no instance has answered it yet: the first poll of the instances is in progress (if none answers within {limit} of the start, the verdict becomes critical)",
 		"report.issue.duplicate_name":          "name {name} answers from two addresses: {first} and {second}",
 		"report.issue.name_mismatch":           "the instance at {address} calls itself {name}, but in DNS it is {dns}",
 		"report.issue.instance_gone":           "{name} dropped out of discovery {age} ago",
@@ -33,6 +34,9 @@ func init() {
 		"report.issue.discovery_error":         "instance discovery: {error}",
 		"report.issue.discovery_no_names":      "instance names were not obtained from DNS (until its first answer an instance is shown by its address): {error}",
 		"report.issue.config_error":            "the new controller configuration is not applied: {error}",
+		"report.issue.config_unknown_keys":     "the controller configuration has keys this version of the controller does not know: {keys}; they are ignored, the rest is applied (the configuration was written for a newer version)",
+		"report.issue.instance_unknown_keys":   "instances {instances} ignore configuration keys their version does not know: {keys} (the configuration was written for a newer version; the rest is applied)",
+		"report.issue.notify_restart_needed":   "instances {instances} keep the previous notification queue (notify.queue changed): it is applied by a restart of the instance",
 		"report.issue.no_instances":            "no instance found",
 		"report.issue.no_instances_error":      "no instance found ({error})",
 		"report.issue.no_instances_reachable":  "no instance is answering",

@@ -34,8 +34,12 @@ type certStore struct {
 	checked time.Time
 }
 
+// certCheckEvery — how often, at most, the certificate files are looked at
+// for changes (on handshakes). A variable for the tests only.
+var certCheckEvery = 5 * time.Second
+
 func newCertStore(cfg config.TLS, log *slog.Logger, m *metrics.Metrics) (*certStore, error) {
-	s := &certStore{cfg: cfg, log: log, m: m, checkEvery: 5 * time.Second}
+	s := &certStore{cfg: cfg, log: log, m: m, checkEvery: certCheckEvery}
 	if err := s.reload(true); err != nil {
 		return nil, err
 	}

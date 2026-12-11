@@ -297,11 +297,32 @@ type Proxy struct {
 	ConnectTimeout    Duration `yaml:"connect_timeout"`
 	IdleTimeout       Duration `yaml:"idle_timeout"`
 	ReadHeaderTimeout Duration `yaml:"read_header_timeout"`
-	AllowedClients    []Prefix `yaml:"allowed_clients"`
-	ConnectPorts      []uint16 `yaml:"connect_ports"`
+	// ResponseHeaderTimeout is how long a plain HTTP request (absolute URI)
+	// waits for the response headers of the destination after the request is
+	// sent; then the client gets 504. Not set or 0: no limit (opt-in: a
+	// non-streaming request to an LLM API can wait minutes for its headers).
+	// CONNECT and SOCKS5 are covered by idle_timeout.
+	ResponseHeaderTimeout Duration `yaml:"response_header_timeout"`
+	// MaxConnectionsPerClient limits the simultaneous connections of one
+	// client address (an IPv6 /64 network counts as one client), so that one
+	// client cannot take the whole of max_connections. Not set or 0: no
+	// limit (opt-in hardening).
+	MaxConnectionsPerClient *int     `yaml:"max_connections_per_client"`
+	AllowedClients          []Prefix `yaml:"allowed_clients"`
+	ConnectPorts            []uint16 `yaml:"connect_ports"`
 	// AllowedDestinations are exceptions to the ban on private, loopback and
 	// link-local destinations.
 	AllowedDestinations []Prefix `yaml:"allowed_destinations"`
+}
+
+// PerClientLimit is the effective limit of simultaneous connections of one
+// client address: max_connections_per_client; 0 (also when it is not set)
+// means no limit.
+func (p Proxy) PerClientLimit() int {
+	if p.MaxConnectionsPerClient != nil {
+		return *p.MaxConnectionsPerClient
+	}
+	return 0
 }
 
 // Reload configures re-reading the configuration and the keys.
@@ -366,6 +387,24 @@ type Redis struct {
 	KeyPrefix    string `yaml:"key_prefix"`
 	// Timeout is the deadline of one operation (connect, read, write).
 	Timeout Duration `yaml:"timeout"`
+	// TLS is the encryption of the connections to Redis and Sentinel (off by
+	// default: the queue then goes over the cluster network in the clear,
+	// the password included).
+	TLS RedisTLS `yaml:"tls"`
+}
+
+// RedisTLS configures TLS to Redis (and Sentinel).
+type RedisTLS struct {
+	Enabled bool `yaml:"enabled"`
+	// CAFile is a PEM file with the certificate authorities the server
+	// certificate is checked against. Empty: the system roots of the image.
+	CAFile string `yaml:"ca_file"`
+	// ServerName is the name expected in the server certificate. Empty: the
+	// host of the address being connected to.
+	ServerName string `yaml:"server_name"`
+	// InsecureSkipVerify turns the certificate check off: encryption without
+	// authentication of the server. Off by default.
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
 }
 
 // Telegram configures notifications through the Bot API (sendMessage).
@@ -505,10 +544,16 @@ func (c *Config) Lang() i18n.Lang { return i18n.ServiceLang(c.Language) }
 // Parse decodes YAML on top of the defaults and validates the result.
 // Lists (targets, allowed_clients, connect_ports…), if set, replace the
 // defaults entirely.
-func Parse(data []byte) (*Config, error) {
+//
+// An unknown key is an error here: this is the check of a file (-check,
+// -check-config, what the operator renders). The running service loads with
+// ParseTolerant.
+func Parse(data []byte) (*Config, error) { return parse(data, true) }
+
+func parse(data []byte, strict bool) (*Config, error) {
 	cfg := Default()
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
+	dec.KnownFields(strict)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, i18n.Wrap(err, "config.parse")
 	}
@@ -786,6 +831,12 @@ func (c *Config) Validate() error {
 	if p.ReadHeaderTimeout.D() <= 0 {
 		positive("proxy.read_header_timeout")
 	}
+	if p.ResponseHeaderTimeout.D() < 0 {
+		atLeast("proxy.response_header_timeout", "0")
+	}
+	if p.MaxConnectionsPerClient != nil && *p.MaxConnectionsPerClient < 0 {
+		atLeast("proxy.max_connections_per_client", "0")
+	}
 	if len(p.AllowedClients) == 0 {
 		add(i18n.Errorf("config.allowed_clients_empty"))
 	}
@@ -830,6 +881,9 @@ func (c *Config) Validate() error {
 			}
 			if qc.Redis.Timeout.D() <= 0 {
 				add(i18n.Errorf("config.redis_timeout"))
+			}
+			if t := qc.Redis.TLS; !t.Enabled && (t.CAFile != "" || t.ServerName != "" || t.InsecureSkipVerify) {
+				add(i18n.Errorf("config.redis_tls_disabled"))
 			}
 		default:
 			add(i18n.Errorf("config.one_of", "field", "notify.queue.store", "value", q(qc.Store),

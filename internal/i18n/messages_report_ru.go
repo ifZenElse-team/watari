@@ -15,6 +15,7 @@ func init() {
 		// issues[] texts.
 		"report.issue.no_poll_yet":             "опрос экземпляров ещё не завершился ни разу (контроллер запущен {age} назад)",
 		"report.issue.poll_stalled":            "цикл опроса не завершался {age} (порог poll.unknown_after {limit}): состояние неизвестно, ниже — последнее известное",
+		"report.issue.no_answer_yet":           "контроллер только что запущен ({age} назад), и ни один экземпляр ему ещё не ответил: идёт первый опрос экземпляров (если за {limit} с запуска не ответит ни один, вердикт станет critical)",
 		"report.issue.duplicate_name":          "имя {name} отвечает с двух адресов: {first} и {second}",
 		"report.issue.name_mismatch":           "экземпляр по адресу {address} называет себя {name}, а в DNS это {dns}",
 		"report.issue.instance_gone":           "{name} пропал из обнаружения {age} назад",
@@ -31,6 +32,9 @@ func init() {
 		"report.issue.discovery_error":         "обнаружение экземпляров: {error}",
 		"report.issue.discovery_no_names":      "имена копий из DNS не получены (до первого ответа экземпляр виден под адресом): {error}",
 		"report.issue.config_error":            "новая конфигурация контроллера не применена: {error}",
+		"report.issue.config_unknown_keys":     "в конфигурации контроллера есть ключи, которых эта версия контроллера не знает: {keys}; они пропущены, остальное применено (конфигурация написана для более новой версии)",
+		"report.issue.instance_unknown_keys":   "копии {instances} пропускают ключи конфигурации, которых их версия не знает: {keys} (конфигурация написана для более новой версии; остальное применено)",
+		"report.issue.notify_restart_needed":   "копии {instances} работают с прежней очередью оповещений (notify.queue изменён): новая применяется перезапуском копии",
 		"report.issue.no_instances":            "не найден ни один экземпляр",
 		"report.issue.no_instances_error":      "не найден ни один экземпляр ({error})",
 		"report.issue.no_instances_reachable":  "ни один экземпляр не отвечает",

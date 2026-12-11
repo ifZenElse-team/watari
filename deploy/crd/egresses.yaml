@@ -76,7 +76,7 @@ spec:
                       type: string
                       maxLength: 512
                     tag:
-                      description: 'Tag. Empty: the tag of the operator image (if the repository is not set either).'
+                      description: 'Tag. Not set: the tag of the operator image (if the repository is not set either).'
                       type: string
                       maxLength: 128
                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
@@ -193,7 +193,7 @@ spec:
                       type: object
                       x-kubernetes-preserve-unknown-fields: true
                     terminationGracePeriodSeconds:
-                      description: 'terminationGracePeriodSeconds: longer than the instance shutdown (25s) plus preStop.'
+                      description: terminationGracePeriodSeconds. The instances let open connections run for this minus the preStop sleep (5s) and a 5s margin, at least 25s.
                       type: integer
                       format: int64
                       default: 35
@@ -326,11 +326,14 @@ spec:
                   type: object
                   properties:
                     dns:
-                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: from the server parameters, otherwise 1.1.1.1 and 1.0.0.1.'
+                      description: 'DNS servers on the far side of the tunnel (addresses). Empty: 1.1.1.1 and 1.0.0.1 when a server is managed (see dnsFromServer); with key files only, the DNS line of the key file, otherwise 1.1.1.1 and 1.0.0.1.'
                       type: array
                       items:
                         type: string
                       maxItems: 4
+                    dnsFromServer:
+                      description: 'true: with dns empty, managed tunnels use the DNS servers the bannin agent reports (its server.dns). The instance then takes them from the parameters delivered to its service port, which has no authentication: turn this on only with the NetworkPolicy of the object in force. Ignored when dns is set.'
+                      type: boolean
                     mtu:
                       description: 'Tunnel MTU; 0: from the parameters, or 1280.'
                       type: integer
@@ -519,10 +522,20 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 5s
                     idleTimeout:
-                      description: Connection idle timeout.
+                      description: 'Connection idle timeout: a tunnelled connection (CONNECT, SOCKS5) with no data, a keep-alive HTTP proxy connection between requests.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 10m
+                    responseHeaderTimeout:
+                      description: 'How long a plain HTTP request (not CONNECT) waits for the response headers of the destination; then the client gets 504. Not set or 0: no limit. A limit such as 60s ends requests to a destination that never answers, but a non-streaming request to an LLM API can wait minutes for its headers: set it above the slowest such request.'
+                      type: string
+                      pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
+                    maxConnectionsPerClient:
+                      description: 'Limit of concurrent connections of one client address per instance (an IPv6 /64 network is one client); over it the client gets HTTP 503 or a SOCKS5 failure reply. Not set or 0: no limit. About half of maxConnections keeps one client from taking the whole instance; leave it unset when the clients reach the proxy from one address (a NodePort or LoadBalancer Service that hides the client address, one busy client pod).'
+                      type: integer
+                      format: int32
+                      minimum: 0
+                      maximum: 100000
                     allowedClients:
                       description: Client networks allowed to use the proxy.
                       type: array
@@ -585,16 +598,20 @@ spec:
                       type: object
                       properties:
                         enabled:
-                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from "from" (and this Egress''s controller); the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
+                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from this Egress''s own namespace (allowSameNamespace), from "from" and from this Egress''s controller; the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
                           type: boolean
                           default: true
                         from:
-                          description: 'Who may reach the proxy (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). Empty: only pods in this Egress''s namespace.'
+                          description: 'Who may reach the proxy besides this Egress''s own namespace (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). The peers are added to the own namespace (allowSameNamespace); they do not replace it.'
                           type: array
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           maxItems: 64
+                        allowSameNamespace:
+                          description: 'Pods of this Egress''s own namespace may reach the proxy (yes by default). false: only the peers in "from" (and this Egress''s controller).'
+                          type: boolean
+                          default: true
                       default: {}
                   default: {}
                 rollout:
@@ -765,6 +782,39 @@ spec:
                               description: Key prefix.
                               type: string
                               maxLength: 64
+                            tls:
+                              description: 'TLS to Redis and Sentinel. Not set: the connection is not encrypted (the password and the notification texts cross the cluster network in the clear).'
+                              type: object
+                              properties:
+                                enabled:
+                                  description: Use TLS (yes when the block is present).
+                                  type: boolean
+                                  default: true
+                                caSecretRef:
+                                  description: 'CA the server certificate is verified against: a Secret key (PEM). Empty: the system roots of the image.'
+                                  type: object
+                                  required:
+                                    - name
+                                    - key
+                                  properties:
+                                    name:
+                                      description: Name of the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                    key:
+                                      description: Key in the Secret.
+                                      type: string
+                                      minLength: 1
+                                      maxLength: 253
+                                      pattern: ^[-._a-zA-Z0-9]+$
+                                serverName:
+                                  description: 'Name expected in the server certificate. Empty: the host of addr (of each Sentinel address).'
+                                  type: string
+                                  maxLength: 253
+                                insecureSkipVerify:
+                                  description: 'Do not verify the server certificate: encryption without authentication of the server. Off by default; for a test Redis only.'
+                                  type: boolean
                       x-kubernetes-validations:
                         - rule: '!has(self.store) || self.store != ''redis'' || (has(self.redis) && ((has(self.redis.addr) && self.redis.addr != '''') || (has(self.redis.sentinelAddrs) && size(self.redis.sentinelAddrs) > 0)))'
                           message: 'store: redis requires redis.addr or redis.sentinelAddrs'
@@ -824,11 +874,19 @@ spec:
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 12h
                     trustedProxies:
-                      description: Networks of reverse proxies trusted for X-Forwarded-For.
+                      description: 'Networks of reverse proxies trusted for X-Forwarded-For and X-Forwarded-Proto. Required behind an Ingress or Gateway that terminates TLS: without it the session cookie has no Secure attribute (unless secureCookies: always) and the login attempt limit counts every client as the proxy''s address.'
                       type: array
                       items:
                         type: string
                       maxItems: 16
+                    secureCookies:
+                      description: 'Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.'
+                      type: string
+                      enum:
+                        - auto
+                        - always
+                        - never
+                      default: auto
                     service:
                       description: Service of the UI (<name>-ui).
                       type: object

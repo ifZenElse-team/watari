@@ -25,7 +25,7 @@ const (
 	VerdictOK       = "ok"       // all expected instances are present and ready, every upstream is healthy on all of them
 	VerdictDegraded = "degraded" // egress works, but something is wrong
 	VerdictCritical = "critical" // no ready instance or no healthy tunnel at all
-	VerdictUnknown  = "unknown"  // the controller has no fresh completed poll cycle: the state is unknown
+	VerdictUnknown  = "unknown"  // the controller has no fresh completed poll cycle, or has just started and no instance has answered it yet: the state is unknown
 )
 
 // Severity of an issues[] entry: which verdict it causes (note: none).
@@ -44,8 +44,9 @@ const (
 // "Verdict").
 const (
 	// unknown
-	IssueNoPollYet   = "no_poll_yet"  // no poll cycle has completed yet
-	IssuePollStalled = "poll_stalled" // the poll cycle has not completed for longer than poll.unknown_after
+	IssueNoPollYet   = "no_poll_yet"   // no poll cycle has completed yet
+	IssuePollStalled = "poll_stalled"  // the poll cycle has not completed for longer than poll.unknown_after
+	IssueNoAnswerYet = "no_answer_yet" // the controller has just started and no instance has answered it yet (at most poll.stale_after)
 	// critical
 	IssueNoInstances          = "no_instances"           // discovery has no address at all
 	IssueNoInstancesReachable = "no_instances_reachable" // no instance has fresh data
@@ -70,6 +71,8 @@ const (
 	IssueDiscoveryNoNames      = "discovery_no_names"      // SRV gave no pod names, discovery by addresses
 	IssueControllerConfigError = "controller_config_error" // the new controller configuration is not applied
 	IssueControllerConfigSplit = "controller_config_split" // note: controller replicas have different configurations (they arrive at different times)
+	IssueConfigUnknownKeys     = "config_unknown_keys"     // note: the controller or instances ignore configuration keys their version does not know
+	IssueNotifyRestartNeeded   = "notify_restart_needed"   // note: instances run another notify.queue than configured until restarted
 )
 
 // Instance states in the report.
@@ -354,6 +357,9 @@ type InstanceReload struct {
 	OK        bool       `json:"ok"`
 	LastAt    *time.Time `json:"last_at"`
 	LastError string     `json:"last_error"`
+	// UnknownConfigKeys: keys of its configuration the instance does not
+	// know and ignores.
+	UnknownConfigKeys []string `json:"unknown_config_keys,omitempty"`
 }
 
 // InstanceNotify describes the instance's notifications.
@@ -362,6 +368,9 @@ type InstanceNotify struct {
 	Store          string `json:"store"`        // configured: memory | redis
 	ActiveStore    string `json:"active_store"` // in use now
 	QueuedInMemory int    `json:"queued_in_memory"`
+	// RestartNeeded: notify.queue in the configuration differs from the one
+	// in use; it is applied only by a restart of the instance.
+	RestartNeeded bool `json:"restart_needed,omitempty"`
 }
 
 // Cell is instance × upstream in brief (details are in tunnels[]).
@@ -476,6 +485,9 @@ type ControllerInfo struct {
 	DegradeOn           []string      `json:"degrade_on"` // verdict.degrade_on
 	Discovery           DiscoveryInfo `json:"discovery"`
 	ConfigError         string        `json:"config_error"`
+	// ConfigUnknownKeys: keys of the active configuration this version does
+	// not know and ignores (the file was written for a newer version).
+	ConfigUnknownKeys []string `json:"config_unknown_keys"`
 
 	// The controller replica that built the answer and its role (one flag
 	// for all blocks; chosen in leader.go once per poll cycle).
@@ -604,8 +616,10 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 		cfg = &cc
 	}
 	now := c.now()
-	c.mu.Lock()
+	// Lock order: c.mu and the scaler's lock are never held together (the
+	// scaler's evaluation reads the controller under its own lock released).
 	ipNames := c.scale.ipNames(cfg)
+	c.mu.Lock()
 	rows := make([]row, 0, len(c.targets))
 	for _, t := range c.targets {
 		cp := *t
@@ -621,17 +635,17 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	}
 	disc := c.disc
 	disc.addrs = slices.Clone(disc.addrs)
-	cycles, lastCycle, ch := c.cycles, c.lastCycle, c.changed
+	cycles, lastCycle, ch, answered := c.cycles, c.lastCycle, c.changed, c.answered
 	c.mu.Unlock()
 	c.reloadMu.Lock()
-	cfgErr := c.reloadErr
+	cfgErr, cfgUnknown := c.reloadErr, c.cfgUnknown
 	c.reloadMu.Unlock()
 
 	rv := c.replicas.view()
 	li := leaderInputOf(rv, cfg, now)
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
-		started: c.started, cfgErr: cfgErr, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
+		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
 		lang: l,
 	})
 	rep.Controller.Version = c.opt.Version
@@ -649,7 +663,9 @@ type buildInput struct {
 	cycles    uint64
 	lastCycle time.Time
 	started   time.Time
-	cfgErr    error // why the last configuration reload was not applied (nil — it was)
+	answered  bool     // some instance has answered since the controller started
+	cfgErr    error    // why the last configuration reload was not applied (nil — it was)
+	unknown   []string // keys of the active configuration this version does not know
 	acc       accountsView
 	scale     scalingView
 	lead      leaderInput // the leader's information (on a follower — substituted)
@@ -776,8 +792,10 @@ func errText(l i18n.Lang, err error) string {
 // build is a pure function: from a snapshot of addresses — the report and
 // the verdict, with texts in in.lang.
 //
-// The verdict is unknown if no poll cycle has completed or the last one
-// completed longer than poll.unknown_after ago. In the second case the
+// The verdict is unknown if no poll cycle has completed, if the controller
+// has just started and no instance has answered it yet (the startup window,
+// startupGrace), or if the last cycle completed longer than
+// poll.unknown_after ago. In the last case the
 // freshness of the instances' data is judged as of the last cycle
 // (last_poll_at): the rest of the report is the last known state, not "all
 // instances unreachable" (it is polling that is unavailable, not the
@@ -810,6 +828,7 @@ func build(in buildInput) Report {
 			Polls:               in.cycles,
 			DegradeOn:           nonNil(slices.Clone(cfg.Verdict.DegradeOn)),
 			ConfigError:         oneline.Join(errText(l, in.cfgErr)),
+			ConfigUnknownKeys:   nonNil(slices.Clone(in.unknown)),
 			Discovery: DiscoveryInfo{
 				Mode:      discoveryMode(cfg),
 				DNS:       cfg.Discovery.DNS,
@@ -854,7 +873,7 @@ func build(in buildInput) Report {
 	dupNames := map[string]bool{} // one name, several addresses in discovery (pod recreated)
 	var rows []row
 	ps := in.scale.planned
-	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions)
+	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created)
 	done := map[string]bool{}
 	for _, r := range in.rows {
 		name := r.t.displayName()
@@ -1005,8 +1024,10 @@ func build(in buildInput) Report {
 					ir.TunnelsHealthy++
 				}
 			}
-			ir.Reload = &InstanceReload{OK: st.Reload.OK, LastAt: ptrTimeP(st.Reload.LastAt), LastError: oneline.Join(st.Reload.LastError)}
-			ir.Notify = &InstanceNotify{Enabled: st.Notify.Enabled, Store: st.Notify.Store, ActiveStore: st.Notify.ActiveStore, QueuedInMemory: st.Notify.Queued}
+			ir.Reload = &InstanceReload{OK: st.Reload.OK, LastAt: ptrTimeP(st.Reload.LastAt), LastError: oneline.Join(st.Reload.LastError),
+				UnknownConfigKeys: slices.Clone(st.Reload.UnknownConfigKeys)}
+			ir.Notify = &InstanceNotify{Enabled: st.Notify.Enabled, Store: st.Notify.Store, ActiveStore: st.Notify.ActiveStore, QueuedInMemory: st.Notify.Queued,
+				RestartNeeded: st.Notify.RestartNeeded}
 		}
 		usable := r.fresh && t.inDiscovery
 		tr, changing := transit[ir.Name]
@@ -1251,6 +1272,40 @@ func build(in buildInput) Report {
 	if in.cfgErr != nil {
 		rep.addM(SeverityNote, IssueControllerConfigError, i18n.M("report.issue.config_error", "error", oneline.SummaryIn(l, errText(l, in.cfgErr))), nil, nil)
 	}
+	if len(in.unknown) > 0 {
+		rep.addM(SeverityNote, IssueConfigUnknownKeys, i18n.M("report.issue.config_unknown_keys", "keys", strings.Join(in.unknown, ", ")), nil, nil)
+	}
+	// The same on the instances, one entry per set of keys.
+	unknownOn := map[string][]string{}
+	for _, ir := range rep.Instances {
+		if ir.Reload != nil && len(ir.Reload.UnknownConfigKeys) > 0 {
+			k := strings.Join(ir.Reload.UnknownConfigKeys, "\x00")
+			unknownOn[k] = append(unknownOn[k], ir.Name)
+		}
+	}
+	sets := make([]string, 0, len(unknownOn))
+	for k := range unknownOn {
+		sets = append(sets, k)
+	}
+	slices.Sort(sets)
+	for _, k := range sets {
+		insts := unknownOn[k]
+		slices.Sort(insts)
+		rep.addM(SeverityNote, IssueConfigUnknownKeys, i18n.M("report.issue.instance_unknown_keys",
+			"instances", strings.Join(insts, ", "), "keys", strings.ReplaceAll(k, "\x00", ", ")), insts, nil)
+	}
+
+	var restart []string
+	for _, ir := range rep.Instances {
+		if ir.Notify != nil && ir.Notify.RestartNeeded {
+			restart = append(restart, ir.Name)
+		}
+	}
+	if len(restart) > 0 {
+		slices.Sort(restart)
+		rep.addM(SeverityNote, IssueNotifyRestartNeeded, i18n.M("report.issue.notify_restart_needed",
+			"instances", strings.Join(restart, ", ")), restart, nil)
+	}
 
 	applyAccounts(&rep, in, rows)
 	applyScaling(&rep, in)
@@ -1269,6 +1324,13 @@ func build(in buildInput) Report {
 			if in.disc.err != "" {
 				critText = i18n.M("report.issue.no_instances_error", "error", in.disc.err)
 			}
+		case s.InstancesReachable == 0 && unknownKind == "" && !in.answered && in.now.Sub(in.started) <= startupGrace(cfg):
+			// Just started, and the first polls failed for every instance:
+			// that is not yet a fact about the instances (the network may
+			// not have admitted the new controller pod yet). Unknown until
+			// something answers or the startup window is over.
+			rep.addM(SeverityUnknown, IssueNoAnswerYet, i18n.M("report.issue.no_answer_yet",
+				"age", i18n.Age(in.now.Sub(in.started)), "limit", i18n.Age(startupGrace(cfg))), nil, nil)
 		case s.InstancesReachable == 0:
 			critKind, critText = IssueNoInstancesReachable, i18n.M("report.issue.no_instances_reachable")
 		case s.InstancesReady == 0 || s.TunnelsHealthy == 0:
@@ -1292,7 +1354,7 @@ func build(in buildInput) Report {
 		// Before the first cycle there is no data: keep only unknown and
 		// the information about the controller itself.
 		rep.Issues = slices.DeleteFunc(rep.Issues, func(is Issue) bool {
-			return is.Severity != SeverityUnknown && is.Kind != IssueControllerConfigError && is.Kind != IssueDiscoveryError
+			return is.Severity != SeverityUnknown && is.Kind != IssueControllerConfigError && is.Kind != IssueConfigUnknownKeys && is.Kind != IssueDiscoveryError
 		})
 	}
 	visible := map[string]bool{}

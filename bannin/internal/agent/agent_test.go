@@ -448,6 +448,40 @@ func TestSlotLimitAndAddressExhaustion(t *testing.T) {
 	e2.consistent()
 }
 
+// after_last with the highest address of the subnet taken: the pool is not
+// "exhausted" while it has holes — the lowest free address is given, and the
+// section with the highest address stays last in the file.
+func TestAllocationWrapsAround(t *testing.T) {
+	e := newEnv(t, "")
+	e.fk.Edit(fake.ConfPath, func(s string) string { return strings.Replace(s, "10.8.1.0/24", "10.8.1.0/29", 1) })
+	var humans []string
+	for i := 0; i < 5; i++ {
+		humans = append(humans, e.humanAdd(fmt.Sprintf("h%d", i))) // .2 … .6
+	}
+	e.fk.HumanRemove(humans[1]) // hole at .3
+	e.fk.HumanRemove(humans[2]) // hole at .4
+	before := e.foreign()
+	_, k1 := fake.GenKey()
+	if r := e.mustPut("demo/egress-0", k1, ""); r.Peer.Address != "10.8.1.3/32" {
+		t.Fatalf("wrapped allocation: want .3, got %s", r.Peer.Address)
+	}
+	_, k2 := fake.GenKey()
+	if r := e.mustPut("demo/egress-1", k2, ""); r.Peer.Address != "10.8.1.4/32" {
+		t.Fatalf("wrapped allocation: want .4, got %s", r.Peer.Address)
+	}
+	conf := amnezia.ParseConf([]byte(e.fk.File(fake.ConfPath)))
+	peers := conf.Peers()
+	if last := conf.Sections[peers[len(peers)-1]]; last.PublicKey() != humans[4] {
+		t.Fatalf("the section with the highest address is not last:\n%s", conf.Bytes())
+	}
+	_, k3 := fake.GenKey()
+	if _, err := e.put("demo/egress-2", k3, "", ""); agent.CodeOf(err) != client.CodeAddressExhausted {
+		t.Fatalf("a full pool: %v", err)
+	}
+	e.assertForeign(before)
+	e.consistent()
+}
+
 func TestAllocationCompatibleWithAmneziaApp(t *testing.T) {
 	e := newEnv(t, "", "a", "b", "c") // .2 .3 .4
 	b := e.fk.LiveOrder[1]
