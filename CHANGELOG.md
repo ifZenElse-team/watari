@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Capacity wording and the READY column.** With more instances requested
+  than the nodes can take (`spec.copies.count: 4`, three worker nodes and a
+  tainted control-plane node):
+  - The hints name the setting the person actually edits. Under the operator
+    the controller's texts (the `CapacityLimited` condition, events, issues,
+    planned changes, the web UI) say `spec.copies.count`, `spec.copies.min`,
+    `spec.copies.mode`, `spec.copies.manage`, `spec.copies.respectCapacity`,
+    `spec.copies.nodeSelector`; a controller run from its own configuration
+    file keeps `scaling.count` and the like. The switch is the new key
+    `scaling.setting_names` (`config`, the default, or `egress`), which the
+    operator sets in the configuration it generates. Messages about the
+    configuration file itself keep its key names.
+  - A control-plane node (taint `node-role.kubernetes.io/control-plane` or
+    `…/master` that the pod template does not tolerate) is "not for
+    instances" with the reason "control-plane node (taint …)", never "under
+    maintenance", and gets no `node_maintenance` note; before, it was
+    reported as under maintenance, and counted towards capacity, when the
+    taint appeared while the controller was running. The `scaling_capacity`
+    warning now ends with the nodes that do not count and why ("Not counted:
+    cp-1 — control-plane node (…)"). A taint without maintenance markers on
+    a formerly suitable node is still handled as maintenance, but reads
+    "closed by a taint" / "node … is closed for new instances".
+  - `kubectl get egress` shows the shortage: READY (`status.ready`) is ready
+    out of the **requested** number, `3/4` instead of `3/3`; the new field
+    `status.copies.requested` carries that number (`copies.desired` is, as
+    before, what the controller keeps). The verdict stays `ok`. Update the
+    CRD together with the operator (the chart does it; `deploy/crd/egresses.yaml`
+    otherwise): without the new schema the API server drops the new field.
 - **Breaking: the API group is now `watari.ifzenelse.space`.** The `Egress`
   type (kind `Egress`, version `v1alpha1`, plural `egresses`, the short
   names) is the same; the CRD is `egresses.watari.ifzenelse.space`, objects

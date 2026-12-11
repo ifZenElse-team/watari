@@ -83,10 +83,10 @@ func applyFleet(rep *Report, in buildInput) {
 			rep.add(sev, IssueScalingAPIError, i18n.T(l, "fleet.issue.ds_api", "error", oneline.SummaryIn(l, i18n.Text(l, v.dsSt.err))), nil, nil)
 		}
 		if len(p.DS.BadNames) > 0 {
-			rep.add(SeverityWarning, IssueDaemonSetNodeName, i18n.T(l, "fleet.issue.bad_names", "nodes", strings.Join(p.DS.BadNames, ", ")), nil, nil)
+			rep.add(SeverityWarning, IssueDaemonSetNodeName, i18n.T(l, "fleet.issue.bad_names", "nodes", strings.Join(p.DS.BadNames, ", "), "setting", sc.setting("node_selector")), nil, nil)
 		}
 		if p.DS.NodesKnown && len(p.DS.Expected) < max(1, sc.Min) && p.DS.Obj != nil {
-			rep.add(SeverityWarning, IssueScalingCapacity, i18n.T(l, "fleet.issue.capacity", "n", len(p.DS.Expected), "min", max(1, sc.Min)), nil, nil)
+			rep.add(SeverityWarning, IssueScalingCapacity, i18n.T(l, "fleet.issue.capacity", "n", len(p.DS.Expected), "setting", sc.setting("min"), "min", max(1, sc.Min)), nil, nil)
 		}
 	}
 	if a.Kind != "" && a.Blocked != "" && a.Blocked != BlockDryRun && a.Blocked != BlockAPI && a.Blocked != BlockDaemonSetForeign && !info.Switch.InProgress {

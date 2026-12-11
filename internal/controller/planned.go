@@ -41,7 +41,7 @@ import (
 // Codes of issues[] for planned operations and configuration warnings.
 const (
 	IssuePlannedChange   = "planned_change"   // note: a planned change is in progress (what, who initiated it, how long it takes)
-	IssueNodeMaintenance = "node_maintenance" // note: a node is under maintenance (cordon/taint), what happens to the instance on it
+	IssueNodeMaintenance = "node_maintenance" // note: a node is under maintenance (cordon/taint) or closed by a taint, what happens to the instance on it; never a control-plane node
 	IssueAccountCleanup  = "account_cleanup"  // note: the slot of a normally stopped instance is being removed from a VPN server
 	IssueScalingCapacity = "scaling_capacity" // warning: more instances requested than can be placed (fixed)
 )
@@ -175,7 +175,9 @@ func selectorMatches(sel kLabelSelector, labels map[string]string) bool {
 }
 
 // capacityNodes returns the nodes able to take an instance: they match the
-// template's labels, nodeAffinity and taints; cordon, a maintenance taint and
+// template's labels, nodeAffinity and taints (a control-plane node whose
+// taint the template does not tolerate is not among them); cordon, a
+// maintenance taint and
 // NotReady are temporary and do not reduce capacity (maintenance is no reason
 // to remove an instance). A vanished node counts until node_grace runs out.
 func capacityNodes(in scaleInput) []string {
@@ -203,7 +205,7 @@ func fixedCapacity(p *scalePlan, in scaleInput, sts *kStatefulSet) {
 	sc := in.sc
 	switch {
 	case !sc.respectCapacity():
-		p.setCapacity(i18n.M("planned.capacity.ignored"))
+		p.setCapacity(i18n.M("planned.capacity.ignored", "setting", sc.setting("respect_capacity")))
 		return
 	case sts == nil:
 		return
@@ -246,7 +248,7 @@ func causeOf(in scaleInput, p *scalePlan) (i18n.Message, string) {
 		return i18n.Message{}, ""
 	}
 	if p.DS.Obj != nil && p.DS.Ours && sc.Mode != ScaleDaemonSet && p.Action == ScaleUp {
-		return i18n.M("planned.cause.mode_switch_from_ds", "mode", sc.Mode), InitConfig
+		return i18n.M("planned.cause.mode_switch_from_ds", "mode", sc.Mode, "setting", sc.setting("mode")), InitConfig
 	}
 	if !p.clamped().IsZero() {
 		return i18n.M("planned.cause.clamped"), InitConfig
@@ -258,7 +260,10 @@ func causeOf(in scaleInput, p *scalePlan) (i18n.Message, string) {
 			}
 			return i18n.M("planned.cause.fewer_nodes", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
 		}
-		return i18n.M("planned.cause.count", "count", sc.Count), InitConfig
+		if sc.fromEgress() {
+			return i18n.M("planned.cause.count_egress", "setting", sc.setting("count"), "count", sc.Count), InitConfig
+		}
+		return i18n.M("planned.cause.count", "setting", sc.setting("count"), "count", sc.Count), InitConfig
 	}
 	// per-node: which nodes changed.
 	var parts joinedMessages

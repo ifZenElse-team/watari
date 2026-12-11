@@ -132,7 +132,7 @@ func Generate(root string) (map[string][]byte, error) {
 				{"subresources", om{{"status", om{}}}},
 				{"additionalPrinterColumns", []om{
 					col("Verdict", "string", ".status.verdict", "Verdict of the controller: ok, degraded, critical, unknown.", 0),
-					col("Ready", "string", ".status.ready", "Ready instances / desired instances.", 0),
+					col("Ready", "string", ".status.ready", "Ready instances / requested instances.", 0),
 					col("Version", "string", ".status.version", "Version of the instances (image tag or digest prefix).", 0),
 					col("Rollout", "string", ".status.rollout.phase", "Rollout phase.", 0),
 					col("Mode", "string", ".spec.copies.mode", "fixed or daemonset.", 1),

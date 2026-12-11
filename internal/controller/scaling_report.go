@@ -50,7 +50,7 @@ type ScalingInfo struct {
 	ClampedCode       string         `json:"clamped_code,omitempty"`
 	ClampedParams     map[string]any `json:"clamped_params,omitempty"`
 	EligibleNodes     []string       `json:"eligible_nodes"` // nodes eligible now (after the grace period)
-	// Capacity (fixed, respect_capacity): requested is scaling.count;
+	// Capacity (fixed, respect_capacity): requested is the count setting;
 	// capacity is how many nodes can take an instance under the "one
 	// instance per node" rule (null: not taken into account or unknown, why:
 	// capacity_text); desired is the min of them.
@@ -232,6 +232,7 @@ type ScalingNode struct {
 	Capable bool `json:"capable"`
 
 	status  i18n.Message   // StatusText before rendering
+	closed  bool           // maintenance only because of a taint without maintenance markers
 	reasons []i18n.Message // Reasons before rendering
 }
 
@@ -667,7 +668,7 @@ func applyScaling(rep *Report, in buildInput) {
 	// about the state of the service (the verdict does not change).
 	if info.Requested != nil && info.Capacity != nil && info.Desired != nil && *info.Desired < *info.Requested {
 		rep.add(SeverityWarning, IssueScalingCapacity, i18n.T(l, "scaling.issue.capacity", "desired_text", info.DesiredText,
-			"desired", *info.Desired), nil, nil)
+			"setting", sc.setting("count"), "desired", *info.Desired, "excluded", capacityExcluded(p.Nodes)), nil, nil)
 	}
 	maintenanceNotes(rep, sc, p, l)
 	if info.LastAction != nil && info.LastAction.Result == "error" && (info.Leader || info.ActionsSource == SourceLeader) {
@@ -693,6 +694,34 @@ func applyScaling(rep *Report, in buildInput) {
 	}
 }
 
+// capacityExcludedMax is how many nodes the capacity warning names.
+const capacityExcludedMax = 5
+
+// capacityExcluded says which nodes of the cluster do not count towards
+// capacity and why (". Not counted: cp-1 — control-plane node …"): next to
+// "requested 4, fits 3" it answers "why not on the fourth node". The zero
+// message: every node counts.
+func capacityExcluded(nodes []ScalingNode) i18n.Message {
+	var items []i18n.Message
+	more := 0
+	for _, n := range nodes {
+		switch {
+		case n.Capable || !n.Present:
+		case len(items) == capacityExcludedMax:
+			more++
+		default:
+			items = append(items, i18n.M("scaling.issue.capacity_node", "node", n.Name, "reasons", msgList{"; ", n.reasons}))
+		}
+	}
+	switch {
+	case len(items) == 0:
+		return i18n.Message{}
+	case more > 0:
+		return i18n.M("scaling.issue.capacity_excluded_more", "nodes", msgList{"; ", items}, "more", more)
+	}
+	return i18n.M("scaling.issue.capacity_excluded", "nodes", msgList{"; ", items})
+}
+
 // maintenanceNotes adds the nodes under maintenance and what happens to the
 // instances on them.
 func maintenanceNotes(rep *Report, sc *Scaling, p scalePlan, l i18n.Lang) {
@@ -707,6 +736,9 @@ func maintenanceNotes(rep *Report, sc *Scaling, p scalePlan, l i18n.Lang) {
 			continue
 		}
 		base := i18n.M("scaling.maint.base", "node", n.Name, "reasons", msgList{"; ", n.reasons})
+		if n.closed {
+			base = i18n.M("scaling.maint.base_closed", "node", n.Name, "reasons", msgList{"; ", n.reasons})
+		}
 		insts := strings.Join(n.Instances, ", ")
 		var text i18n.Message
 		switch {

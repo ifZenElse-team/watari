@@ -58,7 +58,7 @@ func (s *scaler) applyDS(ctx context.Context, cfg *Config, plan scalePlan) {
 	switch a.Kind {
 	case DSCreate:
 		action, from, to = ActionDSCreate, 0, len(v.Expected)
-		cause = i18n.M("fleet.cause.daemonset_mode")
+		cause = i18n.M("fleet.cause.daemonset_mode", "setting", sc.setting("mode"))
 		err = kc.createDaemonSet(ctx, s.dsPath(""), a.desired.obj)
 		if isAlreadyExists(err) {
 			s.c.log.Info("scaling: DaemonSet appeared concurrently (409), re-evaluating")
@@ -70,11 +70,11 @@ func (s *scaler) applyDS(ctx context.Context, cfg *Config, plan scalePlan) {
 		err = kc.updateDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.ResourceVersion, a.desired.obj)
 	case DSExclude:
 		action, to = ActionDSExclude, len(v.Pods)-1
-		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode)
+		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode, "setting", sc.setting("mode"))
 		err = kc.updateDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.ResourceVersion, a.desired.obj)
 	case DSDelete:
 		action, to = ActionDSDelete, 0
-		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode)
+		cause = i18n.M("fleet.cause.switch_to", "mode", sc.Mode, "setting", sc.setting("mode"))
 		err = kc.deleteDaemonSet(ctx, s.dsPath(sc.DaemonSet), v.Obj.Metadata.UID)
 		if isNotFound(err) {
 			err = nil
