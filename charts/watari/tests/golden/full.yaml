@@ -1626,6 +1626,8 @@ spec:
               value: "ClusterRole"
             - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
               value: "egress-operator-controller-nodes"
+            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+              value: "true"
             - name: EGRESS_CLUSTER_NAME
               value: "cluster-a"
             - name: EGRESS_LEASE

@@ -92,6 +92,7 @@
       "properties": {"aggregate": {"type": "boolean", "description": "ClusterRoles that add Egress objects to admin, edit and view. Write access to Egress equals namespace admin."}}
     },
     "controllerNodeAccess": {"type": "boolean"},
+    "allowUnsafeSecurityContext": {"type": "boolean", "description": "Apply privileged, allowPrivilegeEscalation, added capabilities and the like from spec.copies.securityContext/podSecurityContext as written instead of refusing the Egress. Makes write access to Egress node-level access."},
     "clusterName": {"type": "string", "pattern": "^[a-z0-9-]{0,20}$"},
     "lang": {"enum": ["en", "ru"]},
     "logLevel": {"enum": ["debug", "info", "warn", "error"]},

@@ -174,6 +174,7 @@ finalizer:
 | `serviceAccount.annotations` | `{}` | |
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` (aggregated to `admin` and `edit`) and `<base>-egress-view` (to `view`), rendered with the CRD. **Write access to `Egress` equals namespace admin** (the object chooses the image and mounts Secrets of its namespace) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode, capacity) |
+| `allowUnsafeSecurityContext` | `false` | `true`: the operator applies `spec.copies.securityContext` / `podSecurityContext` with `privileged`, added capabilities and the like as written instead of refusing the object. **Write access to `Egress` becomes node-level access** |
 | `clusterName` | `""` | readable name of this cluster in the default peers cluster |
 | `lang` | `en` | operator language (`en`, `ru`) and the default `spec.language` |
 | `logLevel` | `info` | `debug`, `info`, `warn`, `error` |
