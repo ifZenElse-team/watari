@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.10 — 2026-12-12
+
 ### Added
 
 - **`install.sh -p` installs a release candidate of the agent.** The script
@@ -15,6 +17,14 @@
   Without `-p` a pre-release version is still refused, and the message
   names the flag. `bannin/README.md`, "Installation details", has a
   "Trying a release candidate" paragraph.
+
+### Fixed
+
+- **The notes of a release candidate have the agent's install command.**
+  The release workflow left it out for a pre-release tag, because
+  `install.sh` refused such a version; now it is there with `-p`:
+  `sh install.sh -p -v 1.8.0-rc.10 -u '…/releases/download/v{version}/{file}'`.
+  The notes of a final release are unchanged.
 
 ## v1.8.0-rc.9 — 2026-12-12
 

@@ -341,14 +341,15 @@ jobs:
             echo '```'
             echo
             echo "Image: \`${IMAGE}:${TAG}\` (\`${DIGEST}\`), linux/amd64 and linux/arm64."
-            if [ "$PRERELEASE" = false ]; then
-              echo
-              echo "Agent on a VPN server (as root, \`install.sh\` from the files below):"
-              echo
-              echo '```sh'
-              echo "sh install.sh -v ${VERSION} -u '${url}/releases/download/v{version}/{file}'"
-              echo '```'
-            fi
+            # install.sh refuses a pre-release version without -p.
+            pre=""
+            if [ "$PRERELEASE" = true ]; then pre="-p "; fi
+            echo
+            echo "Agent on a VPN server (as root, \`install.sh\` from the files below):"
+            echo
+            echo '```sh'
+            echo "sh install.sh ${pre}-v ${VERSION} -u '${url}/releases/download/v{version}/{file}'"
+            echo '```'
             echo
             echo "## Verify"
             echo
