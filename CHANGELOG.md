@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **An unreachable bannin agent: the retries are visible.** The controller
+  retried with a backoff (30 s … `accounts.retry_max`, 5 min) but said so
+  only at the first failure, so for minutes it looked as if it had stopped
+  trying. Now:
+  - the log has an `INFO` `bannin agent still unreachable` for every further
+    failed attempt (`attempt`, `since`, `unreachable_for`, `retry_in`; at the
+    cap one line per `retry_max`, never more than one a minute), and
+    `bannin agent reachable again` carries `unreachable_for`, `since` and
+    `failed_attempts`; the first `WARN` `bannin agent unreachable` also has
+    `attempt` and `since`;
+  - `/status` `upstreams[].agent` gets `unreachable_since`, `attempts` and
+    `next_try_at` (fields only added; absent while the agent answers);
+  - the `agent_unreachable` text says when the next attempt is ("next
+    attempt in 4m", whole minutes), the text table too;
+  - the web UI shows "Unreachable since", the failed attempts and "Next
+    attempt" for the server's agent.
+
+  What makes an attempt at once and what `retry_max` means for the longest
+  wait: `docs/reference.md`, "Retries after an agent failure".
+
 - **Breaking: the API group is now `watari.ifzenelse.space`.** The `Egress`
   type (kind `Egress`, version `v1alpha1`, plural `egresses`, the short
   names) is the same; the CRD is `egresses.watari.ifzenelse.space`, objects

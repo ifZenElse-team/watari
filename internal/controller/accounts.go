@@ -116,19 +116,25 @@ type serverState struct {
 	nextTry         time.Time
 	backoff         time.Duration
 	errSit          string // situation of the last error (agent address, TLS files): changed — attempt now
-	info            *client.ServerInfo
-	fingerprint     string              // from the last list
-	infoAt          time.Time           // when info was read (GET /v1/server or a PUT response)
-	infoHS          uint64              // handshake counter at the last GET /v1/server
-	listAt          time.Time           // last successful slot list
-	gen             uint64              // number of the successful slot list (grows with every reconciliation)
-	liveAt          time.Time           // last slot list with live data
-	live            map[string]liveSeen // by instance name: last known handshake of the slot
-	places          []client.Peer
-	foreign         int // slots of other clusters in the response (should be none)
-	lastRenew       time.Time
-	renewErr        error
-	orphans         map[string]*orphanState // by instance name
+	// The current outage (zero while the agent answers): since when it has
+	// not answered, how many attempts have failed, and when a failed attempt
+	// was last logged (the log is rate-limited, see serverErr).
+	downSince   time.Time
+	attempts    int
+	downLogAt   time.Time
+	info        *client.ServerInfo
+	fingerprint string              // from the last list
+	infoAt      time.Time           // when info was read (GET /v1/server or a PUT response)
+	infoHS      uint64              // handshake counter at the last GET /v1/server
+	listAt      time.Time           // last successful slot list
+	gen         uint64              // number of the successful slot list (grows with every reconciliation)
+	liveAt      time.Time           // last slot list with live data
+	live        map[string]liveSeen // by instance name: last known handshake of the slot
+	places      []client.Peer
+	foreign     int // slots of other clusters in the response (should be none)
+	lastRenew   time.Time
+	renewErr    error
+	orphans     map[string]*orphanState // by instance name
 	// decomAt — last slot list in decommission mode (accounts.decommission);
 	// decomErr — error of the last deletion.
 	decomAt  time.Time
@@ -619,25 +625,57 @@ func fileStamp(p string) string {
 	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }
 
+// retryLogEvery — failed attempts of an outage are logged at most this often
+// once the backoff has stopped growing. With the defaults the attempts are
+// retry_max (5m) apart there, so every one of them is logged; the limit only
+// matters when retry_max is set close to interval.
+const retryLogEvery = time.Minute
+
 // serverErr — the agent did not answer: the error goes into the state, retry
 // with backoff.
+//
+// The log shows that the retries go on: the first failure of an outage (and a
+// change of the error during it) is a WARN — the state changed; every further
+// failed attempt is an INFO "still unreachable" with the attempt number, the
+// length of the outage and the time until the next attempt. A repeat is not a
+// new event, so it is not a WARN: an outage of any length stays one warning,
+// and what a person or an alert rule counts at that level does not grow with
+// its duration. The repeats are spaced by the backoff itself; at its cap they
+// are additionally limited to one per retryLogEvery.
 func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op string, err error) {
 	now := m.c.now()
 	e := stateErr(err)
 	m.mu.Lock()
 	first := st.reachable || !st.checked || errEN(st.lastErr) != errEN(e)
+	if st.downSince.IsZero() {
+		st.downSince, st.attempts = now, 0
+	}
+	st.attempts++
 	st.checked, st.reachable = true, false
 	st.lastErr, st.lastErrAt = e, now
 	if st.errSit != sit {
 		st.backoff = 0
 	}
 	st.errSit = sit
+	prev := st.backoff
 	st.backoff = nextBackoff(st.backoff, acc)
 	st.nextTry = now.Add(st.backoff)
+	// A repeat is logged while the backoff is still growing (a handful of
+	// lines) and then no more often than retryLogEvery.
+	repeat := !first && (st.backoff > prev || now.Sub(st.downLogAt) >= retryLogEvery)
+	if first || repeat {
+		st.downLogAt = now
+	}
+	attempt, since, retryIn := st.attempts, st.downSince, st.backoff
 	m.mu.Unlock()
 	m.op(st.upstream, op, err)
-	if first {
-		m.c.log.Warn("bannin agent unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", st.backoff)
+	switch {
+	case first:
+		m.c.log.Warn("bannin agent unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", retryIn,
+			"attempt", attempt, "since", since.UTC())
+	case repeat:
+		m.c.log.Info("bannin agent still unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", retryIn,
+			"attempt", attempt, "since", since.UTC(), "unreachable_for", now.Sub(since).Round(time.Second))
 	}
 }
 
@@ -736,7 +774,8 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	if !st.reachable && st.checked {
 		// The connection is back: the backoffs of this upstream's slots were
 		// accumulating while the agent did not answer — do not wait for them.
-		m.c.log.Info("bannin agent reachable again", "upstream", srv.Upstream, "agent", srv.Agent)
+		m.c.log.Info("bannin agent reachable again", "upstream", srv.Upstream, "agent", srv.Agent,
+			"unreachable_for", now.Sub(st.downSince).Round(time.Second), "since", st.downSince.UTC(), "failed_attempts", st.attempts)
 		for k, ss := range m.slots {
 			if strings.HasPrefix(k, srv.Upstream+"/") {
 				ss.backoff, ss.nextTry = 0, time.Time{}
@@ -745,6 +784,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	st.checked, st.reachable, st.lastOK, st.lastErr, st.lastErrAt = true, true, now, nil, time.Time{}
 	st.backoff, st.nextTry, st.errSit = 0, time.Time{}, ""
+	st.downSince, st.attempts, st.downLogAt = time.Time{}, 0, time.Time{}
 	// The agent knows this controller: a refusal of a join token is history.
 	st.join.err, st.join.code, st.join.errAt, st.join.waiting = nil, "", time.Time{}, false
 	st.fingerprint, st.foreign, st.listAt = list.ServerFingerprint, foreign, now

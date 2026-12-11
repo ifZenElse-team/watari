@@ -48,13 +48,15 @@ func parseTemplates(now func() time.Time) templateSet {
 
 func parseTemplatesIn(l i18n.Lang, now func() time.Time) *template.Template {
 	funcs := template.FuncMap{
-		"t":     func(key string, kv ...any) template.HTML { return tHTML(l, key, kv...) },
-		"ago":   func(v any) template.HTML { return timeHTML(l, v, now(), true) },
-		"at":    func(v any) template.HTML { return timeHTML(l, v, now(), false) },
-		"bytes": func(v any) template.HTML { return bytesHTML(l, v) },
-		"ms":    func(p *float64) string { return fmtMs(l, p) },
-		"secs":  func(p *float64) string { return fmtSecs(l, p) },
-		"num":   func(v any) string { return fmtNum(l, v) },
+		"t":   func(key string, kv ...any) template.HTML { return tHTML(l, key, kv...) },
+		"ago": func(v any) template.HTML { return timeHTML(l, v, now(), true) },
+		"at":  func(v any) template.HTML { return timeHTML(l, v, now(), false) },
+		// future — the time is still ahead (a missing one is not).
+		"future": func(v any) bool { t, ok := toTime(v); return ok && t.After(now()) },
+		"bytes":  func(v any) template.HTML { return bytesHTML(l, v) },
+		"ms":     func(p *float64) string { return fmtMs(l, p) },
+		"secs":   func(p *float64) string { return fmtSecs(l, p) },
+		"num":    func(v any) string { return fmtNum(l, v) },
 		"dash": func(s string) string {
 			if strings.TrimSpace(s) == "" {
 				return "—"

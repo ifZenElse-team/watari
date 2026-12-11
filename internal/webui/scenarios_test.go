@@ -198,6 +198,7 @@ func makeCritical(rep *controller.Report) {
 		u.LastError, u.LastErrorInstance, u.LastErrorAt = "probe https://www.google.com/generate_204: dial tcp: i/o timeout", "egress-0", tp(now.Add(-4*time.Second))
 		if u.Name == "vpn-3" && u.Agent != nil {
 			u.Agent.Reachable, u.Agent.LastError, u.Agent.LastErrorAt = false, "dial tcp 192.0.2.30:7443: connect: connection refused", tp(now.Add(-20*time.Second))
+			u.Agent.UnreachableSince, u.Agent.Attempts, u.Agent.NextTryAt = tp(now.Add(-8*time.Minute)), 4, tp(now.Add(3*time.Minute+40*time.Second))
 		}
 	}
 	s := &rep.Summary

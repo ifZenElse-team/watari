@@ -82,6 +82,14 @@ type UpstreamAgent struct {
 	LastOKAt    *time.Time `json:"last_ok_at"`
 	LastError   string     `json:"last_error"`
 	LastErrorAt *time.Time `json:"last_error_at"`
+	// The current outage; all three are absent while the agent answers (and
+	// before the first attempt). UnreachableSince — the first failed attempt;
+	// Attempts — failed attempts since then; NextTryAt — the earliest time of
+	// the next one (backoff interval … retry_max): it is made by the first
+	// reconciliation at or after that time.
+	UnreachableSince *time.Time `json:"unreachable_since,omitempty"`
+	Attempts         int        `json:"attempts,omitempty"`
+	NextTryAt        *time.Time `json:"next_try_at,omitempty"`
 
 	// Agent verification (peers v0.2.0): what it is verified with according
 	// to the configuration (ca | pin | ca+pin | none), the pinned
@@ -339,10 +347,13 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			}
 			ag.Join = j
 		}
+		if st.checked && !st.reachable {
+			ag.UnreachableSince, ag.Attempts, ag.NextTryAt = ptrTime(st.downSince), st.attempts, ptrTime(st.nextTry)
+		}
 		u.Agent = ag
 		if st.checked && !st.reachable {
-			text := i18n.T(l, "accounts.issue.agent_unreachable",
-				"upstream", u.Name, "agent", srv.Agent, "error", errSummary(l, st.lastErr))
+			text := i18n.T(l, "accounts.issue.agent_unreachable", "upstream", u.Name, "agent", srv.Agent,
+				"error", errSummary(l, st.lastErr), "retry", retryMsg(st.nextTry, now))
 			if st.join.waiting {
 				text += " " + i18n.T(l, "accounts.join.waiting")
 			}
@@ -501,6 +512,21 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	}
 	for _, o := range cleanups {
 		rep.add(SeverityNote, IssueAccountCleanup, o.text, []string{o.inst}, []string{o.up})
+	}
+}
+
+// retryMsg — when the next attempt to reach an agent is, in words. The text
+// is part of issues[] and is rendered on every report, so it is deliberately
+// coarse — whole minutes, rounded up — and changes at most once a minute; the
+// exact time is upstreams[].agent.next_try_at.
+func retryMsg(next, now time.Time) i18n.Message {
+	switch d := next.Sub(now); {
+	case d <= 0:
+		return i18n.M("accounts.retry.now")
+	case d < time.Minute:
+		return i18n.M("accounts.retry.soon")
+	default:
+		return i18n.M("accounts.retry.in", "in", i18n.Age((d + time.Minute - 1).Truncate(time.Minute)))
 	}
 }
 
