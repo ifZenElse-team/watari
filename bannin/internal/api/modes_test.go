@@ -23,7 +23,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/api"
-	"github.com/ifZenElse-team/watari/bannin/internal/compat/clientv010"
+	"github.com/ifZenElse-team/watari/bannin/internal/compat/testdata/clientv010"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
