@@ -17,6 +17,7 @@ func init() {
 		// issues[] texts.
 		"report.issue.no_poll_yet":             "the instance poll has not completed even once yet (the controller started {age} ago)",
 		"report.issue.poll_stalled":            "the poll cycle has not completed for {age} (poll.unknown_after threshold {limit}): the state is unknown, the last known state is shown below",
+		"report.issue.no_answer_yet":           "the controller has just started ({age} ago) and no instance has answered it yet: the first poll of the instances is in progress (if none answers within {limit} of the start, the verdict becomes critical)",
 		"report.issue.duplicate_name":          "name {name} answers from two addresses: {first} and {second}",
 		"report.issue.name_mismatch":           "the instance at {address} calls itself {name}, but in DNS it is {dns}",
 		"report.issue.instance_gone":           "{name} dropped out of discovery {age} ago",

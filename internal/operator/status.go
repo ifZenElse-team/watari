@@ -82,6 +82,48 @@ type engineReport struct {
 // than can be placed" (controller.IssueScalingCapacity; a test keeps them equal).
 const issueScalingCapacity = "scaling_capacity"
 
+// The controller issue kinds of a controller that has just started and does
+// not know the state yet: no poll cycle has completed, or no instance has
+// answered it yet (controller.IssueNoPollYet, controller.IssueNoAnswerYet; a
+// test keeps them equal).
+const (
+	issueNoPollYet   = "no_poll_yet"
+	issueNoAnswerYet = "no_answer_yet"
+)
+
+// controllerQuietHold is how long the object keeps its last known state
+// while the controller does not tell the state: it is restarting (not
+// reachable) or has just started (see starting). A restart of the controller
+// takes seconds and changes nothing in the egress itself, so it must not
+// flip Ready or write events; a controller that stays silent longer is
+// shown as before (Ready Unknown, ControllerUnreachable and the like).
+const controllerQuietHold = time.Minute
+
+// starting reports whether the controller says "unknown, I have just
+// started", and its text for that.
+func (r *engineReport) starting() (string, bool) {
+	if r == nil || r.Verdict != "unknown" {
+		return "", false
+	}
+	for _, is := range r.Issues {
+		if is.Severity != "unknown" {
+			continue
+		}
+		return is.Text, is.Kind == issueNoPollYet || is.Kind == issueNoAnswerYet
+	}
+	return "", false
+}
+
+// knownState reports whether the status holds a state received from the
+// controller (not "unknown").
+func knownState(st *v1.EgressStatus) bool {
+	if st == nil {
+		return false
+	}
+	c := condition(st, v1.CondReady)
+	return c != nil && (c.Status == "True" || c.Status == "False") && st.Verdict != "" && st.Verdict != "unknown"
+}
+
 // camel turns a controller issue kind (snake_case) into a machine-readable
 // CamelCase reason.
 func camel(kind string) string {
@@ -108,6 +150,9 @@ type statusInput struct {
 	now         time.Time
 	prev        *v1.EgressStatus
 	lang        i18n.Lang // operator language of the messages
+	// hold: the controller has been silent (unreachable or just started) for
+	// less than controllerQuietHold, so the last known state is kept.
+	hold bool
 	// msgs, when not nil, receives the message of every condition set (by
 	// condition type), for callers that need it in another language.
 	msgs map[string]i18n.Message
@@ -137,12 +182,24 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		set(v1.CondReconciled, "False", in.applyReason, in.applyMsg)
 	}
 	r := in.rep
+	startText, starting := r.starting()
+	if in.hold && knownState(in.prev) && (r == nil || starting) {
+		// A controller restart: for a short while it is not reachable, then
+		// it has just started and does not know the state yet. The egress
+		// itself is as it was, so the last known state stays (verdict, Ready
+		// and Degraded with their reasons, the counters); only Progressing
+		// says what is going on. No Ready transition, no events.
+		reason, m := quietReason(in.pollErr, startText, starting)
+		p := in.prev
+		st.Verdict, st.Reason, st.Message, st.Changing = p.Verdict, p.Reason, p.Message, p.Changing
+		st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = p.Copies, p.Ready, p.Version, p.Rollout, p.Servers
+		set(v1.CondProgressing, "Unknown", reason, m)
+		st.Conditions = conds
+		return st
+	}
 	if r == nil {
 		st.Verdict = "unknown"
-		reason, m := ReasonControllerStarting, i18n.M("op.controller_starting")
-		if in.pollErr != "" {
-			reason, m = ReasonControllerUnreachable, i18n.M("op.controller_unreachable", "error", in.pollErr)
-		}
+		reason, m := quietReason(in.pollErr, "", false)
 		st.Reason, st.Message = reason, m.In(in.lang)
 		set(v1.CondReady, "Unknown", reason, m)
 		set(v1.CondDegraded, "Unknown", reason, m)
@@ -267,6 +324,19 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	}
 	st.Conditions = conds
 	return st
+}
+
+// quietReason is the reason and the message for a controller that does not
+// tell the state: its own text when it has just started, the poll error
+// when it is not reachable, "starting" before the first poll.
+func quietReason(pollErr, startText string, starting bool) (string, i18n.Message) {
+	switch {
+	case starting:
+		return ReasonControllerStarting, i18n.Plain(startText)
+	case pollErr != "":
+		return ReasonControllerUnreachable, i18n.M("op.controller_unreachable", "error", pollErr)
+	}
+	return ReasonControllerStarting, i18n.M("op.controller_starting")
 }
 
 // setCondition sets a condition, keeping the transition time if the status

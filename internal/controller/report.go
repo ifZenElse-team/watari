@@ -25,7 +25,7 @@ const (
 	VerdictOK       = "ok"       // all expected instances are present and ready, every upstream is healthy on all of them
 	VerdictDegraded = "degraded" // egress works, but something is wrong
 	VerdictCritical = "critical" // no ready instance or no healthy tunnel at all
-	VerdictUnknown  = "unknown"  // the controller has no fresh completed poll cycle: the state is unknown
+	VerdictUnknown  = "unknown"  // the controller has no fresh completed poll cycle, or has just started and no instance has answered it yet: the state is unknown
 )
 
 // Severity of an issues[] entry: which verdict it causes (note: none).
@@ -44,8 +44,9 @@ const (
 // "Verdict").
 const (
 	// unknown
-	IssueNoPollYet   = "no_poll_yet"  // no poll cycle has completed yet
-	IssuePollStalled = "poll_stalled" // the poll cycle has not completed for longer than poll.unknown_after
+	IssueNoPollYet   = "no_poll_yet"   // no poll cycle has completed yet
+	IssuePollStalled = "poll_stalled"  // the poll cycle has not completed for longer than poll.unknown_after
+	IssueNoAnswerYet = "no_answer_yet" // the controller has just started and no instance has answered it yet (at most poll.stale_after)
 	// critical
 	IssueNoInstances          = "no_instances"           // discovery has no address at all
 	IssueNoInstancesReachable = "no_instances_reachable" // no instance has fresh data
@@ -621,7 +622,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	}
 	disc := c.disc
 	disc.addrs = slices.Clone(disc.addrs)
-	cycles, lastCycle, ch := c.cycles, c.lastCycle, c.changed
+	cycles, lastCycle, ch, answered := c.cycles, c.lastCycle, c.changed, c.answered
 	c.mu.Unlock()
 	c.reloadMu.Lock()
 	cfgErr := c.reloadErr
@@ -631,7 +632,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	li := leaderInputOf(rv, cfg, now)
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
-		started: c.started, cfgErr: cfgErr, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
+		started: c.started, answered: answered, cfgErr: cfgErr, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
 		lang: l,
 	})
 	rep.Controller.Version = c.opt.Version
@@ -649,6 +650,7 @@ type buildInput struct {
 	cycles    uint64
 	lastCycle time.Time
 	started   time.Time
+	answered  bool  // some instance has answered since the controller started
 	cfgErr    error // why the last configuration reload was not applied (nil — it was)
 	acc       accountsView
 	scale     scalingView
@@ -776,8 +778,10 @@ func errText(l i18n.Lang, err error) string {
 // build is a pure function: from a snapshot of addresses — the report and
 // the verdict, with texts in in.lang.
 //
-// The verdict is unknown if no poll cycle has completed or the last one
-// completed longer than poll.unknown_after ago. In the second case the
+// The verdict is unknown if no poll cycle has completed, if the controller
+// has just started and no instance has answered it yet (the startup window,
+// startupGrace), or if the last cycle completed longer than
+// poll.unknown_after ago. In the last case the
 // freshness of the instances' data is judged as of the last cycle
 // (last_poll_at): the rest of the report is the last known state, not "all
 // instances unreachable" (it is polling that is unavailable, not the
@@ -1269,6 +1273,13 @@ func build(in buildInput) Report {
 			if in.disc.err != "" {
 				critText = i18n.M("report.issue.no_instances_error", "error", in.disc.err)
 			}
+		case s.InstancesReachable == 0 && unknownKind == "" && !in.answered && in.now.Sub(in.started) <= startupGrace(cfg):
+			// Just started, and the first polls failed for every instance:
+			// that is not yet a fact about the instances (the network may
+			// not have admitted the new controller pod yet). Unknown until
+			// something answers or the startup window is over.
+			rep.addM(SeverityUnknown, IssueNoAnswerYet, i18n.M("report.issue.no_answer_yet",
+				"age", i18n.Age(in.now.Sub(in.started)), "limit", i18n.Age(startupGrace(cfg))), nil, nil)
 		case s.InstancesReachable == 0:
 			critKind, critText = IssueNoInstancesReachable, i18n.M("report.issue.no_instances_reachable")
 		case s.InstancesReady == 0 || s.TunnelsHealthy == 0:

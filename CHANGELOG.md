@@ -33,6 +33,39 @@
   that the awaiting-promotion text no longer mentions a "CI job promote".
   Machine values (phases, reasons, issue kinds) and `/status` fields are
   unchanged.
+- **Fixed: a false `critical` on every controller start.** The very first
+  poll of a freshly started controller pod (first installation, every
+  upgrade or restart of the controller Deployment) could fail for all
+  instances at once with `connection refused` although they were serving —
+  the network had not yet admitted the new pod (a NetworkPolicy that selects
+  the controller by labels reaches a new pod with a small delay). For one
+  poll interval the controller said `critical`, "no instance is answering",
+  and the operator copied it into the object: `critical 0/N` in `kubectl get
+  egress`, `Ready=False`, a Warning event `NoInstancesReachable`. Now:
+  - a controller that has just started and has not had an answer from any
+    instance says `unknown` with the new issue kind `no_answer_yet` ("the
+    controller has just started … the first poll of the instances is in
+    progress") for at most `poll.stale_after` (15 s) from its start; once
+    anything answers the usual rules apply, and if nothing has answered by
+    then the verdict is `critical` as before — a real total outage at start
+    is reported `poll.stale_after` later than it used to be (the alert's
+    `alert.hold` counts from that moment);
+  - in that window the poll is repeated after 1 s and 2 s instead of a whole
+    `poll.interval`, so the unknown state usually lasts about a second;
+  - scaling, rollouts and mode switches do nothing in the window (`unknown`
+    blocks them as it always did);
+  - the operator keeps the last known state of the Egress for up to a minute
+    while the controller is not reachable or says it has just started
+    (`no_poll_yet`, `no_answer_yet`): `status.verdict`, READY, `Ready` and
+    `Degraded` do not move and no event is written; `Progressing` is
+    `Unknown` with reason `ControllerUnreachable` / `ControllerStarting`.
+    Before, a restart of the controller turned `Ready` to `Unknown` and back
+    with two events. A controller silent for more than a minute, and any
+    `critical`, are shown as before.
+
+  No setting was added; `/status` fields are unchanged (one new issue kind).
+  Details: `docs/reference.md`, "The start of the controller";
+  `docs/operator.md`, "A controller restart does not flip the object".
 
 - **An unreachable bannin agent: the retries are visible.** The controller
   retried with a backoff (30 s … `accounts.retry_max`, 5 min) but said so
