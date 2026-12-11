@@ -222,7 +222,7 @@ func Defaults() *Config {
 			MaxSlots:           32,
 			LeaseTTL:           24 * time.Hour,
 			StartupGrace:       time.Hour,
-			NameTemplate:       "egress · {cluster} · {instance}",
+			NameTemplate:       "watari · {cluster} · {instance}",
 			Allocation:         "after_last",
 			ReconcileInterval:  time.Minute,
 			LeaseCheckInterval: time.Minute,
@@ -469,9 +469,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if len(c.Clients) == 0 {
-		add(i18n.M("config.clients.none"))
-	}
+	// No clients at all is a valid state: a new agent is installed and runs
+	// read-only before any cluster exists to be registered (the cluster
+	// needs the agent fingerprint first, and only then has the key and the
+	// cluster name that `bannin client add` or a join token register). Such
+	// an agent admits nobody; NoClients lets the service and `bannin check`
+	// say so.
 	seen := map[string]bool{}
 	seenName := map[string]bool{}
 	seenPin := map[client.Pin]int{}
@@ -479,7 +482,7 @@ func (c *Config) Validate() error {
 	// cluster as its own, so two clients of one cluster would delete each
 	// other's slots.
 	seenCluster := map[string]int{}
-	needCommon := len(c.Clients) == 0
+	needCommon := false
 	for n := range c.Clients {
 		cl := &c.Clients[n]
 		// Problems name the entry by its index in its own file; for an
@@ -575,7 +578,7 @@ func (c *Config) Validate() error {
 	}
 
 	// The common list may be empty only when every client has a list of
-	// its own.
+	// its own (or there is no client yet: then nobody is admitted).
 	c.sources = nil
 	if len(c.Sources) == 0 && needCommon {
 		add(i18n.M("config.allowed_sources.none"))
@@ -659,6 +662,11 @@ func contains(list []netip.Prefix, a netip.Addr) bool {
 	}
 	return false
 }
+
+// NoClients reports whether the configuration has no client yet: the agent
+// runs, but every API request is refused until a cluster is registered
+// (`bannin client add` or a join token).
+func (c *Config) NoClients() bool { return len(c.Clients) == 0 }
 
 // Unlimited returns the clients without max_slots when the server has more
 // than one client: each of them can take every slot of peers.max_slots and

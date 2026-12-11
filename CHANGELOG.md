@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Changed
+
+- **The bannin agent starts without any client, and its quick start follows
+  that order.** Install the agent, take its fingerprint, create the Egress
+  object, and only then register the cluster with `bannin client add` or a
+  join token. Until then the agent runs read-only or live, reconciles,
+  serves `/healthz` and refuses every API request, with a warning in its log
+  and in `bannin check`. A client with its own `-source` needs no common
+  `allowed_sources`. `bannin/README.md` (and `.ru.md`) has the steps as one
+  numbered path. The root quick start, step 1, points to it; step 5 says
+  about two minutes (the controller's retry backoff).
+- **Default name of the agent's entries in the Amnezia app:
+  `watari · {cluster} · {instance}`** (was `egress · …`). Ownership is
+  decided by the key, so on an existing server the agent renames its own
+  entries; set `peers.name_template` to the old value to keep them.
+- **`bannin keygen` of the agent pair makes the key `root:bannin 0640`** when
+  run as root on a server with the `bannin` account. The example config is
+  installed with `install -o root -g bannin -m 0640` (a copy by root could
+  not be read by the service), and `bannin check` names an unreadable file
+  and the command that fixes it.
+
+### Fixed
+
+- **The proxy test command of the quick start retries.** On k3s and k3d
+  (kube-router) a new pod's first connection, in its first second, is
+  refused until the NetworkPolicy controller has learned the pod's address.
+  The `curl` of step 6 now has
+  `--retry 5 --retry-connrefused --retry-delay 1`, and `docs/operator.md`
+  says why.
+- The bannin unit's `Description=` and the agent's help no longer use the
+  old product name.
+
 ## v1.8.0-rc.10 — 2026-12-12
 
 ### Added

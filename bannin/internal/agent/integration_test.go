@@ -154,10 +154,10 @@ allowed_sources: [127.0.0.0/8]
 	if mode := strings.TrimSpace(sh(nil, "stat -c %a "+dir+"/clientsTable")); mode != "644" {
 		t.Fatalf("table mode changed: %s", mode)
 	}
-	if strings.Contains(sh(nil, "ls -a "+dir), "peers-tmp") {
+	if strings.Contains(sh(nil, "ls -a "+dir), "bannin-tmp") {
 		t.Fatal("a temporary file was left behind")
 	}
-	if !strings.Contains(sh(nil, "cat "+dir+"/clientsTable"), `"clientName": "egress · demo · egress-0"`) {
+	if !strings.Contains(sh(nil, "cat "+dir+"/clientsTable"), `"clientName": "watari · demo · egress-0"`) {
 		t.Fatal("no entry in the clients table")
 	}
 	// awg-quick strip accepts the config (the same parsing as when the container starts)

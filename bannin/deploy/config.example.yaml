@@ -2,7 +2,9 @@
 # Russian comments: config.example.ru.yaml (same values; a test keeps them in sync).
 # An unknown key is an error. No secrets here — only file paths and public key
 # fingerprints.
-# Check: runuser -u bannin -- bannin check -config /etc/bannin/config.yaml
+# Install it so that the service can read it, and check it as the service user:
+#   install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
+#   runuser -u bannin -- bannin check
 #
 # Changes apply without a restart (systemctl reload bannin, or by themselves:
 # this file and the included ones are polled every 10 s) — everything except listen, state.dir,
@@ -33,7 +35,7 @@ peers:
   max_slots: 32                 # limit of own slots
   lease_ttl: 24h                # a slot not renewed for longer is deleted
   startup_grace: 1h             # after the agent starts, slots do not expire before this
-  name_template: "egress · {cluster} · {instance}"   # entry name in the clients table; {label} is also available
+  name_template: "watari · {cluster} · {instance}"   # entry name in the clients table; {label} is also available
   allocation: after_last        # after_last (compatible with the Amnezia app) | lowest_free
   exclude: []                   # addresses never to assign
   reconcile_interval: 1m
@@ -58,13 +60,17 @@ tls:                            # files are re-read live when replaced
 # Allowed clients and the clusters whose slots they manage. A client cannot
 # touch slots of another cluster (403 forbidden_cluster). A cluster belongs
 # to one client: the same value under two clients is a config error.
-clients:
-  - name: demo-controller                # label in the log: "demo-controller@sha256:…"
-    public_key_sha256:                   # controller key fingerprint (bannin keygen -client, or the operator's keygen);
-      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # two — while rotating the key
-    clusters: [demo]
-    # max_slots: 16                      # limit of slots in the clusters of this client (absent or 0: only peers.max_slots)
-    # allowed_sources: [198.51.100.7/32] # where this client connects from; when set, its key is accepted only from there
+# None at first: the agent starts without clients and refuses every API
+# request (a WARN in the log and in bannin check) until a cluster is
+# registered — with `bannin client add` or a join token, one file per client
+# in clients.d (include below). A client can also be written here:
+clients: []
+#  - name: demo-controller                # label in the log: "demo-controller@sha256:…"
+#    public_key_sha256:                   # controller key fingerprint (from the Egress status, or bannin keygen -client);
+#      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # two — while rotating the key
+#    clusters: [demo]
+#    max_slots: 16                        # limit of slots in the clusters of this client (absent or 0: only peers.max_slots)
+#    allowed_sources: [198.51.100.7/32]   # where this client connects from; when set, its key is accepted only from there
 
 # More files: glob patterns, absolute or relative to the directory of this
 # file; the files are read in the order of their names. An included file may
@@ -105,12 +111,14 @@ include: [clients.d/*.yaml]
 #
 # Mixed mode — client_ca_file is required; clients may use uri/cn and public_key_sha256.
 
-# Addresses connections are accepted from (the controller's egress addresses,
-# e.g. public addresses of the cluster nodes) — for the clients without
-# allowed_sources of their own. Connections from addresses that are neither
-# here nor in a client's list are closed before TLS.
-allowed_sources:
-  - 203.0.113.0/24
+# Addresses connections are accepted from (the controller's outgoing
+# addresses, e.g. public addresses of the cluster nodes) — for the clients
+# without allowed_sources of their own. Connections from addresses that are
+# neither here nor in a client's list are closed before TLS. Not needed when
+# every client has its own list (bannin client add -source, a join token);
+# required as soon as a client without one is added.
+allowed_sources: []
+#  - 203.0.113.0/24
 
 limits:
   requests_per_minute: 120      # per client
@@ -118,6 +126,6 @@ limits:
   max_body_bytes: 4096
   max_renew_slots: 256
 
-read_only: false                # true — change nothing on the server (first installation)
+read_only: true                 # first run: change nothing on the server; false — go live
 log_level: info                 # the log is always English (stable messages and fields)
 language: en                    # human-readable output: en | ru (commands, API messages); see README "Languages"

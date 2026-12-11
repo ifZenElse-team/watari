@@ -882,7 +882,7 @@ The order, using `vpn-1` as an example (the other upstreams are not affected):
 5. Check: the controller's `GET /status` — `tunnels[].account` of all instances
    for `vpn-1` has `state: active`, `upstreams[vpn-1].state: healthy`, the agent
    has as many slots as there are instances (`bannin list` on the server; in the
-   Amnezia app — entries "egress · cluster-a · egress-N"); `issues[]` without
+   Amnezia app — entries "watari · cluster-a · egress-N"); `issues[]` without
    `account_*`.
 6. The instances' previous accounts ("Team: egress-N") are foreign to the
    agent — it does not touch them. When all instances have worked on managed
@@ -3092,7 +3092,7 @@ Differences in the derived template:
 
 | What | Why |
 |---|---|
-| `EGRESS_INSTANCE` from `spec.nodeName` | instance name = node name: the slot on the VPN server is `<cluster>/<node>` (`cluster-a/node-c`), the entry in the Amnezia app is "egress · cluster-a · node-c" (the agent's name template is `{cluster}`/`{instance}`; the agent needs no change) |
+| `EGRESS_INSTANCE` from `spec.nodeName` | instance name = node name: the slot on the VPN server is `<cluster>/<node>` (`cluster-a/node-c`), the entry in the Amnezia app is "watari · cluster-a · node-c" (the agent's name template is `{cluster}`/`{instance}`; the agent needs no change) |
 | no `podAntiAffinity` | a DaemonSet gives one pod per node anyway |
 | label `watari.ifzenelse.space/copies: daemonset` | DaemonSet selector = StatefulSet selector + this label: StatefulSet instance pods do not match it. Common labels stay, so the Service, NetworkPolicy and PDB select instances of both sets |
 | `updateStrategy: OnDelete` | the controller updates the pods (see [Rollout](#rollout)) |

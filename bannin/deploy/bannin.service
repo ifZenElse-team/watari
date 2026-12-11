@@ -8,7 +8,7 @@
 #
 # Documentation= is not set: add the project page here once it is published.
 [Unit]
-Description=peers — slot agent for an AmneziaWG server (egress)
+Description=bannin — slot agent of watari for an AmneziaWG server
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service

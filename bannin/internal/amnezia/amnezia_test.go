@@ -141,7 +141,7 @@ func TestTablePreservesForeignFieldsAndOrder(t *testing.T) {
 		t.Fatalf("entries: %d", len(tb.Entries))
 	}
 	k := key(t)
-	tb2 := &Table{Entries: append(append([]json.RawMessage{}, tb.Entries...), NewEntry(k, "egress · demo · egress-1", "Thu Dec 10 10:00:00 2026"))}
+	tb2 := &Table{Entries: append(append([]json.RawMessage{}, tb.Entries...), NewEntry(k, "watari · demo · egress-1", "Thu Dec 10 10:00:00 2026"))}
 	out, err := tb2.Bytes()
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestTablePreservesForeignFieldsAndOrder(t *testing.T) {
 	if !strings.HasPrefix(string(out), "[\n    {\n        \"clientId\"") {
 		t.Fatalf("format:\n%s", out)
 	}
-	if !strings.Contains(string(out), `"clientName": "egress · demo · egress-1"`) {
+	if !strings.Contains(string(out), `"clientName": "watari · demo · egress-1"`) {
 		t.Fatal("the name was not written as is (UTF-8, no \\u escaping)")
 	}
 	if !strings.Contains(string(out), `"key order differs <&>"`) {

@@ -236,7 +236,7 @@ func TestWriteScriptInShell(t *testing.T) {
 		if string(got) != want {
 			t.Fatalf("file: %q, want %q", got, want)
 		}
-		if _, err := os.Stat(f + ".peers-tmp"); !os.IsNotExist(err) {
+		if _, err := os.Stat(f + ".bannin-tmp"); !os.IsNotExist(err) {
 			t.Fatalf("temporary file left behind: %v", err)
 		}
 	}

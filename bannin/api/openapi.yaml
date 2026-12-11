@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
-  title: peers — slot agent for an AmneziaWG server
+  title: bannin — slot agent of watari for an AmneziaWG server
   version: "1.2"
   description: |
     An agent on an AmneziaWG VPN server that creates, replaces and deletes
-    **only its own** connections ("slots") on request of the egress
+    **only its own** connections ("slots") on request of the watari
     controller. HTTPS only, with a mandatory client certificate (mTLS,
     TLS 1.3); connections from a source address or a client that is not
     allowed are closed before HTTP.
@@ -432,7 +432,7 @@ components:
         public_key: {$ref: "#/components/schemas/Key"}
         preshared_key: {type: boolean, description: Whether a PSK is set (the key itself is never returned)}
         address: {type: string, examples: [10.8.1.12/32]}
-        name: {type: string, description: Entry name in the Amnezia clients table, examples: ["egress · demo · egress-1"]}
+        name: {type: string, description: Entry name in the Amnezia clients table, examples: ["watari · demo · egress-1"]}
         label: {type: string}
         created_at: {type: string, format: date-time}
         confirmed_at: {type: string, format: date-time}

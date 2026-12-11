@@ -826,7 +826,7 @@ watari controller -check -config controller.yaml      # по каждому се
 5. Проверка: `GET /status` контроллера — у `tunnels[].account` всех копий для
    `vpn-1` `state: active`, `upstreams[vpn-1].state: healthy`, у агента мест —
    по числу копий (`bannin list` на сервере; в приложении Amnezia — записи
-   «egress · cluster-a · egress-N»); `issues[]` без `account_*`.
+   «watari · cluster-a · egress-N»); `issues[]` без `account_*`.
 6. Прежние аккаунты копий («Team: egress-N») агенту чужие — он их не
    трогает. Когда все копии сутки работают на управляемых ключах, их удаляют
    как обычно (приложением или скриптом), ключи `egress-N.vpn-1.conf` — из
@@ -2902,7 +2902,7 @@ scaling:
 
 | Что | Почему |
 |---|---|
-| `EGRESS_INSTANCE` из `spec.nodeName` | имя копии = имя ноды: место на VPN-сервере — `<кластер>/<нода>` (`cluster-a/node-c`), запись в приложении Amnezia — «egress · cluster-a · node-c» (шаблон имени у агента — `{cluster}`/`{instance}`, агента менять не нужно) |
+| `EGRESS_INSTANCE` из `spec.nodeName` | имя копии = имя ноды: место на VPN-сервере — `<кластер>/<нода>` (`cluster-a/node-c`), запись в приложении Amnezia — «watari · cluster-a · node-c» (шаблон имени у агента — `{cluster}`/`{instance}`, агента менять не нужно) |
 | нет `podAntiAffinity` | по поду на ноду DaemonSet даёт и так |
 | метка `watari.ifzenelse.space/copies: daemonset` | селектор DaemonSet = селектор StatefulSet + эта метка: под копий StatefulSet он не подходит. Общие метки остаются — Service, NetworkPolicy и PDB выбирают копии обоих наборов |
 | `updateStrategy: OnDelete` | поды обновляет контроллер («Выпуск версии») |

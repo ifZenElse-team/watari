@@ -111,14 +111,16 @@ Telegram — всё это необязательные интеграции.
 - **VPN-сервер**, на котором приложение AmneziaVPN развернуло AmneziaWG, с
   установленным агентом bannin
   ([bannin/README.ru.md](../bannin/README.ru.md#быстрый-старт-закреплённые-ключи-без-центра):
-  `install.sh`, `bannin keygen`, конфигурация, `systemctl enable --now bannin`).
+  `install.sh`, `bannin keygen`, конфигурация, `systemctl enable --now bannin`;
+  агент запускается без клиентов, кластер регистрируется на шаге 4).
   Агент живёт в этом же репозитории (`bannin/`) и выпускается вместе с
   оператором.
 
 ```sh
-# 1. На VPN-сервере запишите адрес сервера AmneziaWG (хост:порт), его
-#    открытый ключ (`awg show awg0 public-key` в контейнере AmneziaWG или
-#    [Peer] PublicKey из клиентского конфига) и отпечаток агента
+# 1. На VPN-сервере после быстрого старта агента (шаги 1–6, клиентов ещё нет)
+#    запишите адрес сервера AmneziaWG (хост:порт), его открытый ключ
+#    (`awg show awg0 public-key` в контейнере AmneziaWG или [Peer] PublicKey из
+#    клиентского конфига) и отпечаток агента
 #    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
 
 # 2. Оператор в своём namespace (CRD ставится тем же чартом); он следит
@@ -145,14 +147,18 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerp
 #      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 #    (или вручную в конфиге агента: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
 
-# 5. Готово, когда вердикт ok:
+# 5. Готово, когда вердикт ok (около двух минут после шага 4: контроллер повторяет
+#    обращения к агенту с нарастающей паузой, затем копия получает место):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
 # watari      watari   ok        1/1     v1.8.0    done      2m
 
 # 6. Пользоваться: из пода того же namespace (другие namespace — spec.proxy.networkPolicy.from)
+#    (повторы: при некоторых CNI, в том числе k3s/k3d с kube-router, первое соединение
+#    нового пода в первую секунду получает отказ, пока контроллер NetworkPolicy не
+#    узнал адрес пода)
 kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-  curl -sS -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+  curl -sS --retry 5 --retry-connrefused --retry-delay 1 -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
 # из своего пода:
 #   curl -x http://watari.watari.svc:8888 https://example.com/
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
@@ -1322,6 +1328,13 @@ Egress, потом namespace) (пока оператор работает; бе�
 (JSON); метрики оператора `egress_operator_reconciles_total{result}`,
 `egress_operator_egresses`, `egress_operator_leader` и всё, что отдают
 контроллер и копии (ниже).
+Под-клиент может получить отказ в первую секунду своей жизни. Некоторые CNI
+(например, k3s и k3d с kube-router) пропускают новый под через NetworkPolicy
+только после того, как их контроллер политик узнал адрес пода, а это
+занимает около секунды. Разовый клиент, который подключается сразу после
+запуска, получает `connection refused`; хватит повтора
+(`curl --retry-connrefused`) или задержки готовности, а долгоживущий клиент
+этого не замечает.
 Если в кластере есть другой CRD вида `Egress` (во множественном числе
 `egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea,
 `kubectl` может понять `egress` как его: тогда пишите в командах этого

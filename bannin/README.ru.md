@@ -64,7 +64,12 @@ English: [README.md](README.md)
 - число записей равно числу мест, сколько бы раз ни перезапускались копии.
 
 В таблице клиентов запись видна человеку под именем по шаблону
-`peers.name_template`, по умолчанию `egress · demo · egress-1`.
+`peers.name_template`, по умолчанию `watari · demo · egress-1`. Имя по
+умолчанию начинается с названия продукта, чтобы человек в приложении Amnezia
+видел, откуда взялась запись. Если нужно другое имя, задайте свой шаблон в
+конфиге. Имя не решает, что принадлежит агенту (см. следующий раздел): после
+смены шаблона ближайшая сверка переименует собственные записи агента
+(`table_mismatch`), записи людей не тронет.
 
 ### Своё и чужое
 
@@ -209,37 +214,51 @@ English: [README.md](README.md)
 Что нужно: сервер Linux (amd64 или arm64) с systemd и Docker, на котором
 приложение AmneziaVPN установило AmneziaWG (запущен контейнер `amnezia-awg*`).
 
-1. **Установка** (от root; см. [Установка подробно](#установка-подробно)):
+Порядок шагов следует из того, что каждой стороне нужно от другой. Кластеру
+нужен отпечаток агента, чтобы создать объект Egress, и только этот объект
+даёт ключ контроллера и имя кластера, которые регистрирует агент. Поэтому
+агент ставится и запускается первым, **без единого клиента**, а кластер
+регистрируется в конце. Все команды ниже выполняются на VPN-сервере от root.
+
+1. **Установка** ([Установка подробно](#установка-подробно)):
    ```sh
-   sh install.sh -v 1.2.3
+   sh install.sh -v 1.2.3          # -S: не ставить без проверенной подписи выпуска (нужен cosign)
    ```
    Создаётся системный пользователь `bannin` (в группе `docker`), ставятся
    `/usr/local/bin/bannin`, юнит и `/etc/bannin/config.example.ru.yaml`,
-   создаётся `/etc/bannin/clients.d` для файлов `bannin client add`.
-2. **Ключ агента** (на сервере, от root):
+   создаются `/etc/bannin/tls` и `/etc/bannin/clients.d`. Скрипт печатает и
+   следующие шаги.
+2. **Ключ агента:**
    ```sh
-   install -d -o root -g bannin -m 0750 /etc/bannin/tls
    bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
      -name vpn1 -host vpn1.example.com          # печатает sha256:… — отпечаток агента
-   chown root:bannin /etc/bannin/tls/agent.key /etc/bannin/tls/agent.crt
-   chmod 0640 /etc/bannin/tls/agent.key
+   # ключ: /etc/bannin/tls/agent.key (секрет, root:bannin 0640: его читает служба), …
    ```
-   Отпечаток можно получить снова: `bannin fingerprint /etc/bannin/tls/agent.crt`.
-3. **Ключ контроллера** (там, где работает контроллер; закрытый ключ его не
-   покидает): собственная команда создания ключа оператора egress (вызывает
-   `client.WriteKeyPair`) или `bannin keygen -client -cert ctl.crt -key ctl.key
-   -name demo-controller` — печатает отпечаток контроллера. Ключ кладётся в
-   секрет контроллера.
-4. **Конфиг:**
+   От root на сервере, где `install.sh` создал учётную запись `bannin`,
+   `keygen` отдаёт пару агента `root:bannin`, ключ получает права `0640`:
+   служба его читает, больше никто. В остальных случаях и для пары клиента
+   (`-client`) ключ — `0600` и принадлежит тому, кто запустил команду.
+3. **Три значения, нужные кластеру** (шаг 1
+   [быстрого старта watari](../README.ru.md#быстрый-старт)):
    ```sh
-   cp /etc/bannin/config.example.ru.yaml /etc/bannin/config.yaml
+   docker ps --format '{{.Names}}' | grep amnezia-awg       # контейнер, например amnezia-awg2
+   docker exec amnezia-awg2 awg show awg0 listen-port       # порт UDP: адрес — vpn1.example.com:<порт>
+   docker exec amnezia-awg2 awg show awg0 public-key        # открытый ключ сервера
+   bannin fingerprint /etc/bannin/tls/agent.crt             # отпечаток агента (шаг 2)
    ```
-   Заполнить `server.name`, `server.endpoint`, раздел `tls` с `mode: pinned`,
-   `cert_file`/`key_file` агента и без `client_ca_file`; в `clients` — `name`,
-   отпечаток контроллера в `public_key_sha256`, `clusters`; `allowed_sources` —
-   адреса, с которых подключается контроллер. Для первого запуска —
-   `read_only: true`. В русском примере уже стоит `language: ru` — вывод команд
-   и тексты API по-русски.
+4. **Конфиг.** Клиенты пока не нужны:
+   ```sh
+   install -o root -g bannin -m 0640 /etc/bannin/config.example.ru.yaml /etc/bannin/config.yaml
+   $EDITOR /etc/bannin/config.yaml               # server.name, server.endpoint
+   ```
+   Именно `install`, а не `cp`: служба работает от `bannin` и должна читать
+   файл. Копия, сделанная root, остаётся `root:root 0640`, и агент падает с
+   `permission denied` (`bannin check` называет файл и команду, которая это
+   исправит). Пример готов к этому пути: `tls` в режиме `pinned` с файлами
+   шага 2, `clients: []`, `allowed_sources: []`, `read_only: true` и строка,
+   читающая `clients.d`; в русском примере ещё `language: ru` (вывод команд и
+   тексты API по-русски). Задайте `server.name` и `server.endpoint`; по сути
+   конфиг такой:
    ```yaml
    server:
      name: vpn1
@@ -248,37 +267,65 @@ English: [README.md](README.md)
      mode: pinned
      cert_file: /etc/bannin/tls/agent.crt
      key_file: /etc/bannin/tls/agent.key
-   clients:
-     - name: demo-controller
-       public_key_sha256: ["sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]
-       clusters: [demo]
-   allowed_sources: [203.0.113.0/24]
+   clients: []                    # регистрируются на шаге 7, по файлу на кластер в clients.d
+   allowed_sources: []            # у каждого клиента свой (bannin client add -source)
+   include: [clients.d/*.yaml]
    read_only: true
    language: ru
-   include: [clients.d/*.yaml]
    ```
-   Последняя строка велит агенту читать по файлу на клиента из
-   `/etc/bannin/clients.d`: следующие кластеры регистрируются командой
-   `bannin client add`, а не правкой этого файла
-   ([Регистрация кластера](#регистрация-кластера-bannin-client)).
-5. **Сторона контроллера:** отпечаток агента (шаг 2) — в настройки
-   контроллера (`client.PinnedTLSConfig` или файл отпечатков
-   `TLSOptions.ServerPinsFile`).
-6. **Первый запуск — только чтение:**
+5. **Первый запуск — только чтение:**
    ```sh
-   runuser -u bannin -- bannin check                 # все строки OK; режим, отпечаток ключа агента, число закреплённых ключей
+   runuser -u bannin -- bannin check                 # строки OK, ключ агента; WARN про read_only и «клиентов пока нет: зарегистрируйте кластер …»
    systemctl enable --now bannin
-   journalctl -u bannin -f                          # "bannin started", read_only: true
+   journalctl -u bannin -n 20                       # "bannin started", read_only: true, WARN "no clients yet: …"
    runuser -u bannin -- bannin reconcile -dry-run    # «Расхождений нет.»
-   curl -s 127.0.0.1:9201/healthz
+   curl -s 127.0.0.1:9201/healthz                    # {"status":"ok"}
    ```
-   С кластера — `GET /v1/server` и `GET /v1/peers` (пусто).
-7. **Рабочий режим:** `read_only: false`, `systemctl restart bannin`, одна
-   пробная регистрация места, проверка в приложении Amnezia (запись
-   «egress · …» появилась, люди на месте), удаление пробного места.
+   Агент без клиентов — допустимое состояние: он работает, сверяет и
+   отвечает на `/healthz`, а каждый запрос к API отклоняет: пока клиент не
+   зарегистрирован, не допущен ни один адрес и не принят ни один ключ.
+6. **Рабочий режим.** `read_only: false` и `systemctl reload bannin`.
+   Перезапуск не нужен; пока клиентов нет, ничего не происходит.
+7. **Регистрация кластера.** В кластере поставьте оператор и примените
+   объект Egress с тремя значениями шага 3 (шаги 2–3 быстрого старта
+   watari). В его статусе появятся отпечаток ключа контроллера и имя его мест
+   на этом сервере:
+   ```sh
+   kubectl -n watari get egress watari \
+     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
+   # sha256:…  watari-3fa9c1
+   ```
+   Зарегистрируйте их вместе с адресом, с которого подключается кластер:
+   ```sh
+   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   ```
+   `-source` становится собственным `allowed_sources` клиента: агент
+   принимает соединения с этого адреса и только для этого ключа. Общий
+   `allowed_sources` может остаться пустым. Без `-source` клиент
+   пользуется общим списком, и команда отказывает, пока тот пуст. Работающая
+   служба подхватывает новый файл за 10 с (`systemctl reload bannin` —
+   сразу); перезапуск не нужен. Вместо переноса отпечатка можно выпустить
+   одноразовый токен регистрации, по которому кластер зарегистрируется сам:
+   `bannin token create -cluster watari-3fa9c1 -source 198.51.100.7/32`
+   ([Регистрация кластера по токену регистрации](#регистрация-кластера-по-токену-регистрации)).
 
-Если контроллер получает отказ — в журнале агента строка `rejected: client not allowed` с
-`public_key_sha256` ключа, который пришёл: сравните с закреплённым.
+   Контроллер повторяет обращения к агенту с нарастающей паузой, поэтому
+   `VERDICT ok` объект получает примерно через две минуты после
+   регистрации. В приложении Amnezia копии видны как
+   `watari · watari-3fa9c1 · …`, записи людей не тронуты.
+
+Контроллеры, отличные от оператора watari, проходят те же шаги:
+`bannin keygen -client -cert ctl.crt -key ctl.key -name demo-controller`
+создаёт их пару и печатает отпечаток для `bannin client add -key` (закрытый
+ключ остаётся у контроллера). Отпечаток агента указывается в настройках
+контроллера: `client.PinnedTLSConfig` или файл отпечатков
+`TLSOptions.ServerPinsFile`.
+
+Если контроллер получает отказ, в журнале агента есть строка
+`rejected: client not allowed` с `public_key_sha256` пришедшего ключа:
+сравните его с зарегистрированным. Соединение с недопущенного адреса
+закрывается до TLS; смотрите `allowed_sources` клиента
+(`bannin client list`).
 
 ### Вариант: режим с центром сертификации (ca)
 
@@ -304,14 +351,14 @@ English: [README.md](README.md)
 
 Пример с отдельным движком PKI в Vault, например `pki-agent`:
 
-- роль `peers-client` (для контроллера): `client_flag=true`,
+- роль `bannin-client` (для контроллера): `client_flag=true`,
   `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/egress-controller"`
   (по одному URI на кластер), `allow_any_name=false`, `enforce_hostnames=false`,
   `require_cn=false`, `key_type=ec`, `key_bits=256`, `ttl=24h`, `max_ttl=72h`;
   в Kubernetes его может выдавать Vault Secrets Operator (`VaultPKISecret` с
-  `role: peers-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
+  `role: bannin-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
   обновление до истечения) с монтированием в под контроллера;
-- роль `peers-server` (для агента): `server_flag=true`, `client_flag=false`,
+- роль `bannin-server` (для агента): `server_flag=true`, `client_flag=false`,
   `allowed_domains` — имена VPN-серверов (`vpn1.example.com`, …),
   `allow_bare_domains=true`, `allow_subdomains=false`, при подключении по
   адресу — `allow_ip_sans=true`, `key_type=ec`, `ttl` — по возможностям
@@ -337,7 +384,7 @@ install -o root -g bannin -m 0640 server.crt server.key client-ca.crt /etc/banni
 
 ## Конфигурация
 
-YAML (как манифесты Kubernetes и оператор egress; TOML потребовал бы
+YAML (как манифесты Kubernetes и оператор watari; TOML потребовал бы
 отдельную зависимость, а JSON не допускает комментариев). Неизвестный ключ,
 второй документ, неверное значение — ошибка с перечнем всех проблем сразу.
 Полные примеры с пояснениями: [`deploy/config.example.yaml`](deploy/config.example.yaml)
@@ -345,7 +392,8 @@ YAML (как манифесты Kubernetes и оператор egress; TOML по
 (комментарии по-русски; значения одинаковые — тест проверяет, что оба
 проходят проверку и совпадают). Секретов в файле нет — только пути и
 отпечатки открытых ключей. Путь по умолчанию — `/etc/bannin/config.yaml`.
-Проверка: `runuser -u bannin -- bannin check -config /etc/bannin/config.yaml`.
+Проверка: `runuser -u bannin -- bannin check` (от имени службы: файл должен
+читаться ею, `root:bannin 0640`; другой файл — `-config F`).
 
 Конфиг можно разнести по файлам: `include` перечисляет дополнительные файлы
 с клиентами, например по файлу на кластер в `/etc/bannin/clients.d` — их
@@ -373,7 +421,7 @@ YAML (как манифесты Kubernetes и оператор egress; TOML по
 | `peers.max_slots` | `32` | предел своих мест; 1…250 |
 | `peers.lease_ttl` | `24h` | не подтверждённое дольше — удаляется; не меньше 10m |
 | `peers.startup_grace` | `1h` | после запуска агента места не истекают раньше этого срока; 0…168h |
-| `peers.name_template` | `egress · {cluster} · {instance}` | имя в таблице клиентов; обязательно `{cluster}` и `{instance}`, можно `{label}`; не переводится |
+| `peers.name_template` | `watari · {cluster} · {instance}` | имя в таблице клиентов; обязательно `{cluster}` и `{instance}`, можно `{label}`; не переводится |
 | `peers.allocation` | `after_last` | `after_last` (совместимо с приложением Amnezia) или `lowest_free` |
 | `peers.exclude` | `[]` | адреса IPv4, которые не выдавать |
 | `peers.reconcile_interval` | `1m` | 10s…1h |
@@ -392,7 +440,7 @@ YAML (как манифесты Kubernetes и оператор egress; TOML по
 | `clients[].clusters` | — (обязательно) | кластеры, местами которых управляет клиент; один кластер — только у одного клиента ([Несколько кластеров на одном сервере](#несколько-кластеров-на-одном-сервере)) |
 | `clients[].max_slots` | `0` | предел мест в кластерах этого клиента; 0…250, `0` или нет — своего предела нет (только `peers.max_slots`) |
 | `clients[].allowed_sources` | — | CIDR, откуда подключается этот клиент. Если задан, запросы клиента принимаются **только** оттуда (иначе `403 forbidden_source`) — не с адресов общего `allowed_sources` и не с адресов других клиентов; если нет — действует общий список |
-| `allowed_sources` | — (обязательно, если не у каждого клиента свой) | CIDR, с которых принимаются соединения, — для клиентов без своего списка. Соединения с адресов, которых нет ни здесь, ни в списке какого-либо клиента, закрываются до TLS |
+| `allowed_sources` | — (обязательно, как только есть клиент без своего списка) | CIDR, с которых принимаются соединения, — для клиентов без своего списка. Соединения с адресов, которых нет ни здесь, ни в списке какого-либо клиента, закрываются до TLS |
 | `include` | `[]` | шаблоны имён дополнительных файлов, абсолютные или относительно каталога основного файла (`[clients.d/*.yaml]`); см. «Важное» ниже |
 | `limits.requests_per_minute` | `120` | маркерная корзина на клиента |
 | `limits.burst` | `30` | |
@@ -513,8 +561,10 @@ bannin client remove east -delete-slots -yes    # файл, затем мест�
 места тем же путём, что и `bannin delete -cluster`, — работающий контроллер
 не успеет завести их снова. Если место удалить не удалось, файла уже нет, и
 команда называет, какой `bannin delete -cluster … -yes` выполнить. Удаление,
-после которого конфиг перестал бы проходить проверку (последний клиент,
-единственный `allowed_sources`), получает отказ.
+после которого конфиг перестал бы проходить проверку (например, в файле
+общий `allowed_sources`, на который опираются другие клиенты), получает
+отказ. Последнего клиента удалить можно: агент без клиентов допустим и
+отклоняет каждый запрос.
 
 `client add` и `client remove` требуют права записи в каталог конфига
 (root); `client list` достаточно читать конфиг.
@@ -742,7 +792,7 @@ API: заголовок запроса `Accept-Language` (учитываются
   стабильны.
 - **`install.sh`** — сообщения только по-английски.
 - **Имя записи в приложении Amnezia** (`peers.name_template`, по умолчанию
-  `egress · {cluster} · {instance}`) — настройка, а не перевод.
+  `watari · {cluster} · {instance}`) — настройка, а не перевод.
 
 Новый язык: добавить `internal/i18n/messages_xx.go` с теми же ключами, что в
 английском каталоге, добавить константу `Lang` и зарегистрировать каталог;
@@ -1060,8 +1110,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        токены регистрации: действующие, использованные, истёкшие (без самих токенов)
 bannin token revoke  [-config F] [-lang L] ID             удалить токен по идентификатору
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
-                пара для режима pinned: закрытый ключ (0600) и самоподписанный сертификат
-                без срока; печатает отпечаток. Без -client — пара агента (serverAuth),
+                пара для режима pinned: закрытый ключ и самоподписанный сертификат
+                без срока; печатает отпечаток. Пару агента, созданную root на сервере с
+                учётной записью bannin, получает root:bannin, ключ 0640; иначе ключ 0600. Без -client — пара агента (serverAuth),
                 с -client — пара клиента (clientAuth). Существующие файлы — только с -force
 bannin fingerprint ФАЙЛ …   отпечаток открытого ключа: сертификат, открытый или закрытый ключ PEM
 bannin version
@@ -1150,7 +1201,7 @@ docker. Комментарий в юните показывает, как доб
 
 - **Посмотреть свои записи:** `runuser -u bannin -- bannin list` (место, адрес,
   ключ, подтверждение, срок, рукопожатие, трафик); с кластера — `GET /v1/peers`.
-  В приложении Amnezia — записи с именем `egress · <кластер> · <экземпляр>`.
+  В приложении Amnezia — записи с именем `watari · <кластер> · <экземпляр>`.
 - **Что сделала бы сверка:** `bannin reconcile -dry-run` (`-json` для
   автоматики).
 - **Удалить одно место:** `bannin delete demo/egress-3` или

@@ -394,6 +394,9 @@ func (c *cli) serve(args []string) int {
 		e.log.Warn("several clients share this server and some have no max_slots: one of them can take every slot",
 			"clients", strings.Join(open, ", "), "peers_max_slots", e.cfg.Peers.MaxSlots)
 	}
+	if e.cfg.NoClients() {
+		e.log.Warn(api.NoClientsLog)
+	}
 	code := 0
 	select {
 	case <-ctx.Done():
@@ -421,14 +424,47 @@ func (c *cli) check(args []string) int {
 	warn := func(m i18n.Message) { line("WARN", m) }
 	bad := func(m i18n.Message) { failed = true; line("FAIL", m) }
 
+	// hint follows a failed line with what to do about it.
+	hint := func(m i18n.Message) { line("", m) }
+	// unreadable: a file the service needs cannot be read by this process
+	// (run as the service user, as the README says) — say how to fix it.
+	unreadable := func(err error) {
+		if p := unreadablePath(err); p != "" {
+			hint(i18n.M("check.config_unreadable", "path", p, "user", serviceAccount))
+		}
+	}
+
 	e, err := setup(*path, true, io.Discard)
 	if err != nil {
 		bad(i18n.M("check.config_failed", "path", *path, "error", c.errText(err)))
+		unreadable(err)
 		return 1
 	}
 	ok(i18n.M("check.config_ok", "path", *path))
 	if files := e.cfg.Files(); len(files) > 0 {
 		ok(i18n.M("check.config_included", "n", len(files), "files", strings.Join(files, ", ")))
+	}
+	// Run as root, the command reads everything; the service does not. The
+	// files it reads must be readable by its account (root:bannin 0640).
+	if geteuid() == 0 {
+		if uid, gid, found := lookupService(); found {
+			need := []string{*path}
+			for _, f := range e.cfg.Files() {
+				need = append(need, e.cfg.Abs(f))
+			}
+			need = append(need, e.cfg.TLS.CertFile, e.cfg.TLS.KeyFile)
+			if e.cfg.TLS.UsesCA() {
+				need = append(need, e.cfg.TLS.ClientCAFile)
+			}
+			for _, p := range need {
+				if owner, mode, cannot := unreadableByService(p, uid, gid); cannot {
+					bad(i18n.M("check.service_cannot_read", "path", p, "user", serviceAccount, "owner", owner, "mode", mode))
+				}
+			}
+		}
+	}
+	if e.cfg.NoClients() {
+		warn(i18n.M("check.no_clients"))
 	}
 	// Client files that nothing reads: clients.d has files, the config has
 	// no include that matches them.
@@ -446,6 +482,7 @@ func (c *cli) check(args []string) int {
 	ok(i18n.M("check.tls_mode", "mode", e.cfg.TLS.Mode))
 	if cert, _, err := api.LoadServerTLS(e.cfg.TLS); err != nil {
 		bad(i18n.M("check.tls_error", "error", c.errText(err)))
+		unreadable(err)
 	} else {
 		if e.cfg.TLS.UsesCA() {
 			left := time.Until(cert.Leaf.NotAfter)
@@ -863,6 +900,25 @@ func (c *cli) keygen(args []string) int {
 		return 1
 	}
 	fmt.Fprintln(c.stdout, pin.String())
+	// The agent pair made by root on an installed server is read by the
+	// service: root:bannin, the key 0640. Anything else (a client pair, no
+	// service account, not root) keeps the owner of the caller and the key 0600.
+	if !*forClient && geteuid() == 0 {
+		if _, gid, found := lookupService(); found {
+			for _, f := range []string{*keyFile, *certFile} {
+				if err := chown(f, 0, gid); err != nil {
+					c.say(c.stderr, "keygen.failed", "error", c.errText(err))
+					return 1
+				}
+			}
+			if err := os.Chmod(*keyFile, 0o640); err != nil { // #nosec G302 -- root:bannin 0640: the service account reads its key
+				c.say(c.stderr, "keygen.failed", "error", c.errText(err))
+				return 1
+			}
+			c.say(c.stderr, "keygen.done_service", "key", *keyFile, "cert", *certFile, "group", serviceAccount)
+			return 0
+		}
+	}
 	c.say(c.stderr, "keygen.done", "key", *keyFile, "cert", *certFile)
 	return 0
 }

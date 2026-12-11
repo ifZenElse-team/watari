@@ -4,7 +4,7 @@ package i18n
 // (TestCatalogComplete checks it).
 var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about join tokens), no credentials
 	// Командная строка.
-	"cli.usage": `peers — агент мест на сервере AmneziaWG
+	"cli.usage": `bannin — агент мест watari на сервере AmneziaWG
 
   bannin serve     [-config F] [-read-only]   служба (API mTLS, сверка, аренда)
   bannin check     [-config F]                проверка конфига и окружения
@@ -67,6 +67,9 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 	"check.config_included":     "подключённые файлы: {n} ({files})",
 	"check.join_tokens":         "действующих токенов регистрации: {n}; пока они не использованы и не истекли, соединения с {sources} проходят TLS с неизвестным ключом и могут вызвать POST /v1/join (bannin token list)",
 	"check.config_not_included": "в {dir} есть файлы клиентов ({n}), но конфиг их не читает; добавьте строку: {line}",
+	"check.no_clients":          "клиентов пока нет: зарегистрируйте кластер командой `bannin client add` или токеном регистрации (`bannin token create`); до тех пор агент отказывает в каждом запросе к API",
+	"check.config_unreadable":   "{path} должен читаться пользователем службы {user}: chown root:{user} {path} && chmod 0640 {path} (новый файл: install -o root -g {user} -m 0640 ИСТОЧНИК {path})",
+	"check.service_cannot_read": "пользователь службы {user} не может прочитать {path} (владелец {owner}, права {mode}): chown root:{user} {path} && chmod 0640 {path}",
 	"check.clients_unlimited":   "клиентов на сервере: {n}, и не у всех задан max_slots ({clients}): любой из них может занять все {max} мест peers.max_slots; задайте clients[].max_slots (bannin client add -max-slots N -update)",
 	"check.read_only":           "read_only: true — служба ничего не меняет на сервере",
 	"check.tls_mode":            "режим TLS: {mode}",
@@ -158,10 +161,11 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "кластер {cluster}: мест на сервере — {n}, они останутся до конца аренды ({ttl} без продления); удалить сейчас: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files": "нужны -cert и -key",
-	"keygen.failed":     "keygen: {error}",
-	"keygen.done":       "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток выше — передать другой стороне",
-	"fingerprint.usage": "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
+	"keygen.need_files":   "нужны -cert и -key",
+	"keygen.failed":       "keygen: {error}",
+	"keygen.done":         "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток выше — передать другой стороне",
+	"keygen.done_service": "ключ: {key} (секрет, root:{group} 0640: его читает служба), сертификат: {cert} (root:{group}, без срока); отпечаток выше — передать другой стороне",
+	"fingerprint.usage":   "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
 
 	// Ошибки конфига.
 	"config.error":                       "конфиг: {problems}",
@@ -193,7 +197,6 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"config.tls.cert_key":                "tls: cert_file и key_file обязательны",
 	"config.tls.client_ca_required":      "tls.client_ca_file: обязателен в режиме {mode}",
 	"config.tls.client_ca_pinned":        "tls.client_ca_file: в режиме pinned не используется — уберите (или режим mixed)",
-	"config.clients.none":                "clients: нужен хотя бы один разрешённый клиент",
 	"config.clients.uri_or_cn":           "clients[{i}]: задайте ровно одно из uri или cn",
 	"config.clients.pins_not_in_ca":      "clients[{i}].public_key_sha256: только в режиме pinned или mixed",
 	"config.clients.cert_in_pinned":      "clients[{i}]: uri и cn в режиме pinned не используются — нужен public_key_sha256",
@@ -267,7 +270,7 @@ bannin token revoke [-config F] ID`,
 
 	// Операции агента.
 	"agent.internal":                   "внутренняя ошибка",
-	"agent.state_locked":               "состояние занято другим процессом peers",
+	"agent.state_locked":               "состояние занято другим процессом bannin",
 	"agent.state_unreadable":           "состояние агента не читается",
 	"agent.state_save_failed":          "не удалось сохранить состояние",
 	"agent.invalid_slot":               "неверное место",

@@ -66,7 +66,13 @@ An entry on the server belongs to a slot, not to a key:
   replicas restart.
 
 In the clients table the entry is shown under a name built from
-`peers.name_template`, by default `egress · demo · egress-1`.
+`peers.name_template`, by default `watari · demo · egress-1`. The default
+starts with the product name, so people who see the entry in the Amnezia app
+know where it comes from. Set your own template in the config if you prefer
+another name. The name does not decide what belongs to the agent (see the
+next section): when the template changes, the next reconciliation renames
+the agent's own entries (`table_mismatch`) and leaves people's entries
+alone.
 
 ### Own and foreign
 
@@ -217,36 +223,52 @@ Prerequisites: a Linux server (amd64 or arm64) with systemd and Docker, on
 which the AmneziaVPN app has set up AmneziaWG (a running container
 `amnezia-awg*`).
 
-1. **Install** (as root; see [Installation details](#installation-details)):
+The steps follow what each side needs from the other. The cluster needs the
+agent fingerprint before its Egress object can be created, and only that
+object produces the controller key and the cluster name the agent
+registers. So the agent is installed and started first, **without any
+client**, and the cluster is registered at the end. Every command below is
+run on the VPN server as root.
+
+1. **Install** ([Installation details](#installation-details)):
    ```sh
-   sh install.sh -v 1.2.3
+   sh install.sh -v 1.2.3          # -S: refuse to install without a verified release signature (needs cosign)
    ```
    This creates the system user `bannin` (member of `docker`), installs
    `/usr/local/bin/bannin`, the unit and `/etc/bannin/config.example.yaml`,
-   and creates `/etc/bannin/clients.d` for the files of `bannin client add`.
-2. **Agent key** (on the server, as root):
+   and creates `/etc/bannin/tls` and `/etc/bannin/clients.d`. It also prints
+   the next steps.
+2. **Agent key:**
    ```sh
-   install -d -o root -g bannin -m 0750 /etc/bannin/tls
    bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
      -name vpn1 -host vpn1.example.com          # prints sha256:… — the agent fingerprint
-   chown root:bannin /etc/bannin/tls/agent.key /etc/bannin/tls/agent.crt
-   chmod 0640 /etc/bannin/tls/agent.key
+   # key: /etc/bannin/tls/agent.key (secret, root:bannin 0640: readable by the service), …
    ```
-   The fingerprint can be printed again: `bannin fingerprint /etc/bannin/tls/agent.crt`.
-3. **Controller key** (where the controller runs; the private key never
-   leaves it): the egress operator's own key generation command (it calls
-   `client.WriteKeyPair`) or `bannin keygen -client -cert ctl.crt -key ctl.key
-   -name demo-controller` — prints the controller fingerprint. Put the key
-   into the controller's secret.
-4. **Config:**
+   Run as root on a server where `install.sh` created the `bannin` account,
+   `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
+   service can read it and nobody else can. Anywhere else, and for a client
+   pair (`-client`), the key is `0600` and belongs to the caller.
+3. **The three values the cluster needs** (step 1 of the
+   [watari quick start](../README.md#quick-start)):
    ```sh
-   cp /etc/bannin/config.example.yaml /etc/bannin/config.yaml
+   docker ps --format '{{.Names}}' | grep amnezia-awg       # the container, e.g. amnezia-awg2
+   docker exec amnezia-awg2 awg show awg0 listen-port       # UDP port: the address is vpn1.example.com:<port>
+   docker exec amnezia-awg2 awg show awg0 public-key        # the server public key
+   bannin fingerprint /etc/bannin/tls/agent.crt             # the agent fingerprint (step 2)
    ```
-   Fill in `server.name`, `server.endpoint`, the `tls` section with
-   `mode: pinned`, `cert_file`/`key_file` of the agent and no `client_ca_file`;
-   in `clients` — `name`, the controller fingerprint in `public_key_sha256`,
-   `clusters`; `allowed_sources` — the addresses the controller connects from.
-   Keep `read_only: true` for the first run.
+4. **Config.** No client is needed yet:
+   ```sh
+   install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
+   $EDITOR /etc/bannin/config.yaml               # server.name, server.endpoint
+   ```
+   Use `install`, not `cp`. The service runs as `bannin` and must be able to
+   read the file. A copy made by root stays `root:root 0640`, and the agent
+   then fails with `permission denied` (`bannin check` names the file and the
+   command that fixes it). The example is ready for this path: `tls` in
+   `pinned` mode with the files of step 2, `clients: []`,
+   `allowed_sources: []`, `read_only: true` and the line that reads
+   `clients.d`. Set `server.name` and `server.endpoint`; the effective part
+   is:
    ```yaml
    server:
      name: vpn1
@@ -255,37 +277,66 @@ which the AmneziaVPN app has set up AmneziaWG (a running container
      mode: pinned
      cert_file: /etc/bannin/tls/agent.crt
      key_file: /etc/bannin/tls/agent.key
-   clients:
-     - name: demo-controller
-       public_key_sha256: ["sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]
-       clusters: [demo]
-   allowed_sources: [203.0.113.0/24]
-   read_only: true
+   clients: []                    # registered in step 7, one file per cluster in clients.d
+   allowed_sources: []            # each client brings its own (bannin client add -source)
    include: [clients.d/*.yaml]
+   read_only: true
    ```
-   The last line makes the agent read one file per client from
-   `/etc/bannin/clients.d`: more clusters are registered later with
-   `bannin client add` instead of editing this file
-   ([Registering a cluster](#registering-a-cluster-bannin-client)).
-5. **Controller side:** the agent fingerprint (step 2) goes into the
-   controller's settings (`client.PinnedTLSConfig` or a pins file,
-   `TLSOptions.ServerPinsFile`).
-6. **First run, read-only:**
+5. **First run, read-only:**
    ```sh
-   runuser -u bannin -- bannin check                 # every line OK; shows mode, agent key fingerprint, number of pinned keys
+   runuser -u bannin -- bannin check                 # OK lines, the agent key; WARN read_only and "no clients yet: register a cluster …"
    systemctl enable --now bannin
-   journalctl -u bannin -f                          # "bannin started", read_only: true
+   journalctl -u bannin -n 20                       # "bannin started", read_only: true, WARN "no clients yet: …"
    runuser -u bannin -- bannin reconcile -dry-run    # "No drift."
-   curl -s 127.0.0.1:9201/healthz
+   curl -s 127.0.0.1:9201/healthz                    # {"status":"ok"}
    ```
-   From the cluster: `GET /v1/server` and `GET /v1/peers` (empty).
-7. **Go live:** `read_only: false`, `systemctl restart bannin`, one test slot
-   registration, check in the Amnezia app (an entry `egress · …` appeared,
-   people's entries are intact), delete the test slot.
+   An agent without clients is a valid state. It runs, reconciles and serves
+   `/healthz`, and it refuses every API request: until a client is
+   registered, no address is admitted and no key is accepted.
+6. **Go live.** Set `read_only: false` and run `systemctl reload bannin`. No
+   restart is needed, and nothing happens yet because no client is
+   registered.
+7. **Register the cluster.** In the cluster, install the operator and apply
+   the Egress object with the three values of step 3 (steps 2–3 of the watari
+   quick start). Its status then gives the controller key fingerprint and the
+   name of its slots on this server:
+   ```sh
+   kubectl -n watari get egress watari \
+     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
+   # sha256:…  watari-3fa9c1
+   ```
+   Register them, together with the address the cluster connects from:
+   ```sh
+   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   ```
+   `-source` becomes the client's own `allowed_sources`: the agent accepts
+   connections from that address, for this key only. The common
+   `allowed_sources` can stay empty. Without `-source` the client uses the
+   common list, and the command refuses while that list is empty. The
+   running service picks up the new file within 10 s (`systemctl reload
+   bannin` applies it at once); no restart is needed. Instead of carrying the
+   fingerprint here, you can issue a one-time join token with which the
+   cluster registers itself: `bannin token create -cluster watari-3fa9c1
+   -source 198.51.100.7/32`
+   ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
-If the controller is refused, the agent log has the line `rejected: client not allowed`
-with the `public_key_sha256` of the key that arrived: compare it with the
-pinned one.
+   The controller retries the agent with a backoff, so the object reaches
+   `VERDICT ok` about two minutes after the registration. In the Amnezia app
+   the instances appear as `watari · watari-3fa9c1 · …`, and people's entries
+   are left intact.
+
+Controllers other than the watari operator follow the same steps.
+`bannin keygen -client -cert ctl.crt -key ctl.key -name demo-controller`
+creates their pair and prints the fingerprint for `bannin client add -key`
+(the private key stays with the controller). The agent fingerprint goes into
+the controller's settings: `client.PinnedTLSConfig`, or a pins file with
+`TLSOptions.ServerPinsFile`.
+
+If the controller is refused, the agent log has the line
+`rejected: client not allowed` with the `public_key_sha256` of the key that
+arrived: compare it with the registered one. A connection from an address
+that is not admitted is closed before TLS. Look at the client's
+`allowed_sources` (`bannin client list`).
 
 ### Alternative: CA mode
 
@@ -310,14 +361,14 @@ its validity period.
 
 Example with a dedicated Vault PKI mount, e.g. `pki-agent`:
 
-- role `peers-client` (for the controller): `client_flag=true`,
+- role `bannin-client` (for the controller): `client_flag=true`,
   `server_flag=false`, `allowed_uri_sans="spiffe://example/demo/egress-controller"`
   (one URI per cluster), `allow_any_name=false`, `enforce_hostnames=false`,
   `require_cn=false`, `key_type=ec`, `key_bits=256`, `ttl=24h`, `max_ttl=72h`;
   in Kubernetes it can be issued by the Vault Secrets Operator
-  (`VaultPKISecret` with `role: peers-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
+  (`VaultPKISecret` with `role: bannin-client`, `uriSans: [spiffe://example/demo/egress-controller]`,
   renewal before expiry) and mounted into the controller pod;
-- role `peers-server` (for the agent): `server_flag=true`, `client_flag=false`,
+- role `bannin-server` (for the agent): `server_flag=true`, `client_flag=false`,
   `allowed_domains` — VPN server names (`vpn1.example.com`, …),
   `allow_bare_domains=true`, `allow_subdomains=false`, `allow_ip_sans=true`
   when connecting by address, `key_type=ec`, `ttl` according to how renewal
@@ -343,7 +394,7 @@ install -o root -g bannin -m 0640 server.crt server.key client-ca.crt /etc/banni
 
 ## Configuration
 
-YAML (the same format as Kubernetes manifests and the egress operator; TOML
+YAML (the same format as Kubernetes manifests and the watari operator; TOML
 would need another dependency and JSON has no comments). An unknown key, a
 second document or an invalid value is an error listing all problems at
 once. Fully commented examples: [`deploy/config.example.yaml`](deploy/config.example.yaml)
@@ -351,7 +402,8 @@ once. Fully commented examples: [`deploy/config.example.yaml`](deploy/config.exa
 (Russian comments; the same values — a test checks that both pass validation
 and are identical). The file has no secrets: only paths and public-key
 fingerprints. Default path: `/etc/bannin/config.yaml`. Check it with
-`runuser -u bannin -- bannin check -config /etc/bannin/config.yaml`.
+`runuser -u bannin -- bannin check` (as the service user: the file must be
+readable by it, `root:bannin 0640`; another file: `-config F`).
 
 The config may be split over files: `include` lists more files that hold
 clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
@@ -379,7 +431,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `peers.max_slots` | `32` | limit of own slots; 1…250 |
 | `peers.lease_ttl` | `24h` | an unconfirmed slot is deleted after this; at least 10m |
 | `peers.startup_grace` | `1h` | slots do not expire earlier than this after agent start; 0…168h |
-| `peers.name_template` | `egress · {cluster} · {instance}` | name in the clients table; must contain `{cluster}` and `{instance}`, may contain `{label}`; not translated |
+| `peers.name_template` | `watari · {cluster} · {instance}` | name in the clients table; must contain `{cluster}` and `{instance}`, may contain `{label}`; not translated |
 | `peers.allocation` | `after_last` | `after_last` (compatible with the Amnezia app) or `lowest_free` |
 | `peers.exclude` | `[]` | IPv4 addresses never assigned |
 | `peers.reconcile_interval` | `1m` | 10s…1h |
@@ -398,7 +450,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `clients[].clusters` | — (required) | clusters whose slots this client manages; a cluster may be listed under one client only ([Several clusters on one server](#several-clusters-on-one-server)) |
 | `clients[].max_slots` | `0` | limit of slots in the clusters of this client; 0…250, `0` or absent — no limit of its own (only `peers.max_slots`) |
 | `clients[].allowed_sources` | — | CIDRs this client connects from. When set, the client's requests are accepted **only** from them (`403 forbidden_source` otherwise) — not from the common `allowed_sources` and not from the addresses of other clients; absent — the common list |
-| `allowed_sources` | — (required unless every client has its own) | CIDRs connections are accepted from, for the clients without a list of their own. Connections from addresses in neither this list nor any client's list are closed before TLS |
+| `allowed_sources` | — (required as soon as a client has no list of its own) | CIDRs connections are accepted from, for the clients without a list of their own. Connections from addresses in neither this list nor any client's list are closed before TLS |
 | `include` | `[]` | glob patterns of more files, absolute or relative to the directory of the main file (`[clients.d/*.yaml]`); see the notes below |
 | `limits.requests_per_minute` | `120` | token bucket per client |
 | `limits.burst` | `30` | |
@@ -520,8 +572,9 @@ then deletes the slots through the same path as `bannin delete -cluster` —
 so a controller that is still running cannot register them again in
 between. If deleting a slot fails, the file is already gone and the command
 says which `bannin delete -cluster … -yes` to run. A removal that would
-leave the configuration invalid (the last client, the only
-`allowed_sources`) is refused.
+leave the configuration invalid (for example, the file holds the common
+`allowed_sources` other clients rely on) is refused. The last client may be
+removed: an agent without clients is valid and refuses every request.
 
 `client add` and `client remove` need write access to the config directory
 (root); `client list` needs only to read the config.
@@ -754,7 +807,7 @@ What is deliberately not translated:
   stable.
 - **`install.sh`** messages are English only.
 - **The Amnezia app entry name** (`peers.name_template`, default
-  `egress · {cluster} · {instance}`) is a setting, not a translation.
+  `watari · {cluster} · {instance}`) is a setting, not a translation.
 
 Adding a language: add `internal/i18n/messages_xx.go` with the same keys as
 the English catalog, add the `Lang` constant and register the catalog map;
@@ -1073,8 +1126,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
-                key pair for pinned mode: private key (0600) and a self-signed certificate
-                without expiry; prints the fingerprint. Without -client — the agent pair
+                key pair for pinned mode: private key and a self-signed certificate
+                without expiry; prints the fingerprint. The agent pair made by root on a
+                server with the bannin account is root:bannin, key 0640; otherwise key 0600. Without -client — the agent pair
                 (serverAuth), with -client — a client pair (clientAuth). Existing files
                 are overwritten only with -force
 bannin fingerprint FILE …   public-key fingerprint: certificate, public or private key in PEM
@@ -1170,7 +1224,7 @@ the firewall.
 - **See own entries:** `runuser -u bannin -- bannin list` (slot, address, key,
   confirmation, expiry, handshake, traffic); from the cluster —
   `GET /v1/peers`. In the Amnezia app — entries named
-  `egress · <cluster> · <instance>`.
+  `watari · <cluster> · <instance>`.
 - **What reconciliation would do:** `bannin reconcile -dry-run` (`-json` for
   automation).
 - **Delete one slot:** `bannin delete demo/egress-3` or

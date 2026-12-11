@@ -46,14 +46,13 @@ The whole path from nothing to a working proxy. What it assumes:
   port); the controller pods reach the agent on the server over TCP (7443 in
   the examples).
 
-1. **A VPN server with AmneziaWG and the bannin agent.** Install the agent
-   on the server:
+1. **A VPN server with AmneziaWG and the bannin agent.** Install and start
+   the agent on the server, steps 1–6 of
    [bannin/README.md, "Quick start"](bannin/README.md#quick-start-pinned-keys-no-ca).
-   Note three things there: the address of the AmneziaWG server
-   (`host:port`), its public key (`awg show awg0 public-key` in the
-   AmneziaWG container, or `[Peer] PublicKey` of any client config the
-   Amnezia app exports) and the agent fingerprint (`bannin fingerprint
-   /etc/bannin/tls/agent.crt`).
+   It starts without any client: the cluster is registered in step 4 below.
+   Step 3 there prints the three values this cluster needs: the address of
+   the AmneziaWG server (`host:port`), its public key and the agent
+   fingerprint.
 
 2. **The operator**, in its own namespace (the CRD comes with the chart;
    `<version>` is a release without `v`, for example `1.8.0`):
@@ -101,7 +100,8 @@ The whole path from nothing to a working proxy. What it assumes:
    ```
 
    and give them to the agent, on the VPN server as root (`-source` is the
-   address your cluster connects from):
+   address your cluster connects from; the agent then accepts that address
+   for this key, and the common `allowed_sources` can stay empty):
 
    ```sh
    bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
@@ -114,8 +114,9 @@ The whole path from nothing to a working proxy. What it assumes:
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).
 
-5. **Wait for the verdict** (a minute or two: the instance gets a slot and
-   brings the tunnel up):
+5. **Wait for the verdict.** It takes about two minutes after step 4. The
+   controller retries the agent with a backoff, then the instance gets a
+   slot and brings the tunnel up:
 
    ```sh
    kubectl get egress -A
@@ -130,9 +131,16 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-     curl -sS -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+     curl -sS --retry 5 --retry-connrefused --retry-delay 1 \
+       -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
    # … ip=<the address of the VPN server> …
    ```
+
+   The retries are there for a reason. On some clusters (k3s and k3d with
+   kube-router, for example) the NetworkPolicy controller learns the address
+   of a new pod about a second after the pod starts, so the very first
+   connection can be refused (`Could not connect to server`). A later one
+   gets through.
 
    The proxy is `http://watari.watari.svc:8888` (HTTP CONNECT) and
    `socks5://watari.watari.svc:1080`. A NetworkPolicy admits the pods of the

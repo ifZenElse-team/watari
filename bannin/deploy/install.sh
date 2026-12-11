@@ -358,13 +358,15 @@ fi
 
 if [ ! -f /etc/bannin/config.yaml ]; then
   cat <<EOF
-No config yet: the service is not started.
-  1. cp /etc/bannin/config.example.yaml /etc/bannin/config.yaml and fill it in (README, "Quick start");
-     keep read_only: true for the first run (Russian comments: config.example.ru.yaml);
-     more clusters later: bannin client add (one file per cluster in /etc/bannin/clients.d);
-  2. create the keys (bannin keygen) or put certificates into /etc/bannin/tls (root:bannin, 0640);
-  3. runuser -u bannin -- bannin check -config /etc/bannin/config.yaml
+No config yet: the service is not started. Next (README, "Quick start"):
+  1. the agent key (prints the agent fingerprint; the key becomes root:bannin 0640):
+     bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name NAME -host HOST
+  2. the config, readable by the service (no clients needed yet; Russian comments: config.example.ru.yaml):
+     install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
+     then set server.name and server.endpoint; it starts with read_only: true
+  3. runuser -u bannin -- bannin check
   4. systemctl enable --now bannin
+  5. register a cluster: bannin client add -name N -key sha256:... -cluster C -source CIDR (or bannin token create)
 EOF
   exit 0
 fi
@@ -377,7 +379,7 @@ if ! grep -Eq '^include:' /etc/bannin/config.yaml; then
 fi
 
 if [ "$CHECK" = 1 ]; then
-  runuser -u bannin -- /usr/local/bin/bannin check -config /etc/bannin/config.yaml || { back_to_peers; die "bannin check failed — the service was not restarted (-n to skip)"; }
+  runuser -u bannin -- /usr/local/bin/bannin check || { back_to_peers; die "bannin check failed — the service was not restarted (-n to skip)"; }
 fi
 
 systemctl enable bannin >/dev/null 2>&1

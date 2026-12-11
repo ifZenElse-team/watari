@@ -27,7 +27,7 @@ const ReadScript = `if [ -e "$1" ]; then exec cat -- "$1"; fi; exit 44`
 // is not the new content (the stream was cut: when the docker client dies,
 // cat sees an ordinary end of input), nothing written.
 const WriteScript = `set -eu
-f="$1"; want="$2"; new="$3"; tmp="$f.peers-tmp"
+f="$1"; want="$2"; new="$3"; tmp="$f.bannin-tmp"
 umask 077
 cat > "$tmp"
 if [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$new" ]; then rm -f "$tmp"; exit 46; fi

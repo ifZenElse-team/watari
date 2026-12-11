@@ -453,8 +453,9 @@ func TestClientRemove(t *testing.T) {
 	}
 }
 
-// The last client (or the only allowed_sources) cannot be removed: the
-// config would stop validating.
+// A removal that would leave the configuration invalid is refused: here the
+// file holds the only common allowed_sources that a client of the main file
+// relies on. The last client itself may go: an agent without clients is valid.
 func TestClientRemoveWouldBreak(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.yaml")
@@ -462,18 +463,29 @@ func TestClientRemoveWouldBreak(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// the first client brings the only allowed_sources with it
+	// without any source a client is refused; with its own one it is fine
 	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east"); code != 1 || !strings.Contains(errs, "allowed_sources") {
 		t.Fatalf("add without sources: %d %s", code, errs)
 	}
 	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east", "-source", "203.0.113.0/24"); code != 0 {
 		t.Fatalf("add: %d %s", code, errs)
 	}
+	if code, _, errs := bannin(t, "client", "remove", "-config", cfg, "east"); code != 0 {
+		t.Fatalf("remove the last client: %d %s", code, errs)
+	}
+	// a client of the main file that relies on the common sources of an included file
+	if err := os.WriteFile(cfg, []byte(body+"clients: [{name: main, public_key_sha256: [\""+testPin("C")+"\"], clusters: [main]}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(dir, "clients.d", "east.yaml")
+	if err := os.WriteFile(common, []byte("clients: [{name: east, public_key_sha256: [\""+testPin("B")+"\"], clusters: [east]}]\nallowed_sources: [203.0.113.0/24]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	code, out, errs := bannin(t, "client", "remove", "-config", cfg, "east")
-	if code != 1 || out != "" || !strings.Contains(errs, "at least one allowed client") || !strings.Contains(errs, "nothing was removed") {
+	if code != 1 || out != "" || !strings.Contains(errs, "allowed_sources: at least one CIDR") || !strings.Contains(errs, "nothing was removed") {
 		t.Fatalf("code %d, stdout %q, stderr %q", code, out, errs)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "clients.d", "east.yaml")); err != nil {
+	if _, err := os.Stat(common); err != nil {
 		t.Fatal("the file is gone")
 	}
 	// a file the config does not read: left to the administrator

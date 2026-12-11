@@ -1,5 +1,5 @@
 // Package client contains the API types of the bannin agent and a client for
-// the egress controller.
+// the watari controller.
 //
 // The types in this package are the only definition of request and response
 // bodies: the server (internal/api) uses the same types, so the client and the

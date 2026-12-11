@@ -61,6 +61,13 @@ func (e *modeEnv) path(n string) string { return filepath.Join(e.dir, n) }
 // newModeEnv substitutes tlsYAML and clientsYAML into the config; %[1]s in them is the directory.
 func newModeEnv(t *testing.T, tlsYAML, clientsYAML string) *modeEnv {
 	t.Helper()
+	return newModeEnvSources(t, "allowed_sources: [127.0.0.0/8]\n", tlsYAML, clientsYAML)
+}
+
+// newModeEnvSources is newModeEnv with the common allowed_sources line given
+// (empty: none).
+func newModeEnvSources(t *testing.T, sourcesYAML, tlsYAML, clientsYAML string) *modeEnv {
+	t.Helper()
 	e := &modeEnv{t: t, dir: t.TempDir(), fk: fake.New("alice", "bob"), serverCA: newCA(t, "server-ca"), clientCA: newCA(t, "client-ca"), logs: &syncBuf{}}
 	srv := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(time.Hour))
 	e.write("server.crt", srv.certPEM)
@@ -79,8 +86,7 @@ server: {name: vpn-test}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
 state: {dir: %[1]s}
 listen: {api: "127.0.0.1:0"}
-allowed_sources: [127.0.0.0/8]
-`, e.dir)
+`, e.dir) + sourcesYAML
 	e.cfgPath = e.path("config.yaml")
 	e.writeConfig(tlsYAML, clientsYAML, "")
 	cfg, err := config.Load(e.cfgPath)

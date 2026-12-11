@@ -488,7 +488,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func (a *Agent) peerLocked(p *Place, live bool) client.Peer {
 	out := client.Peer{Slot: p.Slot, PublicKey: p.PublicKey, Address: p.Address,
-		Name: "egress · " + p.Slot.Cluster + " · " + p.Slot.Instance, CreatedAt: p.Created, ConfirmedAt: p.Confirmed,
+		Name: "watari · " + p.Slot.Cluster + " · " + p.Slot.Instance, CreatedAt: p.Created, ConfirmedAt: p.Confirmed,
 		ExpiresAt: p.Expires, Drift: []string{}}
 	if !live {
 		return out
