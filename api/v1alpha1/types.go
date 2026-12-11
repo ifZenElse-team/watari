@@ -116,7 +116,7 @@ type EgressSpec struct {
 type ImageSpec struct {
 	// Image repository (registry/path/name). Empty: the repository of the operator image.
 	Repository string `json:"repository,omitempty" egress:"maxLength=512"`
-	// Tag. Empty: the tag of the operator image (if the repository is not set either).
+	// Tag. Not set: the tag of the operator image (if the repository is not set either).
 	Tag string `json:"tag,omitempty" egress:"maxLength=128;pattern=^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"`
 	// Digest (sha256:...); when set, the image is pulled by digest.
 	Digest string `json:"digest,omitempty" egress:"pattern=^sha256:[a-f0-9]{64}$"`

@@ -120,7 +120,7 @@ spec:
                       type: string
                       maxLength: 512
                     tag:
-                      description: 'Tag. Empty: the tag of the operator image (if the repository is not set either).'
+                      description: 'Tag. Not set: the tag of the operator image (if the repository is not set either).'
                       type: string
                       maxLength: 128
                       pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$
