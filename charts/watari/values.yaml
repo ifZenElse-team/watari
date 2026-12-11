@@ -255,6 +255,11 @@ admissionPolicy:
 # UI itself listens on plain HTTP, so the Ingress must terminate TLS: host
 # and tls are required, as are the name and the namespace of the Egress
 # object (the Ingress is created next to it; the namespace must exist).
+# In the Egress object set spec.ui.trustedProxies to the networks of the
+# Ingress controller or Gateway pods (or spec.ui.secureCookies: always):
+# otherwise the session cookie has no Secure attribute and the login attempt
+# limit counts every client as the proxy's one address. Applies to
+# uiHTTPRoute as well.
 uiIngress:
   enabled: false
   egressName: ""        # required: the Egress object
