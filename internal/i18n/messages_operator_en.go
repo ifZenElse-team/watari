@@ -38,6 +38,7 @@ func init() {
 		"op.controller_unreachable": "controller state not received: {error}",
 		"op.controller_starting":    "the controller is starting",
 		"op.all_healthy":            "egress is up: {ready} of {desired} instances ready, all upstreams healthy",
+		"op.all_healthy_requested":  "egress is up: {ready} of {desired} instances ready ({requested} requested), all upstreams healthy",
 		"op.rollout_in_progress":    "rollout of {version}: {phase}",
 		"op.rollout_waiting":        "rollout of {version}: canary {canary} has been verified and is awaiting promotion. {hint}",
 		"op.change_in_progress":     "planned change in progress: {text}",

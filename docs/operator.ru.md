@@ -244,7 +244,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.respectCapacity` | `true` | fixed: не больше копий, чем нод может их принять (одна копия на ноду) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | размещение и метаданные подов копий |
 | `copies.resources` | 50m/64Mi, предел памяти 256Mi | ресурсы контейнера копии |
-| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)) |
+| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | сроки плановых изменений (`docs/reference.ru.md`, «Управление копиями») |
 | `servers[]` (обязательно, 1…16, ключ — `name`) | | серверы-выходы |
@@ -587,9 +587,9 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `watch.namespaces` | `[]` | для `list`: namespace (должны существовать; namespace релиза сам не добавляется). В остальных режимах не действует: об этом предупреждает текст после установки |
 | `clusterWide` | — | убран в 1.7.0: если задан, установка падает с объяснением (`true` → `watch.mode: all`, он по умолчанию; `false` → `watch.mode: own`) |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<основа>-operator` | `create: false` — взять существующий `serviceAccount.name` (тогда он обязателен); роли чарт привязывает к нему в любом случае |
-| `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать объекты Egress](#кто-может-создавать-объекты-egress)) |
+| `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
-| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)) |
+| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<имя>` (`<clusterName>-<namespace>-<имя>`, если namespace назван не так, как объект) вместо `<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
 | `lang`, `logLevel` | `en`, `info` | язык оператора (условия, события, `status.message`) и `spec.language` по умолчанию для объектов, где он не задан |
 | `extraArgs`, `extraEnv` | `[]` | дополнительные флаги `watari operator` (например `-resync=30s`) и переменные окружения его контейнера |
@@ -636,24 +636,6 @@ Hub переписаны на образ выпуска), проверяет п�
 рендер, образ по умолчанию) и кладёт его OCI-артефактом в реестр проекта:
 `oci://ghcr.io/ifzenelse-team/charts/watari:X.Y.Z`; образ —
 `ghcr.io/ifzenelse-team/watari:vX.Y.Z`. Оба подписаны.
-
-### Кто может создавать объекты Egress
-
-С `rbac.aggregate` (по умолчанию) чарт добавляет объекты `Egress` во
-встроенные роли через агрегацию: у кого в namespace есть `admin` или `edit`,
-тот может создавать, менять и удалять там объекты, у кого `view` — читать.
-Без этого может только cluster-admin.
-
-**Право записи объектов `Egress` равно правам администратора namespace.**
-Объект выбирает образ, который оператор запускает в namespace
-(`spec.image`), и подключает к подам Secret этого namespace (ключи, токены).
-Поэтому право агрегируется в `admin` и `edit` — они и так могут запускать
-поды и читать Secret — и больше никому. Не выдавайте `create` и `update` на
-`egresses` тем, кому не дали бы этого; там, где редакторы namespace не
-должны создавать объекты, задайте `rbac.aggregate: false` и привяжите свою
-роль. Объекты, которые просят привилегированные поды, оператор отклоняет;
-при `allowUnsafeSecurityContext: true` — нет, и право записи становится
-доступом уровня ноды ([Кому можно писать объекты Egress](#кому-можно-писать-объекты-egress)).
 
 ### Имена и несколько релизов
 
@@ -1035,11 +1017,21 @@ kubelet, как и остальные секреты контроллера.
 Секреты, ConfigMap, exec, создание подов — нет (проверено `kubectl auth
 can-i` в сквозном прогоне: `update daemonsets` в чужом namespace — нет).
 
-### Кому можно писать объекты Egress
+### Кто может создавать и менять объекты Egress
 
-`create`/`update` на `egresses` в namespace **равносильны администрированию
-этого namespace**. Выдавайте это право так же, как выдали бы там `admin`, а
-не как безобидное «может настраивать прокси»:
+С `rbac.aggregate` (по умолчанию) чарт добавляет объекты `Egress` во
+встроенные роли через агрегацию: у кого в namespace есть `admin` или `edit`,
+тот может создавать, менять и удалять там объекты, у кого `view` — читать.
+Без этого может только cluster-admin.
+
+**Право записи объектов `Egress`** — `create`/`update` на `egresses` в
+namespace — **равносильно администрированию этого namespace**. Выдавайте
+его так же, как выдали бы там `admin`, а не как безобидное «может
+настраивать прокси». Поэтому чарт агрегирует его в `admin` и `edit` — они и
+так могут запускать поды и читать Secret — и больше никому; там, где
+редакторы namespace не должны создавать объекты, задайте
+`rbac.aggregate: false` и привяжите свою роль. Автор объекта распоряжается
+вот чем:
 
 - `spec.image` — любой образ: оператор запускает его как копии (и только
   копии; контроллер всегда работает на образе самого оператора);

@@ -172,9 +172,9 @@ finalizer:
 | `serviceAccount.create` | `true` | `false`: use the existing `serviceAccount.name` |
 | `serviceAccount.name` | `""` | empty: `<base>-operator` |
 | `serviceAccount.annotations` | `{}` | |
-| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` (aggregated to `admin` and `edit`) and `<base>-egress-view` (to `view`), rendered with the CRD. **Write access to `Egress` equals namespace admin** (the object chooses the image and mounts Secrets of its namespace) |
+| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` (aggregated to `admin` and `edit`) and `<base>-egress-view` (to `view`), rendered with the CRD. **Write access to `Egress` equals namespace admin** (the object chooses the image and mounts Secrets of its namespace; [Who may create and change Egress objects](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode, capacity) |
-| `allowUnsafeSecurityContext` | `false` | `true`: the operator applies `spec.copies.securityContext` / `podSecurityContext` with `privileged`, added capabilities and the like as written instead of refusing the object. **Write access to `Egress` becomes node-level access** |
+| `allowUnsafeSecurityContext` | `false` | `true`: the operator applies `spec.copies.securityContext` / `podSecurityContext` with `privileged`, added capabilities and the like as written instead of refusing the object. **Write access to `Egress` becomes node-level access** ([Who may create and change Egress objects](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#who-may-create-and-change-egress-objects)) |
 | `clusterName` | `""` | readable name of this cluster in the default peers cluster |
 | `lang` | `en` | operator language (`en`, `ru`) and the default `spec.language` |
 | `logLevel` | `info` | `debug`, `info`, `warn`, `error` |

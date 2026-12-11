@@ -2268,7 +2268,7 @@ local run, `?instance=egress-0&level=degraded`; only the first entry of
 | `settled=1` | no planned changes (`changing: false`): for automation that needs "everything is finished" rather than "it works". Not checked by default: `/check` without this parameter answers as before (during a planned change within its time limit the verdict is `ok`, so 200). The response has a `changing` field |
 | `rollout=canary` | rollout: the canary on the new version has passed verification (the rollout is awaiting promotion, moving on, or finished) |
 | `rollout=done` | the rollout is finished: all instances run the version from git, phase `done` or `idle` |
-| `release=<version>` | git has exactly this version (image tag, digest or image reference); together with `rollout=`: "the canary / the whole rollout of exactly this version". The response has a `rollout_phase` field |
+| `release=<version>` | git (under the operator: the Egress object) has exactly this version (image tag, digest or image reference); together with `rollout=`: "the canary / the whole rollout of exactly this version". The response has a `rollout_phase` field |
 | `wait=2m` | wait up to this long until the condition is met (rechecked after every poll cycle); the limit is `check.max_wait` (10 min); on expiry, 503 with `timed_out: true`; if the client closes the connection, the wait stops. At most `check.max_waiters` (64) requests wait at the same time; beyond that, 429 with `Retry-After` |
 | `lang=en\|ru` | language of the human-readable fields (`reason`, `text`, `problems`, `notes`, `unmet`); without it, `Accept-Language`, then the controller language. Does not affect the result |
 

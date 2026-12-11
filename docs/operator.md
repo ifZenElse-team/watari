@@ -243,7 +243,7 @@ API server (CRD schema) and by the operator, identically.
 | `copies.respectCapacity` | `true` | fixed: no more instances than nodes can take (one instance per node) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | placement and metadata of instance pods |
 | `copies.resources` | 50m/64Mi, memory limit 256Mi | instance container resources |
-| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may write Egress objects](#who-may-write-egress-objects)) |
+| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | planned change time limits (`docs/reference.md`, "Scaling") |
 | `servers[]` (required, 1…16, key `name`) | | upstream servers |
@@ -589,9 +589,9 @@ egress-operator`, `egress`, `egress-controller`), the metrics
 | `watch.namespaces` | `[]` | for `list`: the namespaces (they must exist; the release namespace is not added implicitly). Ignored in the other modes: the install notes warn |
 | `clusterWide` | — | removed in 1.7.0: setting it fails the install with a message (`true` → `watch.mode: all`, the default; `false` → `watch.mode: own`) |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<base>-operator` | `create: false` uses the existing `serviceAccount.name` (required then); the chart binds its roles to it either way |
-| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create Egress objects](#who-may-create-egress-objects)) |
+| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
-| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may write Egress objects](#who-may-write-egress-objects)) |
+| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<name>` (`<clusterName>-<namespace>-<name>` when the namespace is not named as the object) instead of `<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
 | `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
@@ -640,24 +640,6 @@ resulting archive (lint, render, the default image) and pushes it as an OCI
 artifact to the project registry:
 `oci://ghcr.io/ifzenelse-team/charts/watari:X.Y.Z`; the image is
 `ghcr.io/ifzenelse-team/watari:vX.Y.Z`. Both are signed.
-
-### Who may create Egress objects
-
-With `rbac.aggregate` (the default) the chart adds `Egress` objects to the
-built-in roles through aggregation: whoever has `admin` or `edit` in a
-namespace may create, change and delete the objects there, whoever has
-`view` may read them. Without it only a cluster-admin can.
-
-**Write access to `Egress` objects equals namespace admin.** The object
-chooses the image the operator runs in the namespace (`spec.image`) and
-mounts Secrets of the namespace into the pods (keys, tokens). That is why
-it aggregates to `admin` and `edit`, who can already run pods and read
-Secrets there, and to nobody else. Do not grant `create` or `update` on
-`egresses` to anyone you would not let do that; where namespace editors
-must not create them, set `rbac.aggregate: false` and bind a role of your
-own. The operator refuses objects that ask for privileged pods; with
-`allowUnsafeSecurityContext: true` it does not, and write access becomes
-node-level access ([Who may write Egress objects](#who-may-write-egress-objects)).
 
 ### Names and several releases
 
@@ -1044,11 +1026,20 @@ secrets of the controller. No Secrets,
 ConfigMaps, exec or pod creation (checked with `kubectl auth can-i` in the
 end-to-end run: `update daemonsets` in another namespace — no).
 
-### Who may write Egress objects
+### Who may create and change Egress objects
 
-`create`/`update` on `egresses` in a namespace is **equivalent to
-administering that namespace**. Grant it as you would grant `admin` there,
-not as a harmless "may configure the proxy":
+With `rbac.aggregate` (the default) the chart adds `Egress` objects to the
+built-in roles through aggregation: whoever has `admin` or `edit` in a
+namespace may create, change and delete the objects there, whoever has
+`view` may read them. Without it only a cluster-admin can.
+
+**Write access to `Egress` objects** — `create`/`update` on `egresses` in a
+namespace — **is equivalent to administering that namespace**. Grant it as
+you would grant `admin` there, not as a harmless "may configure the proxy".
+That is why the chart aggregates it to `admin` and `edit`, who can already
+run pods and read Secrets there, and to nobody else; where namespace
+editors must not create the objects, set `rbac.aggregate: false` and bind a
+role of your own. The author of an object controls:
 
 - `spec.image` is any image: the operator runs it as the instances (and the
   instances only; the controller always runs the operator's own image);

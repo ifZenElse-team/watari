@@ -36,6 +36,7 @@ func init() {
 		"op.controller_unreachable": "состояние контроллера копий не получено: {error}",
 		"op.controller_starting":    "контроллер копий запускается",
 		"op.all_healthy":            "выход работает: копий готово {ready} из {desired}, все выходы исправны",
+		"op.all_healthy_requested":  "выход работает: копий готово {ready} из {desired} (запрошено {requested}), все выходы исправны",
 		"op.rollout_in_progress":    "выпуск версии {version}: {phase}",
 		"op.rollout_waiting":        "выпуск версии {version}: пробная копия {canary} проверена и ждёт подтверждения — {hint}",
 		"op.change_in_progress":     "идёт плановое изменение: {text}",

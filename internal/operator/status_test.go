@@ -48,3 +48,52 @@ func TestStatusIgnoresNoteCountdown(t *testing.T) {
 		t.Fatalf("status: %+v", a)
 	}
 }
+
+// status.message does not contradict READY (ready/requested): when the
+// requested number differs from the number the controller keeps, the
+// message names it too ("3 of 3 instances ready (4 requested)" next to
+// "3/4"); when they are the same, it stays short.
+func TestStatusMessageNamesRequested(t *testing.T) {
+	build := func(requested *int, expected int, l i18n.Lang) statusInput {
+		sc := map[string]any{"mode": "fixed"}
+		if requested != nil {
+			sc["requested"] = *requested
+		}
+		raw, err := json.Marshal(map[string]any{"verdict": "ok", "reason": "", "issues": []any{}, "scaling": sc,
+			"summary": map[string]any{"instances_expected": expected, "instances_visible": expected, "instances_ready": expected}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := &engineReport{}
+		if err := json.Unmarshal(raw, rep); err != nil {
+			t.Fatal(err)
+		}
+		return statusInput{eg: sampleEgress(), rep: rep, ctlReady: 2, applyReason: ReasonReconciled,
+			now: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC), lang: l}
+	}
+	four, three := 4, 3
+	for _, tt := range []struct {
+		name      string
+		requested *int
+		expected  int
+		ready     string
+		msg       string
+	}{
+		{"capacity limits the count", &four, 3, "3/4", "egress is up: 3 of 3 instances ready (4 requested), all upstreams healthy"},
+		{"going down", &three, 4, "4/4", "egress is up: 4 of 4 instances ready (3 requested), all upstreams healthy"},
+		{"everything fits", &three, 3, "3/3", "egress is up: 3 of 3 instances ready, all upstreams healthy"},
+		{"no requested number (daemonset)", nil, 3, "3/3", "egress is up: 3 of 3 instances ready, all upstreams healthy"},
+	} {
+		st := buildStatus(build(tt.requested, tt.expected, i18n.EN))
+		if st.Ready != tt.ready || st.Message != tt.msg {
+			t.Errorf("%s: ready %q, message %q; want %q, %q", tt.name, st.Ready, st.Message, tt.ready, tt.msg)
+		}
+		if c := condition(st, "Ready"); c == nil || c.Message != tt.msg {
+			t.Errorf("%s: Ready condition %+v", tt.name, c)
+		}
+	}
+	ru := buildStatus(build(&four, 3, i18n.RU))
+	if want := i18n.T(i18n.RU, "op.all_healthy_requested", "ready", 3, "desired", 3, "requested", 4); ru.Message != want {
+		t.Errorf("ru: %q, want %q", ru.Message, want)
+	}
+}
