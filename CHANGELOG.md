@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Fixed: the operator could give a peers cluster to a second object right
+  after its start.** The conflict check read the list of Egress objects before
+  every watched namespace had been listed (`watch.mode: list`), and a new
+  leadership term started its workers on the queue and cache of the previous
+  one. An object reconciled before the namespace of the cluster's holder was
+  listed got the cluster, and its controller deleted the holder's slots at
+  the VPN servers as orphans. Objects with managed servers are now reconciled
+  only after every watched namespace has been listed by the current leader
+  (a namespace that cannot be listed holds them back; the operator log names
+  it), and a leadership term starts with an empty cache and queue.
 - **Fixed: the controller could hang for good (deadlock).** A report (the
   poll loop, `/status`, `/healthz`, metrics) took the controller lock and then
   the scaler's, a scaling evaluation took them in the opposite order; when the

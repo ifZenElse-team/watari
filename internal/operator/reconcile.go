@@ -91,6 +91,13 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	work := withDefaults(&eg)
 	if managedSpec(&work.Spec) {
+		// The conflict check below reads the cache: until every watch scope
+		// has been listed by this leader the holder of the cluster may simply
+		// not be in it yet, and this object's controller would delete the
+		// holder's slots as orphans. Nothing is decided before that.
+		if !o.allSynced() {
+			return cacheSyncRetry, nil
+		}
 		cluster := o.peersCluster(&work)
 		if c := o.claimCluster(&eg, cluster); c != nil {
 			// Nothing is applied: the objects (and the controller, if it already
@@ -109,6 +116,10 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
 }
+
+// cacheSyncRetry is when an object with managed servers is reconciled again
+// while a watch scope has not been listed yet.
+const cacheSyncRetry = time.Second
 
 // withDefaults returns a copy of the object with the spec defaults applied
 // (the same as the CRD schema; an object written before a field existed gets

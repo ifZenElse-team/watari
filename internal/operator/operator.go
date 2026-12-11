@@ -338,13 +338,13 @@ func (o *Operator) lead(ctx context.Context) {
 	if err := o.resolveKubeID(ctx); err != nil && ctx.Err() == nil {
 		o.log.Warn("cluster identifier not read yet, will retry", "error", err)
 	}
+	// Nothing of a previous leadership term is trusted: the workers start
+	// with an empty cache and an empty queue.
+	o.resetTerm()
 	var wg sync.WaitGroup
 	for range o.opt.Workers {
 		wg.Go(func() { o.worker(ctx) })
 	}
-	o.mu.Lock()
-	o.cache, o.synced = map[string]*v1.Egress{}, map[string]bool{}
-	o.mu.Unlock()
 	for _, ns := range o.scopes() {
 		wg.Go(func() { o.watch(ctx, ns) })
 	}
@@ -399,6 +399,29 @@ func (o *Operator) lead(ctx context.Context) {
 		}
 	})
 	wg.Wait()
+}
+
+// resetTerm forgets what a previous leadership term of this process knew
+// about the set of objects: the cache and its "listed" marks, the queued
+// keys and the peers clusters claimed in memory. Another replica led in
+// between, so a decision (the peers cluster conflict check first of all)
+// taken from them would be taken from stale data.
+func (o *Operator) resetTerm() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.cache, o.synced = map[string]*v1.Egress{}, map[string]bool{}
+	for {
+		select {
+		case <-o.queue:
+			continue
+		default:
+		}
+		break
+	}
+	clear(o.pending)
+	for _, s := range o.state {
+		s.claim = ""
+	}
 }
 
 // scopes are the watch scopes: the namespaces, or "" for all of them.
@@ -537,7 +560,11 @@ func (o *Operator) worker(ctx context.Context) {
 			delete(o.pending, k)
 			if o.running[k] {
 				o.mu.Unlock()
-				time.AfterFunc(time.Second, func() { o.enqueue(k) })
+				time.AfterFunc(time.Second, func() {
+					if ctx.Err() == nil {
+						o.enqueue(k)
+					}
+				})
 				continue
 			}
 			o.running[k] = true
