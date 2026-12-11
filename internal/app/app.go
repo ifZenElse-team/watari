@@ -653,6 +653,9 @@ type NotifyReport struct {
 	Store       string `json:"store"`
 	ActiveStore string `json:"active_store"`
 	Queued      int    `json:"queued_in_memory"`
+	// RestartNeeded: notify.queue in the configuration differs from the one
+	// in use (Store is the one in use); it is applied only by a restart.
+	RestartNeeded bool `json:"restart_needed,omitempty"`
 }
 
 // ReloadReport is the reload state. ok — both sources are ok; last_error —
@@ -706,6 +709,7 @@ func (a *App) status(l i18n.Lang) StatusReport {
 	a.decorateStatus(cfg, r.Upstreams, l)
 	r.Notify.Enabled, r.Notify.Queued = a.notifier.Enabled(), a.notifier.QueueLen()
 	r.Notify.Store, r.Notify.ActiveStore = a.notifier.StoreState()
+	r.Notify.RestartNeeded = a.notifier.QueueRestartNeeded()
 	r.Reload = a.reloadReport(l)
 	return r
 }

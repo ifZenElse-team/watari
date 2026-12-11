@@ -282,8 +282,10 @@ symlink, and only re-reading sees that reliably.
   `endpoint_resolve_interval`, `language` — at once. A change of
   `upstreams[].endpoint` changes the peer address on the fly, the tunnel is
   not recreated (see below). The `listen.*` addresses,
-  `proxy.read_header_timeout` and the notification queue store — after a
-  restart (a warning in the log). Tunnel DNS and MTU — by restarting the
+  `proxy.read_header_timeout` and the whole `notify.queue` block (the store,
+  its limits, Redis and its TLS) — after a restart: a warning in the log,
+  and for the queue also `notify.restart_needed: true` in `/status` until
+  the instance is restarted or the block is back to what runs. Tunnel DNS and MTU — by restarting the
   affected tunnels.
 
 ## Instances and keys

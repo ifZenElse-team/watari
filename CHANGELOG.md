@@ -114,6 +114,24 @@
   settings without `enabled: true` are a configuration error. Without TLS
   the Redis password and the notification texts cross the cluster network
   in the clear, as before.
+- **Fixed: notifications after Telegram was switched off and on.** Health
+  changes that happened while `notify.telegram.enabled` was `false` were
+  dropped, and the notifier went on from the state it had before: an
+  upstream that recovered meanwhile stayed "down" for it (the next loss
+  was not reported), and an instance started with notifications off
+  reported "no healthy tunnel" after they were switched on. The state is
+  now tracked while notifications are off, and what was sent or suppressed
+  before the switch is forgotten: after switching on, an outage that is
+  still going on is reported, a recovery nobody was told about is not.
+- **Fixed: a failed "N events skipped" note was retried for ever.** When the
+  note was the only thing left to send and the Bot API failed, it was sent
+  again every 2 s, logged as attempt 0, without a limit. It now has the
+  same backoff and `max_attempts` as any message.
+- **Fixed: a changed `notify.queue` was silently ignored until a restart.**
+  The queue is set up at start. A reload that changes the block now logs a
+  WARN (once per changed value) and the instance `/status` shows
+  `notify.restart_needed: true` until the instance is restarted or the
+  block is back to what runs.
 <!-- security-review-block-end -->
 - **Rollout texts under the operator name the Egress object.** While a canary
   awaited promotion, `status.rollout.message` (and the controller's

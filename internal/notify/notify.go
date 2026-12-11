@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,11 +124,18 @@ type Notifier struct {
 	opt      Options
 	cfg      atomic.Pointer[config.Telegram]
 	queueCfg atomic.Pointer[config.Queue]
-	events   chan event
-	client   *http.Client
+	// wantQueue is notify.queue of the configuration read last, when it
+	// differs from the one the notifier was started with (queueCfg); nil when
+	// they are the same.
+	wantQueue atomic.Pointer[config.Queue]
+	events    chan event
+	client    *http.Client
 
 	ents  map[string]*entity    // the "decider" goroutine only
 	infos map[string]*infoState // the "decider" goroutine only
+	// wasEnabled is notify.telegram.enabled as the decider last saw it (the
+	// "decider" goroutine only).
+	wasEnabled bool
 
 	store *failoverStore
 	wake  chan struct{}
@@ -151,6 +159,9 @@ func New(nc config.Notify, o Options) *Notifier {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
 	}
 	if o.Lang == nil {
 		o.Lang = func() i18n.Lang { return i18n.ServiceLang("") }
@@ -255,12 +266,30 @@ func b2f(b bool) float64 {
 }
 
 // SetConfig changes the Telegram settings on the fly (configuration reload).
-// Changing the queue store (memory/redis, the Redis address) requires a
-// restart.
+// notify.queue (the store, its limits, the Redis address and TLS) is read
+// once, at start: a change of it is not applied, and so that it is not
+// silently ignored, it is reported in the log (once per changed value) and
+// in QueueRestartNeeded until the configuration is back to what runs or the
+// instance is restarted.
 func (n *Notifier) SetConfig(nc config.Notify) {
 	cfg := nc.Telegram
 	n.cfg.Store(&cfg)
+	q := nc.Queue
+	if reflect.DeepEqual(q, *n.queueCfg.Load()) {
+		if n.wantQueue.Swap(nil) != nil {
+			n.opt.Log.Info("notify.queue is back to the settings in use, no restart is needed")
+		}
+		return
+	}
+	if prev := n.wantQueue.Swap(&q); prev == nil || !reflect.DeepEqual(*prev, q) {
+		n.opt.Log.Warn("notify.queue changed, NOT applied: the notification queue is set up at start, restart the instance to apply",
+			"store_in_use", n.queueCfg.Load().Store, "store_configured", q.Store)
+	}
 }
+
+// QueueRestartNeeded reports whether notify.queue of the current
+// configuration differs from the one in use (applied only by a restart).
+func (n *Notifier) QueueRestartNeeded() bool { return n.wantQueue.Load() != nil }
 
 // StoreState says which queue store is in use now.
 func (n *Notifier) StoreState() (configured, active string) {
@@ -293,8 +322,13 @@ func (n *Notifier) Lang() i18n.Lang {
 // Enabled reports whether notifications are enabled.
 func (n *Notifier) Enabled() bool { return n.conf().Enabled }
 
+// push hands an event to the decider. Health edges (and removals) are taken
+// while notifications are off too: the decider keeps the current state, so
+// that switching Telegram on starts from what is true now, not from what was
+// true when it was switched off. Everything else is only for a notification
+// and is dropped while they are off.
 func (n *Notifier) push(e event) {
-	if !n.Enabled() {
+	if !n.Enabled() && e.kind != evUpstream && e.kind != evInstance && e.kind != evRemoved {
 		return
 	}
 	select {
@@ -393,11 +427,17 @@ func (n *Notifier) tickInfo(now time.Time, interval time.Duration) {
 	}
 }
 
+// begin sets the decider's start state. The instance starts "without
+// tunnels", but that is not an outage: it is reported only if readiness does
+// not come within the hold time.
+func (n *Notifier) begin() {
+	n.ents[instanceKey] = &entity{down: true, downSince: n.opt.Now(), initial: true}
+	n.wasEnabled = n.conf().Enabled
+}
+
 // Run works until ctx is cancelled.
 func (n *Notifier) Run(ctx context.Context) {
-	// The instance starts "without tunnels", but that is not an outage: it is
-	// reported only if readiness does not come within the hold time.
-	n.ents[instanceKey] = &entity{down: true, downSince: n.opt.Now(), initial: true}
+	n.begin()
 	var wg sync.WaitGroup
 	wg.Go(func() { n.sender(ctx) })
 	t := time.NewTicker(n.opt.Tick)
@@ -424,10 +464,31 @@ func (n *Notifier) entity(name string) *entity {
 	return e
 }
 
+// syncEnabled notices notify.telegram.enabled being switched and resets what
+// the decider remembers about messages (sent, suppressed, due summaries):
+// those describe the conversation before the switch. Whether an upstream is
+// down, and since when, is kept: it is tracked while notifications are off
+// too, so an outage that is still going on is reported after switching on,
+// and a recovery nobody was told about is not.
+func (n *Notifier) syncEnabled() bool {
+	enabled := n.conf().Enabled
+	if enabled == n.wasEnabled {
+		return enabled
+	}
+	n.wasEnabled = enabled
+	for _, e := range n.ents {
+		e.notified, e.sentDown, e.summary = false, false, false
+		e.losses, e.blips, e.lastSent = 0, 0, time.Time{}
+	}
+	clear(n.infos)
+	return enabled
+}
+
 func (n *Notifier) handle(ev event) {
+	enabled := n.syncEnabled()
 	switch ev.kind {
 	case evStart:
-		if n.conf().NotifyStart {
+		if enabled && n.conf().NotifyStart {
 			e := Event{Kind: KindStart, At: ev.at, Silent: true}
 			e.setDetail(i18n.M("notify.start_detail", "version", n.opt.Version, "n", ev.count), n.Lang())
 			n.emit(e)
@@ -442,7 +503,9 @@ func (n *Notifier) handle(ev event) {
 		}
 		return
 	case evInfo:
-		n.handleInfo(ev)
+		if enabled {
+			n.handleInfo(ev)
+		}
 		return
 	}
 	key := ev.name
@@ -463,6 +526,11 @@ func (n *Notifier) handle(ev event) {
 		return
 	}
 	e.down = false
+	if !enabled {
+		// State only: nothing was reported, nothing is counted.
+		e.initial = false
+		return
+	}
 	switch {
 	case e.notified && e.sentDown:
 		up := Event{Kind: KindUpstreamUp, Upstream: key, At: ev.at, Since: e.downSince, Silent: n.conf().SilentRecovery}
@@ -485,7 +553,7 @@ func (n *Notifier) handle(ev event) {
 
 func (n *Notifier) tick() {
 	cfg := n.conf()
-	if !cfg.Enabled {
+	if !n.syncEnabled() {
 		return
 	}
 	now := n.opt.Now()
@@ -626,13 +694,7 @@ func (n *Notifier) deliver(ctx context.Context, b *Batch, now time.Time) (time.D
 			n.opt.Log.Error("notification not sent, attempts exhausted, dropped", "attempts", res.Attempts, "error", err)
 			return 0, true
 		}
-		attempts, wait := res.Attempts, res.Wait
-		n.opt.Log.Warn("notification not sent, retrying", "attempt", attempts, "retry_in", wait.String(), "error", err)
-		if b.Group == "" {
-			// A batch of only "N skipped": the store has no group with a retry
-			// time, so the sender keeps the backoff.
-			return n.opt.BackoffBase, false
-		}
+		n.opt.Log.Warn("notification not sent, retrying", "attempt", res.Attempts, "retry_in", res.Wait.String(), "error", err)
 		return 0, false
 	}
 	if err := n.store.Ack(ctx, b, done, now); err != nil {
