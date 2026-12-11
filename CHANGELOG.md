@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Fixed (operator): the default peers cluster no longer moves when the
+  cluster identifier stops being readable.** An object that held the default
+  with the identifier (`<base>-<6 hex>`) lost it and got the identifier-less
+  default when the operator could no longer read the `kube-system` namespace
+  (RBAC tightened, `controllerNodeAccess: false`), which changes the slots at
+  the VPN servers under a working controller. Such a held value is now kept
+  while there is neither an identifier nor a cluster name. An operator that
+  was refused the identifier (403) asks again every 5 minutes instead of
+  never until restart; the warning is still logged once.
 - **Fixed (operator): the instances' PodDisruptionBudget dropped to
   `minAvailable: 1` in daemonset mode whenever the controller was unreachable
   or had just started.** The budget is "expected instances − 1" by the

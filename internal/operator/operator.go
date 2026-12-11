@@ -95,6 +95,7 @@ type Operator struct {
 	idMu    sync.Mutex
 	id      string
 	idKnown bool
+	idAt    time.Time // the last attempt to read it
 
 	queue   chan string
 	pending map[string]bool
