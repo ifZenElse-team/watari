@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -117,6 +118,12 @@ type egState struct {
 	// claim is the peers cluster this leader decided to apply for the object
 	// (before its status shows it): the conflict check sees it at once.
 	claim string
+	// expected is the last number of instances the controller told
+	// (expectedCopies); 0: none yet.
+	expected int
+	// secrets: when each generated Secret was last created or found to
+	// exist (secretDue).
+	secrets map[string]time.Time
 }
 
 type metrics struct {
@@ -176,20 +183,6 @@ func (o *Operator) st(n names) *egState {
 func (o *Operator) forget(ns, name string) {
 	o.mu.Lock()
 	delete(o.state, key(ns, name))
-	o.mu.Unlock()
-}
-
-func (o *Operator) known(n names, f string) bool {
-	s := o.st(n)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return s.flags[f]
-}
-
-func (o *Operator) remember(n names, f string) {
-	s := o.st(n)
-	o.mu.Lock()
-	s.flags[f] = true
 	o.mu.Unlock()
 }
 
@@ -304,7 +297,7 @@ func (o *Operator) Run(ctx context.Context) error {
 		defer cancel()
 		_ = srv.Shutdown(sctx)
 	}()
-	close(o.ready)
+	go o.probeReady(ctx)
 	o.elector = &kube.Elector{Client: o.kc, Namespace: o.opt.OperatorNamespace, Name: o.opt.LeaseName, Identity: o.opt.Identity, Log: o.log}
 	o.elector.Run(ctx, func(lctx context.Context) {
 		o.metrics.leader.Set(1)
@@ -312,6 +305,37 @@ func (o *Operator) Run(ctx context.Context) error {
 		o.lead(lctx)
 	})
 	return nil
+}
+
+// probeReady makes the replica ready after the first successful list of the
+// Egress kind in every watch scope: an operator that cannot work at all (the
+// CRD is not installed, no permission to list) stays not ready, so
+// `helm install --wait` and the Deployment status show it. Every replica
+// probes, the leader or not.
+func (o *Operator) probeReady(ctx context.Context) {
+	backoff := time.Second
+	said := false
+	for ctx.Err() == nil {
+		var err error
+		for _, scope := range o.scopes() {
+			var list struct {
+				Kind string `json:"kind"`
+			}
+			if err = o.kc.Request(ctx, http.MethodGet, kube.Path(v1.Group, v1.Version, scope, v1.Plural, ""), url.Values{"limit": {"1"}}, "", nil, &list); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			close(o.ready)
+			return
+		}
+		if !said && ctx.Err() == nil {
+			said = true
+			o.log.Warn("not ready: Egress objects cannot be listed (is the CRD installed?), will retry", "error", err)
+		}
+		sleep(ctx, backoff)
+		backoff = min(backoff*2, 15*time.Second)
+	}
 }
 
 // Handler serves /healthz, /readyz and /metrics.

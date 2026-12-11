@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Fixed (operator): the instances' PodDisruptionBudget dropped to
+  `minAvailable: 1` in daemonset mode whenever the controller was unreachable
+  or had just started.** The budget is "expected instances − 1" by the
+  controller's number; without a live report the number was taken as unknown.
+  The last number the controller told is now kept (in the operator's memory
+  and, across an operator restart, from `status.copies.desired`): the budget
+  is never lowered for lack of data.
+- **Fixed (operator), smaller things:**
+  - while the controller is silent (restart, unreachable), `status.peers`
+    keeps `servers`, `serversReachable` and `clientKeyFingerprint` instead of
+    showing them empty;
+  - a generated Secret (`<name>-peers-client`, the web UI session key) that
+    was deleted is created again within a minute, not only after an operator
+    restart (pods no longer hang in `ContainerCreating`); a recreated client
+    key pair is a new key, announced by the `ClientKeyGenerated` event;
+  - events about a status change are written after the status is stored, so
+    a write conflict (409) no longer repeats them;
+  - `/readyz` of the operator answers 200 only after the Egress kind was
+    listed successfully once: with the CRD missing the operator pod stays
+    not ready and `helm install --wait` shows it.
 - **Fixed: operator leader election.** A leader whose requests to the API
   hung (the client timeout is 15 s, the renew deadline 10 s) kept leading
   about 16 s too long; every attempt is now cut at the renew deadline. A lease
