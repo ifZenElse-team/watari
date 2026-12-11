@@ -605,16 +605,20 @@ spec:
                       type: object
                       properties:
                         enabled:
-                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from "from" (and this Egress''s controller); the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
+                          description: 'Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from this Egress''s own namespace (allowSameNamespace), from "from" and from this Egress''s controller; the instances'' service port only from the controller; the controller''s service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).'
                           type: boolean
                           default: true
                         from:
-                          description: 'Who may reach the proxy (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). Empty: only pods in this Egress''s namespace.'
+                          description: 'Who may reach the proxy besides this Egress''s own namespace (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). The peers are added to the own namespace (allowSameNamespace); they do not replace it.'
                           type: array
                           items:
                             type: object
                             x-kubernetes-preserve-unknown-fields: true
                           maxItems: 64
+                        allowSameNamespace:
+                          description: 'Pods of this Egress''s own namespace may reach the proxy (yes by default). false: only the peers in "from" (and this Egress''s controller).'
+                          type: boolean
+                          default: true
                       default: {}
                   default: {}
                 rollout:

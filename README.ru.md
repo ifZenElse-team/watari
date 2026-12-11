@@ -32,37 +32,146 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
 ## Быстрый старт
 
-```sh
-# оператор (следит за всеми namespace); <версия> — выпуск без «v», например 1.8.0
-helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <версия> -n watari-system --create-namespace
-kubectl create namespace watari
-kubectl -n watari apply -f examples/minimal.yaml     # свой сервер, ключ сервера и отпечаток агента
-kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'   # → агенту bannin
-# sha256:…  watari-3fa9c1                            # хвост второго значения обозначает ваш кластер: у вас он другой
-kubectl get egress -A                                # VERDICT ok, READY 2/2
-curl -x http://watari.watari.svc:8888 https://example.com/   # из пода namespace watari
-```
+Весь путь от нуля до работающего прокси. Что предполагается:
 
-Примеры (`examples/minimal.yaml`) лежат в репозитории
-(`git clone https://github.com/ifZenElse-team/watari`). У чарта из исходников
-(`charts/watari`) адрес образа — заглушка `registry.example.com/watari`, а
-опубликованный чарт указывает на образ проекта; поэтому при установке из
-дерева образ называют явно:
+- **Kubernetes ≥ 1.30** (копии используют хук `preStop` `sleep`, он включён
+  по умолчанию с 1.30) и Helm ≥ 3.8.
+- **CNI, который исполняет NetworkPolicy.** Без него шаги работают так же,
+  но прокси открыт всем подам кластера.
+- **По одной ноде на копию.** Копии встают по одной на ноду и только на
+  ноды без taint `NoSchedule`. Пример просит одну копию, так что хватит
+  кластера kind, k3d или minikube из одной ноды.
+- **Сеть.** Ноды достают VPN-сервер по UDP (порт AmneziaWG); поды
+  контроллера копий достают агента на сервере по TCP (в примерах 7443).
+
+1. **VPN-сервер с AmneziaWG и агентом bannin.** Поставьте агента на сервер:
+   [bannin/README.ru.md, «Быстрый старт»](bannin/README.ru.md#быстрый-старт-закреплённые-ключи-без-центра).
+   Запишите там три вещи: адрес сервера AmneziaWG (`хост:порт`), его
+   открытый ключ (`awg show awg0 public-key` в контейнере AmneziaWG или
+   `[Peer] PublicKey` из любого клиентского конфига, который выгружает
+   приложение Amnezia) и отпечаток агента (`bannin fingerprint
+   /etc/bannin/tls/agent.crt`).
+
+2. **Оператор** — в своём namespace (CRD ставится тем же чартом; `<версия>` —
+   выпуск без «v», например `1.8.0`):
+
+   ```sh
+   helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <версия> \
+     -n watari-system --create-namespace
+   ```
+
+3. **Объект** — в том namespace, где должен жить выход. Возьмите пример,
+   подставьте три значения из шага 1 и примените:
+
+   ```sh
+   kubectl create namespace watari
+   curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<версия>/examples/minimal.ru.yaml
+   $EDITOR egress.yaml
+   kubectl -n watari apply -f egress.yaml
+   ```
+
+   ```yaml
+   apiVersion: watari.ifzenelse.space/v1alpha1
+   kind: Egress
+   metadata:
+     name: watari
+   spec:
+     language: ru
+     copies:
+       count: 1                              # на ноде одна копия; в кластере с несколькими нодами увеличьте
+     servers:
+       - name: vpn-1
+         endpoint: vpn-1.example.com:51820   # адрес сервера AmneziaWG (UDP)
+         serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+         agent:
+           url: https://vpn-1.example.com:7443
+           pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # отпечаток агента
+   ```
+
+4. **Зарегистрировать кластер у агента.** Оператор создал пару ключей
+   клиента для контроллера копий и имя для его мест на сервере (*кластер
+   мест*). Оба значения — в статусе:
+
+   ```sh
+   kubectl -n watari get egress watari \
+     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
+   # sha256:…  watari-3fa9c1      (хвост обозначает ваш кластер Kubernetes: у вас он другой)
+   ```
+
+   Отдайте их агенту — на VPN-сервере, от root (`-source` — адрес, с
+   которого приходит ваш кластер):
+
+   ```sh
+   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   ```
+
+   Вместо того чтобы нести отпечаток на сервер, администратор сервера
+   может выпустить одноразовый токен регистрации (`bannin token create
+   -cluster watari-3fa9c1 -source 198.51.100.7/32`); токен кладут в Secret,
+   на который объект ссылается в `spec.servers[].agent.joinTokenSecretRef`,
+   и кластер регистрируется сам:
+   [docs/operator.ru.md](docs/operator.ru.md#быстрый-старт).
+
+5. **Дождаться вердикта** (минута-две: копия получает место и поднимает
+   туннель):
+
+   ```sh
+   kubectl get egress -A
+   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
+   # watari      watari   ok        1/1     v1.8.0    done      2m
+   ```
+
+   Если вердикт остаётся `unknown` или `critical`, `kubectl -n watari
+   describe egress watari` скажет, чего не хватает (условия и события).
+
+6. **Пользоваться прокси** — из пода того же namespace:
+
+   ```sh
+   kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
+     curl -sS -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+   # … ip=<адрес VPN-сервера> …
+   ```
+
+   Прокси — `http://watari.watari.svc:8888` (HTTP CONNECT) и
+   `socks5://watari.watari.svc:1080`. NetworkPolicy пускает поды своего
+   namespace объекта; чтобы пустить другие namespace, перечислите их в
+   `spec.proxy.networkPolicy.from` (они добавляются к своему namespace —
+   закомментированный блок в примере).
+
+7. **После любого обновления** чарта копии получают новую версию выпуском,
+   который заменяет одну копию и затем **ждёт подтверждения**:
+
+   ```sh
+   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<новая версия> --overwrite
+   ```
+
+   (готовая команда — в `status.rollout.hint`; с `spec.rollout.promote:
+   auto` ожидания нет).
+
+Чтобы убрать всё, удаляйте объекты раньше оператора: `kubectl delete egress
+--all -A --wait`, затем `helm uninstall watari -n watari-system`
+([Удаление](docs/operator.ru.md#удаление)).
+
+У чарта из исходников (`charts/watari`) адрес образа — заглушка
+`registry.example.com/watari`, а опубликованный чарт указывает на образ
+своего выпуска; поэтому при установке из дерева образ называют явно:
 
 ```sh
 helm install watari charts/watari -n watari-system --create-namespace \
   --set image.repository=ghcr.io/ifzenelse-team/watari --set image.tag=v<версия>
 ```
 
-Подробно — [docs/operator.ru.md](docs/operator.ru.md).
+Подробно — [docs/operator.ru.md](docs/operator.ru.md); чарт и его значения —
+[charts/watari/README.md](charts/watari/README.md) (на английском).
 
 ## Документация
 
 | Документ | Что |
 |---|---|
-| [docs/operator.ru.md](docs/operator.ru.md) | оператор: устройство, быстрый старт, раскладка и режимы наблюдения, справочник `Egress`, чарт, права и модель угроз, эксплуатация, переезд оператора в свой namespace, миграция с файловой установки, проектные решения, языки |
+| [docs/operator.ru.md](docs/operator.ru.md) | оператор: устройство, быстрый старт, раскладка и режимы наблюдения, справочник `Egress`, чарт (обновление, удаление, GitOps, подписи), права и модель угроз, эксплуатация, переезд оператора в свой namespace, миграция с файловой установки, проектные решения, языки |
 | [docs/reference.ru.md](docs/reference.ru.md) | копии и контроллер копий: конфигурация, управляемые подключения, выбор туннеля, `/status` и `/check`, оповещения, управление копиями, выпуск версии, веб-интерфейс; установка без оператора (файлами) |
 | [docs/glossary.ru.md](docs/glossary.ru.md) | словарь терминов: одно слово на понятие в обоих языках |
+| [charts/watari/](charts/watari/README.md) | чарт оператора: требования, установка, проверка подписей, установка без доступа в интернет, обновление, удаление, значения (на английском) |
 | [examples/](examples/) | минимальный и полный объект `Egress` |
 | [bannin/](bannin/README.ru.md) | агент для VPN-серверов (bannin, 番人 — «сторож»): заводит и убирает места копий на сервере AmneziaWG по запросу контроллера; установка, настройка, API |
 | [SECURITY.md](SECURITY.md) | модель безопасности, сообщения об уязвимостях |

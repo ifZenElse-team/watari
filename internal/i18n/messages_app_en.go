@@ -176,6 +176,7 @@ func init() {
 		"cli.warning":                   "warning: {warning}",
 		"cli.path_warning":              "{path}: warning: {warning}",
 		"cli.check.ok":                  "configuration is valid; instance {instance}, {n} {n:upstream|upstreams}",
+		"cli.check.managed":             "managed: the key comes from the controller, no key file to check",
 		"cli.check.unreadable":          "{path}: unreadable: {error}",
 		"cli.check.invalid":             "{path}: invalid: {error}",
 		"cli.check.valid":               "{path}: valid, {key}",

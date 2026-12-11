@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ifZenElse-team/watari/bannin/internal/compat/clientv020"
+	"github.com/ifZenElse-team/watari/bannin/internal/compat/testdata/clientv020"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
 )
 

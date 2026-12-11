@@ -84,7 +84,7 @@ func TestReconcileRejectsUnsafeSecurityContext(t *testing.T) {
 		t.Fatalf("condition: %+v", c)
 	}
 	if api.get(path("apps", "statefulsets", "egress")) != nil || api.get(path("apps", "deployments", "egress-controller")) != nil ||
-		api.get(path("", "configmaps", "egress-config")) != nil {
+		api.get(path("", "configmaps", cmName("egress-config"))) != nil {
 		t.Fatal("objects of a rejected Egress were applied")
 	}
 	warned := false
@@ -98,11 +98,12 @@ func TestReconcileRejectsUnsafeSecurityContext(t *testing.T) {
 	}
 
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	allow := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: "example.com/egress:v1.6.0",
+	allow := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: testImage,
 		ControllerRole: "egress-operator-controller", Identity: "op-0", AllowUnsafeSecurityContext: true,
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
+	allow.synced[""] = true // reconciled by hand: the watch scope counts as listed
 	if _, err := allow.reconcile(t.Context(), "egress", "egress"); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,8 @@ func init() {
 	register(EN, "operator", map[string]string{
 		// Reconciliation result (Reconciled condition).
 		"op.reconciled":         "objects created and brought in line with spec (generation {generation})",
+		"op.reconciled.copies":  "objects created and brought in line with spec (generation {generation}); the instances that are not on the target version yet keep the configuration written for their version, so spec changes reach them when the rollout replaces them (see status.rollout)",
+		"op.reconciled.ctl":     "objects created and brought in line with spec (generation {generation}); the controller replicas of the previous version keep the configuration written for their version until the Deployment replaces them",
 		"op.invalid_spec":       "spec rejected: {error}",
 		"op.apply_failed":       "{kind} {name} not applied: {error}",
 		"op.owned_by_other":     "{kind} {name} already belongs to another object ({owner}); leaving it alone. Rename the Egress or delete the object",

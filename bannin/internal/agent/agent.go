@@ -552,7 +552,10 @@ func (a *Agent) recordDrift(r *convergeResult, err error) {
 // after_last (default) — "highest used + 1", like the Amnezia app ("last in
 // the file + 1"), and the section is placed so that the highest address stays
 // last in the file (amnezia.InsertPeer): the app will not give a person an
-// address already in use. Holes left by deleted clients are not reused.
+// address already in use. Holes left by deleted clients are not reused while
+// there is an address above the highest used one; when there is none, the
+// lowest free address is taken (a section with a lower address goes before
+// the last [Peer], so the highest address still stays last in the file).
 // lowest_free — the lowest free address (holes are reused; safe only if
 // people do not create clients with the app on this server).
 func (a *Agent) allocate(st *state.State, s *snapshot, forSlot string) (netip.Addr, error) {
@@ -602,6 +605,13 @@ func (a *Agent) allocate(st *state.State, s *snapshot, forSlot string) (netip.Ad
 	}
 	bc := broadcast(subnet)
 	for ad := start; subnet.Contains(ad) && ad != bc; ad = ad.Next() {
+		if !used[ad] {
+			return ad, nil
+		}
+	}
+	// Nothing above the highest used address: wrap around instead of
+	// refusing with a pool that still has holes.
+	for ad := first; ad.Less(start) && subnet.Contains(ad) && ad != bc; ad = ad.Next() {
 		if !used[ad] {
 			return ad, nil
 		}

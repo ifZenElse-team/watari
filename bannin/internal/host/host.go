@@ -7,7 +7,7 @@
 // container a shell is used only for two constant scripts (reading a file and
 // a conditional atomic file write); inputs are never interpolated into the
 // script text but passed as positional parameters — and those are only paths
-// from the agent config and a checksum computed by the agent. Keys and
+// from the agent config and checksums computed by the agent. Keys and
 // addresses are validated before every call.
 package host
 
@@ -32,6 +32,8 @@ type Host interface {
 	// WriteFile atomically replaces a file (temporary file + fsync + rename) only
 	// if the current content has sha256 expect (AbsentSHA: the file must not
 	// exist). Otherwise it returns ErrChanged and leaves the file untouched.
+	// The content is verified inside the container before the replace: a
+	// stream cut on the way never becomes the file (ErrIncomplete).
 	WriteFile(ctx context.Context, path string, data []byte, expect string) error
 	// Dump returns the output of `awg show <if> dump`.
 	Dump(ctx context.Context) ([]byte, error)
@@ -52,6 +54,9 @@ var (
 	ErrNotExist = errors.New("file does not exist")
 	// ErrChanged: the file changed between read and write (a person or the Amnezia app).
 	ErrChanged = errors.New("file changed by another process")
+	// ErrIncomplete: the new content did not reach the container whole (the
+	// stream was cut); the file is untouched.
+	ErrIncomplete = errors.New("new content arrived incomplete, file left untouched")
 	// ErrUnavailable: the container or Docker is unavailable.
 	ErrUnavailable = errors.New("amnezia container unavailable")
 )

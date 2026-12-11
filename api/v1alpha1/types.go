@@ -318,10 +318,12 @@ type ServiceSpec struct {
 
 // NetworkPolicySpec controls who may reach the proxy and the service ports.
 type NetworkPolicySpec struct {
-	// Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from "from" (and this Egress's controller); the instances' service port only from the controller; the controller's service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).
+	// Create NetworkPolicies for the instances and the controller (yes by default): the proxy only from this Egress's own namespace (allowSameNamespace), from "from" and from this Egress's controller; the instances' service port only from the controller; the controller's service port only from its replicas and the operator namespace; the metrics port (metrics.enabled) only from metrics.from. Turn off only if the CNI does not support NetworkPolicy (the service ports are then open to every pod in the cluster).
 	Enabled *bool `json:"enabled,omitempty" egress:"default=true"`
-	// Who may reach the proxy (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). Empty: only pods in this Egress's namespace.
+	// Who may reach the proxy besides this Egress's own namespace (NetworkPolicyPeer: namespaceSelector, podSelector, ipBlock). The peers are added to the own namespace (allowSameNamespace); they do not replace it.
 	From []Object `json:"from,omitempty" egress:"preserve;maxItems=64"`
+	// Pods of this Egress's own namespace may reach the proxy (yes by default). false: only the peers in "from" (and this Egress's controller).
+	AllowSameNamespace *bool `json:"allowSameNamespace,omitempty" egress:"default=true"`
 }
 
 // RolloutSpec describes the rollout of a new version.

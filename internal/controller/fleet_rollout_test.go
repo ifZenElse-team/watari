@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/ifZenElse-team/watari/internal/app"
 	"slices"
 	"strings"
 	"testing"
@@ -338,4 +339,94 @@ func TestVersionLabelLanguages(t *testing.T) {
 	if got := ri.In(i18n.RU).Target.Version; got != versionMsg(tpl).In(i18n.RU) {
 		t.Errorf("rollout target: %q", got)
 	}
+}
+
+// An instance pod of the released version is deleted (by hand, by a drain)
+// and its set recreates it from the same template: that is a restart of an
+// instance, not a rollout. The rollout stays idle/done, nothing is
+// "promoted" or "verified", the history gets no entry — in both sets, and
+// also for a controller that does not remember the last rollout (started
+// after it).
+func TestRecreatedPodOfReleasedVersionIsNotARollout(t *testing.T) {
+	for _, tt := range []struct {
+		name, extra, pod string
+		replicas         int32
+	}{
+		{"daemonset", dsMode, "egress-node-n2", 0},
+		{"statefulset", fixed3, "egress-1", 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newFleetEnv(t, tt.replicas, tt.extra, []string{"n1", "n2", "n3"}, fleetNames)
+			e.kube.readyNow = true
+			settled := func(r Report) bool {
+				return len(healthyCopies(r)) == 3 && (r.Rollout.Phase == RolloutIdle || r.Rollout.Phase == RolloutDone)
+			}
+			r := e.run(30, 10*time.Second, nil, settled)
+			history := len(r.Rollout.History)
+			quiet := func(when string, r Report) {
+				t.Helper()
+				if r.Rollout.Phase != RolloutIdle && r.Rollout.Phase != RolloutDone {
+					t.Fatalf("%s: rollout phase %s (%s)", when, r.Rollout.Phase, r.Rollout.PhaseText)
+				}
+				if slices.ContainsFunc(r.Planned.Changes, func(c PlannedChange) bool { return c.Kind == PlanKindRollout }) {
+					t.Fatalf("%s: a rollout among the planned changes: %+v", when, r.Planned.Changes)
+				}
+				if len(r.Rollout.History) != history {
+					t.Fatalf("%s: rollout history grew: %+v", when, r.Rollout.History[0])
+				}
+			}
+			// The pod is terminating (kubectl delete pod).
+			at := e.tc.clk.Now()
+			e.kube.updatePod(tt.pod, func(p *kPod) { p.Metadata.DeletionTimestamp = &at })
+			quiet("pod terminating", e.step())
+			// It is gone and recreated; the next minutes are an ordinary start.
+			e.kube.finalize(tt.pod)
+			for i := range 12 {
+				quiet("after the pod was recreated", e.step())
+				e.tc.clk.Add(20 * time.Second)
+				_ = i
+			}
+			if r := e.step(); !settled(r) {
+				t.Fatalf("not settled: %v, rollout %s", healthyCopies(r), r.Rollout.Phase)
+			}
+		})
+	}
+}
+
+// All controller replicas restart in the middle of a rollout. The canary is
+// older than verify_timeout and its tunnel came back less than the soak time
+// ago. The new process does not remember that the canary had passed
+// verification; it must not declare the rollout stopped at once: the canary
+// is verified again from the moment this process first saw it.
+func TestRolloutRestartMidRolloutDoesNotStop(t *testing.T) {
+	e := newRolloutEnv(t, "")
+	e.setVersion("v2", fixAntiAffinity)
+	e.run(40, 20*time.Second, rolloutInvariant(t, 2), func(r Report) bool { return r.Rollout.Phase == RolloutWaiting })
+	e.tc.clk.Add(time.Hour) // far beyond verify_timeout
+
+	// The canary's tunnels have just come back (a flap within the soak time).
+	flap := e.tc.clk.Now().Add(-10 * time.Second)
+	e.inst["egress-2"].set(func(r *app.StatusReport) {
+		for i := range r.Upstreams {
+			r.Upstreams[i].Since = flap
+		}
+	})
+	e2 := e.cloneController()
+	r := e2.step()
+	if r.Rollout.Phase == RolloutStopped {
+		t.Fatalf("stopped right after the restart: %s", r.Rollout.PhaseText)
+	}
+	if n := len(e.kube.evictLog()); n != 1 {
+		t.Fatalf("instances touched after the restart: %v", e.kube.evictLog())
+	}
+	// Once the soak time has passed again the rollout waits for promotion as before.
+	r = e2.run(30, 20*time.Second, func(r Report) {
+		if r.Rollout.Phase == RolloutStopped {
+			t.Fatalf("stopped: %s", r.Rollout.PhaseText)
+		}
+	}, func(r Report) bool { return r.Rollout.Phase == RolloutWaiting })
+	if len(e.kube.evictLog()) != 1 {
+		t.Fatalf("instances touched: %v", e.kube.evictLog())
+	}
+	_ = r
 }

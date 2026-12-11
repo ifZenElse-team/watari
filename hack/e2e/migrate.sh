@@ -46,7 +46,9 @@ wait_for 420 "operator took over the objects: canary on the new template, awaiti
 [ "$(K -n $MNS get egress egress -o jsonpath='{.status.conditions[?(@.type=="Reconciled")].status}')" = True ] || fail "Reconciled is not True (objects not taken over)"
 [ "$(uid sts/egress)" = "$STS_UID" ] && [ "$(uid ds/egress-node)" = "$DS_UID" ] || fail "StatefulSet or DaemonSet recreated instead of taken over"
 echo "  StatefulSet and DaemonSet are the same objects (same uids); owners now:"
-for o in sts/egress ds/egress-node deploy/egress-controller cm/egress-config svc/egress pdb/egress; do
+# The file-based ConfigMaps egress-config and egress-controller-config are not taken over: the operator writes its own
+# (the name carries its configuration generation), the pods of the previous template keep reading the old ones.
+for o in sts/egress ds/egress-node deploy/egress-controller "cm/$(K -n $MNS get sts egress -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" svc/egress pdb/egress; do
   printf '    %-26s %s\n' "$o" "$(K -n $MNS get $o -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')"
 done
 K -n $MNS annotate egress egress "$GROUP/promote=$TAG1" --overwrite

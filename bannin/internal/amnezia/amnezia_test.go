@@ -277,3 +277,47 @@ func FuzzParseTable(f *testing.F) {
 		}
 	})
 }
+
+// Replacing a section keeps a comment a person wrote above the next one
+// (for the parser it is the tail of the replaced section).
+func TestApplyReplaceKeepsTrailingComment(t *testing.T) {
+	addr := netip.MustParseAddr("10.8.1.9")
+	for name, tc := range map[string]struct{ in, want string }{
+		"comment above the next section": {
+			in:   "[Interface]\nA = 1\n\n[Peer]\nPublicKey = old\nAllowedIPs = 10.8.1.2/32\n\n# Bob's phone\n; second line\n[Peer]\nPublicKey = bob\nAllowedIPs = 10.8.1.3/32\n",
+			want: "[Interface]\nA = 1\n\n[Peer]\nPublicKey = new\nAllowedIPs = 10.8.1.9/32\n\n# Bob's phone\n; second line\n[Peer]\nPublicKey = bob\nAllowedIPs = 10.8.1.3/32\n",
+		},
+		"comment right after the keys, blank line after it": {
+			in:   "[Peer]\nPublicKey = old\nAllowedIPs = 10.8.1.2/32\n# note\n\n[Peer]\nPublicKey = bob\n",
+			want: "[Peer]\nPublicKey = new\nAllowedIPs = 10.8.1.9/32\n\n# note\n\n[Peer]\nPublicKey = bob\n",
+		},
+		"comments between the keys belong to the section and go": {
+			in:   "[Peer]\n# mine\nPublicKey = old\nAllowedIPs = 10.8.1.2/32\n\n[Peer]\nPublicKey = bob\n",
+			want: "[Peer]\nPublicKey = new\nAllowedIPs = 10.8.1.9/32\n\n[Peer]\nPublicKey = bob\n",
+		},
+		"last section of the file": {
+			in:   "[Peer]\nPublicKey = old\nAllowedIPs = 10.8.1.2/32\n\n# the end",
+			want: "[Peer]\nPublicKey = new\nAllowedIPs = 10.8.1.9/32\n\n# the end",
+		},
+	} {
+		c := ParseConf([]byte(tc.in))
+		idx := -1
+		for _, i := range c.Peers() {
+			if c.Sections[i].PublicKey() == "old" {
+				idx = i
+			}
+		}
+		repl := PeerSection("new", "", addr)
+		out := c.Apply(Edit{Replace: map[int]Section{idx: repl}})
+		if got := string(out.Bytes()); got != tc.want {
+			t.Errorf("%s:\n%q\nwant\n%q", name, got, tc.want)
+		}
+		if len(repl.Lines) != 4 {
+			t.Errorf("%s: the replacement passed in was modified", name)
+		}
+		own := func(pub string) bool { return pub == "old" || pub == "new" }
+		if !SameForeign(c, ParseConf(out.Bytes()), own) {
+			t.Errorf("%s: foreign sections changed", name)
+		}
+	}
+}

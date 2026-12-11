@@ -257,7 +257,8 @@ func Stamp(path string) string {
 }
 
 // ClientFile renders a file for the clients directory: one client and,
-// optionally, the addresses it connects from.
+// optionally, the addresses it connects from — its own allowed_sources, so
+// its key is accepted from them only.
 func ClientFile(cl Client, sources []string) ([]byte, error) {
 	type entry struct {
 		Name     string   `yaml:"name,omitempty"`
@@ -266,13 +267,13 @@ func ClientFile(cl Client, sources []string) ([]byte, error) {
 		Pins     []string `yaml:"public_key_sha256,omitempty"`
 		Clusters []string `yaml:"clusters"`
 		MaxSlots int      `yaml:"max_slots,omitempty"`
+		Sources  []string `yaml:"allowed_sources,omitempty"`
 	}
 	doc := struct {
-		Clients []entry  `yaml:"clients"`
-		Sources []string `yaml:"allowed_sources,omitempty"`
+		Clients []entry `yaml:"clients"`
 	}{
-		Clients: []entry{{Name: cl.Name, URI: cl.URI, CN: cl.CN, Pins: cl.PublicKeySHA256, Clusters: cl.Clusters, MaxSlots: cl.MaxSlots}},
-		Sources: sources,
+		Clients: []entry{{Name: cl.Name, URI: cl.URI, CN: cl.CN, Pins: cl.PublicKeySHA256, Clusters: cl.Clusters, MaxSlots: cl.MaxSlots,
+			Sources: append(append([]string(nil), cl.Sources...), sources...)}},
 	}
 	var buf bytes.Buffer
 	buf.WriteString("# Written by `bannin client add`; replace it with `bannin client add -update`,\n# remove it with `bannin client remove`. The service applies changes by itself.\n")

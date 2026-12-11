@@ -29,6 +29,11 @@ var (
 	// AnnFingerprint is the client key fingerprint on the Secret the operator
 	// created.
 	AnnFingerprint = apigroup.Key("key-fingerprint")
+	// AnnPreviousConfigs, on the StatefulSet and the Deployment, lists the
+	// ConfigMaps that earlier pod templates of the object mounted and that
+	// pods started from them may still read (comma-separated). The operator
+	// deletes them once no such pod is left (configs.go).
+	AnnPreviousConfigs = apigroup.Key("previous-configs")
 )
 
 const (
@@ -63,6 +68,9 @@ type names struct {
 	ns, egress string
 }
 
+// copiesConfig and controllerConfig are the bases of the ConfigMap names: the
+// operator writes <base>-<config generation> (configs.go); the bare base is
+// the name operators before 1.8 used.
 func (n names) copies() string             { return n.egress }
 func (n names) daemonSet() string          { return n.egress + "-node" }
 func (n names) copiesConfig() string       { return n.egress + "-config" }

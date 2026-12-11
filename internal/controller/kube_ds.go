@@ -140,7 +140,12 @@ func splitList(s string) []string {
 // templateHash is the hash of a pod template (canonical JSON: sorted keys),
 // 16 characters. It changes with any edit of the template in git (image,
 // variables, volumes...).
-func templateHash(raw json.RawMessage) string {
+func templateHash(raw json.RawMessage) string { return TemplateHash(raw) }
+
+// TemplateHash is the hash the rollout report gives as target.template_hash
+// for a StatefulSet pod template as the API returns it: the operator
+// compares the two to know which template the report speaks of.
+func TemplateHash(raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}

@@ -65,6 +65,7 @@ func runOperator(args []string, errOut io.Writer) int {
 		_, _ = fmt.Fprintln(errOut, i18n.T(l, "op.cli.no_image"))
 		return 2
 	}
+	o.Version = app.Version
 	o.WatchNamespaces = splitNamespaces(*watch)
 	if o.ControllerRole == "" {
 		_, _ = fmt.Fprintln(errOut, i18n.T(l, "op.cli.controller_role_required"))

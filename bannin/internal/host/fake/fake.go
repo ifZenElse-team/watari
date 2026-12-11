@@ -60,6 +60,9 @@ type Container struct {
 	// BeforeWrite is called between the agent's read and the checksum check in
 	// WriteScript — the point where a person or the Amnezia app may change the file.
 	BeforeWrite func(c *Container, path string)
+	// CutStdin, when set, replaces what WriteScript receives on stdin (a
+	// stream cut on the way into the container).
+	CutStdin func(path string, data []byte) []byte
 	// Fail makes a command fail: return an error instead of running it.
 	Fail func(argv []string) error
 	// AfterRun is called after a successful command (e.g. to "crash" the process between steps).
@@ -215,8 +218,14 @@ func (c *Container) run(argv []string, stdin []byte) ([]byte, error) {
 			return nil, exitErr(44, "")
 		}
 		return slices.Clone(b), nil
-	case len(cmd) == 6 && cmd[0] == "sh" && cmd[1] == "-c" && cmd[2] == host.WriteScript && cmd[3] == "sh":
-		path, want := cmd[4], cmd[5]
+	case len(cmd) == 7 && cmd[0] == "sh" && cmd[1] == "-c" && cmd[2] == host.WriteScript && cmd[3] == "sh":
+		path, want, sum := cmd[4], cmd[5], cmd[6]
+		if cut := c.CutStdin; cut != nil {
+			stdin = cut(path, stdin)
+		}
+		if sha(stdin) != sum {
+			return nil, exitErr(46, "")
+		}
 		if hook := c.BeforeWrite; hook != nil {
 			hook(c, path)
 		}

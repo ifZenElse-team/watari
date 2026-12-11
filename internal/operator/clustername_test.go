@@ -51,7 +51,7 @@ func TestValidClusterName(t *testing.T) {
 
 func appliedControllerConfig(t *testing.T, api *fakeAPI, ns, name string) string {
 	t.Helper()
-	cm := api.get(nsPath(ns, "", "configmaps", name+"-controller-config"))
+	cm := api.get(nsPath(ns, "", "configmaps", cmName(name+"-controller-config")))
 	if cm == nil {
 		t.Fatalf("%s/%s: no controller config", ns, name)
 	}

@@ -39,7 +39,9 @@ import (
 // as `bannin client add` (config.AddClient): the whole configuration is
 // validated with the new file in place, so a taken cluster or name fails and
 // leaves the token unused. Then the token is marked used and the config is
-// reloaded at once, so the caller can use the API on the same connection.
+// reloaded at once, so the caller can use the API on the same connection. If
+// that reload fails, the registration is taken back (the client file is
+// removed, the token is valid again) and the caller may simply retry.
 
 // joinPath is the only path an unknown client may call.
 const joinPath = "/" + client.APIVersion + "/join"
@@ -223,8 +225,21 @@ func (srv *Server) serveJoin(w http.ResponseWriter, r *http.Request, cfg *config
 	j.cache.Invalidate()
 	// Apply now: the caller continues on this connection as a known client.
 	if err := j.opt.Reload("join"); err != nil {
-		srv.log.Error("join: the client file is written and the token is used, but the config was not applied",
-			"file", written, "token_id", tok.ID, "error", err.Error())
+		// Take the registration back, so that the caller's retry finds the
+		// token valid instead of a token used up by a client that never came
+		// into effect. If that fails, the file stays and the config poll
+		// applies it once the cause is gone (Reloader retries a failed reload).
+		rolledBack := false
+		if rerr := os.Remove(written); rerr != nil && !errors.Is(rerr, iofs.ErrNotExist) {
+			srv.log.Error("join: cannot remove the client file of a failed registration", "file", written, "error", rerr.Error())
+		} else if ok, uerr := j.opt.Tokens.Unredeem(r.Context(), tok.ID, pin.String()); uerr != nil {
+			srv.log.Error("join: cannot make the token valid again; issue a new one", "token_id", tok.ID, "error", uerr.Error())
+		} else {
+			rolledBack = ok
+		}
+		j.cache.Invalidate()
+		srv.log.Error("join: the config was not applied", "file", written, "token_id", tok.ID,
+			"rolled_back", rolledBack, "error", err.Error())
 		fail(http.StatusInternalServerError, client.CodeInternal, "config not applied", tok.ID, i18n.M("agent.internal"))
 		return
 	}

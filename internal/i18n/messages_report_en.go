@@ -34,6 +34,8 @@ func init() {
 		"report.issue.discovery_error":         "instance discovery: {error}",
 		"report.issue.discovery_no_names":      "instance names were not obtained from DNS (until its first answer an instance is shown by its address): {error}",
 		"report.issue.config_error":            "the new controller configuration is not applied: {error}",
+		"report.issue.config_unknown_keys":     "the controller configuration has keys this version of the controller does not know: {keys}; they are ignored, the rest is applied (the configuration was written for a newer version)",
+		"report.issue.instance_unknown_keys":   "instances {instances} ignore configuration keys their version does not know: {keys} (the configuration was written for a newer version; the rest is applied)",
 		"report.issue.no_instances":            "no instance found",
 		"report.issue.no_instances_error":      "no instance found ({error})",
 		"report.issue.no_instances_reachable":  "no instance is answering",

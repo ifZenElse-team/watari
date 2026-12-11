@@ -6,7 +6,7 @@
 go build ./cmd/watari
 go test -race -count=3 ./...        # unit tests; no VPN network needed
 go generate ./...                   # CRD and chart templates from api/v1alpha1 (a test compares them)
-hack/chart-test.sh                  # helm lint, helm template (golden), kubeconform
+hack/chart-test.sh                  # helm lint, helm template (golden), kubeconform, rejected values, package
 hack/third-party-licenses.sh        # THIRD_PARTY_LICENSES/ from the build modules
 hack/e2e-k3d.sh                     # end-to-end run on a clean k3d cluster (docs/operator.md)
 ```

@@ -121,6 +121,104 @@ The config split over files and a command to register a client (README,
   before, such a command left a `state.json` that the service user could not
   read.
 
+Fixes after the code and security review:
+
+- **Fixed: a join could use the token up and leave the controller
+  unregistered.** When the config reload right after `POST /v1/join` failed,
+  the agent answered 500 with the token already marked used, and every retry
+  got `invalid_join_token`. Now the registration is taken back (the client
+  file is removed, the token is valid again) and the retry goes through.
+- **Fixed: a config that could not be applied was never tried again** until
+  its files changed, even when the cause was outside them (a certificate
+  file of a new `tls` section that is not there yet, a file that could not
+  be read). The poll (every 10 s) now retries such a config and reports the
+  same failure once, not every interval; the log record has `retry: true`. A
+  file that is wrong in itself is still reported once and waits for an edit.
+- **Fixed: a server file could be replaced with a cut copy.** The write
+  script moved whatever arrived on its stdin into place; if the `docker exec`
+  client died mid-stream (timeout, service stop), `awg0.conf` or
+  `clientsTable` could be left truncated. The script now gets the sha256 of
+  the new content and verifies the temporary file before the rename; on a
+  mismatch nothing is written (the change is finished by reconciliation).
+- **Fixed: `allocation: after_last` refused new slots with a nearly empty
+  pool.** Once the highest address of the subnet was in use, every new slot
+  got `address_pool_exhausted`. The allocation now wraps around and takes the
+  lowest free address; the section with the highest address still stays last
+  in `awg0.conf`.
+- **Fixed: rewriting an own `[Peer]` section dropped a hand-written comment
+  above the next section** (for the parser the comment is the tail of the
+  agent's section). A replaced section — a key replacement, a repaired
+  mismatch — now keeps the lines after its last key. A deleted section still
+  takes them with it.
+- **The log of connections from addresses outside `allowed_sources` is
+  bounded.** It was one `WARN` per TCP connection on a public port. Now the
+  first connection of an address within a minute is a record
+  (`rejected: source address not allowed`, at most 10 addresses a minute),
+  and the rest is one summary record a minute with `connections` and
+  `sources` counts. `bannin_rejected_total{reason="source"}` still counts
+  every connection.
+- **Fixed: `bannin client remove -delete-slots` deleted the slots before the
+  client**, so a controller that was still running registered them again.
+  The file is now removed first, the command waits for the running service
+  to reload without the client (it reads `bannin_config_reloads_total` on
+  the local port; up to 22 s, no wait when the service is not running) and
+  then deletes the slots. A failed deletion no longer keeps the file: the
+  message names the clusters and the `bannin delete -cluster … -yes` to run.
+- The rate limiters (per client, and per address for join attempts) no
+  longer forget every bucket once they hold 1000 of them — which gave every
+  caller a fresh burst; the bucket used longest ago is evicted instead.
+- **New config key `clients[].allowed_sources`**: the CIDRs one client
+  connects from. The connection filter admits `allowed_sources` and the
+  lists of all clients; on every request the address is checked for the
+  identified client — a client with a list of its own is accepted only from
+  it, any other client only from the common list (`403 forbidden_source`,
+  log `rejected: source address not allowed for this client`,
+  `bannin_rejected_total{reason="client_source"}`). Before, the key of one
+  client was accepted from the addresses listed for another. A config
+  without the key behaves as before. The common `allowed_sources` may now be
+  empty when every client has its own.
+- **Behaviour change for new registrations:** `bannin client add -source`
+  and a join token write the addresses as the client's own
+  `allowed_sources` (inside the client entry) instead of a top-level
+  `allowed_sources` of the file, so the new client is confined to them.
+  Files written earlier keep working with their previous meaning; rewrite
+  one with `bannin client add … -update` to confine its client.
+  `bannin client list -json` shows `allowed_sources` of a client.
+- `bannin check` and the service log at start warn when several clients
+  share the server and some have no `max_slots` (one of them can take every
+  slot of `peers.max_slots`). The default is unchanged.
+- **`install.sh` verifies the release signature.** `SHA256SUMS` of a release
+  is signed with cosign (keyless) by the release workflow;
+  `SHA256SUMS.sigstore.json` is the signature. With `cosign` installed the
+  script runs `cosign verify-blob` against the workflow identity at the tag
+  of the version and stops on a signature that does not verify or on a
+  downloaded release without the signature file. Without `cosign` it prints
+  a loud warning with the command to verify by hand and goes on; `-S`
+  (`BANNIN_REQUIRE_SIGNATURE=1`) makes the signature mandatory. For another
+  download source the signer is given with `-I` (`BANNIN_SIGNER_IDENTITY`,
+  `BANNIN_SIGNER_ISSUER`); without it the script warns that nothing was
+  verified. `-d DIR` takes `SHA256SUMS.sigstore.json` from the directory
+  when it is there.
+- **Fixed: `install.sh` could send a download token to another host.** With
+  `-t` and a header other than `Authorization` (`-H PRIVATE-TOKEN`,
+  `-H DEPLOY-TOKEN`) curl carried the header along a redirect to a different
+  host. With a token the script now follows redirects itself and sends the
+  header only to the host and port of the download URL; redirects to
+  non-HTTPS addresses are refused.
+- `install.sh` says clearly that pre-release versions (`1.2.3-rc.1`) are not
+  installed by it (the rule itself is unchanged).
+- Go package `client`: optional `TLSOptions.CheckEvery` — how often, at
+  most, the certificate, CA and pins files are looked at for changes
+  (default 2 s, as before).
+- Tests: the certificate reload test asserted nothing after a broken file
+  (now: the previous certificate is still served); the reload and key
+  rotation tests no longer sleep for the real 2 s and 5 s periods; package
+  `internal/state` has tests; the frozen copies of the v0.1.0 and v0.2.0
+  clients are built only for tests.
+- SECURITY.md: vulnerabilities are reported through GitHub private
+  vulnerability reporting of the repository; the section about release
+  integrity describes the signature and how to verify it.
+
 ### Added
 
 - `LICENSE`: the project is released under the MIT license.
@@ -174,7 +272,7 @@ The config split over files and a command to register a client (README,
   two `clients[]` entries (see above); behavior is otherwise unchanged except
   the language of human-readable output (see above).
 - The protocol is unchanged; v0.1.0 and v0.2.0 clients keep working (tested
-  with frozen copies of the v0.1.0 and v0.2.0 clients, `internal/compat`).
+  with frozen copies of the v0.1.0 and v0.2.0 clients, `internal/compat/testdata`).
 
 ## [0.2.0] — 2026-12-09
 

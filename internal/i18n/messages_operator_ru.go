@@ -5,6 +5,8 @@ func init() {
 	register(RU, "operator", map[string]string{
 		// Reconciliation result (Reconciled condition).
 		"op.reconciled":         "объекты созданы и приведены к spec (generation {generation})",
+		"op.reconciled.copies":  "объекты созданы и приведены к spec (generation {generation}); копии, которые ещё не на целевой версии, работают с конфигурацией, написанной для их версии: изменения spec дойдут до них, когда выпуск версии их заменит (см. status.rollout)",
+		"op.reconciled.ctl":     "объекты созданы и приведены к spec (generation {generation}); копии контроллера предыдущей версии работают с конфигурацией, написанной для их версии, пока Deployment их не заменит",
 		"op.invalid_spec":       "spec не принят: {error}",
 		"op.apply_failed":       "{kind} {name} не применён: {error}",
 		"op.owned_by_other":     "{kind} {name} уже принадлежит другому объекту ({owner}) — не трогаю; переименуйте Egress или удалите объект",

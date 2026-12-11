@@ -1,0 +1,124 @@
+{{- $op := include "egress.operator" . -}}
+{{- define "egress.scrapeEndpoint" -}}
+- port: metrics
+  interval: {{ .interval }}
+  {{- with .scrapeTimeout }}
+  scrapeTimeout: {{ . }}
+  {{- end }}
+  {{- with .relabelings }}
+  relabelings:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .metricRelabelings }}
+  metricRelabelings:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- with .Values.metrics.serviceMonitor }}
+{{- if .enabled }}
+# The operator's own metrics (egress_operator_*).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $op }}
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if and .namespace (ne .namespace $.Release.Namespace) }}
+  namespaceSelector:
+    matchNames: [{{ $.Release.Namespace }}]
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "egress.selector" $ | nindent 6 }}
+  endpoints:
+    {{- include "egress.scrapeEndpoint" . | nindent 4 }}
+---
+{{- end }}
+{{- end }}
+{{- with .Values.metrics.podMonitor }}
+{{- if .enabled }}
+# Controllers and instances of the Egress objects with spec.metrics.enabled:
+# pods created by the operator that have the port "metrics" (9091). The
+# target label app_kubernetes_io_instance is the name of the Egress object.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ $op }}-egresses
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    {{- if eq (include "egress.watchMode" $) "all" }}
+    any: true
+    {{- else }}
+    matchNames:
+      {{- range splitList "," (include "egress.watchNamespaces" $) }}
+      - {{ . }}
+      {{- end }}
+    {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/managed-by: egress-operator
+      app.kubernetes.io/part-of: egress
+    matchExpressions:
+      - {key: app.kubernetes.io/name, operator: In, values: [egress, egress-controller]}
+  podTargetLabels: [app.kubernetes.io/instance, app.kubernetes.io/name]
+  podMetricsEndpoints:
+    {{- include "egress.scrapeEndpoint" . | nindent 4 }}
+---
+{{- end }}
+{{- end }}
+{{- with .Values.metrics.prometheusRule }}
+{{- if .enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $op }}
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: watari
+      rules:
+        # egress_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
+        - alert: WatariEgressVerdict
+          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2
+          for: {{ .for.verdict }}
+          labels:
+            severity: {{ .severity.verdict }}
+          annotations:
+            summary: {{ "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the verdict is critical or unknown" | quote }}
+            description: {{ printf "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than %s: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}" .for.verdict | quote }}
+        - alert: WatariRolloutWaitingPromotion
+          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1
+          for: {{ .for.promotion }}
+          labels:
+            severity: {{ .severity.promotion }}
+          annotations:
+            summary: {{ "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the rollout waits for promotion" | quote }}
+            description: {{ printf "The canary instance has been verified and the rollout has waited for promotion for more than %s; the command is in status.rollout.hint of the object" .for.promotion | quote }}
+        # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
+        - alert: WatariOperatorNoLeader
+          expr: (sum(egress_operator_leader{namespace={{ $.Release.Namespace | quote }}, job={{ $op | quote }}}) or vector(0)) < 1
+          for: {{ .for.leader }}
+          labels:
+            severity: {{ .severity.leader }}
+          annotations:
+            summary: {{ printf "watari operator %s/%s has no leader" $.Release.Namespace $op | quote }}
+            description: {{ printf "No operator replica has been the leader for more than %s: Egress objects are not reconciled (the proxies keep working)" .for.leader | quote }}
+---
+{{- end }}
+{{- end }}

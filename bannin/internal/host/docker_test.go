@@ -1,9 +1,15 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +49,8 @@ func TestDockerArgv(t *testing.T) {
 		{"/usr/bin/docker", "exec", "amnezia-awg2", "awg", "set", "awg0", "peer", pub, "preshared-key", "/dev/null", "allowed-ips", "10.8.1.5/32"},
 		{"/usr/bin/docker", "exec", "amnezia-awg2", "awg", "set", "awg0", "peer", pub, "remove"},
 		{"/usr/bin/docker", "exec", "amnezia-awg2", "sh", "-c", host.ReadScript, "sh", "/opt/amnezia/awg/awg0.conf"},
-		{"/usr/bin/docker", "exec", "-i", "amnezia-awg2", "sh", "-c", host.WriteScript, "sh", "/opt/amnezia/awg/awg0.conf", "absent"},
+		{"/usr/bin/docker", "exec", "-i", "amnezia-awg2", "sh", "-c", host.WriteScript, "sh", "/opt/amnezia/awg/awg0.conf", "absent",
+			"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"}, // sha256("x")
 		{"/usr/bin/docker", "exec", "amnezia-awg2", "awg", "show", "awg0", "dump"},
 	}
 	if len(r.calls) != len(want) {
@@ -121,6 +128,10 @@ func TestClassifyAndDetect(t *testing.T) {
 	if err := d.WriteFile(ctx, "/x", []byte("a"), host.AbsentSHA); !errors.Is(err, host.ErrChanged) {
 		t.Fatalf("exit code 45 → ErrChanged: %v", err)
 	}
+	r.err = &host.ExitError{Code: 46}
+	if err := d.WriteFile(ctx, "/x", []byte("a"), host.AbsentSHA); !errors.Is(err, host.ErrIncomplete) || errors.Is(err, host.ErrChanged) {
+		t.Fatalf("exit code 46 → ErrIncomplete: %v", err)
+	}
 
 	fk := fake.New()
 	res := &host.DockerResolver{Exec: fk, DockerCmd: "docker", Pattern: mustRe("^amnezia-awg"), AWGCmd: "awg",
@@ -137,4 +148,121 @@ func TestClassifyAndDetect(t *testing.T) {
 	if _, err := res.Resolve(ctx); !errors.Is(err, host.ErrUnavailable) {
 		t.Fatalf("container not running: %v", err)
 	}
+}
+
+func hexSHA(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// A stream cut on the way into the container (the docker client killed by a
+// timeout: cat sees an ordinary end of input) must not replace the file.
+func TestWriteFileCutStream(t *testing.T) {
+	fk := fake.New("alice")
+	d := &host.Docker{Exec: fk, DockerCmd: "docker", Container: fake.Name, Interface: fake.Iface, AWGCmd: "awg"}
+	ctx := context.Background()
+	old, err := d.ReadFile(ctx, fake.ConfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := append(bytes.Clone(old), []byte("# more\n")...)
+	fk.CutStdin = func(_ string, b []byte) []byte { return b[:len(b)/2] }
+	if err := d.WriteFile(ctx, fake.ConfPath, next, hexSHA(old)); !errors.Is(err, host.ErrIncomplete) {
+		t.Fatalf("a cut stream: %v", err)
+	}
+	if got, _ := d.ReadFile(ctx, fake.ConfPath); !bytes.Equal(got, old) {
+		t.Fatal("the file changed after a cut stream")
+	}
+	fk.CutStdin = nil
+	if err := d.WriteFile(ctx, fake.ConfPath, next, hexSHA(old)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.ReadFile(ctx, fake.ConfPath); !bytes.Equal(got, next) {
+		t.Fatal("the file was not written")
+	}
+}
+
+// The script itself, run by a real sh: whole content replaces the file, cut
+// content and a changed file leave it alone and leave no temporary file.
+func TestWriteScriptInShell(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The container has GNU/busybox sha256sum and stat -c; stand-ins where
+	// the machine running the test has others.
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		if _, err := exec.LookPath("shasum"); err != nil {
+			t.Skip("no sha256sum or shasum")
+		}
+		if err := os.WriteFile(filepath.Join(bin, "sha256sum"), []byte("#!/bin/sh\nexec shasum -a 256 \"$@\"\n"), 0o755); err != nil { // #nosec G306 -- an executable stand-in
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("stat", "-c", "%a", dir).Output(); err != nil || len(out) == 0 { // #nosec G204 -- fixed arguments
+		if err := os.WriteFile(filepath.Join(bin, "stat"), []byte("#!/bin/sh\necho 600\n"), 0o755); err != nil { // #nosec G306 -- an executable stand-in
+			t.Fatal(err)
+		}
+	}
+	f := filepath.Join(dir, "awg0.conf")
+	run := func(stdin []byte, want, sum string) int {
+		t.Helper()
+		cmd := exec.Command(sh, "-c", host.WriteScript, "sh", f, want, sum) // #nosec G204 -- the constant script under test
+		cmd.Env = []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+		cmd.Stdin = bytes.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		var ee *exec.ExitError
+		switch {
+		case errors.As(err, &ee):
+			return ee.ExitCode()
+		case err != nil:
+			t.Fatalf("%v: %s", err, out)
+		}
+		return 0
+	}
+	check := func(want string) {
+		t.Helper()
+		got, err := os.ReadFile(f) // #nosec G304 -- a file of the test
+		if want == "" && os.IsNotExist(err) {
+			got = nil
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("file: %q, want %q", got, want)
+		}
+		if _, err := os.Stat(f + ".peers-tmp"); !os.IsNotExist(err) {
+			t.Fatalf("temporary file left behind: %v", err)
+		}
+	}
+	v1, v2 := []byte("[Interface]\nA = 1\n"), []byte("[Interface]\nA = 1\n\n[Peer]\nB = 2\n")
+	if code := run(v1[:5], host.AbsentSHA, hexSHA(v1)); code != 46 {
+		t.Fatalf("cut content for a new file: exit %d", code)
+	}
+	check("")
+	if code := run(v1, host.AbsentSHA, hexSHA(v1)); code != 0 {
+		t.Fatalf("new file: exit %d", code)
+	}
+	check(string(v1))
+	if code := run(v2[:len(v2)-1], hexSHA(v1), hexSHA(v2)); code != 46 {
+		t.Fatalf("cut content: exit %d", code)
+	}
+	check(string(v1))
+	if code := run(nil, hexSHA(v1), hexSHA(v2)); code != 46 {
+		t.Fatalf("empty stream: exit %d", code)
+	}
+	check(string(v1))
+	if code := run(v2, hexSHA(v2), hexSHA(v2)); code != 45 {
+		t.Fatalf("changed file: exit %d", code)
+	}
+	check(string(v1))
+	if code := run(v2, hexSHA(v1), hexSHA(v2)); code != 0 {
+		t.Fatalf("replace: exit %d", code)
+	}
+	check(string(v2))
 }

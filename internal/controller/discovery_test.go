@@ -247,7 +247,7 @@ func TestReloadOnTheFly(t *testing.T) {
 	wantVerdict(t, tc.cycleNow(t), VerdictDegraded, "1 of 2 visible")
 
 	// An invalid one is not applied, the previous one works, the error is visible.
-	writeConfig(t, tc.path, staticConfig(2, f.addr())+"bogus: 1\n")
+	writeConfig(t, tc.path, staticConfig(2, f.addr())+"verdict: {degrade_on: [bogus]}\n")
 	tc.reloadOnce()
 	r := tc.cycleNow(t)
 	wantVerdict(t, r, VerdictDegraded, "1 of 2 visible")

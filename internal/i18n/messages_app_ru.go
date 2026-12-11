@@ -174,6 +174,7 @@ func init() {
 		"cli.warning":                   "предупреждение: {warning}",
 		"cli.path_warning":              "{path}: предупреждение: {warning}",
 		"cli.check.ok":                  "конфигурация верна; экземпляр {instance}, выходов {n}",
+		"cli.check.managed":             "managed: ключ выдаёт контроллер, файла ключа для проверки нет",
 		"cli.check.unreadable":          "{path}: не читается: {error}",
 		"cli.check.invalid":             "{path}: ошибочен: {error}",
 		"cli.check.valid":               "{path}: верен, {key}",

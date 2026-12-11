@@ -40,6 +40,8 @@ type Server struct {
 	lim   atomic.Pointer[limiter]
 	// join is set by EnableJoin; nil — no join endpoint for unknown clients.
 	join atomic.Pointer[joiner]
+	// rejects is the bounded log of connections closed by the source filter.
+	rejects *rejectLog
 }
 
 // New creates the API (reads the certificates — an error if they are missing or invalid).
@@ -48,7 +50,7 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log)}
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)
 	srv.lim.Store(newLimiter(cfg.Limits.RequestsPerMinute, cfg.Limits.Burst))
@@ -103,7 +105,7 @@ func (l sourceListener) Accept() (net.Conn, error) {
 			return c, nil
 		}
 		l.srv.m.Rejected("source")
-		l.srv.log.Warn("rejected: source address not allowed", "remote", c.RemoteAddr().String())
+		l.srv.rejects.reject(c.RemoteAddr().String(), ap.Addr())
 		_ = c.Close()
 	}
 }
@@ -230,6 +232,17 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// (or its rule was removed a moment ago): do not keep the connection.
 		w.Header().Set("Connection", "close")
 		writeErr(w, lang, http.StatusForbidden, client.CodeUnauthenticated, i18n.M("api.client_not_allowed"))
+		return
+	}
+	// The address must be one this client may use: its own allowed_sources
+	// when it has them, the common list otherwise. The listener lets in the
+	// addresses of every client, so the key of one client would otherwise be
+	// accepted from the addresses of another.
+	if !cfg.ClientSourceAllowed(cl, ap.Addr()) {
+		srv.m.Rejected("client_source")
+		srv.log.Warn("rejected: source address not allowed for this client", "actor", actor, "remote", ap.Addr().String())
+		w.Header().Set("Connection", "close")
+		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
 		return
 	}
 	info := &reqInfo{client: cl, actor: agent.Actor{Identity: actor, Remote: ap.Addr().String(),
