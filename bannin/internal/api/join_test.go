@@ -559,9 +559,12 @@ func TestJoinConcurrent(t *testing.T) {
 			switch {
 			case st == http.StatusOK:
 				won++
-			case st == 0, code == client.CodeInvalidJoinToken, code == client.CodeForbiddenSource:
+			case st == 0, code == client.CodeInvalidJoinToken, code == client.CodeForbiddenSource,
+				st == http.StatusForbidden && code == client.CodeUnauthenticated:
 				// lost the race: the token is used (or, a moment later, no token
-				// opens the door for this address any more)
+				// opens the door for this address any more: an address outside
+				// allowed_sources is refused as a source, one inside it as an
+				// unknown client)
 			default:
 				t.Errorf("HTTP %d %s", st, code)
 			}
