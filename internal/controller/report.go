@@ -71,6 +71,7 @@ const (
 	IssueDiscoveryNoNames      = "discovery_no_names"      // SRV gave no pod names, discovery by addresses
 	IssueControllerConfigError = "controller_config_error" // the new controller configuration is not applied
 	IssueControllerConfigSplit = "controller_config_split" // note: controller replicas have different configurations (they arrive at different times)
+	IssueConfigUnknownKeys     = "config_unknown_keys"     // note: the controller or instances ignore configuration keys their version does not know
 )
 
 // Instance states in the report.
@@ -355,6 +356,9 @@ type InstanceReload struct {
 	OK        bool       `json:"ok"`
 	LastAt    *time.Time `json:"last_at"`
 	LastError string     `json:"last_error"`
+	// UnknownConfigKeys: keys of its configuration the instance does not
+	// know and ignores.
+	UnknownConfigKeys []string `json:"unknown_config_keys,omitempty"`
 }
 
 // InstanceNotify describes the instance's notifications.
@@ -477,6 +481,9 @@ type ControllerInfo struct {
 	DegradeOn           []string      `json:"degrade_on"` // verdict.degrade_on
 	Discovery           DiscoveryInfo `json:"discovery"`
 	ConfigError         string        `json:"config_error"`
+	// ConfigUnknownKeys: keys of the active configuration this version does
+	// not know and ignores (the file was written for a newer version).
+	ConfigUnknownKeys []string `json:"config_unknown_keys"`
 
 	// The controller replica that built the answer and its role (one flag
 	// for all blocks; chosen in leader.go once per poll cycle).
@@ -605,8 +612,10 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 		cfg = &cc
 	}
 	now := c.now()
-	c.mu.Lock()
+	// Lock order: c.mu and the scaler's lock are never held together (the
+	// scaler's evaluation reads the controller under its own lock released).
 	ipNames := c.scale.ipNames(cfg)
+	c.mu.Lock()
 	rows := make([]row, 0, len(c.targets))
 	for _, t := range c.targets {
 		cp := *t
@@ -625,14 +634,14 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	cycles, lastCycle, ch, answered := c.cycles, c.lastCycle, c.changed, c.answered
 	c.mu.Unlock()
 	c.reloadMu.Lock()
-	cfgErr := c.reloadErr
+	cfgErr, cfgUnknown := c.reloadErr, c.cfgUnknown
 	c.reloadMu.Unlock()
 
 	rv := c.replicas.view()
 	li := leaderInputOf(rv, cfg, now)
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
-		started: c.started, answered: answered, cfgErr: cfgErr, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
+		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
 		lang: l,
 	})
 	rep.Controller.Version = c.opt.Version
@@ -650,8 +659,9 @@ type buildInput struct {
 	cycles    uint64
 	lastCycle time.Time
 	started   time.Time
-	answered  bool  // some instance has answered since the controller started
-	cfgErr    error // why the last configuration reload was not applied (nil — it was)
+	answered  bool     // some instance has answered since the controller started
+	cfgErr    error    // why the last configuration reload was not applied (nil — it was)
+	unknown   []string // keys of the active configuration this version does not know
 	acc       accountsView
 	scale     scalingView
 	lead      leaderInput // the leader's information (on a follower — substituted)
@@ -814,6 +824,7 @@ func build(in buildInput) Report {
 			Polls:               in.cycles,
 			DegradeOn:           nonNil(slices.Clone(cfg.Verdict.DegradeOn)),
 			ConfigError:         oneline.Join(errText(l, in.cfgErr)),
+			ConfigUnknownKeys:   nonNil(slices.Clone(in.unknown)),
 			Discovery: DiscoveryInfo{
 				Mode:      discoveryMode(cfg),
 				DNS:       cfg.Discovery.DNS,
@@ -858,7 +869,7 @@ func build(in buildInput) Report {
 	dupNames := map[string]bool{} // one name, several addresses in discovery (pod recreated)
 	var rows []row
 	ps := in.scale.planned
-	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions)
+	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created)
 	done := map[string]bool{}
 	for _, r := range in.rows {
 		name := r.t.displayName()
@@ -1009,7 +1020,8 @@ func build(in buildInput) Report {
 					ir.TunnelsHealthy++
 				}
 			}
-			ir.Reload = &InstanceReload{OK: st.Reload.OK, LastAt: ptrTimeP(st.Reload.LastAt), LastError: oneline.Join(st.Reload.LastError)}
+			ir.Reload = &InstanceReload{OK: st.Reload.OK, LastAt: ptrTimeP(st.Reload.LastAt), LastError: oneline.Join(st.Reload.LastError),
+				UnknownConfigKeys: slices.Clone(st.Reload.UnknownConfigKeys)}
 			ir.Notify = &InstanceNotify{Enabled: st.Notify.Enabled, Store: st.Notify.Store, ActiveStore: st.Notify.ActiveStore, QueuedInMemory: st.Notify.Queued}
 		}
 		usable := r.fresh && t.inDiscovery
@@ -1255,6 +1267,28 @@ func build(in buildInput) Report {
 	if in.cfgErr != nil {
 		rep.addM(SeverityNote, IssueControllerConfigError, i18n.M("report.issue.config_error", "error", oneline.SummaryIn(l, errText(l, in.cfgErr))), nil, nil)
 	}
+	if len(in.unknown) > 0 {
+		rep.addM(SeverityNote, IssueConfigUnknownKeys, i18n.M("report.issue.config_unknown_keys", "keys", strings.Join(in.unknown, ", ")), nil, nil)
+	}
+	// The same on the instances, one entry per set of keys.
+	unknownOn := map[string][]string{}
+	for _, ir := range rep.Instances {
+		if ir.Reload != nil && len(ir.Reload.UnknownConfigKeys) > 0 {
+			k := strings.Join(ir.Reload.UnknownConfigKeys, "\x00")
+			unknownOn[k] = append(unknownOn[k], ir.Name)
+		}
+	}
+	sets := make([]string, 0, len(unknownOn))
+	for k := range unknownOn {
+		sets = append(sets, k)
+	}
+	slices.Sort(sets)
+	for _, k := range sets {
+		insts := unknownOn[k]
+		slices.Sort(insts)
+		rep.addM(SeverityNote, IssueConfigUnknownKeys, i18n.M("report.issue.instance_unknown_keys",
+			"instances", strings.Join(insts, ", "), "keys", strings.ReplaceAll(k, "\x00", ", ")), insts, nil)
+	}
 
 	applyAccounts(&rep, in, rows)
 	applyScaling(&rep, in)
@@ -1303,7 +1337,7 @@ func build(in buildInput) Report {
 		// Before the first cycle there is no data: keep only unknown and
 		// the information about the controller itself.
 		rep.Issues = slices.DeleteFunc(rep.Issues, func(is Issue) bool {
-			return is.Severity != SeverityUnknown && is.Kind != IssueControllerConfigError && is.Kind != IssueDiscoveryError
+			return is.Severity != SeverityUnknown && is.Kind != IssueControllerConfigError && is.Kind != IssueConfigUnknownKeys && is.Kind != IssueDiscoveryError
 		})
 	}
 	visible := map[string]bool{}

@@ -1,0 +1,68 @@
+{{- /*
+External access to the controller web UI of one Egress object. The object is
+named explicitly (egressName, egressNamespace): the chart does not create
+Egress objects and none lives in the release namespace by default. The UI
+listens on plain HTTP, so an Ingress without TLS is refused.
+*/}}
+{{- with .Values.uiIngress }}
+{{- if .enabled }}
+{{- $ui := printf "%s-controller-ui" (required "uiIngress.enabled requires uiIngress.egressName (the Egress object whose web UI is exposed)" .egressName) }}
+{{- if not .tls }}
+{{- fail "uiIngress.enabled requires uiIngress.tls (the web UI listens on plain HTTP; for example [{secretName: egress-ui-tls, hosts: [egress.example.com]}])" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $ui }}
+  namespace: {{ required "uiIngress.enabled requires uiIngress.egressNamespace (the namespace of that Egress object)" .egressNamespace }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    {{- toYaml .tls | nindent 4 }}
+  rules:
+    - host: {{ required "uiIngress.enabled requires uiIngress.host" .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $ui }}
+                port: {name: ui}
+---
+{{- end }}
+{{- end }}
+{{- with .Values.uiHTTPRoute }}
+{{- if .enabled }}
+{{- $ui := printf "%s-controller-ui" (required "uiHTTPRoute.enabled requires uiHTTPRoute.egressName (the Egress object whose web UI is exposed)" .egressName) }}
+{{- if not .parentRefs }}
+{{- fail "uiHTTPRoute.enabled requires uiHTTPRoute.parentRefs (for example [{name: gateway, namespace: gateway-system}])" }}
+{{- end }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $ui }}
+  namespace: {{ required "uiHTTPRoute.enabled requires uiHTTPRoute.egressNamespace (the namespace of that Egress object)" .egressNamespace }}
+  labels:
+    {{- include "egress.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml .parentRefs | nindent 4 }}
+  {{- with .hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - backendRefs:
+        - name: {{ $ui }}
+          port: 8080
+{{- end }}
+{{- end }}

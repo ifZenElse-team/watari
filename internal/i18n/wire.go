@@ -164,6 +164,12 @@ func decodeCause(v any) error {
 	switch x := v.(type) {
 	case string:
 		return plainErr(x)
+	case WireMessage:
+		return msgError{Decode(x.Code, x.Params, "")}
+	case *WireMessage:
+		if x != nil {
+			return msgError{Decode(x.Code, x.Params, "")}
+		}
 	case map[string]any:
 		if c, ok := x["code"].(string); ok {
 			p, _ := x["params"].(map[string]any)
@@ -177,19 +183,32 @@ type plainErr string
 
 func (e plainErr) Error() string { return string(e) }
 
+// decodeValue turns a parameter value back into what renders. The value is
+// either what JSON decoding gives (maps, float64) or exactly what
+// encodeValue returned: codes and parameters are also kept in memory and
+// decoded in the same process, without a trip through JSON (a recorded
+// action, a planned change, the leader's own rollout), and there a nested
+// message is still a WireMessage and the numbers are still integers.
 func decodeValue(v any) any {
 	switch x := v.(type) {
+	case WireMessage:
+		return Decode(x.Code, x.Params, "")
+	case *WireMessage:
+		if x == nil {
+			return ""
+		}
+		return Decode(x.Code, x.Params, "")
 	case map[string]any:
 		if c, ok := x["code"].(string); ok {
 			p, _ := x["params"].(map[string]any)
 			return Decode(c, p, "")
 		}
-		if ms, ok := x["duration_ms"].(float64); ok {
-			st, _ := x["style"].(float64)
+		if ms, ok := wireNumber(x["duration_ms"]); ok {
+			st, _ := wireNumber(x["style"])
 			return Duration{D: time.Duration(ms) * time.Millisecond, Style: DurationStyle(st)}
 		}
-		if n, ok := x["number"].(float64); ok {
-			return Number(int64(n))
+		if n, ok := wireNumber(x["number"]); ok {
+			return Number(n)
 		}
 		b, _ := json.Marshal(x)
 		return string(b)
@@ -207,4 +226,17 @@ func decodeValue(v any) any {
 	default:
 		return x
 	}
+}
+
+// wireNumber reads an integer parameter in either form: float64 (after JSON)
+// or the integer encodeValue wrote.
+func wireNumber(v any) (int64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return int64(x), true
+	case json.Number:
+		n, err := x.Int64()
+		return n, err == nil
+	}
+	return toInt(v)
 }

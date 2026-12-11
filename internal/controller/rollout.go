@@ -143,8 +143,21 @@ type rolloutMemView struct {
 	pdbErr   string
 	active   string // key of the running (unfinished) rollout
 	proven   map[string]bool
+	seen     map[string]time.Time // pod (uid|name) → when this process first saw it
 	lastDone map[string]string
 	evicted  map[string]time.Time // instance → when it was evicted (pod not created yet)
+}
+
+// restarting handles a pod of the target version that is being deleted (a
+// pod deleted by hand, a drain, an eviction): its replacement comes from the
+// same template, so the instance is on the target version with its pod not
+// there yet, exactly like an instance whose pod has not been created. It is
+// not "outdated": counting it so turned an ordinary restart of an instance
+// of the released version into a rollout ("promoting", then "verify").
+func (c *rolloutCopy) restarting() {
+	if c.Pod != nil && c.Pod.Metadata.DeletionTimestamp != nil {
+		c.Pod, c.OnTarget, c.Created = nil, true, time.Time{}
+	}
 }
 
 // decideRollout computes the rollout from the snapshot and the instance count plan.
@@ -209,6 +222,9 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 				if pod.Metadata.CreationTimestamp != nil {
 					c.Created = *pod.Metadata.CreationTimestamp
 				}
+				if pod.Metadata.Labels["controller-revision-hash"] == sts.Status.UpdateRevision {
+					c.restarting()
+				}
 			}
 			r.Copies = append(r.Copies, c)
 		}
@@ -224,6 +240,9 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 				c.OnTarget = pod.Metadata.Annotations[AnnTemplateHash] == v.Desired.sourceHash && pod.Metadata.DeletionTimestamp == nil
 				if pod.Metadata.CreationTimestamp != nil {
 					c.Created = *pod.Metadata.CreationTimestamp
+				}
+				if pod.Metadata.Annotations[AnnTemplateHash] == v.Desired.sourceHash {
+					c.restarting()
 				}
 			}
 			r.Copies = append(r.Copies, c)
@@ -355,6 +374,18 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 				created = at
 			} else {
 				created = in.now
+			}
+		} else if seen, ok := in.roMem.seen[uid]; !ok || seen.After(created.Add(rc.VerifyTimeout.D())) {
+			// This process first saw the pod when its verification time was
+			// already over (the controller restarted in the middle of a
+			// rollout): whether it had passed is not known here, so it is
+			// verified again, with the time counted from the first sight,
+			// instead of being declared failed at once.
+			if !ok {
+				seen = in.now
+			}
+			if seen.After(created.Add(rc.VerifyTimeout.D())) {
+				created = seen
 			}
 		}
 		deadline := created.Add(rc.VerifyTimeout.D())
@@ -570,6 +601,7 @@ type rolloutMemory struct {
 	stopReason              i18n.Message
 	finished                bool
 	proven                  map[string]bool
+	seen                    map[string]time.Time // pod (uid|name) → first seen by this process
 	lastDone                map[string]string
 	lastVersion             map[string]string
 	evicted                 map[string]time.Time
@@ -579,11 +611,11 @@ type rolloutMemory struct {
 }
 
 func newRolloutMemory() rolloutMemory {
-	return rolloutMemory{proven: map[string]bool{}, lastDone: map[string]string{}, lastVersion: map[string]string{}, evicted: map[string]time.Time{}}
+	return rolloutMemory{proven: map[string]bool{}, seen: map[string]time.Time{}, lastDone: map[string]string{}, lastVersion: map[string]string{}, evicted: map[string]time.Time{}}
 }
 
 func (m *rolloutMemory) view() rolloutMemView {
-	v := rolloutMemView{proven: cloneMap(m.proven), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
+	v := rolloutMemView{proven: cloneMap(m.proven), seen: cloneMap(m.seen), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
 	if !m.finished {
 		v.active = m.key
 	}
@@ -602,7 +634,7 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 func (m *rolloutMemory) snapshot() rolloutMemory {
 	c := *m
 	c.history = slices.Clone(m.history)
-	c.proven, c.lastDone, c.lastVersion, c.evicted = nil, nil, nil, nil
+	c.proven, c.seen, c.lastDone, c.lastVersion, c.evicted = nil, nil, nil, nil, nil
 	return c
 }
 
@@ -620,6 +652,24 @@ func (m *rolloutMemory) push(e RolloutEvent) {
 func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 	for _, uid := range r.proven {
 		m.proven[uid] = true
+	}
+	live := map[string]bool{}
+	for _, c := range r.Copies {
+		if c.Pod == nil {
+			continue
+		}
+		uid := c.Pod.Metadata.UID + "|" + c.Pod.Metadata.Name
+		live[uid] = true
+		if _, ok := m.seen[uid]; !ok {
+			m.seen[uid] = now
+		}
+	}
+	if len(r.Copies) > 0 {
+		for uid := range m.seen {
+			if !live[uid] {
+				delete(m.seen, uid)
+			}
+		}
 	}
 	for name := range m.evicted {
 		for _, c := range r.Copies {
@@ -652,7 +702,7 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 			from = i18n.M("rollout.from_build", "build", build)
 		}
 		*m = rolloutMemory{key: r.Key, set: r.Set, hash: r.Hash, version: r.Version, from: from, started: now,
-			proven: m.proven, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, history: m.history}
+			proven: m.proven, seen: m.seen, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, history: m.history}
 	}
 	if m.key == r.Key && r.Key != "" {
 		if r.Canary != "" && m.canary == "" && r.Updated > 0 {

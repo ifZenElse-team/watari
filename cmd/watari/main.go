@@ -259,6 +259,11 @@ func (c *cli) check(path string) int {
 	line := func(name string, m i18n.Message) { _, _ = fmt.Fprintf(c.stdout, "  %-16s %s\n", name, m.In(c.lang)) }
 	bad := 0
 	for _, u := range cfg.Upstreams {
+		if u.Managed() {
+			// The controller delivers the key at run time: there is no file.
+			line(u.Name, i18n.M("cli.check.managed"))
+			continue
+		}
 		p := cfg.TunnelConfigPath(u, inst)
 		data, err := os.ReadFile(p) //nolint:gosec // the path comes from the operator's configuration
 		if err != nil {

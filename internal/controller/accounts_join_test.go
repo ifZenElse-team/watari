@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -287,5 +288,63 @@ func TestJoinTokenFileConfig(t *testing.T) {
 	_, err := ParseConfig([]byte(staticConfig(1, "127.0.0.1:1") + strings.Replace(cfg, "%s", "relative/path", 1)))
 	if err == nil || !strings.Contains(err.Error(), "join_token_file") {
 		t.Fatalf("a relative path: %v", err)
+	}
+}
+
+// A join token file that is there but cannot be read is not "no token": the
+// state is failed with its own code and the issue names the file; once the
+// file is readable the token is presented.
+func TestJoinTokenFileUnreadable(t *testing.T) {
+	e, file := joinEnv(t, "")
+	if err := os.Mkdir(file, 0o700); err != nil { // reading a directory fails on every platform
+		t.Fatal(err)
+	}
+	e.agent.RequireJoin(goodToken, client.CodeForbiddenSource)
+	rep := e.tc.round(t)
+	if n := e.agent.Calls("JOIN"); n != 0 {
+		t.Fatalf("join calls without a token: %d", n)
+	}
+	is := hasIssue(rep, IssueAgentJoinFailed)
+	if is == nil || is.Severity != SeverityDegraded || !strings.Contains(is.Text, "cannot be read") || !strings.Contains(is.Text, file) {
+		t.Fatalf("issue: %+v", rep.Issues)
+	}
+	u := findUpstream(rep, "vpn-1")
+	if u.Agent.Join == nil || u.Agent.Join.State != JoinFailed || u.Agent.Join.Code != CodeJoinTokenUnreadable {
+		t.Fatalf("join: %+v", u.Agent.Join)
+	}
+	if ru := findUpstream(e.tc.ReportIn(i18n.RU), "vpn-1").Agent.Join.Error; !strings.Contains(ru, i18n.T(i18n.RU, "accounts.join.token_unreadable", "file", file, "error", "")[:20]) {
+		t.Fatalf("in Russian: %q", ru)
+	}
+	for range 3 {
+		e.retryNow()
+		e.tc.round(t)
+	}
+	if n := strings.Count(e.ctlLog.String(), "join token file unusable"); n != 1 {
+		t.Fatalf("the log line about the token file: %d times", n)
+	}
+
+	// A file that is too large is not a token either.
+	if tok, err := readJoinToken(filepath.Join(file, "absent")); tok != "" || err != nil {
+		t.Fatalf("an absent file is no token, not an error: %q %v", tok, err)
+	}
+	big := filepath.Join(t.TempDir(), "big")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), joinTokenMax+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readJoinToken(big); err == nil {
+		t.Fatal("an oversized token file accepted")
+	}
+
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, file, goodToken+"\n")
+	e.retryNow()
+	rep = e.tc.round(t)
+	if n := e.agent.Calls("JOIN"); n != 1 {
+		t.Fatalf("join calls after the file became readable: %d", n)
+	}
+	if hasIssue(rep, IssueAgentJoinFailed) != nil {
+		t.Fatalf("issues: %+v", rep.Issues)
 	}
 }

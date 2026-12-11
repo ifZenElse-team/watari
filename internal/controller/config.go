@@ -514,11 +514,35 @@ func LoadConfig(path string) (*Config, error) {
 // ParseConfig parses YAML on top of the defaults; an unknown key is an error.
 // Errors are localizable (i18n.Text); a validation error lists every problem
 // at once, one per line.
-func ParseConfig(data []byte) (*Config, error) {
+//
+// This is the check of a file (`controller -check`, what the operator
+// renders); the running controller loads with ParseConfigTolerant.
+func ParseConfig(data []byte) (*Config, error) { return parseConfig(data, true) }
+
+// ParseConfigTolerant is ParseConfig that survives unknown keys (see
+// config.ParseTolerant): when unknown keys are the only thing wrong, the
+// rest is applied and their paths are returned.
+func ParseConfigTolerant(data []byte) (*Config, []string, error) {
+	cfg, err := parseConfig(data, true)
+	if err == nil {
+		return cfg, nil, nil
+	}
+	unknown := config.UnknownKeys(data, err)
+	if len(unknown) == 0 {
+		return nil, nil, err
+	}
+	cfg, err = parseConfig(data, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, unknown, nil
+}
+
+func parseConfig(data []byte, strict bool) (*Config, error) {
 	cfg := DefaultConfig()
 	cfg.ExpectedInstances = expectedUnset
 	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
+	dec.KnownFields(strict)
 	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 		return nil, i18n.Wrap(err, "ctlconfig.parse")
 	}

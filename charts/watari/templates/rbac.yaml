@@ -5,6 +5,7 @@
 {{- $op := include "egress.operator" . -}}
 {{- $ctl := include "egress.controllerRole" . -}}
 {{- $nodes := include "egress.nodesRole" . -}}
+{{- if .Values.serviceAccount.create }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -12,7 +13,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "egress.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 automountServiceAccountToken: true
+{{- end }}
 {{- /*
 Operator permissions (docs/operator.md, "Permissions and threat model"): Egress
 objects and what it builds from them, in the watched namespaces (watch.mode
@@ -33,9 +39,11 @@ create).
     resources: [egresses/status, egresses/finalizers]
     verbs: [update]
   # update: only when taking over an object of a previous installation (full replacement).
+  # delete: the configurations of earlier operator versions, once no pod reads them (own objects only: the owner is checked).
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch, update, delete]
+
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch, update, delete]

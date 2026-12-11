@@ -11,7 +11,9 @@ no Ingress, no Redis, no Telegram — all of these are optional integrations.
 
 Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
 [Layout and watch modes](#layout-and-watch-modes) ·
-[Egress reference](#egress-reference) · [Helm chart](#helm-chart) ·
+[Egress reference](#egress-reference) · [Helm chart](#helm-chart)
+([Signatures and mirrors](#verifying-signatures-air-gapped-install) · [Upgrade](#upgrade) ·
+[Uninstall](#uninstall) · [GitOps](#gitops)) ·
 [Permissions and threat model](#permissions-and-threat-model) · [Operations](#operations) ·
 [Moving to the operator's own namespace](#moving-to-the-operators-own-namespace) ·
 [Migrating from a file-based installation](#migrating-from-a-file-based-installation) ·
@@ -25,12 +27,12 @@ Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
                                              Deployment, 2 replicas, leader via Lease)
                               │ server-side apply, ownerReferences, finalizer
                               ▼ everything below is created in the namespace of the Egress
-   ┌──────── ConfigMap <name>-config ─────────► proxy instances: StatefulSet <name>
+   ┌──────── ConfigMap <name>-config-<gen> ───► proxy instances: StatefulSet <name>
    │                                              (or DaemonSet <name>-node — managed by the controller)
    │                                              HTTP :8888, SOCKS5 :1080, in-process AmneziaWG tunnels
    ├──────── Service <name>, <name>-headless, PDB <name>, NetworkPolicy <name>-clients
    │
-   └──────── ConfigMap <name>-controller-config ► controller: Deployment <name>-controller
+   └──────── ConfigMap <name>-controller-config-<gen> ► controller: Deployment <name>-controller
                                                   (same image, `watari controller`)
                                                   instance count, DaemonSet, rollout,
                                                   slots on VPN servers, verdict, /status, web UI
@@ -64,14 +66,14 @@ Object names for an `Egress` named `X`:
 |---|---|---|
 | Instance StatefulSet | `X` | operator (template), controller (`spec.replicas` via `scale`) |
 | Instance DaemonSet (daemonset mode) | `X-node` | controller (inherits the owner from the StatefulSet) |
-| Instance / controller ConfigMap | `X-config` / `X-controller-config` | operator |
+| Instance / controller ConfigMap | `X-config-<gen>` / `X-controller-config-<gen>` | operator; `<gen>` is the configuration generation of the operator build ([Upgrades and version skew](#upgrades-and-version-skew)) |
 | Proxy Service / headless instance Service | `X` / `X-headless` | operator |
 | Controller Deployment, its Service, headless Service | `X-controller`, `X-controller`, `X-controller-headless` | operator |
 | Web UI Service | `X-controller-ui` | operator (with `spec.ui.enabled`) |
 | Instance / controller PDB | `X` / `X-controller` | operator |
 | Instance / controller NetworkPolicy | `X-clients` / `X-controller` | operator (by default) |
-| Secret with the peers client key pair | `X-peers-client` | created once by the operator unless `peers.clientSecretName` is set |
-| Secret with the web UI session key | `X-controller-ui-session` | created once by the operator unless `ui.sessionSecretRef` is set |
+| Secret with the peers client key pair | `X-peers-client` | created by the operator unless `peers.clientSecretName` is set; if it is deleted, created again within a minute (a new key pair, event `ClientKeyGenerated`) |
+| Secret with the web UI session key | `X-controller-ui-session` | created by the operator unless `ui.sessionSecretRef` is set; if it is deleted, created again within a minute |
 | Controller ServiceAccount and its RoleBinding to the controller role | `egress-controller-X` | created once by the operator (never changed) |
 
 All of them are in the namespace of the Egress and have `ownerReferences`
@@ -84,11 +86,40 @@ name is at most 40 characters (a CRD rule).
 
 ## Quick start
 
-You need a Kubernetes cluster ≥ 1.30 and an AmneziaWG VPN server with a peers
-agent (the agent lives in its own repository: `bannin keygen`, `bannin serve`).
+The same path as in [README.md](../README.md#quick-start), with the details.
+
+What it assumes:
+
+- **Kubernetes ≥ 1.30.** The instances use the `preStop` `sleep` hook (on by
+  default since 1.30), and the optional admission policies are
+  `ValidatingAdmissionPolicy` `v1`. Helm ≥ 3.8 (OCI registries).
+- **A CNI that enforces NetworkPolicy.** The operator creates the policies
+  either way; with a CNI that ignores them the proxy and the service ports
+  are open to every pod of the cluster.
+- **Nodes for the instances.** Instances run one per node (a required
+  anti-affinity) and only on nodes without a `NoSchedule` taint, so a
+  cluster holds as many instances as it has such nodes: on a one-node
+  cluster `spec.copies.count: 2` stays one short in READY with a capacity
+  warning. Control-plane nodes are left out only by their taint: where they
+  carry none (k3s and k3d servers, a one-node kind or minikube) they count
+  as ordinary nodes. `examples/minimal.yaml` asks for one instance.
+- **Network.** The nodes reach the VPN endpoint over UDP; the controller
+  pods reach the agent over TCP (`agent.url`, HTTPS); the operator pods reach
+  the controller pods of every watched namespace on TCP 9090 (the status).
+- **A VPN server** on which the AmneziaVPN app has set up AmneziaWG, with
+  the bannin agent installed
+  ([bannin/README.md](../bannin/README.md#quick-start-pinned-keys-no-ca):
+  `install.sh`, `bannin keygen`, the config, `systemctl enable --now bannin`).
+  The agent is part of this repository (`bannin/`) and is released together
+  with the operator.
 
 ```sh
-# 1. Operator in its own namespace (the CRD is installed by the same chart);
+# 1. On the VPN server, note the address of the AmneziaWG server (host:port),
+#    its public key (`awg show awg0 public-key` in the AmneziaWG container, or
+#    [Peer] PublicKey of a client config) and the agent fingerprint
+#    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
+
+# 2. Operator in its own namespace (the CRD is installed by the same chart);
 #    it watches Egress objects in all namespaces
 helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <version> -n watari-system --create-namespace
 # or from a checkout, where the chart has the placeholder image repository
@@ -96,29 +127,36 @@ helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <versio
 #   helm install watari charts/watari -n watari-system --create-namespace \
 #     --set image.repository=ghcr.io/ifzenelse-team/watari --set image.tag=v<version>
 
-# 2. Object in the namespace where the egress should live (here: watari):
-#    examples/minimal.yaml — fill in the server address, its public key
-#    (`awg show <interface> public-key`) and the agent fingerprint (`bannin fingerprint`)
+# 3. Object in the namespace where the egress should live (here: watari):
+#    the example with the three values of step 1 filled in
 kubectl create namespace watari
-kubectl -n watari apply -f examples/minimal.yaml
+curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<version>/examples/minimal.yaml
+$EDITOR egress.yaml
+kubectl -n watari apply -f egress.yaml
 
-# 3. The controller's client fingerprint (the operator created the key pair)
+# 4. The controller's client fingerprint (the operator created the key pair)
 #    and the slot cluster (spec.peers.cluster; by default the operator makes it up) — give both to the agent:
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
 # sha256:…  watari-3fa9c1
 #    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different — copy the value from the status)
-#    on the VPN server (as root), with the two values just printed:
-#      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1
+#    on the VPN server (as root), with the two values just printed and the address the cluster connects from:
+#      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 #    (or by hand in the agent config: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
 
-# 4. Done when the verdict is ok:
+# 5. Done when the verdict is ok:
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-# watari      watari   ok        2/2     v1.7.0    done      2m
+# watari      watari   ok        1/1     v1.8.0    done      2m
 
-# 5. Use it from pods in allowed namespaces (spec.proxy.networkPolicy.from)
-curl -x http://watari.watari.svc:8888 https://example.com/
-curl --socks5-hostname watari.watari.svc:1080 https://example.com/
+# 6. Use it from a pod of the same namespace (other namespaces: spec.proxy.networkPolicy.from)
+kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
+  curl -sS -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+# from a pod of your own:
+#   curl -x http://watari.watari.svc:8888 https://example.com/
+#   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
+
+# 7. After any upgrade of the chart the instances wait for promotion (Operations, "Instance rollout"):
+kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<new version> --overwrite
 ```
 
 The full state is available from the controller (`docs/reference.md`, "The
@@ -127,13 +165,13 @@ then `http://127.0.0.1:9090/` (table) or `/status` (JSON). The controller's
 service port is closed to everything except its replicas and the operator
 pods (NetworkPolicy): use `port-forward`, not a pod.
 
-**Step 3 with a join token.** Instead of carrying the fingerprint to the
+**Step 4 with a join token.** Instead of carrying the fingerprint to the
 server, the server administrator can issue a one-time join token and the
 cluster registers itself (`bannin/README.md`, "Registering a cluster with a
 join token"):
 
 ```sh
-# on the VPN server (as root): the cluster from status.peers.cluster (step 3: yours ends differently),
+# on the VPN server (as root): the cluster from status.peers.cluster (step 4: yours ends differently),
 # the address the cluster connects from
 bannin token create -cluster watari-3fa9c1 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (shown once)
@@ -232,7 +270,8 @@ API server (CRD schema) and by the operator, identically.
 | `proxy.selection` | `round_robin` | or `least_latency` |
 | `proxy.service.type`, `annotations`, `labels` | `ClusterIP` | |
 | `proxy.networkPolicy.enabled` | `true` | NetworkPolicy for instances and the controller (see "Threat model") |
-| `proxy.networkPolicy.from[]` | — (own namespace only) | who may use the proxy (NetworkPolicyPeer) |
+| `proxy.networkPolicy.from[]` | — | who may use the proxy besides the object's own namespace (NetworkPolicyPeer); the peers are added to the own namespace, they do not replace it |
+| `proxy.networkPolicy.allowSameNamespace` | `true` | the pods of the object's own namespace may use the proxy; `false`: only the peers in `from` |
 | `rollout.promote` | `manual` | `manual`, `auto` or a promoted version; the `watari.ifzenelse.space/promote` annotation takes precedence |
 | `rollout.soak`, `pause`, `verifyTimeout`, `minAvailable`, `canary` | `2m`, `30s`, `10m`, `0`, — | `docs/reference.md`, "Rollout" |
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (the controller alert, `true`), `alertHold`, `alertRepeat` |
@@ -363,7 +402,8 @@ is always taken as is):
 `status.peers.cluster` already holds that value keeps it after the upgrade
 and after every operator restart — nothing changes at the agents, nothing to
 do. The same goes for a default given without the identifier when the
-permission to read it appears later. Only objects that get their cluster for
+permission to read it appears later, and for a default given with the
+identifier when the permission is taken away later. Only objects that get their cluster for
 the first time use the new default. The value moves when you ask for it:
 `spec.peers.cluster`, or `clusterName` (then every default becomes
 `<clusterName>-<base>`, which also drops the doubled name: `watari-watari`
@@ -512,31 +552,56 @@ from `clients`, then `bannin delete -cluster <value> -yes`
 
 ## Helm chart
 
-`charts/watari`. It installs: the CRD (as a template, see below), the
-operator Deployment (2 replicas, soft anti-affinity, PDB, probes, strict
-securityContext), ServiceAccounts and permissions for the operator and the
-controllers, a metrics Service; optionally a ServiceMonitor, a NetworkPolicy
-for the operator, a ValidatingAdmissionPolicy, an Egress object, an
-Ingress/HTTPRoute for the web UI. `values.schema.json` validates the values.
+`charts/watari`, published as `oci://ghcr.io/ifzenelse-team/charts/watari`
+(its own page: [charts/watari/README.md](../charts/watari/README.md)). It
+installs: the CRD (as a template, see below), the operator Deployment
+(2 replicas, soft anti-affinity, PDB, probes, strict securityContext),
+ServiceAccounts and permissions for the operator and the controllers,
+aggregated roles for `Egress` objects, a metrics Service; optionally a
+ServiceMonitor, a PodMonitor and a PrometheusRule, a NetworkPolicy for the
+operator, ValidatingAdmissionPolicies, an Ingress/HTTPRoute for the web UI
+of one object. It does **not** create `Egress` objects. `values.schema.json`
+validates the values: a mistyped key is an error.
+
+The project was renamed to watari, and identifiers keep the word `egress` on
+purpose: the kind `Egress`, the labels (`app.kubernetes.io/name:
+egress-operator`, `egress`, `egress-controller`), the metrics
+(`egress_operator_*`, `egress_controller_*`) and the environment variables
+(`EGRESS_*`).
 
 | Value | Default | Description |
 |---|---|---|
-| `image.repository`, `tag`, `digest`, `pullPolicy` | `registry.example.com/watari`, appVersion | operator image (also the default for the controller and the instances). The registry address is the only place to change on publication |
-| `imagePullSecrets` | `[]` | |
+| `global.imageRegistry` | `""` | registry host that replaces the host of `image.repository` (`ghcr.io/ifzenelse-team/watari` → `<imageRegistry>/ifzenelse-team/watari`); wins over the host written in `image.repository`. For a parent chart or a mirror |
+| `global.imagePullSecrets` | `[]` | put in front of `imagePullSecrets`, duplicates dropped; items are `{name: …}` or names |
+| `image.repository`, `tag`, `digest`, `pullPolicy` | the image of the release, appVersion | operator image (also the default for the controller and the instances). In the source tree the repository is the placeholder `registry.example.com/watari`; the release workflow writes the image of the release into the published chart, so the published default is `ghcr.io/ifzenelse-team/watari`. Installing from a checkout names the image (`--set image.repository=…`) |
+| `imagePullSecrets` | `[]` | pull secrets of the operator pods (the pods of an object use `spec.imagePullSecrets`) |
+| `nameOverride`, `fullnameOverride` | `""` | base of the object names: by default the release name when it contains `watari` or `egress`, otherwise `<release>-egress`; the objects are `<base>-operator…`. `nameOverride` replaces the word `egress` in that rule, `fullnameOverride` the whole base |
+| `commonLabels` | `{}` | labels for every object of the chart (not for the pod selectors) |
 | `replicaCount` | `2` | |
 | `crds.enabled`, `crds.keep` | `true`, `true` | install the CRD with the chart; do not delete it on `helm uninstall` |
 | `watch.mode` | `all` | `all` — Egress objects in every namespace; `own` — only the release namespace; `list` — the namespaces in `watch.namespaces` ([Layout and watch modes](#layout-and-watch-modes)) |
-| `watch.namespaces` | `[]` | for `list`: the namespaces (they must exist; the release namespace is not added implicitly) |
+| `watch.namespaces` | `[]` | for `list`: the namespaces (they must exist; the release namespace is not added implicitly). Ignored in the other modes: the install notes warn |
 | `clusterWide` | — | removed in 1.7.0: setting it fails the install with a message (`true` → `watch.mode: all`, the default; `false` → `watch.mode: own`) |
+| `serviceAccount.create`, `name`, `annotations` | `true`, `<base>-operator` | `create: false` uses the existing `serviceAccount.name` (required then); the chart binds its roles to it either way |
+| `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create Egress objects](#who-may-create-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
 | `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<name>` (`<clusterName>-<namespace>-<name>` when the namespace is not named as the object) instead of `<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
-| `resources`, `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`, `podAnnotations`, `podLabels` | 10m/32Mi, limit 128Mi | |
-| `metrics.serviceMonitor.enabled`, `interval`, `labels` | `false` | requires the Prometheus Operator CRD |
+| `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
+| `resources` | 10m/32Mi, limit 128Mi | `requests` and `limits` with `cpu`, `memory`, `ephemeral-storage` |
+| `nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`, `priorityClassName` | soft anti-affinity across nodes | placement of the operator pods |
+| `podAnnotations`, `podLabels`, `terminationGracePeriodSeconds`, `strategy` | `{}`, `{}`, `10`, `{}` | |
+| `podSecurityContext`, `securityContext` | non-root 65534, seccomp `RuntimeDefault`; no privilege escalation, read-only root, no capabilities | a key set to `null` is dropped: on OpenShift, whose restricted SCC assigns the user itself, `--set podSecurityContext.runAsUser=null,podSecurityContext.runAsGroup=null` |
+| `pdb.enabled` | `true` | PodDisruptionBudget of the operator (`maxUnavailable: 1`) |
+| `service.annotations` | `{}` | the metrics Service |
+| `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, release namespace, `30s` | the operator's metrics; requires the Prometheus Operator CRDs ([Metrics](#metrics)) |
+| `metrics.podMonitor.*` (the same keys) | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
+| `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
-| `egress.create`, `name`, `namespace`, `annotations`, `spec` | `false` | create an Egress from values (in `egress.namespace`, by default the release namespace) |
-| `uiIngress.*`, `uiHTTPRoute.*` | disabled | external access to the web UI (TLS only), in `egress.namespace` |
+| `egress.*` | — | removed in 1.8.0: setting it fails the install with a message. The chart no longer creates an Egress object (see below) |
+| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS |
+| `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
 **The CRD is a template, not in `crds/`.** Helm installs the `crds/`
 directory only on the first install and never upgrades it — a new schema
@@ -547,10 +612,348 @@ would delete all Egress objects and, by cascade, their instances). If you
 manage the CRD yourself (GitOps, `kubectl apply -f
 deploy/crd/egresses.yaml`), set `crds.enabled: false`.
 
+**The chart does not create Egress objects.** Before 1.8.0 `egress.create`
+rendered an object from values. Because the CRD is a template of the same
+release, Helm validated the object before the CRD existed, so a first
+install failed with `no matches for kind "Egress"`; and `helm uninstall`
+deleted the object together with the operator, which then could not release
+its slots, so the finalizer hung. Apply the object separately: `kubectl
+apply`, or a GitOps unit that depends on the release ([GitOps](#gitops)). If
+a release of yours did create the object, keep it across the upgrade:
+
+```sh
+kubectl -n <ns> annotate egress <name> helm.sh/resource-policy=keep
+# then remove egress.* from the values and upgrade: Helm leaves the object in place
+```
+
 **Publishing.** On a `vX.Y.Z` tag the release workflow packages the
-chart (version and appVersion from the tag) and pushes it as an OCI artifact
-to the project registry: `oci://ghcr.io/ifzenelse-team/charts/watari:X.Y.Z`; the image is
-`ghcr.io/ifzenelse-team/watari:vX.Y.Z`.
+chart (version and appVersion from the tag, the default image and the
+Artifact Hub metadata rewritten to the image of the release), checks the
+resulting archive (lint, render, the default image) and pushes it as an OCI
+artifact to the project registry:
+`oci://ghcr.io/ifzenelse-team/charts/watari:X.Y.Z`; the image is
+`ghcr.io/ifzenelse-team/watari:vX.Y.Z`. Both are signed.
+
+### Who may create Egress objects
+
+With `rbac.aggregate` (the default) the chart adds `Egress` objects to the
+built-in roles through aggregation: whoever has `admin` or `edit` in a
+namespace may create, change and delete the objects there, whoever has
+`view` may read them. Without it only a cluster-admin can.
+
+**Write access to `Egress` objects equals namespace admin.** The object
+chooses the image the operator runs in the namespace (`spec.image`) and
+mounts Secrets of the namespace into the pods (keys, tokens). That is why
+it aggregates to `admin` and `edit`, who can already run pods and read
+Secrets there, and to nobody else. Do not grant `create` or `update` on
+`egresses` to anyone you would not let do that; where namespace editors
+must not create them, set `rbac.aggregate: false` and bind a role of your
+own.
+
+### Names and several releases
+
+The namespaced objects are named after the release (`<base>-operator`,
+`<base>-operator-lease`), and so are the cluster-wide ones: the ClusterRoles
+`<base>-operator`, `<base>-operator-controller`,
+`<base>-operator-controller-nodes`, `<base>-egress-edit`, `<base>-egress-view`
+and the admission policies. Two releases with the same name in different
+namespaces would therefore want the same cluster-wide objects. Helm refuses
+the second install (`invalid ownership metadata … meta.helm.sh/release-namespace`);
+a GitOps tool that renders the chart itself does not check and would let
+the two overwrite each other. Give the second release another name or a
+`fullnameOverride`.
+
+The names do not include the namespace, and that will stay so for existing
+releases: the RoleBinding of every controller points at the controller role
+by name (`roleRef` cannot be changed, and the operator may only create
+these bindings), and the node-reader ClusterRoleBinding carries the
+subjects the operator maintains. Renaming them on an upgrade would cut
+every running controller off its permissions. For the same reason do not
+change `nameOverride`, `fullnameOverride` or the release name of an
+installation that has objects.
+
+### Verifying signatures, air-gapped install
+
+The chart and the image are signed with cosign (keyless) by the release
+workflow of the tag; the image also has SBOM and provenance attestations.
+
+```sh
+identity=https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v<version>
+issuer=https://token.actions.githubusercontent.com
+cosign verify ghcr.io/ifzenelse-team/charts/watari:<version> \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+cosign verify ghcr.io/ifzenelse-team/watari:v<version> \
+  --certificate-identity "$identity" --certificate-oidc-issuer "$issuer"
+```
+
+Each command prints the digest it verified. To install exactly that, pin
+both:
+
+```sh
+helm install watari oci://ghcr.io/ifzenelse-team/charts/watari@sha256:<chart digest> \
+  -n watari-system --create-namespace --set image.digest=sha256:<image digest>
+```
+
+With `image.digest` the operator, the controllers and (unless `spec.image`
+says otherwise) the instances are pulled by that digest.
+
+For a cluster without access to ghcr.io, copy both artifacts to your
+registry and point the chart at the copy:
+
+```sh
+crane copy ghcr.io/ifzenelse-team/watari:v<version> registry.example.com/mirror/watari:v<version>
+helm pull oci://ghcr.io/ifzenelse-team/charts/watari --version <version>
+helm push watari-<version>.tgz oci://registry.example.com/mirror/charts
+
+helm install watari oci://registry.example.com/mirror/charts/watari --version <version> \
+  -n watari-system --create-namespace \
+  --set image.repository=registry.example.com/mirror/watari \
+  --set 'imagePullSecrets[0].name=registry-credentials'
+```
+
+`crane copy` copies both architectures and keeps the digest. The pull Secret
+of the chart is for the operator pods; the pods of an object are in its
+namespace and take theirs from `spec.imagePullSecrets`.
+
+### Upgrade
+
+```sh
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new version> -n watari-system
+```
+
+What happens, in order:
+
+1. **The CRD** is upgraded with the chart. With `crds.enabled: false` apply
+   `deploy/crd/egresses.yaml` of the new version *before* the upgrade: the
+   schema must be at least as new as the operator.
+2. **The operator** pods are replaced one at a time (a leader change), and
+   the new operator updates the **controller** of every object. While a
+   controller restarts the object keeps its last known state for up to a
+   minute ([Operations](#operations)). Proxy traffic does not pass through
+   the operator or the controller and is not interrupted.
+3. **The instances** of the objects that do not set `spec.image` get the new
+   version as a rollout: one canary instance is replaced and verified, and
+   then the rollout **waits for promotion** (`status.rollout.phase:
+   waiting_promotion`) until someone says so:
+
+   ```sh
+   kubectl get egress -A                                   # which objects wait
+   kubectl -n <ns> annotate egress <name> watari.ifzenelse.space/promote=v<new version> --overwrite
+   ```
+
+   The ready command is in `status.rollout.hint`. `spec.rollout.promote:
+   auto` in the object removes the wait; a version written there promotes
+   exactly that version. Until promoted, one instance runs the new version
+   and the others the old one, which is a supported state.
+
+Which versions of the operator, the controller, the instances and the agent
+work together, and which configuration each of them reads meanwhile, is in
+[Upgrades and version skew](#upgrades-and-version-skew).
+
+**Rollback.** `helm rollback watari -n watari-system` returns the operator
+and its image, and the instances roll back the same way (a rollout, without
+gates when returning to the previous version). The CRD, being a template,
+returns to the previous schema too: a field that only the newer schema
+knows is dropped from an object the next time the object is written, so
+stop using such fields before rolling back. With `crds.enabled: false` the
+CRD is yours and is not touched.
+
+**Another release name or namespace.** Helm installs an object only if it
+carries no other release's ownership annotations, and the kept CRD does.
+Before `helm install` under a new name or into another namespace, hand the
+CRD over:
+
+```sh
+kubectl annotate crd egresses.watari.ifzenelse.space --overwrite \
+  meta.helm.sh/release-name=<new release> meta.helm.sh/release-namespace=<new namespace>
+```
+
+The full procedure, with what stays and what is checked, is
+[Moving to the operator's own namespace](#moving-to-the-operators-own-namespace).
+A new release name renames the cluster-wide roles
+([Names and several releases](#names-and-several-releases)): the controllers
+of existing objects lose their permissions until the old-named role exists
+again, so keep the name (or set `fullnameOverride` to the old base) when
+objects exist.
+
+### Uninstall
+
+The order matters: the operator has to be running while the objects are
+deleted, because deleting an object releases its slots on the VPN servers.
+
+```sh
+# 1. the objects, and wait until they are gone
+kubectl delete egress --all -A --wait
+# 2. the operator
+helm uninstall watari -n watari-system
+# 3. optional: the CRD (kept by helm.sh/resource-policy: keep while crds.keep is true)
+kubectl delete crd egresses.watari.ifzenelse.space
+kubectl delete namespace watari-system
+```
+
+Step 1 is bounded. For every object the finalizer
+`watari.ifzenelse.space/release-slots` waits until the controller has
+released the slots, at most `spec.deletion.timeout` (5 min by default); when
+the controller is already gone (its namespace is being deleted), at most
+30 s. After that the object is removed in any case, with a Warning event,
+and whatever is left at the agent expires with the lease (24 h).
+
+If something is stuck:
+
+- **Slots need not be released** (the VPN server is gone, or you will clean
+  it yourself): set `spec.deletion.releaseSlots: false` and delete the
+  object; it goes at once.
+
+  ```sh
+  kubectl -n <ns> patch egress <name> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
+  ```
+
+- **The operator is not running** (it was uninstalled first), and the
+  object stays in `Terminating`: nobody is left to remove the finalizer.
+  Either install the operator again and let it finish, or remove the
+  finalizer by hand:
+
+  ```sh
+  kubectl -n <ns> patch egress <name> --type merge -p '{"metadata":{"finalizers":null}}'
+  ```
+
+  The same applies to `kubectl delete crd` hanging: it waits for the
+  objects, and they wait for the finalizer.
+- **Slots left on a VPN server** after either shortcut count against the
+  agent's limits until the lease runs out. To free them at once, on the
+  server as root: `bannin client remove <name> -delete-slots -yes` (the
+  slots of the client's clusters, then its registration), or for one
+  cluster `runuser -u bannin -- bannin delete -cluster <value> -yes`
+  (`bannin list -cluster <value>` shows what is there; the value is what
+  `status.peers.cluster` was).
+
+`helm uninstall` alone, with objects left, removes the operator and the
+roles of the controllers: the instances keep proxying, but nothing
+reconciles them and the controllers lose their Kubernetes permissions.
+Reinstalling the chart under the same name picks the objects up again.
+
+### GitOps
+
+Keep two units: the operator (this chart) and the `Egress` objects, with
+the second depending on the first — the objects need the CRD and, on
+removal, a running operator. The CRD is a template of the chart, so no
+separate CRD unit is needed.
+
+**Flux.** A HelmRelease for the chart inside one Kustomization, the objects
+in another that depends on it:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata: {name: watari, namespace: watari-system}
+spec:
+  interval: 1h
+  url: oci://ghcr.io/ifzenelse-team/charts/watari
+  ref: {semver: "1.8.x"}
+  verify:                                 # optional: the cosign signature of the chart
+    provider: cosign
+    matchOIDCIdentity:
+      - issuer: ^https://token\.actions\.githubusercontent\.com$
+        subject: ^https://github\.com/ifZenElse-team/watari/\.github/workflows/release\.yml@refs/tags/v.+$
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: watari, namespace: watari-system}
+spec:
+  interval: 1h
+  chartRef: {kind: OCIRepository, name: watari}
+  values:
+    clusterName: prod
+---
+# in the repository of the cluster: two Kustomizations
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: watari-operator, namespace: flux-system}
+spec:
+  interval: 1h
+  path: ./watari/operator                 # the namespace, OCIRepository and HelmRelease above
+  prune: true
+  wait: true                              # ready only when the HelmRelease is
+  sourceRef: {kind: GitRepository, name: cluster}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: watari-objects, namespace: flux-system}
+spec:
+  dependsOn: [{name: watari-operator}]
+  interval: 1h
+  path: ./watari/objects                  # the Egress objects and their Secrets
+  prune: true                             # removing an object from git deletes it and releases its slots
+  sourceRef: {kind: GitRepository, name: cluster}
+```
+
+To remove the installation, delete `watari-objects` first and wait for the
+objects to go, then `watari-operator`.
+
+**Argo CD.** Two Applications (or one app-of-apps with sync waves): the
+chart, and the objects with `SkipDryRunOnMissingResource=true` so that a
+first sync does not fail while the CRD is not there yet. Notes:
+
+- Argo CD renders the chart with `helm template` and applies the result; it
+  does not run Helm's uninstall logic. Do not rely on `crds.keep` there:
+  deleting the Application with cascade deletes the CRD and with it every
+  Egress object. Delete the objects' Application first, then the chart's;
+  or manage the CRD in an Application of its own (`crds.enabled: false`)
+  with pruning off.
+- Argo CD has no health check for the `Egress` kind built in: an object is
+  "Healthy" as soon as it is applied, so a sync wave does not wait for the
+  verdict.
+- Two Applications of this chart with the same release name collide in the
+  cluster-wide names ([Names and several releases](#names-and-several-releases)).
+
+**Fields that belong to the controllers, not to git.** The chart and the
+operator leave them out of what they apply, so a correct three-way or
+server-side diff shows no drift; when a tool reports one, or replaces
+objects instead of patching them, tell it to ignore:
+
+- `subjects` of the ClusterRoleBinding `<base>-operator-controller-nodes`:
+  the operator keeps the list equal to the controllers of the objects. The
+  chart renders the binding without the field.
+- `spec.replicas` of the instance StatefulSet `<name>`: the controller
+  scales it. The StatefulSet is created by the operator and is not in git;
+  this matters only if you export operator-created objects into git, which
+  you should not.
+
+```yaml
+# Argo CD Application
+spec:
+  ignoreDifferences:
+    - group: rbac.authorization.k8s.io
+      kind: ClusterRoleBinding
+      name: watari-operator-controller-nodes
+      jsonPointers: [/subjects]
+    - group: apps
+      kind: StatefulSet
+      jsonPointers: [/spec/replicas]
+  syncPolicy:
+    syncOptions: [RespectIgnoreDifferences=true]
+---
+# Flux HelmRelease, when drift detection is on
+spec:
+  driftDetection:
+    mode: enabled
+    ignore:
+      - paths: [/subjects]
+        target: {kind: ClusterRoleBinding, name: watari-operator-controller-nodes}
+```
+
+**Promotion under GitOps.** After an upgrade of the chart the instances
+wait for promotion ([Upgrade](#upgrade)). Choose one way per object and keep
+to it, because the annotation overrides the field:
+
+- *in git*: `spec.rollout.promote: v1.8.1` in the manifest — the promotion
+  is a reviewed commit; `spec.rollout.promote: auto` where no gate is
+  wanted (a test cluster);
+- *by hand*: the annotation `watari.ifzenelse.space/promote=v1.8.1` set with
+  `kubectl annotate`. GitOps tools do not remove an annotation they did not
+  set, so it stays and keeps overriding `spec.rollout.promote`: the next
+  version needs a new value, or remove it with `kubectl -n <ns> annotate
+  egress <name> watari.ifzenelse.space/promote-`.
 
 ## Permissions and threat model
 
@@ -568,7 +971,7 @@ policies add.
 |---|---|---|
 | `egresses` | get, list, watch, patch | objects; the finalizer (merge patch) |
 | `egresses/status`, `egresses/finalizers` | update | status; the finalizer (needed for ownerReferences with blockOwnerDeletion) |
-| `configmaps` | get, create, patch, update | instance and controller configurations |
+| `configmaps` | get, create, patch, update, delete | instance and controller configurations. delete — the configurations of an earlier operator version once no pod reads them (own objects only: the owner is checked) |
 | `services`, `networkpolicies` | get, create, patch, update, delete | delete — the web UI Service and the NetworkPolicies when they are disabled (own objects only: the owner is checked) |
 | `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch, update | instances, controller, PDB. `update` (PUT) is used only when adopting an object of a previous installation (full replacement); everything else is server-side apply (`patch`). No delete: the garbage collector removes them |
 | `secrets` | **create** | create only: the peers client key pair and the web UI session key. The operator cannot read Secrets — the key pair fingerprint is reported by the controller |
@@ -641,8 +1044,9 @@ end-to-end run: `update daemonsets` in another namespace — no).
   Secret of it as a volume, so indirectly reading Secrets and acting with
   any ServiceAccount of the cluster. Also: creating Secrets (including
   `kubernetes.io/service-account-token` ones, which a pod could mount),
-  Services, ConfigMaps, NetworkPolicies anywhere; deleting Services and
-  NetworkPolicies anywhere (denial of service); creating RoleBindings that
+  Services, ConfigMaps, NetworkPolicies anywhere; deleting Services,
+  ConfigMaps and NetworkPolicies anywhere (denial of service; a ConfigMap
+  it could already overwrite); creating RoleBindings that
   bind any ServiceAccount to the controller role (DaemonSets, scale,
   eviction in that namespace). This is the unavoidable price of an operator
   that creates workloads in other namespaces (CloudNativePG and others have
@@ -753,7 +1157,10 @@ the Egress object: annotation watari.ifzenelse.space/promote=v1.6.0" (or
 "… spec.rollout.promote: v1.6.0"). Rollback: set the
 previous tag back (instances return in the same order, without gates).
 Upgrading the operator itself (`helm upgrade`) updates the controllers and —
-if `spec.image` is not set — the instances (also as a rollout with gates).
+if `spec.image` is not set — the instances (also as a rollout with gates);
+see [Upgrade](#upgrade) for the steps and
+[Upgrades and version skew](#upgrades-and-version-skew) for how the old and
+new versions run side by side meanwhile.
 
 **Instance count and mode.** `spec.copies.count` and `spec.copies.mode` are
 changed by editing the object; switching fixed ↔ daemonset happens without
@@ -761,11 +1168,24 @@ downtime (new instances come up first). The StatefulSet instance count is
 managed by the controller (`scale`): the operator does not apply the
 `spec.replicas` field (on creation it hands it over to a separate field
 manager). The instance PDB has `minAvailable` = instances − 1 (recomputed
-from the controller state).
+from the controller state; while the controller is unreachable or has just
+started, the last number it told is kept).
 
 **Node maintenance** works as described in `docs/reference.md` ("Planned
 operations"): cordon/drain do not make the verdict degraded within the time
 limits.
+
+**What a restart of an instance does to connections.** A pod that is being
+replaced (a rollout, a node drain, a scale-down) first sleeps 5 s (`preStop`)
+while it is taken out of the Service, then gets SIGTERM: it stops accepting,
+and the connections it already carries run for up to 25 s more, after which
+they are closed (the pod's grace period is 35 s,
+`copies.terminationGracePeriodSeconds`). A long-lived CONNECT stream (a
+download, a WebSocket) through that instance is therefore cut about 30 s
+after the pod was told to stop, and the client has to reconnect; it then
+lands on another instance. The 25 s are fixed: a larger grace period does
+not extend them. A rollout touches one instance at a time, so with two or
+more instances new connections always have somewhere to go.
 
 **Deletion.** `kubectl delete egress X`: the finalizer
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the
@@ -845,13 +1265,198 @@ How Prometheus finds the pods:
   Prometheus with annotation-based pod discovery. A key that is also set in
   `copies.podAnnotations` keeps the value from there: remove an old
   `prometheus.io/port: "9090"` from it;
-- Prometheus Operator: `podAnnotations: false` and a PodMonitor of your own
-  that selects the pods by `app.kubernetes.io/instance: X` with
-  `podMetricsEndpoints: [{port: metrics}]`.
+- Prometheus Operator: the chart value `metrics.podMonitor.enabled: true`
+  creates one PodMonitor for the controllers and instances of every object
+  (pods with the labels `app.kubernetes.io/managed-by: egress-operator`,
+  `app.kubernetes.io/name` `egress` or `egress-controller` and a port named
+  `metrics`; every namespace in `watch.mode: all`, otherwise the watched
+  ones). The object name becomes the target label
+  `app_kubernetes_io_instance`. Set `podAnnotations: false` in the objects
+  then, so that the pods are not scraped twice, and admit Prometheus in
+  `spec.metrics.from`. A PodMonitor of your own works the same way: select
+  the pods by `app.kubernetes.io/instance: X` with
+  `podMetricsEndpoints: [{port: metrics}]`;
+- a plain Prometheus, without the operator and without annotations:
+
+  ```yaml
+  scrape_configs:
+    - job_name: watari                    # controllers and instances of the Egress objects
+      kubernetes_sd_configs: [{role: pod}]
+      relabel_configs:
+        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: egress-operator}
+        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+        - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance], target_label: app_kubernetes_io_instance}
+    - job_name: watari-operator           # the operator's own metrics (port 9090 of its pods)
+      kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
+      relabel_configs:
+        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: egress-operator}
+        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+  ```
 
 Metric names: `docs/reference.md` ("Service port", "Other endpoints"). The
-operator's own metrics are a different endpoint, set up by the chart
-(`metrics.serviceMonitor`, `networkPolicy.metricsFrom`).
+operator's own metrics (`egress_operator_reconciles_total{result}`,
+`egress_operator_egresses`, `egress_operator_leader`) are a different
+endpoint, the port 9090 of the operator pods, set up by the chart:
+`metrics.serviceMonitor` (a ServiceMonitor; `namespace`, `interval`,
+`scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings`) and
+`networkPolicy.metricsFrom`. The metric names keep the word `egress` after
+the rename of the project, so dashboards and rules written for them keep
+working.
+
+**Alerts.** `metrics.prometheusRule.enabled: true` creates a PrometheusRule
+with a minimal set (the same expressions work in a plain rules file; the
+labels are those of the PodMonitor, the ServiceMonitor and the scrape
+config above):
+
+| Alert | Expression | Fires after |
+|---|---|---|
+| `WatariEgressVerdict` | `max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2` (2 critical, 3 unknown) | `for.verdict`, 5 min |
+| `WatariRolloutWaitingPromotion` | `max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1` | `for.promotion`, 1 h |
+| `WatariOperatorNoLeader` | `(sum(egress_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1` | `for.leader`, 5 min |
+
+The first two need the controllers' metrics (`spec.metrics.enabled` in the
+object and a scrape of the pods); a controller that is not scraped at all
+gives no series and no alert, so also alert on
+`absent(egress_controller_verdict)` if every cluster is expected to have an
+object. The third needs the operator's metrics; without a leader nothing is
+reconciled, while the proxies keep working.
+
+## Upgrades and version skew
+
+One image holds three programs: the operator, the controller (`watari
+controller`) and the instance. `helm upgrade` replaces the operator at once,
+the controller of every Egress within a minute (a Deployment rolling
+update), and the instances only as fast as the rollout allows — with the
+default `rollout.promote: manual` the canary waits for a person, so for
+hours or days the three run **different versions**. That is supported, by
+two rules.
+
+**1. A pod reads the configuration written for it.** The operator renders
+the instance and controller configurations in the format of its own
+version, and their ConfigMaps carry its *configuration generation* in the
+name: `X-config-<gen>`, `X-controller-config-<gen>`, where `<gen>` is 10 hex
+characters of the hash of the operator's image and build version. The pod
+template names the ConfigMap, so:
+
+- pods started from an earlier template (the previous operator version)
+  keep mounting the ConfigMap of *their* generation, and nobody writes it
+  any more — the new operator never puts a key or value into a file that an
+  older binary reads. An old container that restarts in place (OOM, a
+  failed liveness probe, a node reboot) starts from a file of its own
+  version;
+- pods of the current template mount the current ConfigMap, which the
+  operator keeps in line with `spec`: within one operator version a change
+  of `spec` is still reloaded by the running pods without a restart;
+- the names change only when the operator does, and that changes the pod
+  templates, so the new configuration always arrives together with an
+  ordinary, gated rollout — also when `spec.image` pins the instances to
+  another image (then the canary is where an image that cannot read the new
+  configuration is found, and the rollout stops there).
+
+The ConfigMaps of an earlier generation are listed in the annotation
+`watari.ifzenelse.space/previous-configs` of the StatefulSet and the
+Deployment and deleted when no pod can read them any more: for the
+controller, when the Deployment reports every replica on its current
+template; for the instances, when the StatefulSet does and the controller,
+asked in the same reconciliation, reports every instance (StatefulSet and
+DaemonSet pods alike) on the current pod template with no rollout or
+planned change in progress. Without that evidence they stay. The
+ConfigMaps `X-config` and `X-controller-config` written by operators before
+1.8.0 are treated the same way; a ConfigMap that does not belong to the
+Egress is never deleted.
+
+**2. A binary does not die of a key it does not know.** From 1.8.0 the
+running instance and controller skip configuration keys their version does
+not know and apply the rest, with a warning in the log and in `/status`
+(the note `config_unknown_keys`; `docs/reference.md`, "Configuration").
+`-check`, `-check-config` and `controller -check` stay strict. This covers
+what rule 1 cannot: an image tag that is moved to another build, instances
+pinned to an older image than the operator, a file-based installation
+upgraded by hand.
+
+**Supported combinations**
+
+| Combination | How long | Notes |
+|---|---|---|
+| operator N, controller N−1 | the Deployment rolling update | the old replicas read the configuration of their generation |
+| operator N and controller N, instances N−1 | the whole rollout, including the wait for promotion | the old instances read the configuration of their generation; the controller's contract with the instances (`/status`, `PUT /v1/tunnels/…`) only gains fields |
+| operator N, instances pinned by `spec.image` to N−1 ≥ 1.8.0 | indefinitely | the instances skip the keys they do not know (`config_unknown_keys` names them); what those keys turn on does not work on them |
+| operator N, instances pinned by `spec.image` to a version before 1.8.0 | not supported | those binaries refuse a file with an unknown key: the canary does not start and the rollout stops at it; the other instances keep working on their previous configuration |
+| operator N−1 (`helm rollback`), pods N | until the rollout back finishes | the same rules mirrored, see below |
+
+**What an upgrade does, step by step**
+
+1. The new operator pod takes the lease and reconciles every Egress.
+2. It writes the two ConfigMaps of its generation next to the existing
+   ones, then applies the StatefulSet and the Deployment, whose templates
+   now mount the new ConfigMaps and (unless `spec.image` says otherwise)
+   name the new image. The previous ConfigMaps are recorded in
+   `previous-configs` and left as they are.
+3. Kubernetes rolls the controller Deployment: for about a minute old and
+   new replicas run side by side, each with its own configuration.
+4. The controller starts the instance rollout: the canary is recreated on
+   the new template (new image, new ConfigMap), verified and — with
+   `promote: manual` — waits. All the other instances run the old image
+   with the old ConfigMap.
+5. After the promotion the rest are replaced one by one.
+6. When the controller reports the rollout done, the operator deletes the
+   previous ConfigMaps and clears the annotation.
+
+**Changing `spec` while old pods are still running.** The change is applied
+to the objects and to the current ConfigMaps at once, so the canary and
+every instance already replaced reload it. The instances that are still on
+the previous version **do not get it**: their configuration is frozen.
+They get it when the rollout replaces them — after the promotion. The
+object says so for as long as it is true: the `Reconciled` condition stays
+`True` with the message "objects created and brought in line with spec
+(generation N); the instances that are not on the target version yet keep
+the configuration written for their version, so spec changes reach them
+when the rollout replaces them (see status.rollout)" (and the same about
+the controller replicas while the Deployment is rolling). Before 1.8.0 such
+a change was written into the one shared ConfigMap; old instances then
+refused the reload if it brought a key they did not know, and crash-looped
+if their container restarted. What is not part of the instance
+configuration file is not frozen: the controller is replaced within a
+minute, so `spec.rollout`, `spec.copies`, `spec.controller`, the servers'
+agents and the Services, PDBs and NetworkPolicies follow `spec` at once.
+If a change must reach every instance now (a server replaced, a probe
+target that died), promote the rollout or set `spec.rollout.promote: auto`
+for the time being.
+
+**Rollback.** `helm rollback` starts the previous operator. It renders the
+configurations of *its* generation (under the names it used before, written
+again if they were deleted) and applies its templates; the pods of the
+newer version keep the ConfigMap of the newer generation until the
+controller rolls them back (instances return in the same order, without
+gates), and then that ConfigMap is deleted. Rolling back to an operator
+older than 1.8.0 works the same way for the pods — it writes `X-config` and
+`X-controller-config` and points the templates at them — but it does not
+know about the generation ConfigMaps of the newer operator and leaves them
+behind; they are small, owned by the Egress (deleted with it), and are
+picked up again by the next upgrade. Returning only the instances
+(`spec.image.tag` set back, the operator unchanged) is an ordinary rollout
+within one generation.
+
+**What is not protected.** The operators up to 1.8.0-rc.7 write one shared
+ConfigMap, and the binaries up to 1.8.0-rc.7 are strict, so everything that
+happens *under such an operator* is as before: upgrading 1.7.x → one of the
+1.8.0 release candidates rewrites the configuration of running 1.7.x pods
+with the keys `scaling.setting_names` and `rollout.promote_source` (the old
+controller refuses the reload and crash-loops if it restarts before its
+Deployment has rolled) and, when `spec.metrics.enabled` is turned on while
+1.7.x instances await promotion, with `listen.metrics`. Upgrading from any
+of them to 1.8.0 is protected, because the operator that carries out the
+upgrade is the new one: it does not touch the ConfigMaps the old pods read
+(for the versions with the previous API group, after the move described in
+[Changing the API group and project name](#changing-the-api-group-and-project-name):
+the re-pointed ConfigMaps are the "previous" ones). Two more cases rely on rule 2 alone and therefore need
+binaries ≥ 1.8.0: an image tag that is re-pushed and pulled under the same
+name with the same build version (use immutable tags or digests), and
+instances pinned to an older image.
 
 ## Moving to the operator's own namespace
 
@@ -887,8 +1492,9 @@ Mapping: release `R` in namespace `N` with the Egress `X` in `N`.
    the controller ServiceAccount `R…-controller` of the chart and the
    node-reader objects. The CRD stays (`crds.keep: true`, the annotation
    `helm.sh/resource-policy: keep` on it), the Egress objects stay
-   (unless created by the chart with `egress.create` — then move them out of
-   the release first), and so does everything the operator created (their
+   (a release of a chart before 1.8.0 that created them with `egress.create`
+   deletes them: annotate such an object with
+   `helm.sh/resource-policy=keep` first), and so does everything the operator created (their
    owner is the Egress, not the release). Check:
    `kubectl get crd egresses.<group> -o jsonpath='{.metadata.annotations}'`
    (contains `"helm.sh/resource-policy":"keep"`),
@@ -936,10 +1542,15 @@ change as a normal rollout (canary, gates). Verified by an end-to-end run
 migration — no failures.
 
 Mapping for an `Egress` named `X` = the name of the instance StatefulSet
-(usually `egress`): StatefulSet `X`, DaemonSet `X-node`, ConfigMaps `X-config`
-and `X-controller-config`, Deployment `X-controller`, Services `X`,
-`X-headless`, `X-controller`, `X-controller-headless`, `X-controller-ui`,
-PDBs `X` and `X-controller`, NetworkPolicy `X-clients`.
+(usually `egress`): StatefulSet `X`, DaemonSet `X-node`, Deployment
+`X-controller`, Services `X`, `X-headless`, `X-controller`,
+`X-controller-headless`, `X-controller-ui`, PDBs `X` and `X-controller`,
+NetworkPolicy `X-clients`. The ConfigMaps are **not** taken over: the
+operator writes its own (`X-config-<gen>`, `X-controller-config-<gen>`,
+[Upgrades and version skew](#upgrades-and-version-skew)) and points the pod
+templates at them, so the pods of the previous installation keep reading
+their own files until the rollout replaces them. The previous ConfigMaps
+stay untouched; delete them by hand after step 5.
 
 1. **Nobody else applies the objects of the previous installation any
    more.** If GitOps applies them, first disable pruning (Flux: the
@@ -1191,6 +1802,16 @@ hand, `.github/workflows/e2e.yml`.
 ## Limitations
 
 - `v1alpha1`: fields may change until `v1beta1` (with a lossless transition).
+  The CRD has this one version, served and stored, so an upgrade converts
+  nothing; the schema must be at least as new as the operator
+  ([Upgrade](#upgrade)), and changes that need an action are listed in
+  `CHANGELOG.md`.
+- During a rollout, a change of `spec` that lands in the instance
+  configuration does not reach the instances that are not replaced yet
+  (their configuration is frozen, see
+  [Upgrades and version skew](#upgrades-and-version-skew)); this applies to
+  rollouts that follow an operator upgrade, not to a change of
+  `spec.image` or of the pod template under the same operator.
 - Drift of created objects (manual edits) is corrected at the next
   reconciliation (every 15 s), not instantly: the operator watches only
   Egress objects.
