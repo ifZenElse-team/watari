@@ -69,6 +69,13 @@
 
 ### Fixed
 
+- **The quick start's curl through the proxy survives a new pod's first
+  seconds in both forms**: the cluster's NetworkPolicy controller may refuse
+  or drop them (both were seen on k3d), and `--retry-connrefused` retried
+  only refusals. The documented command uses `--connect-timeout 3 --retry 5
+  --retry-delay 1 --retry-all-errors`; `hack/e2e-k3d.sh` does the same for
+  every request a fresh client pod makes through the proxy (negative checks
+  unchanged).
 - **The Egress status follows the controller within seconds while the
   egress is not at its target** (instances starting or not ready, a rollout
   step or planned change, a verdict other than `ok`, the controller
