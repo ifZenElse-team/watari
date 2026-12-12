@@ -779,6 +779,25 @@ not expire in this case: it is replaced by the procedure in the bannin README (`
 ("Key replacement": the new fingerprint at all agents → a new Secret → remove
 the old one).
 
+#### The recommended setup, step by step
+
+- **Agent** (bannin README, "Quick start: client certificate from a CA"):
+  `bannin keygen … -client-ca client-ca.crt` makes the agent pair and installs
+  the CA of the controller certificates; the shipped example config switches to
+  `tls.mode: ca` with one `sed` line; `bannin egress` prints `agent.pins`
+  whenever the agent certificate is self-signed, whatever `tls.mode` is.
+- **Cluster** ([operator](operator.md#client-certificate-from-a-ca),
+  "Client certificate from a CA"): the client certificate from the CA in a
+  `kubernetes.io/tls` Secret named by `spec.peers.clientSecretName` (for
+  example from cert-manager, `uris: [spiffe://…]`, `duration: 24h`), and
+  `servers[].agent.pins` from `bannin egress` (no `peers.caSecretRef`).
+- **Registration** by the identity of the certificate, not its key:
+  `bannin client add -name C -uri <URI SAN> -cluster C -max-slots N -source <address>`
+  (`-cn` for a certificate without a URI SAN); the address the cluster
+  connects from is listed by `bannin rejected` on the server. A reissued
+  certificate then needs no new registration; one registered with `-key`
+  would stop working at the next reissue.
+
 #### Replacing the agent key
 
 The order is "add the new fingerprint at the controller → replace the key on

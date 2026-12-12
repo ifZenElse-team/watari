@@ -398,7 +398,68 @@ that is not admitted is closed before TLS. Look at the client's
 `allowed_sources` (`bannin client list`) and at the addresses refused
 recently (`bannin rejected`).
 
+### Quick start: client certificate from a CA
+
+The recommended setup for clusters that already issue certificates
+(cert-manager, Vault PKI): the controller presents a short-lived client
+certificate from your CA, reissued as often as you like (daily), and the
+agent verifies it by the CA (`tls.mode: ca`); the agent keeps its own
+self-signed key from `bannin keygen`, which the cluster pins by fingerprint
+(docs/reference.md, "Recommended setup"). The VPN server needs no server
+certificate from the CA and nothing to renew. The client is registered by
+the URI SAN of its certificate, so a reissued certificate (a new key)
+needs no new registration.
+
+Everything is the [Quick start](#quick-start-pinned-keys-no-ca) above,
+with three differences. You need the certificate of the CA that issues
+the controller certificates (public; here `/root/client-ca.crt`) and the
+URI SAN the controller certificate carries (here
+`spiffe://example.com/watari/east`).
+
+1. **Install** — step 1 above.
+2. **Agent key and the client CA:**
+   ```sh
+   bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
+     -name vpn1 -host vpn1.example.com -client-ca /root/client-ca.crt
+   # client CA: /etc/bannin/tls/client-ca.crt (certificates: 1; public, 0644; root:bannin …)   (standard error)
+   # sha256:…                                                                                 (standard output: the agent fingerprint)
+   ```
+   `-client-ca` checks that the file holds CA certificates and nothing else
+   (a private key is refused) and installs it next to the agent pair as
+   `client-ca.crt`, readable by the service. `bannin keygen -client-ca FILE`
+   alone installs only the CA (a CA added later, or a new one with `-force`).
+3. **Config** — step 3 above, then switch the example to `tls.mode: ca`
+   (it has the `client_ca_file` line ready, commented out):
+   ```sh
+   sed -i -e 's/^  mode: pinned  /  mode: ca      /' -e 's|^  # client_ca_file: |  client_ca_file: |' /etc/bannin/config.yaml
+   grep -E '^  (mode|client_ca_file):' /etc/bannin/config.yaml   # mode: ca, client_ca_file: /etc/bannin/tls/client-ca.crt
+   ```
+4. **The entry for the cluster** — step 4 above: `bannin egress` prints
+   `agent.pins`, because the agent certificate is self-signed.
+5. **First run, read-only** — step 5 above. `bannin check` also says "the
+   server certificate is self-signed (bannin keygen): … a controller
+   verifies the agent by its key fingerprint" and `client CA
+   /etc/bannin/tls/client-ca.crt`.
+6. **Go live** — step 6 above.
+7. **Register the cluster by its URI SAN.** The Egress object of the
+   cluster uses the client certificate from the CA
+   (`spec.peers.clientSecretName`, [docs/operator.md](../docs/operator.md#client-certificate-from-a-ca),
+   "Client certificate from a CA"), and its `status.peers.registerCommand`
+   then carries `-uri` instead of `-key`:
+   ```sh
+   bannin rejected                                    # the address the cluster connects from
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   Register with `-uri` (or `-cn` for a certificate without a URI SAN), not
+   with `-key`: the fingerprint of today's certificate stops working at the
+   next reissue.
+
 ### Alternative: CA mode
+
+The setup above keeps the agent's own key; this one issues the agent's
+server certificate from a CA too (and the cluster trusts it through
+`spec.peers.caSecretRef`, with no pins), at the price of renewing it on
+every VPN server.
 
 Use `tls.mode: ca` when you already run and maintain a PKI. The agent
 trusts any client certificate issued by `tls.client_ca_file` that has an
@@ -1200,12 +1261,14 @@ bannin token revoke  [-config F] [-lang L] ID             delete a token by its 
 bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
                 last 32, with times and counts, <state dir>/rejected.json): where a cluster that
                 is not registered yet connects from; nothing in it is ever admitted by itself
-bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
+bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 key pair for pinned mode: private key and a self-signed certificate
                 without expiry; prints the fingerprint. The agent pair made by root on a
                 server with the bannin account is root:bannin, key 0640; otherwise key 0600. Without -client — the agent pair
                 (serverAuth), with -client — a client pair (clientAuth). Existing files
-                are overwritten only with -force
+                are overwritten only with -force. -client-ca F also installs the CA of the
+                controller certificates as client-ca.crt next to -cert (tls.mode ca;
+                bannin keygen -client-ca F alone: only that, into /etc/bannin/tls)
 bannin fingerprint FILE …   public-key fingerprint: certificate, public or private key in PEM
 bannin version
 ```

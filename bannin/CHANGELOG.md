@@ -41,6 +41,15 @@ version.
   prints them with the exact command to run with `-source`. Nothing is ever
   admitted by itself. The log line `rejected: source address not allowed`
   stays.
+- **A quick start for the recommended setup** (#31): "Quick start: client
+  certificate from a CA" in the README (controller certificate from your
+  CA, the agent's own key pinned by the cluster, registration with `-uri`),
+  with the cluster side in docs/operator.md. `bannin keygen … -client-ca
+  FILE` (or `-client-ca FILE` alone) checks that FILE holds CA certificates
+  only and installs it as `client-ca.crt` next to the agent pair (0644,
+  root:bannin), printing the config lines; the example configs carry the
+  `client_ca_file` line ready, commented out, and one `sed` line switches
+  them to `tls.mode: ca`. The hint of `install.sh` names the choice of mode.
 
 ## [1.8.0] — 2026-12-12
 

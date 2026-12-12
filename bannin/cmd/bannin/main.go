@@ -13,7 +13,8 @@
 //	bannin token list    [-config F] [-json]
 //	bannin token revoke  [-config F] ID
 //	bannin rejected  [-config F] [-json]
-//	bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg A] [-force]
+//	bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg A] [-client-ca F] [-force]
+//	bannin keygen    -client-ca F [-force]
 //	bannin fingerprint FILE…
 //	bannin version
 //
@@ -897,12 +898,24 @@ func (c *cli) keygen(args []string) int {
 	force := fs.Bool("force", false, i18n.T(c.lang, "flag.force"))
 	var hosts multiFlag
 	fs.Var(&hosts, "host", i18n.T(c.lang, "flag.host"))
+	clientCA := fs.String("client-ca", "", i18n.T(c.lang, "flag.client_ca"))
 	if fs.Parse(args) != nil {
 		return 2
 	}
-	if *certFile == "" || *keyFile == "" || fs.NArg() != 0 {
+	if *clientCA != "" && *certFile == "" && *keyFile == "" && fs.NArg() == 0 && !*forClient {
+		// Only the client CA (installed later, or a new CA).
+		return c.installClientCA(*clientCA, defaultTLSDir, *force)
+	}
+	if *certFile == "" || *keyFile == "" || fs.NArg() != 0 || (*clientCA != "" && *forClient) {
 		c.say(c.stderr, "keygen.need_files")
 		return 2
+	}
+	if *clientCA != "" {
+		// The CA first: a file that is not a CA certificate stops the
+		// command before a key pair is written.
+		if code := c.installClientCA(*clientCA, filepath.Dir(*certFile), *force); code != 0 {
+			return code
+		}
 	}
 	o := client.KeygenOptions{Name: *name, Algorithm: *alg, Usage: client.UsageServer, Hosts: hosts}
 	if *forClient {

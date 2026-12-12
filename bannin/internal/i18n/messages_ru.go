@@ -21,7 +21,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
   bannin token list    [-config F] [-json]    токены регистрации: active, used, expired
   bannin token revoke  [-config F] ID
   bannin rejected  [-config F] [-json]        адреса, отклонённые недавно: откуда подключается кластер
-  bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force]
+  bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force]
                   ключ и самоподписанный сертификат для режима pinned, печатает отпечаток
   bannin fingerprint ФАЙЛ …                   отпечаток открытого ключа (сертификат, ключ PEM)
   bannin version
@@ -48,6 +48,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 	"flag.alg":       "алгоритм ключа: ed25519 | ecdsa-p256",
 	"flag.force":     "перезаписать существующие файлы (замена ключа — см. README)",
 	"flag.host":      "имя DNS или адрес для SAN сертификата агента (можно несколько; необязательно)",
+	"flag.client_ca": "сертификат центра (PEM), выпускающего сертификаты контроллеров: ставится как client-ca.crt рядом с -cert (по умолчанию /etc/bannin/tls), для tls.mode ca",
 
 	"flag.client_name":         "имя клиента, оно же имя файла: [a-z0-9][a-z0-9-]{0,39}",
 	"flag.client_key":          "отпечаток открытого ключа контроллера, sha256:… (можно несколько: два — на время замены ключа)",
@@ -174,21 +175,29 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "кластер {cluster}: мест на сервере — {n}, они останутся до конца аренды ({ttl} без продления); удалить сейчас: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files":       "нужны -cert и -key",
-	"keygen.failed":           "keygen: {error}",
-	"keygen.done":             "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток — следующей строкой, в стандартный вывод: передать другой стороне",
-	"keygen.done_service":     "ключ: {key} (секрет, root:{group} 0640: его читает служба), сертификат: {cert} (root:{group}, без срока); отпечаток — следующей строкой, в стандартный вывод: передать другой стороне",
-	"egress.usage":            "bannin egress [-config F] [-json] (без аргументов)",
-	"egress.no_endpoint":      "в {path} не задан server.endpoint: укажите публичное имя или адрес этого сервера (к нему подключается кластер) и запустите команду снова",
-	"egress.no_cert":          "сертификат агента {path}: {error} (сначала создайте пару агента: bannin keygen)",
-	"egress.bad_listen":       "listen.api {value}: не host:port",
-	"egress.no_container":     "нет запущенного контейнера AmneziaWG по шаблону {pattern} ({error}). Запустите его (docker ps -a показывает остановленные; приложение Amnezia перезапускает его) или задайте amnezia.container",
-	"egress.container_down":   "контейнер AmneziaWG {container} не запущен ({error}). Запустите: docker start {container}",
-	"egress.server_failed":    "не удалось прочитать сервер AmneziaWG: {error} (подробнее — bannin check)",
-	"egress.problem":          "WARN  {problem}",
-	"egress.ca_issued":        "сертификат агента выпущен УЦ ({issuer}): кластер доверяет агенту через этот УЦ (spec.peers.caSecretRef с сертификатом УЦ), поэтому в элементе нет pins (отпечаток сломался бы при следующем перевыпуске)",
-	"egress.ca_issued_pinned": "сертификат агента выпущен УЦ ({issuer}) и здесь закреплён отпечатком (tls.mode pinned): отпечаток сломается при следующем перевыпуске, если ключ не сохраняется; с УЦ в spec.peers.caSecretRef pins можно не указывать",
-	"fingerprint.usage":       "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
+	"keygen.need_files":         "нужны -cert и -key (или один -client-ca ФАЙЛ — только установить центр клиентских сертификатов; не вместе с -client)",
+	"keygen.client_ca_not_cert": "{path}: блок {type}; в файле центра клиентских сертификатов — только сертификаты центра (никогда не ключ)",
+	"keygen.client_ca_bad":      "{path}: не сертификат: {error}",
+	"keygen.client_ca_not_ca":   "{path}: {subject} — не сертификат центра (basicConstraints CA:TRUE): нужен сертификат центра, который выпускает сертификаты контроллеров",
+	"keygen.client_ca_empty":    "{path}: нет сертификата PEM",
+	"keygen.client_ca_exists":   "{path} уже есть и отличается: чтобы заменить центр, добавьте -force",
+	"keygen.client_ca_same":     "центр клиентских сертификатов: {path} уже установлен (те же сертификаты)",
+	"keygen.client_ca_done":     "центр клиентских сертификатов: {path} (сертификатов: {n}; открытый, 0644; root:bannin, если запускать от root на сервере)",
+	"keygen.client_ca_config":   "в /etc/bannin/config.yaml задайте tls.mode: ca и tls.client_ca_file: {path} (README, «Быстрый старт: клиентский сертификат от центра», даёт строку sed); кластер регистрируйте по URI SAN: bannin client add -uri …",
+	"keygen.failed":             "keygen: {error}",
+	"keygen.done":               "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток — следующей строкой, в стандартный вывод: передать другой стороне",
+	"keygen.done_service":       "ключ: {key} (секрет, root:{group} 0640: его читает служба), сертификат: {cert} (root:{group}, без срока); отпечаток — следующей строкой, в стандартный вывод: передать другой стороне",
+	"egress.usage":              "bannin egress [-config F] [-json] (без аргументов)",
+	"egress.no_endpoint":        "в {path} не задан server.endpoint: укажите публичное имя или адрес этого сервера (к нему подключается кластер) и запустите команду снова",
+	"egress.no_cert":            "сертификат агента {path}: {error} (сначала создайте пару агента: bannin keygen)",
+	"egress.bad_listen":         "listen.api {value}: не host:port",
+	"egress.no_container":       "нет запущенного контейнера AmneziaWG по шаблону {pattern} ({error}). Запустите его (docker ps -a показывает остановленные; приложение Amnezia перезапускает его) или задайте amnezia.container",
+	"egress.container_down":     "контейнер AmneziaWG {container} не запущен ({error}). Запустите: docker start {container}",
+	"egress.server_failed":      "не удалось прочитать сервер AmneziaWG: {error} (подробнее — bannin check)",
+	"egress.problem":            "WARN  {problem}",
+	"egress.ca_issued":          "сертификат агента выпущен УЦ ({issuer}): кластер доверяет агенту через этот УЦ (spec.peers.caSecretRef с сертификатом УЦ), поэтому в элементе нет pins (отпечаток сломался бы при следующем перевыпуске)",
+	"egress.ca_issued_pinned":   "сертификат агента выпущен УЦ ({issuer}) и здесь закреплён отпечатком (tls.mode pinned): отпечаток сломается при следующем перевыпуске, если ключ не сохраняется; с УЦ в spec.peers.caSecretRef pins можно не указывать",
+	"fingerprint.usage":         "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
 
 	// Ошибки конфига.
 	"config.error":                       "конфиг: {problems}",

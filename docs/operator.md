@@ -548,6 +548,59 @@ value moves only when you ask for it with `spec.peers.cluster`, by the
 procedure in "Moving a running object to another cluster" below. Removing
 `spec.peers.cluster` again keeps the value it gave.
 
+### Client certificate from a CA
+
+The recommended setup for production ([reference](reference.md#recommended-setup)):
+the controller presents a short-lived client certificate from your CA
+(reissued daily, for example by cert-manager or Vault), the agent verifies it
+by the CA (`tls.mode: ca`) and keeps its own self-signed key, which the object
+pins by fingerprint. The agent side, step by step: bannin README, "Quick start:
+client certificate from a CA" (`bannin/README.md`).
+
+1. The client certificate, in a `kubernetes.io/tls` Secret in the namespace of
+   the object, with a URI SAN (or only a CN) and `clientAuth`; for example with
+   cert-manager and an issuer `bannin-client-ca` whose CA certificate is the
+   agents' `client-ca.crt`:
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: watari-peers-client, namespace: watari}
+   spec:
+     secretName: watari-peers-client
+     duration: 24h
+     renewBefore: 8h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     usages: [client auth, digital signature]
+     uris: ["spiffe://example.com/watari/east"]
+     issuerRef: {name: bannin-client-ca, kind: ClusterIssuer}
+   ```
+2. The object names that Secret instead of letting the operator make a pair,
+   and pins every agent by the fingerprint `bannin egress` prints
+   (`agent.pins`: the agent certificate is self-signed, so no
+   `peers.caSecretRef` is needed):
+   ```yaml
+   spec:
+     peers:
+       clientSecretName: watari-peers-client
+     servers:
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
+         serverPublicKey: "…"
+         agent:
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:…"]                  # from bannin egress on that server
+   ```
+3. Register the cluster at every agent by the identity of the certificate, not
+   by its key: `status.peers.registerCommand` carries `-uri` (or `-cn`) when the
+   controller's certificate is issued by a CA. On the VPN server, as root, with
+   the address from `bannin rejected`:
+   ```sh
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   The controller picks up every reissued certificate by itself; the agents
+   accept the new key with no new registration. A registration with `-key`
+   would stop working at the next reissue.
+
 ### Several Kubernetes clusters on one VPN server
 
 Two or more Kubernetes clusters, each with its own operator, may use the

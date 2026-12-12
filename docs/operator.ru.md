@@ -548,6 +548,59 @@ namespace не мешают друг другу (на уровне класте�
 работающий объект на другой кластер» ниже. Если затем убрать
 `spec.peers.cluster`, остаётся выданное им значение.
 
+### Клиентский сертификат от центра
+
+Рекомендуемая схема для боевой установки ([справочник](reference.ru.md#рекомендуемая-схема)):
+контроллер предъявляет короткоживущий клиентский сертификат от вашего центра
+(перевыпускается ежедневно, например cert-manager или Vault), агент
+проверяет его центром (`tls.mode: ca`) и оставляет свой самоподписанный ключ,
+который объект закрепляет отпечатком. Сторона агента по шагам: README
+bannin, «Быстрый старт: клиентский сертификат от центра» (`bannin/README.ru.md`).
+
+1. Клиентский сертификат — в Secret `kubernetes.io/tls` в пространстве имён
+   объекта, с URI SAN (или только CN) и `clientAuth`; например, с
+   cert-manager и выпускающим `bannin-client-ca`, сертификат центра которого —
+   `client-ca.crt` агентов:
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: watari-peers-client, namespace: watari}
+   spec:
+     secretName: watari-peers-client
+     duration: 24h
+     renewBefore: 8h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     usages: [client auth, digital signature]
+     uris: ["spiffe://example.com/watari/east"]
+     issuerRef: {name: bannin-client-ca, kind: ClusterIssuer}
+   ```
+2. Объект называет этот Secret вместо того, чтобы оператор создал пару, и
+   закрепляет каждого агента отпечатком, который выводит `bannin egress`
+   (`agent.pins`: сертификат агента самоподписанный, поэтому
+   `peers.caSecretRef` не нужен):
+   ```yaml
+   spec:
+     peers:
+       clientSecretName: watari-peers-client
+     servers:
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
+         serverPublicKey: "…"
+         agent:
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:…"]                  # из bannin egress на этом сервере
+   ```
+3. Зарегистрируйте кластер на каждом агенте по удостоверению сертификата, а не
+   по его ключу: `status.peers.registerCommand` содержит `-uri` (или `-cn`),
+   когда сертификат контроллера выпущен центром. На VPN-сервере от root, с
+   адресом из `bannin rejected`:
+   ```sh
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   Контроллер сам подхватывает каждый перевыпущенный сертификат; агенты
+   принимают новый ключ без новой регистрации. Регистрация с `-key`
+   перестала бы работать при следующем перевыпуске.
+
 ### Несколько кластеров Kubernetes на одном VPN-сервере
 
 Два и более кластера Kubernetes, каждый со своим оператором, могут работать

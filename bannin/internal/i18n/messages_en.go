@@ -28,7 +28,7 @@ var messagesEN = map[string]string{ // #nosec G101 -- message texts (some about 
   bannin token list    [-config F] [-json]    join tokens: active, used, expired
   bannin token revoke  [-config F] ID
   bannin rejected  [-config F] [-json]        source addresses refused recently: where a cluster connects from
-  bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force]
+  bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force]
                   key and self-signed certificate for pinned mode; prints the fingerprint
   bannin fingerprint FILE …                   public key fingerprint (certificate, PEM key)
   bannin version
@@ -55,6 +55,7 @@ Default config: {config}`,
 	"flag.alg":       "key algorithm: ed25519 | ecdsa-p256",
 	"flag.force":     "overwrite existing files (key rotation — see README)",
 	"flag.host":      "DNS name or address for the agent certificate SAN (repeatable; optional)",
+	"flag.client_ca": "CA certificate (PEM) of the controller certificates: installed as client-ca.crt next to -cert (default /etc/bannin/tls), for tls.mode ca",
 
 	"flag.client_name":         "client name, also the file name: [a-z0-9][a-z0-9-]{0,39}",
 	"flag.client_key":          "public key fingerprint of the controller, sha256:… (repeatable: two while a key is rotated)",
@@ -182,21 +183,29 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "cluster {cluster}: {n} slot(s) stay on the server until their lease expires ({ttl} without renewal); delete them now: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files":       "-cert and -key are required",
-	"keygen.failed":           "keygen: {error}",
-	"keygen.done":             "key: {key} (secret, 0600), certificate: {cert} (no expiry); the fingerprint follows on standard output: hand it to the other side",
-	"keygen.done_service":     "key: {key} (secret, root:{group} 0640: readable by the service), certificate: {cert} (root:{group}, no expiry); the fingerprint follows on standard output: hand it to the other side",
-	"egress.usage":            "bannin egress [-config F] [-json] (no arguments)",
-	"egress.no_endpoint":      "server.endpoint is not set in {path}: set it to the public name or address of this server (the cluster connects to it), then run the command again",
-	"egress.no_cert":          "the agent certificate {path}: {error} (create the agent pair with bannin keygen first)",
-	"egress.bad_listen":       "listen.api {value}: not host:port",
-	"egress.no_container":     "no running AmneziaWG container matches {pattern} ({error}). Start it (docker ps -a lists stopped containers; the Amnezia app restarts it), or set amnezia.container",
-	"egress.container_down":   "the AmneziaWG container {container} is not running ({error}). Start it: docker start {container}",
-	"egress.server_failed":    "cannot read the AmneziaWG server: {error} (bannin check says more)",
-	"egress.problem":          "WARN  {problem}",
-	"egress.ca_issued":        "the agent certificate is issued by a CA ({issuer}): the cluster trusts the agent through that CA (spec.peers.caSecretRef with the CA certificate), so the entry has no pins (a pin would break at the next reissue)",
-	"egress.ca_issued_pinned": "the agent certificate is issued by a CA ({issuer}) and pinned here (tls.mode pinned): the pin breaks at its next reissue unless the key stays the same; with the CA in spec.peers.caSecretRef the pins may be left out",
-	"fingerprint.usage":       "bannin fingerprint FILE … (certificate, public or private PEM key)",
+	"keygen.need_files":         "-cert and -key are required (or -client-ca FILE alone, to install only the client CA; not with -client)",
+	"keygen.client_ca_not_cert": "{path}: a {type} block; the client CA file holds CA certificates only (never a key)",
+	"keygen.client_ca_bad":      "{path}: not a certificate: {error}",
+	"keygen.client_ca_not_ca":   "{path}: {subject} is not a CA certificate (basicConstraints CA:TRUE): give the certificate of the CA that issues the controller certificates",
+	"keygen.client_ca_empty":    "{path}: no PEM certificate",
+	"keygen.client_ca_exists":   "{path} exists and differs: to replace the client CA, add -force",
+	"keygen.client_ca_same":     "client CA: {path} is already installed (the same certificates)",
+	"keygen.client_ca_done":     "client CA: {path} (certificates: {n}; public, 0644; root:bannin when run as root on the server)",
+	"keygen.client_ca_config":   "in /etc/bannin/config.yaml set tls.mode: ca and tls.client_ca_file: {path} (README, \"Quick start: client certificate from a CA\", gives the sed line); register the cluster by its URI SAN: bannin client add -uri …",
+	"keygen.failed":             "keygen: {error}",
+	"keygen.done":               "key: {key} (secret, 0600), certificate: {cert} (no expiry); the fingerprint follows on standard output: hand it to the other side",
+	"keygen.done_service":       "key: {key} (secret, root:{group} 0640: readable by the service), certificate: {cert} (root:{group}, no expiry); the fingerprint follows on standard output: hand it to the other side",
+	"egress.usage":              "bannin egress [-config F] [-json] (no arguments)",
+	"egress.no_endpoint":        "server.endpoint is not set in {path}: set it to the public name or address of this server (the cluster connects to it), then run the command again",
+	"egress.no_cert":            "the agent certificate {path}: {error} (create the agent pair with bannin keygen first)",
+	"egress.bad_listen":         "listen.api {value}: not host:port",
+	"egress.no_container":       "no running AmneziaWG container matches {pattern} ({error}). Start it (docker ps -a lists stopped containers; the Amnezia app restarts it), or set amnezia.container",
+	"egress.container_down":     "the AmneziaWG container {container} is not running ({error}). Start it: docker start {container}",
+	"egress.server_failed":      "cannot read the AmneziaWG server: {error} (bannin check says more)",
+	"egress.problem":            "WARN  {problem}",
+	"egress.ca_issued":          "the agent certificate is issued by a CA ({issuer}): the cluster trusts the agent through that CA (spec.peers.caSecretRef with the CA certificate), so the entry has no pins (a pin would break at the next reissue)",
+	"egress.ca_issued_pinned":   "the agent certificate is issued by a CA ({issuer}) and pinned here (tls.mode pinned): the pin breaks at its next reissue unless the key stays the same; with the CA in spec.peers.caSecretRef the pins may be left out",
+	"fingerprint.usage":         "bannin fingerprint FILE … (certificate, public or private PEM key)",
 
 	// Configuration errors.
 	"config.error":                       "config: {problems}",
