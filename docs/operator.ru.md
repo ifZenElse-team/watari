@@ -367,6 +367,40 @@ egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, �
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
 
+Причины событий, которые пишет оператор (`kubectl get events --field-selector
+reason=<причина>`):
+
+| Причина | Тип | Когда |
+|---|---|---|
+| `Reconciled` | Normal | объекты снова применены после отказа или сбоя (смена причины `Reconciled`) |
+| `InvalidSpec` | Warning | объект не применён: неверная или небезопасная spec (поле названо) |
+| `ApplyFailed` | Warning | объект не удалось применить (API отказал) |
+| `OwnedByOther` | Warning | объект с таким именем принадлежит чему-то другому |
+| `PeersClusterConflict` | Warning | другой Egress этого кластера использует тот же `peers.cluster` |
+| `SecretCreated` | Normal | оператор создал Secret (ключ сессий веб-интерфейса) |
+| `ClientKeyGenerated` | Normal | оператор создал клиентскую пару ключей peers (новый объект или Secret удалён) |
+| `ControllerUnreachable`, `ControllerStarting` | Warning | причина `Ready`, пока контроллер не отвечает или только запустился (для нового объекта придерживается, см. выше) |
+| `AllHealthy` | Normal | вердикт снова ok |
+| `VerdictDegraded` | Warning | вердикт не ok, а вид проблемы контроллер не назвал |
+| любой вид проблемы контроллера в CamelCase (`NoHealthyTunnels`, `UpstreamDown`, `NotRegisteredAtAgent`, `AgentSlotLimit`, …) | Warning | причина `Ready`, когда вердикт не ok ([docs/reference.ru.md](reference.ru.md), «Вердикт») |
+| `AwaitingRegistration` | Normal | кластер ждёт регистрации у агента; в сообщении — команда |
+| `ScalingCapacity` | Warning | запрошено больше копий, чем могут принять ноды (`CapacityLimited` True) |
+| `CapacityFits` | Normal | копии снова помещаются на ноды |
+| `ScalingPostponed` | Normal | изменение числа копий ждёт (что, почему, до какого времени) |
+| `AgentJoined` | Normal | агент зарегистрировал этот кластер по токену регистрации |
+| `AgentJoinFailed` | Warning | агент отказал в токене регистрации |
+| `ServerAdded` | Normal | сервер, добавленный в работающий объект, вводится |
+| `ServerIntroduced` | Normal | этот сервер здоров на всех копиях |
+| `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | лимит мест у агента ниже, чем может понадобиться объекту (`status.peers.limitWarnings`) |
+| `SlotsReleasing` | Normal | удаление: контроллер снимает места у агентов |
+| `SlotsReleased` | Normal | удаление: места сняты |
+| `SlotsReleaseSkipped` | Normal | удаление: места не снимаются (`deletion.releaseSlots: false`, нет управляемых подключений или кластер peers ни разу не применялся) |
+| `SlotsReleaseTimeout` | Warning | удаление: места не сняты за `deletion.timeout`; объект всё равно удаляется, остальное снимет аренда у агента |
+| `SlotsReleaseAbandoned` | Warning | удаление: Deployment контроллера тоже удаляется (удаление namespace, foreground), поэтому снятия ждали недолго; объект всё равно удаляется, остальное снимет аренда у агента |
+
+Причины `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`,
+`ChangeInProgress`, `Stable`) есть только в условии, событий не пишут.
+
 ### Несколько точек выхода
 
 Один оператор ведёт сколько угодно объектов `Egress` — в одном namespace или

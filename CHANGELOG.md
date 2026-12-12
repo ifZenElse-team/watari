@@ -249,6 +249,10 @@ only gain fields.
   The operator now refuses it itself (`Reconciled=False`, reason
   `InvalidSpec`, the same text as the other unsafe security-context
   settings) unless `allowUnsafeSecurityContext` is on.
+- Documentation: `docs/operator.md` did not list the event reasons
+  `SecretCreated`, `VerdictDegraded`, `SlotsReleasing`, `SlotsReleased` and
+  others; it now has a table of every event reason the operator writes
+  (type and when), and a test keeps it complete against the source.
 
 ## v1.8.0 — 2026-12-12
 

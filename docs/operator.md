@@ -366,6 +366,40 @@ still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 
+Event reasons the operator writes (`kubectl get events --field-selector
+reason=<reason>`):
+
+| Reason | Type | When |
+|---|---|---|
+| `Reconciled` | Normal | the objects are applied again after a refusal or a failure (a change of the `Reconciled` reason) |
+| `InvalidSpec` | Warning | the object is not applied: an invalid or unsafe spec (the field is named) |
+| `ApplyFailed` | Warning | an object could not be applied (the API refused it) |
+| `OwnedByOther` | Warning | an object of that name belongs to something else |
+| `PeersClusterConflict` | Warning | another Egress of this cluster uses the same `peers.cluster` |
+| `SecretCreated` | Normal | the operator created a Secret (the web UI session key) |
+| `ClientKeyGenerated` | Normal | the operator generated the peers client key pair (a new object, or the Secret was deleted) |
+| `ControllerUnreachable`, `ControllerStarting` | Warning | the `Ready` reason while the controller does not answer or has just started (held back for a new object, above) |
+| `AllHealthy` | Normal | the verdict is ok again |
+| `VerdictDegraded` | Warning | the verdict is not ok and the controller names no issue kind |
+| any controller issue kind in CamelCase (`NoHealthyTunnels`, `UpstreamDown`, `NotRegisteredAtAgent`, `AgentSlotLimit`, …) | Warning | the `Ready` reason when the verdict is not ok ([docs/reference.md](reference.md), "Verdict") |
+| `AwaitingRegistration` | Normal | the cluster awaits its registration at an agent; the message has the command |
+| `ScalingCapacity` | Warning | more instances requested than the nodes can take (`CapacityLimited` True) |
+| `CapacityFits` | Normal | the instances fit the nodes again |
+| `ScalingPostponed` | Normal | a change of the number of instances waits (what, why, until when) |
+| `AgentJoined` | Normal | an agent registered this cluster with the join token |
+| `AgentJoinFailed` | Warning | an agent refused the join token |
+| `ServerAdded` | Normal | a server added to a working object is being introduced |
+| `ServerIntroduced` | Normal | that server is healthy on every instance |
+| `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | a slot limit at an agent is lower than what the object may need (`status.peers.limitWarnings`) |
+| `SlotsReleasing` | Normal | deletion: the controller releases the slots at the agents |
+| `SlotsReleased` | Normal | deletion: the slots are released |
+| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied) |
+| `SlotsReleaseTimeout` | Warning | deletion: the slots were not released within `deletion.timeout`; the object is deleted anyway, the agent lease releases the rest |
+| `SlotsReleaseAbandoned` | Warning | deletion: the controller Deployment is being deleted too (namespace deletion, foreground deletion), so the release was waited for only briefly; the object is deleted anyway, the agent lease releases the rest |
+
+The `Progressing` reasons (`RolloutInProgress`, `RolloutWaitingPromotion`,
+`ChangeInProgress`, `Stable`) are in the condition only and write no event.
+
 ### Several exit points
 
 One operator manages any number of `Egress` objects, in one namespace or in
