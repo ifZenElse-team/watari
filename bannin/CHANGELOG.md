@@ -86,6 +86,21 @@ version.
   (`client-ca.crt` next to the agent pair, or the file the commented
   `client_ca_file` line names) while `tls.mode` is `pinned` is a WARN: the
   CA is not used, with the two config values to set.
+- **`bannin client add` without `-source` leads with what to run**: while
+  the common `allowed_sources` is empty, it printed the config's validation
+  error first (`config: allowed_sources: at least one CIDR is required …`)
+  and the refused addresses after it. It now prints the refused addresses
+  and the command with `-source` (or, before the cluster has connected, the
+  command with `-source <address>` and where the address comes from) and
+  ends with one short line: nothing written, and why.
+- **`bannin rejected`**: the closing advice ("A cluster that is not
+  registered yet …") is printed only while a listed address is still
+  refused, not when every one is admitted by now. Whether an address is
+  admitted is decided when the list is read, against the config as it is
+  then; `-json` gains `checked_at` (that moment, next to `updated_at`, when
+  the service last wrote the list) and `config_error` when the config cannot
+  be loaded (the text view says so too) instead of silently showing nothing
+  admitted.
 - **`bannin rejected` was empty after a restart of the service** (an
   update): the list lived in memory and the first refusal after the start
   overwrote `<state dir>/rejected.json` with only the new ones. The service

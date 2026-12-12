@@ -17,6 +17,12 @@
   choice of the mode in the config step, as the README's quick starts now
   do too. `bannin check` warns when a client CA is installed but
   `tls.mode` is `pinned` (the CA is not used).
+- **`bannin client add` without `-source`** (the common `allowed_sources`
+  empty) leads with the refused addresses and the command to run, the
+  reason last in one short line, instead of starting with the config's
+  validation error. **`bannin rejected`** prints its closing advice only
+  while a listed address is still refused; "admitted" is computed when the
+  list is read (`-json` gains `checked_at` and `config_error`).
 - **`bannin rejected` was empty after an agent restart or update**: the
   service now takes back the refusals of the last 24 hours from
   `<state dir>/rejected.json` at its start instead of overwriting the file

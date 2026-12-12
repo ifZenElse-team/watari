@@ -63,6 +63,80 @@ func TestRejectedCommand(t *testing.T) {
 	}
 }
 
+// `bannin client add` without -source while the common allowed_sources is
+// empty (the quick start): the output leads with what to run — the refused
+// addresses and the command with -source, or, before the cluster has
+// connected, the command with -source <address> — and ends with the reason
+// in one short line, not the validation error of the config.
+func TestClientAddWithoutSourceLeadsWithTheFix(t *testing.T) {
+	asUser(t, 4242, -1)
+	cfg := quickstartConfig(t)
+	args := []string{"client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east"}
+	check := func(what, first string) {
+		t.Helper()
+		code, out, errs := bannin(t, args...)
+		lines := strings.Split(strings.TrimSpace(errs), "\n")
+		if code != 1 || out != "" || !strings.HasPrefix(errs, first) ||
+			lines[len(lines)-1] != "nothing written: without -source the client would use the common allowed_sources, which is empty" ||
+			strings.Contains(errs, "at least one CIDR") || strings.Contains(errs, "config:") {
+			t.Fatalf("%s: %d\nstdout %q\nstderr:\n%s", what, code, out, errs)
+		}
+		if files := dirFiles(t, filepath.Join(filepath.Dir(cfg), "clients.d")); len(files) != 0 {
+			t.Fatalf("%s: written %v", what, files)
+		}
+	}
+	check("nothing refused yet", "no -source: give the address the cluster connects from")
+	if _, _, errs := bannin(t, args...); !strings.Contains(errs, "bannin client add -config "+cfg+" -name east -key "+testPin("B")+" -cluster east -source <address>") {
+		t.Fatalf("the command to run:\n%s", errs)
+	}
+	writeRejected(t, cfg, refused("198.51.100.7", 0, 5, rejected.ReasonSource))
+	check("an address refused", "no -source; connections from these addresses were refused recently")
+	if _, _, errs := bannin(t, args...); !strings.Contains(errs, "-cluster east -source 198.51.100.7/32") {
+		t.Fatalf("the command with the refused address:\n%s", errs)
+	}
+}
+
+// bannin rejected: whether an address is admitted is decided when the list
+// is read, against the config as it is then (registered a moment ago:
+// admitted at once); the closing advice is given only while a listed address
+// is still refused.
+func TestRejectedAdmittedAtReadTime(t *testing.T) {
+	asUser(t, 4242, -1)
+	cfg := quickstartConfig(t)
+	writeRejected(t, cfg, refused("198.51.100.7", 0, 5, rejected.ReasonSource))
+	view := func() (rejectedJSON, string) {
+		t.Helper()
+		_, out, _ := bannin(t, "rejected", "-config", cfg, "-json")
+		var got rejectedJSON
+		if err := json.Unmarshal([]byte(out), &got); err != nil || len(got.Sources) != 1 || got.CheckedAt.IsZero() {
+			t.Fatalf("-json: %v %s", err, out)
+		}
+		_, text, _ := bannin(t, "rejected", "-config", cfg)
+		return got, text
+	}
+	const advice = "A cluster that is not registered yet connects from its public address"
+	if got, text := view(); got.Sources[0].Admitted || !strings.Contains(text, advice) {
+		t.Fatalf("before the registration: %+v\n%s", got, text)
+	}
+	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east",
+		"-source", "198.51.100.7/32"); code != 0 {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	got, text := view()
+	if !got.Sources[0].Admitted || !strings.Contains(text, "admitted by the config now") || strings.Contains(text, advice) {
+		t.Fatalf("right after the registration: %+v\n%s", got, text)
+	}
+	if got.UpdatedAt == nil || got.CheckedAt.Before(*got.UpdatedAt) {
+		t.Fatalf("checked_at %v, updated_at %v", got.CheckedAt, got.UpdatedAt)
+	}
+}
+
+type rejectedJSON struct {
+	UpdatedAt *time.Time     `json:"updated_at"`
+	CheckedAt time.Time      `json:"checked_at"`
+	Sources   []rejectedView `json:"sources"`
+}
+
 // bannin client add without -source shows the recently refused addresses
 // that the config does not admit and the command with -source; it applies
 // none of them (#33).
