@@ -48,8 +48,9 @@ NET_ADMIN, без root), несколько серверов одновреме�
    агента на сервере, шаги 1–6 из
    [bannin/README.ru.md, «Быстрый старт»](bannin/README.ru.md#быстрый-старт-закреплённые-ключи-без-центра).
    Агент запускается без клиентов: кластер регистрируется ниже, на шаге 4.
-   Шаг 3 там печатает три значения, нужные кластеру: адрес сервера
-   AmneziaWG (`хост:порт`), его открытый ключ и отпечаток агента.
+   Шаг 4 там, `bannin egress`, печатает то, что кластеру нужно знать о
+   сервере, в готовом для объекта шага 3 виде: адрес сервера AmneziaWG
+   (`хост:порт`), его открытый ключ, адрес агента и отпечаток агента.
 
 2. **Оператор** — в своём namespace (CRD ставится тем же чартом; `<версия>` —
    выпуск без «v», например `1.8.0`):
@@ -59,15 +60,28 @@ NET_ADMIN, без root), несколько серверов одновреме�
      -n watari-system --create-namespace
    ```
 
-3. **Объект** — в том namespace, где должен жить выход. Возьмите пример,
-   подставьте три значения из шага 1 и примените:
+3. **Объект** — в том namespace, где должен жить выход: строки ниже, а за
+   ними строки, которые печатает `bannin egress` на сервере (это элемент
+   сервера в `spec.servers`, отступ уже нужный):
 
    ```sh
    kubectl create namespace watari
-   curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<версия>/examples/minimal.ru.yaml
-   $EDITOR egress.yaml
+   cat > egress.yaml <<'EOF'
+   apiVersion: watari.ifzenelse.space/v1alpha1
+   kind: Egress
+   metadata:
+     name: watari
+   spec:
+     language: ru
+     copies:
+       count: 1                  # на ноде одна копия; в кластере с несколькими нодами увеличьте
+     servers:
+   EOF
+   ssh root@vpn1.example.com bannin egress >> egress.yaml   # или: cat >> egress.yaml, вставить строки, Ctrl-D
    kubectl -n watari apply -f egress.yaml
    ```
+
+   Файл получается такой:
 
    ```yaml
    apiVersion: watari.ifzenelse.space/v1alpha1
@@ -77,15 +91,17 @@ NET_ADMIN, без root), несколько серверов одновреме�
    spec:
      language: ru
      copies:
-       count: 1                              # на ноде одна копия; в кластере с несколькими нодами увеличьте
+       count: 1                  # на ноде одна копия; в кластере с несколькими нодами увеличьте
      servers:
-       - name: vpn-1
-         endpoint: vpn-1.example.com:51820   # адрес сервера AmneziaWG (UDP)
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
          serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
          agent:
-           url: https://vpn-1.example.com:7443
-           pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # отпечаток агента
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
    ```
+
+   Тот же объект с комментариями — [examples/minimal.ru.yaml](examples/minimal.ru.yaml).
 
 4. **Зарегистрировать кластер у агента.** Оператор создал пару ключей
    клиента для контроллера копий и имя для его мест на сервере (*кластер
@@ -112,9 +128,9 @@ NET_ADMIN, без root), несколько серверов одновреме�
    и кластер регистрируется сам:
    [docs/operator.ru.md](docs/operator.ru.md#быстрый-старт).
 
-5. **Дождаться вердикта.** Это занимает около двух минут после шага 4:
-   контроллер повторяет обращения к агенту с нарастающей паузой, затем
-   копия получает место и поднимает туннель:
+5. **Дождаться вердикта.** Это занимает минуту-две после шага 4 (в
+   проверочных прогонах — 50–100 с): контроллер повторяет обращения к агенту
+   с нарастающей паузой, затем копия получает место и поднимает туннель:
 
    ```sh
    kubectl get egress -A

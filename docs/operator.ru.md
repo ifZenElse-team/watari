@@ -115,11 +115,9 @@ Telegram — всё это необязательные интеграции.
   оператором.
 
 ```sh
-# 1. На VPN-сервере после быстрого старта агента (шаги 1–6, клиентов ещё нет)
-#    запишите адрес сервера AmneziaWG (хост:порт), его открытый ключ
-#    (`awg show awg0 public-key` в контейнере AmneziaWG или [Peer] PublicKey из
-#    клиентского конфига) и отпечаток агента
-#    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
+# 1. На VPN-сервере после быстрого старта агента (шаги 1–6, клиентов ещё нет):
+#    `bannin egress` печатает элемент сервера для spec.servers (адрес сервера
+#    AmneziaWG хост:порт, его открытый ключ, адрес и отпечаток агента).
 
 # 2. Оператор в своём namespace (CRD ставится тем же чартом); он следит
 #    за объектами Egress во всех namespace
@@ -130,10 +128,21 @@ helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <вер
 #     --set image.repository=ghcr.io/ifzenelse-team/watari --set image.tag=v<версия>
 
 # 3. Объект — в том namespace, где должен жить выход (здесь watari):
-#    пример с тремя значениями из шага 1
+#    заголовок, за ним строки `bannin egress` (examples/minimal.ru.yaml — тот же
+#    объект с комментариями)
 kubectl create namespace watari
-curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<версия>/examples/minimal.ru.yaml
-$EDITOR egress.yaml
+cat > egress.yaml <<'EOF'
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+spec:
+  language: ru
+  copies:
+    count: 1
+  servers:
+EOF
+ssh root@vpn1.example.com bannin egress >> egress.yaml   # или: cat >> egress.yaml, вставить строки, Ctrl-D
 kubectl -n watari apply -f egress.yaml
 
 # 4. Отпечаток клиента контроллера (оператор создал пару сам) и кластер мест
@@ -145,8 +154,9 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerp
 #      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 #    (или вручную в конфиге агента: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
 
-# 5. Готово, когда вердикт ok (около двух минут после шага 4: контроллер повторяет
-#    обращения к агенту с нарастающей паузой, затем копия получает место):
+# 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
+#    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем
+#    копия получает место):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
 # watari      watari   ok        1/1     v1.8.0    done      2m

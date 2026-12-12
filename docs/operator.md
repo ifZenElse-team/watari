@@ -113,11 +113,9 @@ What it assumes:
   with the operator.
 
 ```sh
-# 1. On the VPN server, after the agent quick start (steps 1–6, no clients yet),
-#    note the address of the AmneziaWG server (host:port), its public key
-#    (`awg show awg0 public-key` in the AmneziaWG container, or [Peer] PublicKey
-#    of a client config) and the agent fingerprint
-#    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
+# 1. On the VPN server, after the agent quick start (steps 1–6, no clients yet):
+#    `bannin egress` prints the server's entry of spec.servers (the AmneziaWG
+#    address host:port, its public key, the agent URL and fingerprint).
 
 # 2. Operator in its own namespace (the CRD is installed by the same chart);
 #    it watches Egress objects in all namespaces
@@ -128,10 +126,20 @@ helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <versio
 #     --set image.repository=ghcr.io/ifzenelse-team/watari --set image.tag=v<version>
 
 # 3. Object in the namespace where the egress should live (here: watari):
-#    the example with the three values of step 1 filled in
+#    a header followed by the lines of `bannin egress` (examples/minimal.yaml
+#    is the same object with comments)
 kubectl create namespace watari
-curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<version>/examples/minimal.yaml
-$EDITOR egress.yaml
+cat > egress.yaml <<'EOF'
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+spec:
+  copies:
+    count: 1
+  servers:
+EOF
+ssh root@vpn1.example.com bannin egress >> egress.yaml   # or: cat >> egress.yaml, paste the lines, Ctrl-D
 kubectl -n watari apply -f egress.yaml
 
 # 4. The controller's client fingerprint (the operator created the key pair)
@@ -143,8 +151,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerp
 #      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 #    (or by hand in the agent config: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
 
-# 5. Done when the verdict is ok (about two minutes after step 4: the controller
-#    retries the agent with a backoff, then the instance gets a slot):
+# 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
+#    runs: the controller retries the agent with a backoff, then the instance gets a slot):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
 # watari      watari   ok        1/1     v1.8.0    done      2m
