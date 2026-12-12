@@ -9,6 +9,28 @@ version.
 
 ## [Unreleased]
 
+### Changed
+
+- **`bannin egress` decides by the agent certificate, not by `tls.mode`**
+  (#30): a self-signed certificate (`bannin keygen`) is always printed with
+  `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a
+  client certificate from a CA (`tls.mode: ca`) with the agent's own key
+  pinned by the cluster. A certificate issued by a CA gets no pins outside
+  `pinned` mode and the hint about `spec.peers.caSecretRef`.
+
+### Added
+
+- **The list tells a client how it is identified** (#30): `limits` of
+  `GET /v1/peers` gets `uri`, `cn` and `public_key_sha256` of the caller's
+  own entry, as registered, so that a controller writes an `-update`
+  command that keeps the identification the administrator chose (a client
+  registered by its URI SAN stays one). Fields only added; a controller of
+  1.8.0 ignores them.
+- **`bannin check` in `ca` and `mixed` modes says how a controller verifies
+  the agent** (#30): whether the server certificate is self-signed (pinned
+  by its fingerprint, `servers[].agent.pins`) or issued by a CA (verified
+  through it, `spec.peers.caSecretRef`).
+
 ## [1.8.0] — 2026-12-12
 
 **Renamed to bannin and moved into the watari repository** (`bannin/`); the

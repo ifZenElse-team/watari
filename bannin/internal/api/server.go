@@ -387,6 +387,10 @@ func (srv *Server) listPeers(w http.ResponseWriter, r *http.Request) {
 	if lim.Sources == nil {
 		lim.Sources = []string{}
 	}
+	// How this client is identified, as registered: a controller repeats it
+	// in an -update command (a client registered by its URI SAN stays one).
+	lim.URI, lim.CN = info.client.URI, info.client.CN
+	lim.Keys = slices.Clone(info.client.PublicKeySHA256)
 	l.Limits = lim
 	writeJSON(w, http.StatusOK, l)
 }

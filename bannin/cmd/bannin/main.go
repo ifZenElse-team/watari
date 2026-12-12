@@ -501,6 +501,13 @@ func (c *cli) check(args []string) int {
 			if !hasServerAuth(cert.Leaf) {
 				bad(i18n.M("check.cert_no_server_auth"))
 			}
+			// tls.mode says how the agent verifies its clients; how a
+			// controller verifies the agent depends on this certificate.
+			if selfSigned(cert.Leaf) {
+				ok(i18n.M("check.cert_self_signed", "pin", client.PinOf(cert.Leaf)))
+			} else {
+				ok(i18n.M("check.cert_ca_issued", "issuer", cert.Leaf.Issuer.String()))
+			}
 		}
 		// The agent key fingerprint — the controller pins it in pinned mode.
 		ok(i18n.M("check.agent_key", "pin", client.PinOf(cert.Leaf)))
