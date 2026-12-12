@@ -219,6 +219,7 @@ pc() {
   [ -n "$c" ] || fail "$1/$2: no status.peers.cluster"
   printf '%s' "$c"
 }
+sts_replicas_are() { [ "$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas}')" = "$1" ]; }
 verdict_is() { [ "$(jp "$1" "$2" '{.status.verdict}{.status.ready}')" = "ok$3" ]; }
 wait_ok() { wait_for "${4:-360}" "$1/$2: verdict ok, instances $3" verdict_is "$1" "$2" "$3"; }
 # client <ns>: a curl pod in the namespace.
@@ -289,6 +290,12 @@ if has managed; then
   msg=$(jp $NS e2e '{.status.message}')
   echo "  status.message: $msg"
   printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~]' && fail "status.message is not English (operator default language)"
+  log "spec.copies.count 2 -> 3 -> 2: the controller acts within seconds (it watches its ConfigMap through the API)"
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":3}}}'
+  wait_for 20 "StatefulSet e2e: spec.replicas 3 within 20 s of the change" sts_replicas_are 3
+  wait_ok $NS e2e 3/3
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2}}}'
+  wait_ok $NS e2e 2/2
   echo "  status.rollout.hint / promote command: $(K -n $NS get cm "$(K -n $NS get deploy e2e-controller -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
 fi
 
@@ -322,6 +329,7 @@ fi
 # copies_images: the images of the e2e instances (one line per pod).
 copies_images() { K -n $NS get pods -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
 phase_is() { [ "$(jp $NS e2e '{.status.rollout.phase}')" = "$1" ]; }
+phase_not() { ! phase_is "$1"; }
 rollout_done() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qv -- "${TAG1}-b"; }
 
 if has rollout; then
@@ -334,6 +342,9 @@ if has rollout; then
   jp $NS e2e '{.status.rollout.hint}' | grep -q -- "-n $NS " || fail "status.rollout.hint without the object namespace"
   log "promotion: kubectl annotate egress e2e $GROUP/promote=${TAG1}-b"
   K -n $NS annotate egress e2e "$GROUP/promote=${TAG1}-b" --overwrite
+  # The controller watches its ConfigMap through the API: the promotion is
+  # acted on within seconds, not when the kubelet refreshes the mounted file.
+  wait_for 20 "promotion acted on within 20 s (phase no longer waiting_promotion)" phase_not waiting_promotion
   wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
   copies_images
 fi
@@ -464,6 +475,9 @@ if has security; then
   can yes list nodes
   can no get secrets -n $NS
   can no get configmaps -n $NS
+  can yes watch configmaps -n $NS # its own configuration, watched by name
+  can no watch configmaps -n $NSB
+  can no update configmaps -n $NS
   can no create pods -n $NS
   log "admission policies: what the operator's RBAC allows but the policy does not"
   denied "Deployment without the operator label and Egress owner" -n $NS create deployment x --image=busybox

@@ -2243,7 +2243,16 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 работающий контроллер неизвестные ключи пропускает с предупреждением
 (`controller.config_unknown_keys`, заметка `config_unknown_keys`; см.
 «Конфигурация»). Перечитывается раз в
-`reload.interval`; ошибочная не применяется (журнал, `controller.config_error`,
+`reload.interval`; с переменной окружения `WATARI_CONFIGMAP`
+(`namespace/имя` или `имя`: ConfigMap, из которого смонтирован файл, ключ —
+базовое имя файла) контроллер ещё и следит за этим ConfigMap через API
+Kubernetes (доступ `scaling.kubernetes`, иначе изнутри кластера;
+`configmaps` list/watch) и применяет изменение за секунды, а не когда
+kubelet обновит файл (минута и больше). Пока API его отдаёт, файл не
+используется; файл остаётся источником при запуске и запасным, пока API
+недоступен или не разрешает, а содержимое, уже пришедшее через API, из
+файла повторно не применяется (отстающий файл не откатывает конфигурацию
+назад). Правила для обоих одни; ошибочная не применяется (журнал, `controller.config_error`,
 заметка `controller_config_error`,
 `watari_controller_config_reloads_total{result="error"}`); `listen` и
 `metrics_listen` — только перезапуском. Пример —
@@ -3081,6 +3090,7 @@ ServiceAccount `watari-controller`, только namespace `watari` (Role) и ч
 | `pods` (Role) | list, watch | готовность и как долго, нода, Pending/Terminating, версия (ревизия StatefulSet, `template-hash` DaemonSet), почему контейнер не стартует — решения управления и выпуска, «пода больше нет» для уборки мест, `/status`. По селектору StatefulSet (под него попадают и копии DaemonSet) |
 | `pods/eviction` (Role) | create | выпуск версии: пересоздать копию выселением. Eviction, а не DELETE: соблюдает PDB — даже ошибка контроллера не уронит больше копий, чем разрешает бюджет (429 — повтор через 15 с, причина — в `rollout.blocked_by: pdb`). По имени не ограничить (имена подов DaemonSet случайные); выселить можно любой под namespace — в том числе контроллера (худшее — его перезапуск) |
 | `nodes` (ClusterRole) | list, watch | daemonset — где должна быть копия, ноды на обслуживании; fixed — ёмкость (`respect_capacity`) и обслуживание. В `fixed` без ClusterRole всё работает, как раньше |
+| `configmaps`, `resourceNames: [watari-controller-config]` (Role) | list, watch | своя конфигурация (`WATARI_CONFIGMAP`): изменение применяется за секунды, а не когда kubelet обновит смонтированный файл. Список — с `fieldSelector=metadata.name=…`, поэтому ограничение по имени действует. Без права (или без переменной) работает только файл |
 
 **PDB копий — `minAvailable` целым числом**, не `maxUnavailable`: PDB
 выбирает и копии DaemonSet, а для `maxUnavailable` (и процентов) Kubernetes
@@ -3090,7 +3100,7 @@ ServiceAccount `watari-controller`, только namespace `watari` (Role) и ч
 живым прогоном в k3d) — выпуск в режиме daemonset стоял бы на 429. Значение —
 число копий − 1 (`deploy/k8s/pdb.yaml`: 2 при трёх).
 
-**Чего контроллер по-прежнему не может:** читать секреты и ConfigMap;
+**Чего контроллер по-прежнему не может:** читать секреты и чужие ConfigMap;
 создавать, менять или удалять поды напрямую (только выселять); `exec`,
 `attach`, `port-forward`, логи; менять StatefulSet целиком (образ, шаблон,
 стратегию — только `replicas`); трогать DaemonSet с другим именем (кроме

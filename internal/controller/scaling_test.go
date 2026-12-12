@@ -847,13 +847,14 @@ func TestDeployRBACMinimal(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"Role apps/statefulsets@watari":       {"list", "watch"},
-		"Role apps/statefulsets/scale@watari": {"get", "update"},
-		"Role /pods@":                         {"list", "watch"},
-		"Role /pods/eviction@":                {"create"},
-		"Role apps/daemonsets@watari-node":    {"list", "watch", "update", "delete"},
-		"Role apps/daemonsets@":               {"create"},
-		"ClusterRole /nodes@":                 {"list", "watch"},
+		"Role apps/statefulsets@watari":             {"list", "watch"},
+		"Role apps/statefulsets/scale@watari":       {"get", "update"},
+		"Role /pods@":                               {"list", "watch"},
+		"Role /pods/eviction@":                      {"create"},
+		"Role apps/daemonsets@watari-node":          {"list", "watch", "update", "delete"},
+		"Role apps/daemonsets@":                     {"create"},
+		"Role /configmaps@watari-controller-config": {"list", "watch"},
+		"ClusterRole /nodes@":                       {"list", "watch"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("rules: %v", got)

@@ -2364,7 +2364,17 @@ for `controller -check` an unknown key is an error, and all errors are
 reported at once; the running controller skips unknown keys with a warning
 (`controller.config_unknown_keys`, note `config_unknown_keys`; see
 "Configuration"). It is
-re-read every `reload.interval`; an invalid file is not applied (log,
+re-read every `reload.interval`; with the environment variable
+`WATARI_CONFIGMAP` (`namespace/name` or `name`: the ConfigMap the file is
+mounted from, its key is the file's base name) the controller also watches
+that ConfigMap through the Kubernetes API (`scaling.kubernetes` access,
+else from inside the cluster; `configmaps` list/watch) and applies a change
+within seconds instead of when the kubelet refreshes the file (a minute or
+more). While the API delivers it, the file is not used; the file stays the
+start-up source and the fallback while the API is unreachable or forbids
+it, and a content already delivered through the API is not applied again
+from the file (so a lagging file never steps the configuration back). The
+same rules apply to both; an invalid file is not applied (log,
 `controller.config_error`, note `controller_config_error`,
 `watari_controller_config_reloads_total{result="error"}`); `listen` and
 `metrics_listen` change only with a restart. Example:
@@ -3295,6 +3305,7 @@ reading nodes (ClusterRole). Each right serves a single purpose:
 | `pods` (Role) | list, watch | readiness and for how long, node, Pending/Terminating, version (StatefulSet revision, DaemonSet `template-hash`), why a container does not start: decisions of scaling and rollout, "the pod is gone" for slot cleanup, `/status`. By the StatefulSet selector (DaemonSet instances match it too) |
 | `pods/eviction` (Role) | create | rollout: recreate an instance by eviction. Eviction rather than DELETE: it respects the PDB, so even a controller bug cannot bring down more instances than the budget allows (429 means a retry after 15 s, with the reason in `rollout.blocked_by: pdb`). It cannot be restricted by name (DaemonSet pod names are random); any pod in the namespace can be evicted, including the controller's (the worst case is its restart) |
 | `nodes` (ClusterRole) | list, watch | daemonset: where an instance must be, nodes under maintenance; fixed: capacity (`respect_capacity`) and maintenance. In `fixed` everything works as before without the ClusterRole |
+| `configmaps`, `resourceNames: [watari-controller-config]` (Role) | list, watch | its own configuration (`WATARI_CONFIGMAP`): a change applies within seconds, not when the kubelet refreshes the mounted file. The list uses `fieldSelector=metadata.name=…`, so the name restriction applies. Without the right (or the variable) the file alone is used |
 
 **The instances' PDB uses `minAvailable` as an integer**, not
 `maxUnavailable`: the PDB also selects DaemonSet instances, and for
@@ -3305,7 +3316,8 @@ the PDB then allows no evictions at all (`disruptionsAllowed: 0`, condition
 live k3d run), and a rollout in daemonset mode would be stuck on 429. The
 value is the number of instances − 1 (`deploy/k8s/pdb.yaml`: 2 with three).
 
-**What the controller still cannot do:** read secrets and ConfigMaps;
+**What the controller still cannot do:** read secrets and ConfigMaps other
+than its own;
 create, change or delete pods directly (only evict); `exec`, `attach`,
 `port-forward`, logs; change the StatefulSet as a whole (image, template,
 strategy; only `replicas`); touch a DaemonSet with another name (except

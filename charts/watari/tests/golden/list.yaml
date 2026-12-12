@@ -1520,6 +1520,9 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, watch]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1550,6 +1553,9 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, watch]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1

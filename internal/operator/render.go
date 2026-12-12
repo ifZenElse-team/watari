@@ -761,8 +761,14 @@ func deployment(in *renderInput) desired {
 	}
 	container := obj{
 		"name": "controller", "image": in.controllerImage, "imagePullPolicy": s.Image.PullPolicy,
-		"args":            []string{"controller", "-config", ctlConfDir + "/controller.yaml"},
-		"env":             []obj{{"name": "GOMEMLIMIT", "valueFrom": obj{"resourceFieldRef": obj{"resource": "limits.memory", "divisor": "1"}}}},
+		"args": []string{"controller", "-config", ctlConfDir + "/controller.yaml"},
+		"env": []obj{
+			{"name": "GOMEMLIMIT", "valueFrom": obj{"resourceFieldRef": obj{"resource": "limits.memory", "divisor": "1"}}},
+			// The ConfigMap of the mounted file: the controller watches it
+			// through the API and applies a change within seconds, not when
+			// the kubelet refreshes the file (a minute or more).
+			{"name": "WATARI_CONFIGMAP", "value": n.ns + "/" + in.controllerCM()},
+		},
 		"ports":           ports,
 		"securityContext": strictContainerSC(),
 		"resources": raw(s.Controller.Resources, obj{"requests": obj{"cpu": "10m", "memory": "32Mi"},

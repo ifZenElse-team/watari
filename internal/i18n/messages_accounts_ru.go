@@ -203,6 +203,7 @@ func init() {
 		"ctlconfig.verdict.degrade_on":     "verdict.degrade_on: {value} — неизвестный вид расхождения; допустимы {kinds}",
 		"ctlconfig.verdict.degrade_on_dup": "verdict.degrade_on: {value} повторяется",
 		"ctlconfig.reload.interval":        "reload.interval: не меньше 10ms",
+		"ctlconfig.configmap_ref":          "ConfigMap конфигурации {ref}: ожидается namespace/имя или имя (WATARI_CONFIGMAP)",
 		"ctlconfig.replicas.port":          "replicas.port: вне 1…65535",
 
 		"ctlconfig.accounts.cluster":             "accounts.cluster: {value} — обязателен, [a-z0-9-] до 40 символов (часть имени места у агента)",

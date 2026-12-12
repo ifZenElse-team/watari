@@ -243,6 +243,14 @@ spec:
           env:
             - name: GOMEMLIMIT
               value: "40MiB"
+            # The ConfigMap of the mounted file: the controller also watches
+            # it through the API and applies an edit within seconds instead of
+            # waiting for the kubelet to refresh the file (a minute or more);
+            # the file stays the start-up source and the fallback. The
+            # namespace is the ServiceAccount's. Remove it (and the configmaps
+            # rule of the Role) to use the file only.
+            - name: WATARI_CONFIGMAP
+              value: watari-controller-config
           ports:
             - name: admin
               containerPort: 9090
@@ -422,6 +430,12 @@ rules:
   - apiGroups: ["apps"]
     resources: ["daemonsets"]
     verbs: ["create"]
+  # Its own configuration (WATARI_CONFIGMAP): a change applies within
+  # seconds. Only this ConfigMap: list/watch with fieldSelector metadata.name.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["watari-controller-config"]
+    verbs: ["list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

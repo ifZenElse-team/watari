@@ -65,6 +65,8 @@ type fakeKube struct {
 	readyNow bool
 	// podHook is called for every new pod (the test replaces the container state).
 	podHook func(p *kPod)
+	// The controller's own ConfigMaps (configsource_test.go), by name.
+	cms map[string]*kConfigMap
 }
 
 type fakeEvent struct {
@@ -206,6 +208,26 @@ func (k *fakeKube) updateSTS(f func(s *kStatefulSet)) {
 	f(k.sts)
 	k.sts.Metadata.ResourceVersion = k.nextRV()
 	k.emitLocked("statefulsets", "MODIFIED", k.sts)
+}
+
+// setConfigMap creates or changes a ConfigMap of the egress namespace
+// (ADDED or MODIFIED event).
+func (k *fakeKube) setConfigMap(name string, data map[string]string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.cms == nil {
+		k.cms = map[string]*kConfigMap{}
+	}
+	typ := "MODIFIED"
+	cm := k.cms[name]
+	if cm == nil {
+		typ = "ADDED"
+		cm = &kConfigMap{Metadata: kMeta{Name: name, Namespace: "egress"}}
+		k.cms[name] = cm
+	}
+	cm.Data = data
+	cm.Metadata.ResourceVersion = k.nextRV()
+	k.emitLocked("configmaps", typ, cm)
 }
 
 func (k *fakeKube) replicas() int {
@@ -465,6 +487,12 @@ func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
 		k.podsSel = append(k.podsSel, q.Get("labelSelector"))
 		k.mu.Unlock()
+	case r.URL.Path == "/api/v1/namespaces/egress/configmaps" && r.Method == http.MethodGet:
+		kind, res = "configmaps", "configmaps"
+		if !strings.HasPrefix(q.Get("fieldSelector"), "metadata.name=") {
+			k.writeStatus(w, http.StatusForbidden, "Forbidden", "list configmaps without fieldSelector metadata.name (resourceNames)")
+			return
+		}
 	case r.URL.Path == "/api/v1/nodes" && r.Method == http.MethodGet:
 		kind, res = "nodes", "nodes"
 	case r.URL.Path == "/apis/apps/v1/namespaces/egress/daemonsets" && r.Method == http.MethodGet:
@@ -523,6 +551,10 @@ func (k *fakeKube) itemsLocked(kind string) []any {
 	case "daemonsets":
 		if k.ds != nil {
 			out = append(out, k.ds)
+		}
+	case "configmaps":
+		for _, n := range sortedKeysOf(k.cms) {
+			out = append(out, k.cms[n])
 		}
 	}
 	return out

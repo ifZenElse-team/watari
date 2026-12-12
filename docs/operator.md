@@ -50,8 +50,9 @@ Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
   controller`, `docs/reference.md`): polling instances, instance count and
   fixed/daemonset mode, rollout with a canary and gates, managed connections
   at bannin agents, verdict, `/status`, `/check`, web UI. The operator writes
-  its configuration into a ConfigMap, and the controller reloads it on the
-  fly. Each object gets its own controller (its own pods): objects are
+  its configuration into a ConfigMap, and the controller applies a change
+  within seconds (it watches that ConfigMap through the API; see "How soon
+  a change of the object applies" in [Operations](#operations)). Each object gets its own controller (its own pods): objects are
   independent, and a failure of one does not affect the others.
 - **Instances** — proxies with in-process AmneziaWG tunnels (no tun, no
   privileges, no root); see `docs/reference.md`.
@@ -1018,14 +1019,22 @@ RoleBinding to the controller role `<release>-operator-controller`
 controller acts only in its own namespace even though the role is a
 ClusterRole: `statefulsets` list/watch, `statefulsets/scale` get/update,
 `daemonsets` list/watch/create/update/delete, `pods` list/watch,
-`pods/eviction` create — the same as in a file-based installation
-(`docs/reference.md`, "Controller permissions"), without `resourceNames`
-(names depend on the Egress name). With `controllerNodeAccess`: `nodes`
+`pods/eviction` create, `configmaps` list/watch — the same as in a
+file-based installation (`docs/reference.md`, "Controller permissions"),
+without `resourceNames` (names depend on the Egress name). The controller
+uses `configmaps` only for its own configuration: it watches the ConfigMap
+it mounts (named in `WATARI_CONFIGMAP`, by `fieldSelector`) so that a change
+of the object applies within seconds rather than when the kubelet refreshes
+the file. Without `resourceNames` the right covers every ConfigMap of the
+namespace; that adds nothing a controller token could not already get, as
+it may create a DaemonSet there that mounts any ConfigMap (and is narrower
+than that: no Secrets, no writes). With `controllerNodeAccess`: `nodes`
 list/watch through the node-reader ClusterRoleBinding. A join token
 (`agent.joinTokenSecretRef`) is a file mounted by the kubelet, like the other
-secrets of the controller. No Secrets,
-ConfigMaps, exec or pod creation (checked with `kubectl auth can-i` in the
-end-to-end run: `update daemonsets` in another namespace — no).
+secrets of the controller. No Secrets, no ConfigMap writes, exec or pod
+creation (checked with `kubectl auth can-i` in the end-to-end run: `update
+daemonsets` in another namespace — no; `watch configmaps` in its own
+namespace — yes, in another — no).
 
 ### Who may create and change Egress objects
 
@@ -1095,7 +1104,8 @@ default pods of an Egress pass that level.
   choice when one namespace is enough.
 - **Controller token.** Creating a DaemonSet with an arbitrary template in
   its own namespace (a pod on every node), evicting pods, changing the
-  instance count there; reading the node list.
+  instance count there; reading the node list and the ConfigMaps of its
+  namespace.
 - **Service ports without authentication.** Port 9090 of the instance
   (`/status`, `/metrics`, `PUT /v1/tunnels/{upstream}`) and of the controller
   (`/status`, `/v1/replica`) are closed by the NetworkPolicy the operator
@@ -1251,6 +1261,27 @@ managed by the controller (`scale`): the operator does not apply the
 manager). The instance PDB has `minAvailable` = instances − 1 (recomputed
 from the controller state; while the controller is unreachable or has just
 started, the last number it told is kept).
+
+**How soon a change of the object applies.** The operator writes a change
+of `spec` (or of the promote annotation) into the ConfigMaps at once; who
+reads it, and how, decides when it is acted on:
+
+| Change | Read by | Applied |
+|---|---|---|
+| `copies` (count, mode, min, grace periods), `rollout` and the promote annotation, `peers` and `servers[].agent`, `controller.degradeOn`, `notifications.telegram` alert settings, `logLevel`/`language` of the controller | the controller, through the API (it watches its own ConfigMap) | within seconds (in the end-to-end run: the new instance count within 20 s of the edit, a promotion acted on within 20 s); then the object status follows within 2 s |
+| `tunnels`, `health`, `exitDetection`, `proxy` limits and lists (`maxConnections`, timeouts, `allowedClients`, `connectPorts`, `allowedDestinations`, `selection`), server `endpoint`/`title`/location, a new or removed server for the instances, `notifications` of the instances, `logLevel`/`language` of the instances | the instances, from the mounted file | when the kubelet refreshes the file: typically within a minute, up to about 90 s (its sync period plus jitter; 60–80 s were measured), then within the instance's 5 s re-read. No restart |
+| anything in the pod template (`image`, resources, ports, placement, security context, `terminationGracePeriodSeconds`) | new pods | through a rollout (canary, promotion gate) — see above |
+| `notifications.queue` (the instances' Redis) | the instances, from the mounted file | read like the row above, but used only after an instance restarts (its `/status` says `restart_needed`) |
+| the content of a Secret (UI password, join token, bot token) | a file mounted by the kubelet | within about a minute (the same refresh as for a ConfigMap) |
+
+The instances have no access to the Kubernetes API by design, so their
+settings cannot take the fast path: the controller could tell them "your
+configuration changed", but they would still read the same stale file, and
+delivering the configuration itself over their service port would open an
+unauthenticated write path. So a change for the instances takes up to
+about a minute and a half. The controller keeps the mounted file as the
+start-up source and as the fallback while the API is unreachable (then its
+own changes take as long as the instances').
 
 **Node maintenance** works as described in `docs/reference.md` ("Planned
 operations"): cordon/drain do not make the verdict degraded within the time

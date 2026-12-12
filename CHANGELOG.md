@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Changed
+
+- **A change of the Egress object reaches the controller within seconds**,
+  not a minute or more later: the controller watches its own ConfigMap
+  through the Kubernetes API (named by the new `WATARI_CONFIGMAP`, which
+  the operator renders) instead of waiting for the kubelet to refresh the
+  mounted file (60–80 s were measured for `spec.copies.count` and for the
+  promote annotation). The file stays the start-up source and the fallback
+  while the API is unreachable; the same parsing and "a refused
+  configuration keeps the previous one" rules apply, nothing is applied
+  twice, and a lagging file never steps the configuration back. Both
+  controller replicas watch on their own. The controller role of the chart
+  gets `configmaps` list/watch (its namespace only; no `resourceNames`
+  possible, as the name depends on the Egress), the file-based
+  `deploy/k8s/controller.yaml` the same restricted to its ConfigMap's name.
+  The instances have no API access by design: their settings still arrive
+  with the kubelet's refresh (up to about 90 s); `docs/operator.md` ("How
+  soon a change of the object applies") lists which change takes how long.
+  `hack/e2e-k3d.sh` now changes the count 2 → 3 → 2 and requires the new
+  count within 20 s and a promotion acted on within 20 s.
+
 ## v1.8.0-rc.12 — 2026-12-12
 
 ### Changed

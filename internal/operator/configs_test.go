@@ -132,6 +132,14 @@ func TestConfigGeneration(t *testing.T) {
 		if got := configVolume(b); !strings.HasSuffix(got, "-"+a) {
 			t.Errorf("%s mounts %q", d.kind(), got)
 		}
+		// The controller watches the ConfigMap it mounts through the API:
+		// WATARI_CONFIGMAP names exactly that one (namespace/name).
+		if d.kind() == "Deployment" {
+			want := `{"name":"WATARI_CONFIGMAP","value":"` + in.n.ns + `/` + configVolume(b) + `"}`
+			if !strings.Contains(string(b), want) {
+				t.Errorf("controller env lacks %s: %s", want, b)
+			}
+		}
 	}
 }
 
