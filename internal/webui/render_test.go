@@ -3,8 +3,11 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"html"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -587,6 +590,49 @@ func TestFleetFixturesCovered(t *testing.T) {
 			if rep.Scaling.DaemonSet == nil || rep.Rollout.Phase == "" {
 				t.Errorf("%s/%s: report without scaling.daemonset or rollout", name, l)
 			}
+		}
+	}
+}
+
+// TestRenderNotRegistered — before the cluster is registered at an agent the
+// page says which refusal it is, shows the issue with the command, and the
+// command itself next to the controller's own key pair.
+func TestRenderNotRegistered(t *testing.T) {
+	now := time.Date(2026, 12, 9, 22, 35, 0, 0, time.UTC)
+	tm := parseTemplates(func() time.Time { return now })
+	cmd := "bannin client add -name demo -key sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= -cluster demo -source <address>"
+	for _, refused := range []string{"key", "source"} {
+		for _, l := range i18n.Supported {
+			t.Run(refused+"/"+string(l), func(t *testing.T) {
+				rep := scenario(t, "ok")
+				rep.Accounts.RegisterCommand = cmd
+				for i := range rep.Upstreams {
+					if a := rep.Upstreams[i].Agent; a != nil && rep.Upstreams[i].Name == "vpn-1" {
+						a.Reachable, a.Refused = false, refused
+					}
+				}
+				text := "vpn-1: not registered at the bannin agent https://vpn-1.example.com:7443 … run: " + cmd
+				rep.Issues = append([]controller.Issue{{Severity: "critical", Kind: controller.IssueNotRegisteredAtAgent,
+					Instances: []string{}, Upstreams: []string{"vpn-1"}, Text: text}}, rep.Issues...)
+				rep.Problems = append([]string{text}, rep.Problems...)
+				rep.Verdict, rep.Reason = controller.VerdictCritical, text
+				v := buildView(l, &rep, "demo", "egress-controller-0", nil, false)
+				secs, err := renderSections(tm.in(l), v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all := strings.Join(slices.Collect(maps.Values(secs)), "\n")
+				esc := html.EscapeString(cmd)
+				badge := i18n.T(l, "ui.agent.refused_"+refused)
+				for _, w := range []string{badge, esc, i18n.T(l, "ui.acc.register_note"), html.EscapeString("not registered at the bannin agent")} {
+					if !strings.Contains(all, w) {
+						t.Errorf("missing %q in %s", w, secs["ctl"])
+					}
+				}
+				if strings.Contains(secs["servers"], ">"+" "+i18n.T(l, "ui.agent.unreachable")+"<") {
+					t.Error("a refusing agent is shown as unreachable")
+				}
+			})
 		}
 	}
 }

@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +102,9 @@ type Agent struct {
 	calls       map[string]int
 	clusters    []string
 	now         func() time.Time
+	// refuseSource — close every new connection right after accepting it,
+	// before TLS: what an agent does to an address it does not admit.
+	refuseSource atomic.Bool
 }
 
 // New starts a fake agent. The controller's certificate files are in
@@ -158,10 +162,33 @@ func New(t testing.TB) *Agent {
 	}
 	// Rejected handshakes (tests of wrong keys) stay out of the test output.
 	a.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	a.srv.Listener = sourceListener{Listener: a.srv.Listener, a: a}
 	a.srv.StartTLS()
 	t.Cleanup(a.srv.Close)
 	return a
 }
+
+// sourceListener closes the connections of a "not admitted" address before
+// TLS, as the agent's source filter does (see RefuseSource).
+type sourceListener struct {
+	net.Listener
+	a *Agent
+}
+
+func (l sourceListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil || !l.a.refuseSource.Load() {
+			return c, err
+		}
+		_ = c.Close()
+	}
+}
+
+// RefuseSource — the agent does not admit the address the controller
+// connects from: new connections are closed before TLS. Open connections are
+// kept (DropConnections closes them).
+func (a *Agent) RefuseSource(v bool) { a.refuseSource.Store(v) }
 
 // URL — the agent's address https://127.0.0.1:port.
 func (a *Agent) URL() string { return a.srv.URL }

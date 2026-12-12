@@ -31,7 +31,7 @@ func init() {
 		"op.secret.ui_session":    "UI session key",
 		"op.agent_joined":         "server {server}: the bannin agent registered this cluster with the join token",
 		"op.agent_join_failed":    "server {server}: the bannin agent refused the join token: {error}",
-		"op.client_key_generated": "created a client key pair for the bannin agents (Secret {name}); fingerprint {pin}: add it to the agents' clients[].public_key_sha256 with cluster {cluster}",
+		"op.client_key_generated": "created a client key pair for the bannin agents (Secret {name}); fingerprint {pin}, cluster {cluster}: register them at every agent, on the VPN server as root (the command is in status.peers.registerCommand)",
 
 		// Ready, Degraded and Progressing conditions, status.message.
 		"op.controller_unreachable": "controller state not received: {error}",

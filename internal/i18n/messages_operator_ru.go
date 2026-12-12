@@ -29,7 +29,7 @@ func init() {
 		"op.secret.ui_session":    "ui session",
 		"op.agent_joined":         "сервер {server}: агент bannin зарегистрировал этот кластер по токену регистрации",
 		"op.agent_join_failed":    "сервер {server}: агент bannin не принял токен регистрации: {error}",
-		"op.client_key_generated": "создана клиентская пара для агентов bannin (Secret {name}); отпечаток {pin} — добавьте его агентам в clients[].public_key_sha256 с кластером {cluster}",
+		"op.client_key_generated": "создана клиентская пара для агентов bannin (Secret {name}); отпечаток {pin}, кластер {cluster}: зарегистрируйте их у каждого агента, на VPN-сервере от root (команда — в status.peers.registerCommand)",
 
 		// Ready, Degraded and Progressing conditions, status.message.
 		"op.controller_unreachable": "состояние контроллера копий не получено: {error}",

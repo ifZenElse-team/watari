@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -163,6 +164,7 @@ type statusInput struct {
 // result of applying the objects.
 func buildStatus(in statusInput) *v1.EgressStatus {
 	st := &v1.EgressStatus{ObservedGeneration: in.eg.Metadata.Generation, Peers: in.peers}
+	defer registerCommand(st.Peers)
 	st.Controller = v1.ControllerStatus{ReadyReplicas: in.ctlReady, StatusURL: in.statusURL, PollError: in.pollErr}
 	var prevConds []v1.Condition
 	if in.prev != nil {
@@ -332,6 +334,18 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	}
 	st.Conditions = conds
 	return st
+}
+
+// registerCommand fills status.peers.registerCommand from the fingerprint
+// and the cluster, whoever told them (the controller or the last status).
+func registerCommand(p *v1.PeersStatus) {
+	if p == nil {
+		return
+	}
+	p.RegisterCommand = ""
+	if p.ClientKeyFingerprint != "" && p.Cluster != "" {
+		p.RegisterCommand = controller.RegisterCommand(p.ClientKeyFingerprint, p.Cluster)
+	}
 }
 
 // keepPeers copies what only the controller tells about the peers (the
