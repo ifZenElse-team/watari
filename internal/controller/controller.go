@@ -235,6 +235,12 @@ type Controller struct {
 	level *slog.LevelVar
 	now   func() time.Time
 
+	// regSlots — the slot limit suggested so far (StableRegisterSlots): it
+	// only goes up while the controller runs (the operator keeps it across
+	// restarts in the object's status).
+	regSlotsMu sync.Mutex
+	regSlots   int
+
 	cfg        atomic.Pointer[Config]
 	cfgApplied atomic.Pointer[appliedCfg] // hash and time of the active configuration
 	// cfgMu serializes applying a configuration from its two sources (the

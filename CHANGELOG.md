@@ -48,6 +48,26 @@
   refusals. When the agent's list shows that the registration or the limits
   changed (`-update`, `peers.max_slots`, `read_only`, a freed slot), the
   refused slots are asked for again at once instead of after their backoff.
+- **The slot limit in `registerCommand` is practical.** `-max-slots` was the
+  instance count (1 for `count: 1`): the eligible nodes were counted only in
+  per-node and daemonset modes, never in fixed mode, so every scale-up hit
+  the limit. It is now `max(2 × count, count + eligible nodes)` (`2 × count`
+  while the nodes are unknown), at least 4, rounded up to a multiple of 4,
+  at most 250 — room for a doubling of the count and for a mode switch
+  without a trip to the server, while still stopping one cluster from
+  taking a shared server. The value only goes up while the object lives
+  (the controller holds it, the operator keeps it in the status across
+  controller restarts): nodes leaving or a passing scale-down do not change
+  the command; a spec that shrank to a quarter or less brings it down.
+  When the controller sees at the agent (its new `limits`) that the
+  client's limit is lower than that, or that the room under the agent's
+  `peers.max_slots` is too small, the object says so before the limit is
+  hit: `status.peers.limitWarnings[]` (`AgentSlotLimitLow`,
+  `AgentServerSlotsLow`) with the numbers and the `-update` command or the
+  config key, one Warning event, a note in the controller's `issues[]`
+  (`agent_slot_limit_low`, `agent_server_slots_low`) and the web UI. The
+  operator documentation explains how the number is derived, when to raise
+  it and the per-client against the agent-wide limit.
 
 ### Added
 

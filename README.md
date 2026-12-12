@@ -118,7 +118,7 @@ The whole path from nothing to a working proxy. What it assumes:
    # (egress is the short name, fine for reading; commands that change or
    #  delete use the full egresses.watari.ifzenelse.space: another API group
    #  may have a kind Egress too)
-   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    #   (watari-watari-3fa9c1: <namespace>-<name>-<id>; the end identifies your Kubernetes cluster, yours differs)
    ```
 
@@ -127,14 +127,17 @@ The whole path from nothing to a working proxy. What it assumes:
    address of the nodes or of their NAT; the controller cannot know it):
 
    ```sh
-   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
 
-   `-max-slots` is the most slots this object can hold at the server
-   (`copies.count` plus the eligible nodes: both sets exist while the mode
-   is switched; 2 here, one instance on one node). After raising
-   `copies.count` or adding nodes, run the new command from the status
-   again with `-update`.
+   `-max-slots` is the slot limit of this object's client at the server,
+   with room to grow so it need not be raised at every scale-up: twice the
+   count, or the count plus the eligible nodes (a mode switch holds both
+   sets for a while), at least 4, rounded up to a multiple of 4 (4 here, one
+   instance). When the object may need more than the limit at the agent, it
+   says so before the limit is hit (`status.peers.limitWarnings`) with the
+   command to run, `bannin client add -update …`; a refused slot is
+   `AgentSlotLimit` with the same command ([operator.md](docs/operator.md#several-kubernetes-clusters-on-one-vpn-server)).
 
    The agent then accepts that address for this key, and the common
    `allowed_sources` can stay empty. Until then the object says what is
@@ -145,7 +148,7 @@ The whole path from nothing to a working proxy. What it assumes:
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create
-   -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32`); it goes into a Secret
+   -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32`); it goes into a Secret
    that the object names in `spec.servers[].agent.joinTokenSecretRef`, and
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).

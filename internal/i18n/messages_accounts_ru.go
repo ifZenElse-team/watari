@@ -94,6 +94,8 @@ func init() {
 		"accounts.refusal.server_error":              "{upstream}: агент bannin {agent} не может изменить VPN-сервер ({code}); {instances} ждут своих мест, контроллер повторяет попытки. На VPN-сервере смотрите journalctl -u bannin и bannin check; {error}",
 		"accounts.refusal.busy":                      "{upstream}: агент bannin {agent} занят ({code}) и отложил места {instances}; контроллер повторит попытку",
 		"accounts.refusal.other":                     "{upstream}: агент bannin {agent} отказывает в месте для {instances} с кодом, которого этот контроллер не знает ({code}): {error}",
+		"accounts.issue.slot_limit_low":              "{upstream}: предел мест клиента этого кластера у агента bannin {agent} — {max}, занято {used}, а этому выходу может понадобиться до {need} (наращивание, смена режима): поднимите его, пока в него не упёрлись. На VPN-сервере от root: {command}",
+		"accounts.issue.server_slots_low":            "{upstream}: агент bannin {agent} допускает {max} мест для всех клиентов вместе (peers.max_slots), занято {used}, свободно {free}, а этому выходу может понадобиться ещё {more} (до {need}): поднимите peers.max_slots в /etc/bannin/config.yaml на VPN-сервере (не больше 250), пока в него не упёрлись",
 		"accounts.retry.in":                          "следующая попытка через {in}",
 		"accounts.retry.soon":                        "следующая попытка меньше чем через минуту",
 		"accounts.retry.now":                         "повтор сейчас",

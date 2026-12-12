@@ -101,20 +101,58 @@ func RegisterCommand(pin, cluster string, maxSlots int) string {
 // maxClientSlots is the largest clients[].max_slots a bannin agent accepts.
 const maxClientSlots = 250
 
-// RegisterSlots is the slot limit of the registration: the most slots this
-// controller's cluster can hold at one agent. Every instance holds one slot
-// at every server it uses: count instances in fixed mode, one per eligible
-// node in daemonset mode; a rollout re-creates instances under the same
-// names (no extra slot), while a switch between the modes holds both sets
-// for a while. So: count + the eligible nodes (count alone while the nodes
-// are not known), at most what the agent accepts. Without a scaling block:
-// the expected number of instances.
-func RegisterSlots(cfg *Config, eligibleNodes int) int {
+// Bounds of the suggested slot limit (RegisterSlots): never below
+// minClientSlots, rounded up to a multiple of slotStep.
+const (
+	minClientSlots = 4
+	slotStep       = 4
+)
+
+// RegisterSlots is the slot limit this egress suggests for its client at an
+// agent (clients[].max_slots, `-max-slots` of the register command). Every
+// instance holds one slot at every server it uses. The limit is there to
+// stop one cluster from taking a shared server, not to be raised at every
+// scale-up, so it leaves room for what happens without a trip to the
+// server:
+//
+//   - a doubling of the instance count (2 × n);
+//   - a switch between fixed and daemonset mode, when both sets exist for a
+//     while: n + the eligible nodes, when the nodes are known (eligible:
+//     the nodes that could take an instance now; known: the controller
+//     reads them);
+//   - a rollout re-creates instances under the same names: no extra slot.
+//
+// So max(2n, n + eligible) — 2n while the nodes are unknown — never below 4,
+// rounded up to a multiple of 4 (a node joining does not change the
+// command each time), at most what the agent accepts (250). n is the
+// expected number of instances: count in fixed mode, the eligible nodes in
+// daemonset mode; without a scaling block, the expected instances.
+func RegisterSlots(cfg *Config, eligible int, nodesKnown bool) int {
 	n := cfg.ExpectedInstances
-	if sc := cfg.Scaling; sc != nil {
-		n = sc.Count + eligibleNodes
+	if sc := cfg.Scaling; sc != nil && sc.Mode == ScaleFixed {
+		n = max(n, sc.Count)
 	}
-	return min(n, maxClientSlots)
+	want := 2 * n
+	if nodesKnown {
+		want = max(want, n+eligible)
+	}
+	want = max(want, minClientSlots)
+	want = (want + slotStep - 1) / slotStep * slotStep
+	return min(want, maxClientSlots)
+}
+
+// StableRegisterSlots is the suggested limit given the one suggested before
+// (prev; 0: none): it only goes up while the object lives, so the command
+// does not flap with nodes joining and leaving or a passing scale-down, and
+// a limit once registered stays enough. It falls back only when the spec
+// shrank a lot: the new value is a quarter of the previous one or less
+// (count 10 → 2), not for the swings of the node count (at most a factor
+// of about two around one count).
+func StableRegisterSlots(prev, now int) int {
+	if prev <= 0 || now >= prev || now*4 <= prev {
+		return now
+	}
+	return min(prev, maxClientSlots)
 }
 
 // refusalIssue — the issue kind and text for a refusing agent.
@@ -145,6 +183,15 @@ const (
 	IssueAgentServerError       = "agent_server_error"        // the agent cannot change the VPN server
 	IssueAgentBusy              = "agent_busy"                // busy, rate_limited: try again later
 	IssueAgentRefused           = "agent_refused"             // a code this controller does not know (a newer agent)
+)
+
+// Note kinds of a limit at the agent that is lower than what this egress
+// may need (RegisterSlots), said before it is hit: the slot limit of this
+// cluster's client (clients[].max_slots) and the room left under the
+// agent's limit for all clients (peers.max_slots).
+const (
+	IssueAgentSlotLimitLow   = "agent_slot_limit_low"
+	IssueAgentServerSlotsLow = "agent_server_slots_low"
 )
 
 // notSlotCodes are the error codes the agent never answers to a slot

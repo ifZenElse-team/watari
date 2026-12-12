@@ -152,11 +152,11 @@ kubectl -n watari apply -f egress.yaml
 #    (`egress` — короткое имя, для чтения годится; команды, которые меняют или удаляют,
 #    пишут полное egresses.watari.ifzenelse.space, см. «Эксплуатация»)
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
 #    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
-#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 #    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
@@ -194,7 +194,7 @@ kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenel
 ```sh
 # на VPN-сервере (от root): кластер из status.peers.cluster (шаг 4: у вас хвост другой)
 # и адрес, с которого приходит кластер
-bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (показывается один раз)
 
 # в кластере: токен в Secret и ссылка на него в объекте
@@ -337,6 +337,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -source <address>`; `<address>` заменить адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
 | `peers.unregistered` | серверы, чей агент отвечает, но пока не пускает кластер (ключ там не зарегистрирован или адрес не допущен): на них выполнить `registerCommand`. Пусто — регистрировать нечего |
 | `peers.refused[]` | серверы, чей агент пускает кластер, но отказывает в местах некоторым копиям, по записи на сервер и причину: `server`, `reason` (как причина `Ready`: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (код ошибки агента), `instances`, `message` (что не так и команда для сервера, например `bannin client add -update … -max-slots 8`). Пусто — ни один агент не отказывает |
+| `peers.limitWarnings[]` | до того, как в предел упрутся: серверы, где предел мест клиента этого кластера ниже `-max-slots` из `registerCommand` (`reason` `AgentSlotLimitLow`) или запас под пределом агента для всех клиентов слишком мал (`AgentServerSlotsLow`): `server`, `reason`, `message` (числа и команда с `-update` или ключ конфига; одно событие Warning, когда появляется). Ни в чём ещё не отказано. Пусто — пределов хватает |
 | `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
 | `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
@@ -595,19 +596,51 @@ Egress этого кластера Kubernetes, который работает �
 | режим `daemonset` | по одному на подходящую ноду; учтите ноды, которые можете добавить |
 | смена режима | какое-то время существуют оба набора: `count` + ноды (`docs/reference.ru.md`, «Места на VPN-серверах») |
 
-Итого надёжный предел — наибольшее число копий плюс второй набор при смене
-режима. Именно его несёт команда из `status.peers.registerCommand` как
-`-max-slots`: `copies.count` плюс подходящие сейчас ноды (только count, пока
-контроллер не может читать ноды), не больше 250 — так у клиента,
-зарегистрированного ею, есть свой предел, и агент не предупреждает о
-клиенте без предела. Он считается на объект; несколько объектов одного
+**Предел, который предлагает статус** (`-max-slots` в
+`status.peers.registerCommand`, `accounts.register_slots` контроллера),
+рассчитан на то, чтобы зарегистрировать его один раз, а не поднимать при
+каждом наращивании; он нужен, чтобы один кластер не занял общий сервер
+целиком. При `n` копиях (`copies.count` в режиме fixed, подходящие ноды в
+режиме daemonset):
+
+- `max(2 × n, n + подходящие ноды)`, когда контроллер читает ноды, и
+  `2 × n`, когда нет: запас на удвоение числа копий и на смену режима
+  (какое-то время существуют оба набора); выкатке лишнее место не нужно;
+- не меньше 4, с округлением вверх до кратного 4 (появление ноды не меняет
+  команду каждый раз), не больше 250 (столько принимает агент);
+- пока объект живёт, он только растёт (`status.peers.registerCommand` —
+  память между перезапусками контроллера): ушедшие ноды или временное
+  уменьшение его не опускают; опускает только сильно уменьшенный spec
+  (новое значение — четверть старого или меньше).
+
+`count: 1` даёт 4, `count: 2` при пяти подходящих нодах — 8, `count: 5`
+при тридцати нодах — 36. Он считается на объект; несколько объектов одного
 кластера Kubernetes на одном сервере — несколько клиентов, у каждого свой
-предел. Поднимайте его (новая команда из статуса, с `-update`) после
-увеличения `copies.count` или добавления нод. Сумма пределов должна укладываться в `peers.max_slots` и в свободные
-адреса подсети сервера (каждое место занимает один адрес, рядом с записями
-людей). Отказ в месте ничего не прерывает: новая копия не становится
-исправной, остальные работают, в `issues[]` — `account_error` с
-`slot_limit`.
+предел.
+
+**Когда поднимать.** Контроллер читает у агента предел клиента и его
+занятость (`GET /v1/peers`, `limits`; агент 1.8.0-rc.17 или новее). Когда
+предложение больше зарегистрированного предела, объект говорит об этом до
+того, как в него упрутся, — `status.peers.limitWarnings`
+(`AgentSlotLimitLow`), одно событие Warning, заметка в `issues[]`
+контроллера и веб-интерфейс: «предел мест клиента этого кластера у агента
+bannin — 4, занято 3, а этому выходу может понадобиться до 8 …
+`bannin client add -update … -max-slots 8`». Выполните эту команду на
+сервере (`-update` заменяет файл клиента; команда повторяет его имя,
+кластеры и адреса, как их сообщает агент). Если в предел всё же упёрлись,
+агент отказывает в месте, и объект говорит `AgentSlotLimit` с той же
+командой (`status.peers.refused`); больше ничего не прерывается: новая
+копия не получает туннель к этому серверу, остальные работают.
+
+**На клиента и на весь агент.** `clients[].max_slots` (предел выше)
+ограничивает одного клиента; `peers.max_slots` (по умолчанию 32, не больше
+250) — всех клиентов агента вместе, и проверяется тоже. Сумма пределов
+клиентов должна укладываться в `peers.max_slots` и в свободные адреса
+подсети сервера (каждое место занимает один адрес, рядом с записями
+людей). Когда запас под `peers.max_slots` меньше, чем этому выходу ещё
+может понадобиться, объект тоже предупреждает (`AgentServerSlotsLow`:
+поднимите `peers.max_slots` в `/etc/bannin/config.yaml`,
+`systemctl reload bannin`); когда в него упёрлись — `AgentServerFull`.
 
 На общем VPN-сервере — по команде на кластер, со значениями из его статуса
 (`bannin/README.ru.md`, «Регистрация кластера»); агент сначала проверяет

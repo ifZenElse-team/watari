@@ -76,6 +76,12 @@ type AgentSlotRefusal struct {
 	Text      string   `json:"text"`      // what is wrong and the command for the server
 }
 
+// AgentLimitWarning — upstreams[].agent.limit_warnings[].
+type AgentLimitWarning struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
 // AgentLimits — upstreams[].agent.limits: this controller's registration at
 // the agent and the slot limits with their use, as the agent tells them in
 // its list (null: an agent older than 1.8.0-rc.17).
@@ -156,6 +162,11 @@ type UpstreamAgent struct {
 	SlotRefusals []AgentSlotRefusal `json:"slot_refusals"`
 	// Limits — the registration and the slot limits at the agent.
 	Limits *AgentLimits `json:"limits"`
+	// LimitWarnings — a limit at the agent is lower than what this egress
+	// may need (accounts.register_slots), said before it is hit: kind
+	// agent_slot_limit_low or agent_server_slots_low, and the text with
+	// what to do. Empty: the limits are enough.
+	LimitWarnings []AgentLimitWarning `json:"limit_warnings"`
 
 	// For the summary (text view): the first error and "… and N more"; not in JSON.
 	lastErrSummary, renewErrSummary string
@@ -267,7 +278,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
 		if v.cliCert.pin != "" && acc.Cluster != "" {
-			info.RegisterSlots = RegisterSlots(in.cfg, len(in.scale.plan.Eligible))
+			info.RegisterSlots = in.registerSlotsOf()
 			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster, info.RegisterSlots)
 		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
@@ -312,7 +323,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	agents := map[string]*UpstreamAgent{}
 	need := 0 // the slot limit this egress may need at one agent
 	if acc != nil {
-		need = RegisterSlots(in.cfg, len(in.scale.plan.Eligible))
+		need = in.registerSlotsOf()
 	}
 	// Slots the agents refuse (they know this controller): by upstream and
 	// cause, in the order of the tunnels.
@@ -329,7 +340,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		}
 		st := v.servers[u.Name]
 		ag := &UpstreamAgent{URL: srv.Agent, Reachable: st.reachable, Fingerprint: st.fingerprint, ForeignSlot: st.foreign,
-			OrphanSlots: []AgentSlot{}, SlotRefusals: []AgentSlotRefusal{}, LastRenewAt: ptrTime(st.lastRenew), RenewError: errLine(l, st.renewErr),
+			OrphanSlots: []AgentSlot{}, SlotRefusals: []AgentSlotRefusal{}, LimitWarnings: []AgentLimitWarning{}, LastRenewAt: ptrTime(st.lastRenew), RenewError: errLine(l, st.renewErr),
 			LastOKAt: ptrTime(st.lastOK), LastError: errLine(l, st.lastErr),
 			lastErrSummary: errSummary(l, st.lastErr), renewErrSummary: errSummary(l, st.renewErr), RenewSource: in.leadSource()}
 		if st.lastErr != nil {
@@ -646,6 +657,30 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			}
 			agentIssues = append(agentIssues, agentIssue{up: up, sev: refusalSeverity(kind), kind: kind, text: text,
 				outageSev: SeverityCritical, outageText: text, insts: a.insts})
+		}
+	}
+	// A limit at the agent that is lower than what this egress may need is
+	// said before it is hit (a note): nothing is refused yet.
+	for _, u := range rep.Upstreams {
+		srv, ok := agentOf(u.Name)
+		st := v.servers[u.Name]
+		ag := agents[u.Name]
+		if !ok || ag == nil || !st.reachable || st.limits == nil || acc.Decommission {
+			continue
+		}
+		lm := st.limits
+		if lm.MaxSlots > 0 && need > lm.MaxSlots && refusals[u.Name][IssueAgentSlotLimit] == nil {
+			text := i18n.T(l, "accounts.issue.slot_limit_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.MaxSlots,
+				"used", lm.Slots, "need", need, "command", UpdateCommand(v.cliCert.pin, acc.Cluster, need, lm))
+			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentSlotLimitLow, Text: text})
+			rep.add(SeverityNote, IssueAgentSlotLimitLow, text, nil, []string{u.Name})
+		}
+		more, free := need-lm.Slots, lm.ServerMaxSlots-lm.ServerSlots
+		if lm.ServerMaxSlots > 0 && more > free && refusals[u.Name][IssueAgentServerFull] == nil {
+			text := i18n.T(l, "accounts.issue.server_slots_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.ServerMaxSlots,
+				"used", lm.ServerSlots, "free", max(free, 0), "more", more, "need", need)
+			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentServerSlotsLow, Text: text})
+			rep.add(SeverityNote, IssueAgentServerSlotsLow, text, nil, []string{u.Name})
 		}
 	}
 	sum := rep.Summary

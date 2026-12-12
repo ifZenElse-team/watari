@@ -400,6 +400,11 @@ type scalePlan struct {
 	DesiredMsg i18n.Message
 	ClampedMsg i18n.Message
 	Eligible   []string
+	// eligibleN — the nodes that could take an instance now, in every mode
+	// (fixed mode does not use Eligible); eligibleKnown — the nodes are
+	// known. The slot limit of the registration counts them (RegisterSlots).
+	eligibleN     int
+	eligibleKnown bool
 
 	// Capacity (fixed, respect_capacity): count is requested, but fewer nodes
 	// can take an instance under "one instance per node".
@@ -571,7 +576,9 @@ func decide(in scaleInput) (p scalePlan) {
 		p.setDesired(i18n.M("scaling.desired.count", "setting", sc.setting("count"), "count", sc.Count))
 		p.Requested = sc.Count
 		if in.nodesSt.synced {
-			p.Nodes, _ = nodesView(in)
+			var el []string
+			p.Nodes, el = nodesView(in)
+			p.eligibleN, p.eligibleKnown = len(el), true
 		}
 		fixedCapacity(&p, in, sts)
 	case ScaleDaemonSet:
@@ -586,6 +593,7 @@ func decide(in scaleInput) (p scalePlan) {
 		if p.NodesOK {
 			p.Nodes, p.Eligible = nodesView(in)
 			e := len(p.Eligible)
+			p.eligibleN, p.eligibleKnown = e, true
 			d := e
 			if d < sc.Min {
 				d = sc.Min

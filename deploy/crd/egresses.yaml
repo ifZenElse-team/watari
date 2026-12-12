@@ -1132,7 +1132,7 @@ spec:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
                     registerCommand:
-                      description: 'The command that registers this cluster at a bannin agent, with its slot limit (-max-slots: the most slots the object can hold at one agent, count plus eligible nodes): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
+                      description: 'The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
                       type: string
                     unregistered:
                       description: 'Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.'
@@ -1164,6 +1164,24 @@ spec:
                               type: string
                           message:
                             description: What is wrong and the command for the VPN server, in the operator's language.
+                            type: string
+                    limitWarnings:
+                      description: 'Servers where a slot limit is lower than what this object may need (registerCommand''s -max-slots), said before it is hit: the slot limit of this cluster''s client (reason AgentSlotLimitLow) or the room left under the agent''s limit for all clients, peers.max_slots (AgentServerSlotsLow). Nothing is refused yet; the message says what to raise and how. Empty: the limits are enough.'
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - server
+                          - reason
+                        properties:
+                          server:
+                            description: Server (spec.servers[].name).
+                            type: string
+                          reason:
+                            description: AgentSlotLimitLow (this cluster's client, clients[].max_slots) or AgentServerSlotsLow (the agent's limit for all clients, peers.max_slots).
+                            type: string
+                          message:
+                            description: The limits, what the object may need and the command or config key that raises it, in the operator's language.
                             type: string
                     slotsHeldAt:
                       description: Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.

@@ -503,6 +503,7 @@ func init() {
 		"ui.agent.limits_server":      "the agent {used} of {max} (peers.max_slots)",
 		"ui.agent.read_only":          "read-only",
 		"ui.agent.refusals":           "Refused slots",
+		"ui.agent.limit_warnings":     "Limits too low",
 		"ui.agent.foreign":            "{n} foreign",
 		"ui.agent.orphans":            "being removed or unused {n}",
 		"ui.agent.renewed":            "renewed {at}",

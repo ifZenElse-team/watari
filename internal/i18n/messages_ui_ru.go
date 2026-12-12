@@ -498,6 +498,7 @@ func init() {
 		"ui.agent.limits_server":      "агент {used} из {max} (peers.max_slots)",
 		"ui.agent.read_only":          "только чтение",
 		"ui.agent.refusals":           "Отказы в местах",
+		"ui.agent.limit_warnings":     "Пределы малы",
 		"ui.agent.foreign":            "чужих {n}",
 		"ui.agent.orphans":            "снимаются или не используются {n}",
 		"ui.agent.renewed":            "продлена {at}",

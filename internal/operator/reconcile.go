@@ -617,6 +617,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	o.flushStartEvent(ctx, eg, in.n, st, msgs)
 	o.joinEvents(ctx, eg, st)
 	o.pendingEvent(ctx, eg, st)
+	o.limitEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
 	}
@@ -787,6 +788,29 @@ func (o *Operator) pendingEvent(ctx context.Context, eg *v1.Egress, st *v1.Egres
 	}
 	// The text came from the controller, already in the operator language.
 	o.eventText(ctx, eg, "Normal", ReasonScalingPostponed, pc.Message, pc.Message)
+}
+
+// limitEvents writes one Warning event when a slot limit at an agent
+// becomes lower than what the object may need (status.peers.limitWarnings
+// gets a server and reason it did not have): said once, before the limit is
+// hit. A warning that stays (its numbers may move) writes nothing more.
+func (o *Operator) limitEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus) {
+	if st.Peers == nil {
+		return
+	}
+	had := map[string]bool{}
+	if eg.Status != nil && eg.Status.Peers != nil {
+		for _, w := range eg.Status.Peers.LimitWarnings {
+			had[w.Server+"/"+w.Reason] = true
+		}
+	}
+	for _, w := range st.Peers.LimitWarnings {
+		if had[w.Server+"/"+w.Reason] {
+			continue
+		}
+		// The text came from the controller, already in the operator language.
+		o.eventText(ctx, eg, "Warning", w.Reason, w.Message, w.Message)
+	}
 }
 
 // finalize handles deletion: the controller releases the slots at the agents

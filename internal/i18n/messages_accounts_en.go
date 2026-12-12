@@ -94,6 +94,8 @@ func init() {
 		"accounts.refusal.server_error":              "{upstream}: the bannin agent {agent} cannot change the VPN server ({code}); {instances} wait for their slots and the controller retries. On the VPN server see journalctl -u bannin and bannin check; {error}",
 		"accounts.refusal.busy":                      "{upstream}: the bannin agent {agent} is busy ({code}) and put off the slots of {instances}; the controller retries",
 		"accounts.refusal.other":                     "{upstream}: the bannin agent {agent} refuses a slot for {instances} with a code this controller does not know ({code}): {error}",
+		"accounts.issue.slot_limit_low":              "{upstream}: the slot limit of this cluster's client at the bannin agent {agent} is {max}, {used} in use, while this egress may need up to {need} (a scale-up, a mode switch): raise it before it is hit. On the VPN server, as root: {command}",
+		"accounts.issue.server_slots_low":            "{upstream}: the bannin agent {agent} allows {max} slots for all its clients together (peers.max_slots), {used} in use, {free} free, while this egress may need {more} more (up to {need}): raise peers.max_slots in /etc/bannin/config.yaml on the VPN server (at most 250) before it is hit",
 		"accounts.retry.in":                          "next attempt in {in}",
 		"accounts.retry.soon":                        "next attempt in less than a minute",
 		"accounts.retry.now":                         "retrying now",

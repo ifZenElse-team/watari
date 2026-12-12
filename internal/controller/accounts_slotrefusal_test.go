@@ -292,3 +292,65 @@ func TestPlannedScaleUpRefusedByAgent(t *testing.T) {
 		t.Fatalf("change in Russian: %+v", ru)
 	}
 }
+
+// TestRegisterSlotsFixedModeNodes — why -max-slots was the count: fixed
+// mode did not count the nodes at all. Now with the nodes known: count 2
+// and five eligible nodes give max(4, 7) → 8; nodes leaving do not lower it
+// (it only goes up while the controller runs). A client limit at the agent
+// lower than that is said before it is hit: a note with the numbers and
+// the -update command, in upstreams[].agent.limit_warnings; nothing is
+// refused yet. The same for the room left under the agent's own limit.
+func TestRegisterSlotsFixedModeNodes(t *testing.T) {
+	const fixed = "  mode: fixed\n  count: %d\n  manage: true\n"
+	e := newPlannedEnv(t, 2, fmt.Sprintf(fixed, 2), "node-a", "node-b", "node-c", "node-d", "node-e")
+	agent := peerstest.New(t)
+	agent.SetClientLimit(4)
+	agent.SetClient("east")
+	e.acc = fmt.Sprintf("accounts:\n  cluster: cluster-a\n  instance_prefix: egress\n  tls: {cert_file: %q, key_file: %q, ca_file: %q}\n  servers:\n    - {upstream: vpn-1, agent: %q}\n",
+		agent.CertFile, agent.KeyFile, agent.CAFile, agent.URL())
+	e.apply()
+	e.step()
+	e.tc.acc.step(t.Context())
+	r := e.step()
+	if r.Accounts.RegisterSlots != 8 || !strings.Contains(r.Accounts.RegisterCommand, " -max-slots 8 ") {
+		t.Fatalf("register_slots %d, command %q", r.Accounts.RegisterSlots, r.Accounts.RegisterCommand)
+	}
+	is := hasIssue(r, IssueAgentSlotLimitLow)
+	cmd := "bannin client add -update -name east -key " + r.Accounts.ClientKeyFingerprint + " -cluster cluster-a -max-slots 8"
+	if is == nil || is.Severity != SeverityNote || !strings.Contains(is.Text, "is 4, 0 in use, while this egress may need up to 8") ||
+		!strings.HasSuffix(is.Text, cmd) || r.Verdict != VerdictOK {
+		t.Fatalf("issues %v; want the command %q", issuesView(r), cmd)
+	}
+	if ag := findUpstream(r, "vpn-1").Agent; len(ag.LimitWarnings) != 1 || ag.LimitWarnings[0].Kind != IssueAgentSlotLimitLow {
+		t.Fatalf("agent: %+v", ag.LimitWarnings)
+	}
+	// Three nodes go: max(4, 4) = 4, the suggestion stays 8.
+	for _, n := range []string{"node-c", "node-d", "node-e"} {
+		e.kube.deleteNode(n)
+	}
+	e.step()
+	e.tc.clk.Add(time.Hour) // past node_grace
+	e.step()
+	if r = e.step(); r.Accounts.RegisterSlots != 8 {
+		t.Fatalf("after the nodes left: %d", r.Accounts.RegisterSlots)
+	}
+	if p := e.tc.scale.view(e.tc.cfg.Load()).plan; !p.eligibleKnown || p.eligibleN != 2 {
+		t.Fatalf("eligible nodes now: %d (known %v)", p.eligibleN, p.eligibleKnown)
+	}
+	// Raised at the agent: no warning.
+	agent.SetClientLimit(8)
+	e.tc.acc.step(t.Context())
+	if r = e.step(); hasIssue(r, IssueAgentSlotLimitLow) != nil {
+		t.Fatalf("after -update: %v", issuesView(r))
+	}
+	// The agent's limit for all clients leaves too little room: a note too.
+	agent.SetServerLimit(5)
+	agent.AddPlace("other/x-0", "a")
+	agent.AddPlace("other/x-1", "b")
+	e.tc.acc.step(t.Context())
+	r = e.step()
+	if is := hasIssue(r, IssueAgentServerSlotsLow); is == nil || is.Severity != SeverityNote ||
+		!strings.Contains(is.Text, "allows 5 slots for all its clients together (peers.max_slots), 2 in use, 3 free, while this egress may need 8 more") {
+		t.Fatalf("issues %v", issuesView(r))
+	}
+}

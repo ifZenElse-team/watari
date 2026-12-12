@@ -584,6 +584,7 @@ func dsNodesView(p *scalePlan) {
 		return
 	}
 	p.Eligible = slices.Clone(v.Expected)
+	p.eligibleN, p.eligibleKnown = len(v.Expected), true
 	for i := range p.Nodes {
 		n := &p.Nodes[i]
 		pl, ok := v.Placement[n.Name]

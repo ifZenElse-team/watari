@@ -2,6 +2,7 @@ package operator
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -120,5 +121,55 @@ func TestAgentSlotRefusedStatus(t *testing.T) {
 	st = e.step(engineOK)
 	if st.Reason != ReasonAllHealthy || len(st.Peers.Refused) != 0 {
 		t.Fatalf("after the fix: %s %+v", st.Reason, st.Peers)
+	}
+}
+
+// limitLow is a healthy controller report that suggests a slot limit and
+// warns that the agent's limit is lower.
+func limitLow(slots int, warn bool) string {
+	w := ""
+	if warn {
+		w = `,"limit_warnings":[{"kind":"agent_slot_limit_low","text":"vpn-1: the slot limit of this cluster's client at the bannin agent is 4, 3 in use, while this egress may need up to 8: raise it"}]`
+	}
+	return `{"verdict":"ok","reason":"all good","issues":[],
+ "summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3},
+ "upstreams":[{"name":"vpn-1","state":"healthy","agent":{"reachable":true` + w + `}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":1,"client_key_fingerprint":"sha256:abc","register_slots":` + strconv.Itoa(slots) + `},
+ "scaling":{"mode":"fixed","requested":3}}`
+}
+
+// TestRegisterSlotsHeldAndLimitWarning — the -max-slots of registerCommand
+// only goes up while the object lives (the status is the memory across
+// controller restarts): a lower suggestion keeps the higher one, a
+// suggestion a quarter of it or less (the spec shrank a lot) replaces it.
+// A limit at the agent lower than that is in status.peers.limitWarnings
+// with one Warning event, said once; the object stays ok.
+func TestRegisterSlotsHeldAndLimitWarning(t *testing.T) {
+	e := newStartEnv(t)
+	slotsOf := func(st *v1.EgressStatus) string {
+		f := strings.Fields(st.Peers.RegisterCommand)
+		return f[slices.Index(f, "-max-slots")+1]
+	}
+	for _, c := range []struct {
+		suggested int
+		want      string
+	}{{8, "8"}, {4, "8"}, {12, "12"}, {8, "12"}, {32, "32"}, {8, "8"}} {
+		if st := e.step(limitLow(c.suggested, false)); slotsOf(st) != c.want {
+			t.Fatalf("suggested %d: %q, want -max-slots %s", c.suggested, st.Peers.RegisterCommand, c.want)
+		}
+	}
+	for range 2 {
+		st := e.step(limitLow(8, true))
+		if st.Reason != ReasonAllHealthy || len(st.Peers.LimitWarnings) != 1 || st.Peers.LimitWarnings[0].Server != "vpn-1" ||
+			st.Peers.LimitWarnings[0].Reason != "AgentSlotLimitLow" || !strings.Contains(st.Peers.LimitWarnings[0].Message, "may need up to 8") {
+			t.Fatalf("status: %s %+v", st.Reason, st.Peers.LimitWarnings)
+		}
+	}
+	ev := e.events()
+	if n := slices.Index(ev, "Warning/AgentSlotLimitLow"); n < 0 || slices.Contains(ev[n+1:], "Warning/AgentSlotLimitLow") {
+		t.Fatalf("events: %v, want one Warning/AgentSlotLimitLow", ev)
+	}
+	if st := e.step(limitLow(8, false)); len(st.Peers.LimitWarnings) != 0 {
+		t.Fatalf("raised: %+v", st.Peers.LimitWarnings)
 	}
 }

@@ -53,6 +53,12 @@ type engineReport struct {
 				Instances []string `json:"instances"`
 				Text      string   `json:"text"`
 			} `json:"slot_refusals"`
+			// LimitWarnings: a limit at the agent lower than what the
+			// object may need (agent_slot_limit_low…), before it is hit.
+			LimitWarnings []struct {
+				Kind string `json:"kind"`
+				Text string `json:"text"`
+			} `json:"limit_warnings"`
 			Join *struct {
 				State string `json:"state"`
 				Error string `json:"error"`
@@ -313,6 +319,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 					st.Peers.Refused = append(st.Peers.Refused, v1.PeersRefusal{Server: u.Name, Reason: camel(sr.Kind), Code: sr.Code,
 						Instances: slices.Clone(sr.Instances), Message: sr.Text})
 				}
+				for _, w := range u.Agent.LimitWarnings {
+					st.Peers.LimitWarnings = append(st.Peers.LimitWarnings, v1.PeersLimitWarning{Server: u.Name, Reason: camel(w.Kind), Message: w.Text})
+				}
 			}
 			if u.Agent != nil && u.Agent.Slots > 0 && !slices.Contains(st.Peers.SlotsHeldAt, u.Name) {
 				st.Peers.SlotsHeldAt = append(st.Peers.SlotsHeldAt, u.Name)
@@ -435,21 +444,26 @@ func registerCommand(p *v1.PeersStatus, slots int) {
 }
 
 // registerSlots is the slot limit of the registration: what the controller
-// computes (accounts.register_slots: the most slots the object can hold at
-// one agent); while it does not tell, the limit of the last status.
+// suggests (accounts.register_slots), held against the limit of the last
+// status (controller.StableRegisterSlots: it only goes up while the object
+// lives, so a controller restart, a node leaving or a passing scale-down
+// does not lower the command; the status is the memory across controller
+// restarts); while the controller does not tell, the limit of the last
+// status.
 func registerSlots(rep *engineReport, prev *v1.EgressStatus) int {
-	if rep != nil && rep.Accounts.RegisterSlots > 0 {
-		return rep.Accounts.RegisterSlots
-	}
+	held := 0
 	if prev != nil && prev.Peers != nil {
 		f := strings.Fields(prev.Peers.RegisterCommand)
 		if i := slices.Index(f, "-max-slots"); i >= 0 && i+1 < len(f) {
 			if n, err := strconv.Atoi(f[i+1]); err == nil {
-				return n
+				held = n
 			}
 		}
 	}
-	return 0
+	if rep != nil && rep.Accounts.RegisterSlots > 0 {
+		return controller.StableRegisterSlots(held, rep.Accounts.RegisterSlots)
+	}
+	return held
 }
 
 // keepPeers copies what only the controller tells about the peers (the
@@ -463,6 +477,7 @@ func keepPeers(st, prev *v1.PeersStatus) {
 	st.Servers, st.ServersReachable, st.ClientKeyFingerprint = prev.Servers, prev.ServersReachable, prev.ClientKeyFingerprint
 	st.Unregistered = slices.Clone(prev.Unregistered)
 	st.Refused = slices.Clone(prev.Refused)
+	st.LimitWarnings = slices.Clone(prev.LimitWarnings)
 }
 
 // quietReason is the reason and the message for a controller that does not
