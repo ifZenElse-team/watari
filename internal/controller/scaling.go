@@ -534,18 +534,22 @@ func decide(in scaleInput) (p scalePlan) {
 	}()
 
 	// API access and the StatefulSet.
-	switch {
-	case in.kcErr != nil:
-		p.APIError = in.kcErr
-	case in.stsSt.err != nil:
-		p.APIError, p.Forbidden = in.stsSt.err, in.stsSt.forbidden
-	case in.podsSt.err != nil:
-		p.APIError, p.Forbidden = in.podsSt.err, in.podsSt.forbidden
-	}
-	if sc.Mode == ScalePerNode && in.nodesSt.err != nil {
+	// The first error of the lists, but a refusal (401/403) of any of them
+	// wins over a passing error of another: a StatefulSet watch that is
+	// reconnecting must not hide that pods may not be read (the plan would
+	// go ahead and the refusal would not be shown).
+	lists := []refState{in.stsSt, in.podsSt}
+	if sc.Mode == ScalePerNode {
 		p.NodesErr = in.nodesSt.err
-		if p.APIError == nil {
-			p.APIError, p.Forbidden = in.nodesSt.err, in.nodesSt.forbidden
+		lists = append(lists, in.nodesSt)
+	}
+	if in.kcErr != nil {
+		p.APIError = in.kcErr
+	} else {
+		for _, st := range lists {
+			if st.err != nil && (p.APIError == nil || st.forbidden && !p.Forbidden) {
+				p.APIError, p.Forbidden = st.err, st.forbidden
+			}
 		}
 	}
 	var sts *kStatefulSet

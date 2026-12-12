@@ -220,6 +220,17 @@ pc() {
   printf '%s' "$c"
 }
 sts_replicas_are() { [ "$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas}')" = "$1" ]; }
+# sts_settled <n>: StatefulSet e2e has n replicas and nothing in progress:
+# the StatefulSet controller has seen the last change, every instance is on
+# the current template and ready and available (longer than
+# minReadySeconds). The controller scales down only from such a state (the
+# remaining instances ready); a bound on its reaction to an edit starts there.
+sts_settled() {
+  local f spec replicas ready available updated gen observed
+  f=$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas} {.status.replicas} {.status.readyReplicas} {.status.availableReplicas} {.status.updatedReplicas} {.metadata.generation} {.status.observedGeneration}') || return 1
+  read -r spec replicas ready available updated gen observed <<<"$f"
+  [ "$spec" = "$1" ] && [ "$replicas" = "$1" ] && [ "$ready" = "$1" ] && [ "$available" = "$1" ] && [ "$updated" = "$1" ] && [ "$gen" = "$observed" ]
+}
 verdict_is() { [ "$(jp "$1" "$2" '{.status.verdict}{.status.ready}')" = "ok$3" ]; }
 wait_ok() { wait_for "${4:-360}" "$1/$2: verdict ok, instances $3" verdict_is "$1" "$2" "$3"; }
 # client <ns>: a curl pod in the namespace.
@@ -315,6 +326,10 @@ if has managed; then
   echo "  status.message: $msg"
   printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~]' && fail "status.message is not English (operator default language)"
   log "spec.copies.count 2 -> 3 -> 2: the controller acts within seconds (it watches its ConfigMap through the API)"
+  # Each bound below measures the reaction to the edit only: the edit is
+  # made once the previous change has fully settled (a scale-down waits for
+  # the instances that stay to be ready; that wait is not the reaction).
+  wait_for 240 "StatefulSet e2e: 2 instances ready and available, nothing in progress" sts_settled 2
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":3}}}'
   wait_for 20 "StatefulSet e2e: spec.replicas 3 within 20 s of the change" sts_replicas_are 3
   wait_ok $NS e2e 3/3
@@ -322,6 +337,7 @@ if has managed; then
   # (the interval damps changes nobody asked for one by one): 3 -> 2 -> 3
   # back to back with an interval of 5 minutes, each within 20 s.
   log "spec.copies.count 3 -> 2 -> 3 back to back, changeInterval 5m: each edit acted on within 20 s"
+  wait_for 240 "StatefulSet e2e: 3 instances ready and available, nothing in progress" sts_settled 3
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2,"changeInterval":"5m"}}}'
   wait_for 20 "StatefulSet e2e: spec.replicas 2 within 20 s of the change" sts_replicas_are 2
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":3}}}'

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/bannin/client"
 
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -132,7 +133,7 @@ func (p *pinsFileState) reload(path string, now time.Time) (changed bool, logErr
 	if path == "" {
 		return changed, nil
 	}
-	stamp := fileStamp(path)
+	stamp := filestamp.Of(path)
 	if p.stamp == stamp && (p.loaded || p.err != nil) {
 		return changed, nil
 	}
@@ -300,7 +301,7 @@ type clientCertInfo struct {
 }
 
 func readClientCert(path string) clientCertInfo {
-	ci := clientCertInfo{stamp: fileStamp(path)}
+	ci := clientCertInfo{stamp: filestamp.Of(path)}
 	data, err := os.ReadFile(path) // #nosec G304 -- the path is set by the operator
 	if err != nil {
 		ci.err = err
@@ -347,7 +348,7 @@ func AccountsCheckLinesIn(cfg *Config, l i18n.Lang) (lines, warnings []string) {
 		}
 		lines = append(lines, i18n.T(l, "accounts.check.own_pair", "file", acc.TLS.CertFile, "kind", kind,
 			"not_after", ci.notAfter.Format("2006-01-02 15:04 UTC"), "pin", ci.pin))
-	case fileStamp(acc.TLS.CertFile) == "-":
+	case filestamp.Of(acc.TLS.CertFile) == filestamp.Missing:
 		lines = append(lines, i18n.T(l, "accounts.check.own_pair_absent", "file", acc.TLS.CertFile))
 	default:
 		warnings = append(warnings, i18n.T(l, "accounts.check.own_pair_error", "error", flatText(l, ci.err)))

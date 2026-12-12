@@ -485,7 +485,24 @@ func TestPinsFileFormat(t *testing.T) {
 	if ch, _ := st.reload(p, time.Now()); ch {
 		t.Fatal("no change of the file — no change")
 	}
-	time.Sleep(10 * time.Millisecond)
+	// Rewritten in place with the same size and modification time (the file
+	// system clock did not move): noticed by the content.
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("vpn-1: ["+pin2+"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := st.reload(p, time.Now()); err != nil || !ch || len(st.byUp["vpn-1"]) != 1 || st.byUp["vpn-1"][0].String() != pin2 {
+		t.Fatalf("rewritten in place: %v %v %+v", ch, err, st)
+	}
+	if ch, _ := st.reload(p, time.Now()); ch {
+		t.Fatal("no change of the file — no change")
+	}
 	if err := os.WriteFile(p, []byte("vpn-1: [oops]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

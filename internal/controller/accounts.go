@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -22,6 +21,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 
 	"github.com/ifZenElse-team/watari/internal/config"
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/managed"
 	"github.com/ifZenElse-team/watari/internal/oneline"
@@ -556,7 +556,7 @@ func (m *accountsManager) reloadTrustFiles(acc *Accounts, now time.Time) {
 	case changed && acc.TLS.ServerPinsFile != "":
 		m.c.log.Info("agent fingerprint file read", "file", acc.TLS.ServerPinsFile, "upstreams", sortedKeysOf(m.pinsFile.byUp))
 	}
-	if st := fileStamp(acc.TLS.CertFile); st != m.cliCert.stamp {
+	if st := filestamp.Of(acc.TLS.CertFile); st != m.cliCert.stamp {
 		prev := m.cliCert.pin
 		m.cliCert = readClientCert(acc.TLS.CertFile)
 		if m.cliCert.pin != "" && m.cliCert.pin != prev {
@@ -614,7 +614,7 @@ func (m *accountsManager) client(acc *Accounts, srv AgentServer, spec trustSpec)
 
 func clientKey(acc *Accounts, srv AgentServer, spec trustSpec) string {
 	return fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s", srv.Agent, srv.ServerName, acc.TLS.CertFile, acc.TLS.KeyFile, acc.TLS.CAFile,
-		fileStamp(acc.TLS.CAFile), strings.Join(spec.strings(), ","))
+		filestamp.Of(acc.TLS.CAFile), strings.Join(spec.strings(), ","))
 }
 
 // serverSituation — the situation of a call to the agent, to bind the backoff
@@ -622,7 +622,7 @@ func clientKey(acc *Accounts, srv AgentServer, spec trustSpec) string {
 // with the certificate appeared, the address changed — attempt now, not after
 // the accumulated backoff.
 func serverSituation(acc *Accounts, srv AgentServer, spec trustSpec) string {
-	return clientKey(acc, srv, spec) + "|" + fileStamp(acc.TLS.CertFile) + "|" + fileStamp(acc.TLS.KeyFile)
+	return clientKey(acc, srv, spec) + "|" + filestamp.Of(acc.TLS.CertFile) + "|" + filestamp.Of(acc.TLS.KeyFile)
 }
 
 // renewEvery — the lease renewal interval: renew_interval, but at least a
@@ -636,14 +636,6 @@ func renewEvery(acc *Accounts, info *client.ServerInfo) time.Duration {
 		}
 	}
 	return d
-}
-
-func fileStamp(p string) string {
-	st, err := os.Stat(p)
-	if err != nil {
-		return "-"
-	}
-	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }
 
 // retryLogEvery — failed attempts of an outage are logged at most this often

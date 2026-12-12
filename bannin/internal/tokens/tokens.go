@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 const (
@@ -395,8 +396,8 @@ func (s *Store) Unredeem(ctx context.Context, id, by string) (bool, error) {
 }
 
 // Cache answers, for the connection filter of the service, whether an
-// address may present a join token right now. It re-reads the file when its
-// size or modification time changes, checking at most once per CheckEvery;
+// address may present a join token right now. It re-reads the file when it
+// changes (filestamp.Of), checking at most once per CheckEvery;
 // an unreadable file admits nobody.
 type Cache struct {
 	Store *Store
@@ -421,10 +422,7 @@ func (c *Cache) refresh(now time.Time) {
 		return
 	}
 	c.checked = now
-	stamp := "-"
-	if st, err := os.Stat(c.Store.Path()); err == nil {
-		stamp = fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
-	}
+	stamp := filestamp.Of(c.Store.Path())
 	if c.loaded && stamp == c.stamp {
 		return
 	}

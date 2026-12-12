@@ -391,32 +391,50 @@ func TestCertificateReload(t *testing.T) {
 		return conn.ConnectionState().PeerCertificates[0]
 	}
 	first := get()
-	time.Sleep(10 * time.Millisecond)
+	// The new pair is written in place with the size of the old one, and the
+	// files keep their modification times (the file system clock did not
+	// move): the agent notices it by the content.
+	crt, key := filepath.Join(e.dir, "server.crt"), filepath.Join(e.dir, "server.key")
 	n := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(2*time.Hour))
-	e.write("server.crt", n.certPEM)
-	e.write("server.key", n.keyPEM)
-	deadline := testwait.Deadline(t, testwait.Default)
+	for _, f := range []struct {
+		path string
+		body []byte
+	}{{crt, n.certPEM}, {key, n.keyPEM}} {
+		st, err := os.Stat(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.write(filepath.Base(f.path), f.body)
+		if err := os.Chtimes(f.path, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var second *x509.Certificate
-	for {
-		if second = get(); second.SerialNumber.Cmp(first.SerialNumber) != 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the new server certificate was not picked up")
-		}
-		time.Sleep(20 * time.Millisecond)
+	testwait.For(t, "the new server certificate picked up", func() bool {
+		second = get()
+		return second.SerialNumber.Cmp(first.SerialNumber) != 0
+	})
+	// Unchanged files are not loaded again: handshakes over several check
+	// periods add no reload. (Up to that point there may be two: a check
+	// between the two writes may see the new certificate file with the old
+	// key file's stamp.)
+	reloads := strings.Count(e.logs.String(), "certificates reloaded")
+	for range 5 {
+		time.Sleep(25 * time.Millisecond)
+		get()
+	}
+	if n := strings.Count(e.logs.String(), "certificates reloaded"); n != reloads {
+		t.Fatalf("unchanged certificate files reloaded %d more times", n-reloads)
 	}
 	// a broken file does not break the service: the previous certificate
 	// keeps being served (get fails the test when the handshake fails)
+	// (a check between the two writes above may already have logged one)
+	broken := strings.Count(e.logs.String(), "new certificate files not applied")
 	e.write("server.crt", []byte("garbage"))
-	deadline = testwait.Deadline(t, testwait.Default)
-	for !strings.Contains(e.logs.String(), "new certificate files not applied") {
-		if time.Now().After(deadline) {
-			t.Fatal("no log record about the broken certificate file")
-		}
+	testwait.For(t, "a log record about the broken certificate file", func() bool {
 		get()
-		time.Sleep(20 * time.Millisecond)
-	}
+		return strings.Count(e.logs.String(), "new certificate files not applied") > broken
+	})
 	if got := get(); got.SerialNumber.Cmp(second.SerialNumber) != 0 {
 		t.Fatalf("after a broken file the service serves certificate %v, want the previous one, %v", got.SerialNumber, second.SerialNumber)
 	}

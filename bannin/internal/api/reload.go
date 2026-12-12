@@ -46,7 +46,7 @@ type Reloader struct {
 }
 
 // Init records the stamp of the config files (the main file and the included
-// ones: paths, sizes and mtimes) — changes after it are picked up by polling.
+// ones: paths and their filestamp stamps) — changes after it are picked up by polling.
 func (r *Reloader) Init() {
 	r.mu.Lock()
 	r.stamp = config.Stamp(r.Path)

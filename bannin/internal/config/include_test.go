@@ -270,6 +270,20 @@ func TestStamp(t *testing.T) {
 	changed("a file rewritten with the same size")
 	write("clients.d/west.yaml", "clients: [ ]\n", 2*time.Second)
 	changed("a file of another size")
+	// the same size and the same modification time, another content (the
+	// file system clock did not move): noticed by the content
+	west := filepath.Join(dir, "clients.d", "west.yaml")
+	fi, err := os.Stat(west)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(west, []byte("clients:  []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(west, fi.ModTime(), fi.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	changed("a file rewritten in place, same size and modification time")
 	if err := os.Remove(filepath.Join(dir, "clients.d", "east.yaml")); err != nil {
 		t.Fatal(err)
 	}

@@ -24,16 +24,11 @@ func TestReloadIncludedFiles(t *testing.T) {
 	if err := os.Mkdir(filepath.Dir(file), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	// Every write gets a later mtime of its own: the test does not depend on
-	// the resolution of the file system clock.
-	tick := time.Now()
+	// Every write has another content: it is noticed whatever the
+	// resolution of the file system clock (the stamp holds the content).
 	write := func(body string) {
 		t.Helper()
 		if err := os.WriteFile(file, []byte(body), 0o640); err != nil {
-			t.Fatal(err)
-		}
-		tick = tick.Add(time.Second)
-		if err := os.Chtimes(file, tick, tick); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,5 +113,97 @@ func TestReloadIncludedFilePolling(t *testing.T) {
 			t.Fatalf("the new file was not picked up by polling:\n%s", e.logs.String())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A change is noticed whatever the file system clock says: a file replaced by
+// rename, or rewritten in place, with the same size and the same
+// modification time. Files that did not change cause no reload.
+func TestReloadNoticesSameSizeSameMtime(t *testing.T) {
+	const clients = "include: [\"clients.d/*.yaml\"]\n" + clientsCA
+	e := newModeEnv(t, tlsCA, clients)
+	dir := filepath.Join(e.dir, "clients.d")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "other.yaml")
+	other := func(cluster string) []byte {
+		return []byte("clients:\n  - {uri: \"spiffe://x/other\", clusters: [" + cluster + "]}\n")
+	}
+	if err := os.WriteFile(file, other("aaaa"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	e.reloader.Poll()
+	reloads := func() string {
+		var b strings.Builder
+		_, _ = e.m.WriteTo(&b)
+		var out []string
+		for _, l := range strings.Split(b.String(), "\n") {
+			if strings.HasPrefix(l, "bannin_config_reloads_total{") {
+				out = append(out, l)
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	// keepMtime runs change and puts the modification time of path back.
+	keepMtime := func(path string, change func()) {
+		t.Helper()
+		st, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change()
+		if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// applied: the change is noticed and applied once; after it, polls of
+	// the unchanged files reload nothing.
+	applied := func(what string) {
+		t.Helper()
+		if !e.reloader.Changed() {
+			t.Fatalf("%s: not noticed", what)
+		}
+		before := strings.Count(e.logs.String(), "config reloaded and applied")
+		e.reloader.Poll()
+		if strings.Count(e.logs.String(), "config reloaded and applied") != before+1 {
+			t.Fatalf("%s: not applied:\n%s", what, e.logs.String())
+		}
+		r := reloads()
+		for range 3 {
+			if e.reloader.Changed() {
+				t.Fatalf("%s: unchanged files reported as changed", what)
+			}
+			e.reloader.Poll()
+		}
+		if got := reloads(); got != r {
+			t.Fatalf("%s: unchanged files reloaded: %s -> %s", what, r, got)
+		}
+	}
+
+	keepMtime(file, func() {
+		if err := os.WriteFile(file, other("bbbb"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applied("an included file rewritten in place")
+
+	keepMtime(file, func() {
+		tmp := filepath.Join(dir, "other.tmp")
+		if err := os.WriteFile(tmp, other("cccc"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, file); err != nil {
+			t.Fatal(err)
+		}
+	})
+	applied("an included file replaced by rename")
+
+	e.writeConfig(tlsCA, clients, "read_only: false\n")
+	e.reloader.Poll()
+	keepMtime(e.cfgPath, func() { e.writeConfig(tlsCA, clients, "read_only: true \n") })
+	applied("the main file rewritten in place")
+	if !e.ag.ReadOnly() {
+		t.Fatal("read_only of the rewritten main file not applied")
 	}
 }

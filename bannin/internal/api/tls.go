@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 // certStore holds the server certificate, key and (in ca and mixed modes) the
@@ -53,12 +53,7 @@ func stampOf(paths ...string) string {
 			out += "|"
 			continue
 		}
-		st, err := os.Stat(p)
-		if err != nil {
-			out += "|-"
-			continue
-		}
-		out += fmt.Sprintf("|%d:%d", st.Size(), st.ModTime().UnixNano())
+		out += "|" + filestamp.Of(p)
 	}
 	return out
 }
@@ -182,6 +177,13 @@ func (srv *Server) tlsConfig() *tls.Config {
 				srv.m.Rejected("no_certificate")
 				return errors.New("no client certificate")
 			}
+			// The client is judged by the config and CA of this moment, not
+			// those of the ClientHello: the clients may have changed in
+			// between, and the client may already present a key that was
+			// added meanwhile (key rotation: "add the new fingerprint, then
+			// switch the key" must not fail a handshake in flight).
+			cfg := srv.conf()
+			_, pool := srv.certs.Load().current()
 			if _, _, reason := authenticate(cfg, pool, cs, time.Now()); reason != "" {
 				if remote.IsValid() && srv.joinAdmits(remote) {
 					return nil // may only present a join token (see ServeHTTP)

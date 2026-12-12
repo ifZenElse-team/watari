@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+## v1.8.0-rc.15 — 2026-12-12
+
+### Fixed
+
+- **bannin: a controller key rotation no longer fails a request.** The agent
+  judged a client certificate by the `clients` of the moment the
+  connection's ClientHello arrived. A handshake in flight while the new
+  fingerprint was added ("add the new fingerprint → switch the key") could
+  reach the agent before the reload and carry the new key after the
+  controller had switched: it was refused with `tls: bad certificate` (seen
+  once in the release run of v1.8.0-rc.14). The certificate is now judged by
+  the config of the moment it arrives, so a fingerprint added before the
+  client sends its key is accepted and one removed before is refused. Tests
+  no longer rely on the file system clock to notice a replaced key pair;
+  `hack/e2e-k3d.sh` starts its 20 s bound on a count edit only once the
+  StatefulSet has settled.
+- **A replaced file is noticed whatever the file system clock says.** The
+  agent (config and included files, certificate pair, client CA, join
+  tokens), the agent client (key pair, CA, pins file), the controller
+  (agent fingerprint file, own key pair, CA, API server CA) and the
+  operator's API client (CA) noticed a changed file by its size and
+  modification time only: a file of the same size written within one tick
+  of that clock (a few milliseconds on Linux) — a new key pair, a pins file
+  with another fingerprint — went unnoticed until it changed again. The
+  check now also compares the identity of the file (device and inode: a
+  rename into place) and, for files up to 1 MiB, a SHA-256 of the content (a
+  file rewritten in place); an unchanged file still causes no reload.
+- **A Kubernetes API refusal is no longer hidden by a passing error of
+  another list.** The controller took the API error of a plan from the
+  first list with an error (StatefulSet, then pods, then nodes). While the
+  StatefulSet watch was reconnecting, a 403 on pods was not looked at: the
+  plan was not blocked, no `scaling_forbidden` issue was raised, and a
+  scale-down could be carried out on pod data the controller was no longer
+  allowed to refresh. A refusal of any list now wins: the plan is blocked by
+  `forbidden` in the same evaluation.
+
 ## v1.8.0-rc.14 — 2026-12-12
 
 ### Changed

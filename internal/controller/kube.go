@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -113,7 +114,7 @@ func newKubeClient(k KubeAPI) (*kubeClient, error) {
 // client is the HTTP client with the CA from the file; it is recreated when
 // the file changes.
 func (k *kubeClient) client() (*http.Client, error) {
-	stamp := fileStamp(k.caFile)
+	stamp := filestamp.Of(k.caFile)
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.httpc != nil && stamp == k.caStamp {

@@ -122,6 +122,30 @@ listen: {api: "127.0.0.1:0"}
 	return e
 }
 
+// mtimeOf is the modification time of a file (zero if it is missing).
+func mtimeOf(t *testing.T, p string) time.Time {
+	t.Helper()
+	st, err := os.Stat(p)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// sameMtime gives each new file the modification time of the file it will
+// replace: the worst case for noticing a replacement (the file system clock
+// did not move, and a new key pair has the size of the old one). The agent
+// and the client must notice it anyway (identity and content in the stamp).
+func sameMtime(t *testing.T, pairs ...[2]string) {
+	t.Helper()
+	for _, p := range pairs {
+		at := mtimeOf(t, p[0])
+		if err := os.Chtimes(p[1], at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func (e *modeEnv) write(name string, b []byte) {
 	if err := os.WriteFile(e.path(name), b, 0o600); err != nil {
 		e.t.Fatal(err)
@@ -409,7 +433,26 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	pinsFile := e.path("agent.pins")
-	_ = os.WriteFile(pinsFile, []byte(e.agentPin.String()+"\n"), 0o644)
+	// writePins rewrites the client's pins file in place (as an editor
+	// would; a half-written file is not applied by the client) and puts its
+	// previous modification time back.
+	writePins := func(pins ...client.Pin) {
+		t.Helper()
+		var b strings.Builder
+		for _, p := range pins {
+			b.WriteString(p.String() + "\n")
+		}
+		at := mtimeOf(t, pinsFile)
+		if err := os.WriteFile(pinsFile, []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !at.IsZero() {
+			if err := os.Chtimes(pinsFile, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writePins(e.agentPin)
 	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile, CheckEvery: period})
 	if err != nil {
 		t.Fatal(err)
@@ -474,6 +517,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sameMtime(t, [2]string{e.ctlPinned[0], e.path("ctl-new.crt")}, [2]string{e.ctlPinned[1], e.path("ctl-new.key")})
 	if err := e.reload(tlsPinned, clientsPinned(e.ctlPin, newCtlPin), fast); err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +540,8 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = os.WriteFile(pinsFile, []byte(e.agentPin.String()+"\n"+newAgentPin.String()+"\n"), 0o644)
+	sameMtime(t, [2]string{e.path("pinned.crt"), e.path("pinned-new.crt")}, [2]string{e.path("pinned.key"), e.path("pinned-new.key")})
+	writePins(e.agentPin, newAgentPin)
 	step()
 	// 2. the agent switches to the new pair (files are re-read automatically)
 	for _, f := range [][2]string{{"pinned-new.key", "pinned.key"}, {"pinned-new.crt", "pinned.crt"}} {
@@ -506,7 +551,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	}
 	step() // the agent checks its files at most once per period
 	// 3. the old agent pin is removed at the client
-	_ = os.WriteFile(pinsFile, []byte(newAgentPin.String()+"\n"), 0o644)
+	writePins(newAgentPin)
 	step()
 	stopLoop()
 	if n := failures.Load(); n != 0 {
@@ -531,6 +576,85 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 		t.Fatal("the agent does not present the new key")
 	}
 	conn.Close()
+}
+
+// A handshake in flight while the clients change is judged by the config at
+// the moment its client certificate arrives, not by the one at ClientHello.
+// The rotation of the controller key ("add the new fingerprint → switch the
+// key") used to fail exactly one request: its ClientHello reached the agent
+// before the new fingerprint was applied, the controller switched to the new
+// pair before it sent its certificate, and the agent judged that certificate
+// by the clients of the ClientHello moment (remote error: tls: bad
+// certificate). The test holds the handshake at that point and makes the
+// change there; the client is the real one (package client) and re-reads its
+// files on that handshake.
+func TestHandshakeJudgedByCurrentConfig(t *testing.T) {
+	e := newPinnedEnv(t) // the agent knows the old controller key only
+	newCtlPin, err := client.WriteKeyPair(e.path("ctl-new.crt"), e.path("ctl-new.key"), client.KeygenOptions{Name: "watari-controller"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameMtime(t, [2]string{e.ctlPinned[0], e.path("ctl-new.crt")}, [2]string{e.ctlPinned[1], e.path("ctl-new.key")})
+	// dial makes one request; during its handshake — after the agent has
+	// read the ClientHello, before the client sends its certificate — it
+	// calls between. sent is the key the client presented.
+	var sent client.Pin
+	dial := func(between func()) error {
+		t.Helper()
+		tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1],
+			ServerPins: []string{e.agentPin.String()}, CheckEvery: time.Nanosecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		get := tc.GetClientCertificate
+		tc.GetClientCertificate = func(cri *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			between()
+			c, err := get(cri)
+			if err == nil {
+				if leaf, perr := x509.ParseCertificate(c.Certificate[0]); perr == nil {
+					sent = client.PinOf(leaf)
+				}
+			}
+			return c, err
+		}
+		c, err := client.NewWithHTTPClient("https://"+e.addr, &http.Client{
+			Transport: &http.Transport{TLSClientConfig: tc, DisableKeepAlives: true, Proxy: nil},
+			Timeout:   testwait.Budget(testwait.Default),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.List(context.Background(), client.WithoutLive())
+		return err
+	}
+
+	// Steps 2 and 3 of the procedure inside one handshake: the agent learns
+	// the new fingerprint, then the controller switches to the new pair.
+	if err := dial(func() {
+		if err := e.reload(tlsPinned, clientsPinned(e.ctlPin, newCtlPin), ""); err != nil {
+			t.Error(err)
+		}
+		for _, f := range [][2]string{{"ctl-new.key", e.ctlPinned[1]}, {"ctl-new.crt", e.ctlPinned[0]}} {
+			if err := os.Rename(e.path(f[0]), f[1]); err != nil {
+				t.Error(err)
+			}
+		}
+	}); err != nil {
+		t.Fatalf("the new key, added before the client sent it: %v", err)
+	}
+	if sent != newCtlPin {
+		t.Fatal("the client did not present the new key")
+	}
+
+	// And the other way: a fingerprint removed during the handshake no
+	// longer opens it ("from that moment the old key does not work").
+	if err := dial(func() {
+		if err := e.reload(tlsPinned, clientsPinned(e.ctlPin), ""); err != nil {
+			t.Error(err)
+		}
+	}); err == nil {
+		t.Fatal("a key removed before the client sent it was accepted")
+	}
 }
 
 // Config reload: clients, allowed_sources, read_only, limits, lease TTL; a

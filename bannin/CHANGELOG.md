@@ -349,6 +349,23 @@ Fixes after the code and security review:
   file: pass `-u` (or `-d`), and `-t` for a token.
 - `/healthz` reasons are English.
 
+### Fixed
+
+- **Key rotation without a failed request.** A client certificate was
+  judged by the `clients` of the moment the connection's ClientHello
+  arrived; a handshake in flight while a new fingerprint was added could
+  carry the new key (the client had just switched) and was refused with
+  `tls: bad certificate`. It is now judged by the config of the moment the
+  certificate arrives: a fingerprint added before is accepted, one removed
+  before is refused.
+- **A replaced file is noticed whatever the file system clock says.** The
+  config and included files, the certificate pair, the client CA, the join
+  tokens file and, in package `client`, the key pair, CA and pins file were
+  compared by size and modification time only: a file of the same size
+  written within one clock tick went unnoticed. The identity of the file
+  (device and inode) and, for files up to 1 MiB, a SHA-256 of the content
+  are now compared too; an unchanged file causes no reload.
+
 ### Compatibility
 
 - A v0.2.0 config is accepted unchanged, unless it lists one cluster under
