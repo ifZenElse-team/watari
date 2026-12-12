@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.13 — 2026-12-12
+
 ### Changed
 
 - **A change of the Egress object reaches the controller within seconds**,
