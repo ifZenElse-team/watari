@@ -452,9 +452,13 @@ func relay(client, dst net.Conn, idle time.Duration) (up, down int64) {
 			}
 			if err != nil {
 				var ne net.Error
-				if errors.As(err, &ne) && ne.Timeout() &&
-					time.Since(time.Unix(0, last.Load())) < idle {
-					continue // the other direction is alive
+				if errors.As(err, &ne) && ne.Timeout() {
+					if time.Since(time.Unix(0, last.Load())) < idle {
+						continue // the other direction is alive
+					}
+					// Idle for longer than proxy.idle_timeout: the
+					// connection statistics count it as such an end.
+					upstream.MarkIdle(dst)
 				}
 				if errors.Is(err, io.EOF) {
 					if cw, ok := to.(interface{ CloseWrite() error }); ok {

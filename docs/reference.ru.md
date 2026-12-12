@@ -1017,6 +1017,144 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
   (закрытие устройства в последний момент ничего не даёт и только добавляло
   риск).
 
+## Статистика соединений по серверам
+
+Когда запрос через прокси ломается *за* прокси (адресат сбрасывает
+соединение, закрывает его, не ответив, отвечает через много секунд), туннель
+остаётся исправным, а экземпляр пишет соединение как установленное
+(`result: ok`): вердикт не меняется. Статистика соединений отвечает на
+вопрос, который такие случаи оставляют открытым, — **это мы, VPN-сервер или
+дальняя сторона** — только счётчиками и гистограммами с постоянными
+корзинами: истории по соединениям нет нигде.
+
+**Что меряет экземпляр**, по каждому выходу (серверу):
+
+- соединения, установленные через туннель (`established`, то же число, что
+  `connections_total`), и время установления: разрешение имени на дальней
+  стороне и TCP-рукопожатие с адресатом через туннель (`connect_seconds`;
+  удачные соединения);
+- время до первого байта от адресата: от первых байтов клиента или от
+  соединения, когда адресат говорит первым (`first_byte_seconds`);
+- для обычных HTTP-запросов (не CONNECT) — время от записанного запроса до
+  первого байта ответа (`response_header_seconds`);
+- установленные соединения, оборвавшиеся ненормально, по причине
+  (`abnormal`):
+
+| Причина | Что значит |
+|---|---|
+| `reset` | сторона адресата сбросила соединение (RST; запись в закрытое ею соединение) |
+| `timeout` | сдался стек TCP (повторы передачи или keepalive), а не тайм-аут простоя прокси |
+| `no_data` | соединение кончилось без единого байта от адресата, хотя клиент данные отправил: EOF до первого байта (адресат оборвал рукопожатие TLS), клиент не дождался, тайм-аут простоя до ответа |
+| `idle_timeout` | закрыто по `proxy.idle_timeout` после того, как от адресата пришли данные |
+
+  Считается только то, что можно знать: конец потока, по которому данные шли
+  в обе стороны (EOF посреди потока), не отличить от нормального закрытия, и
+  он не считается. Соединения, которые экземпляр закрывает сам (туннель
+  закрывается или заменяется, зависшие соединения неисправного туннеля),
+  здесь тоже не считаются. У соединения не больше одной причины, в порядке
+  таблицы.
+
+Корзины постоянные: 0,1, 0,25, 0,5, 1, 2, 4, 8, 16, 30 с и больше. Цена —
+несколько атомарных операций на чтение и запись соединения и около 40
+счётчиков на выход; на соединение ничего не выделяется.
+
+В `/status` экземпляра — `upstreams[].conn_stats` (счётчики с запуска
+экземпляра):
+
+```json
+"conn_stats": {
+  "established": 1834,
+  "abnormal": {"reset": 1, "timeout": 0, "no_data": 3, "idle_timeout": 12},
+  "connect_seconds": {"buckets": [0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30],
+                      "counts": [1520, 280, 30, 4, 0, 0, 0, 0, 0, 0], "count": 1834, "sum_seconds": 171.2},
+  "first_byte_seconds": {"…": "того же вида"},
+  "response_header_seconds": {"…": "того же вида"}
+}
+```
+
+`counts` — по корзинам, не накопительно; последний (на один больше, чем
+`buckets`) — выше последней границы. Метрики:
+`watari_upstream_connections_abnormal_total{upstream,cause}`,
+`watari_upstream_connect_duration_seconds{upstream}`,
+`watari_upstream_first_byte_seconds{upstream}`,
+`watari_upstream_response_header_seconds{upstream}` (гистограммы;
+установленные соединения — `watari_upstream_connections_total`). Строка
+журнала о соединении получает `connect_ms` и `first_byte_ms` (CONNECT и
+SOCKS5), `response_header_ms` (обычный HTTP) и `end` (причина, только при
+ненормальном конце); `duration_ms`, `bytes_up` и `bytes_down` — как были.
+
+**Что из них делает контроллер.** Он вычитает соседние ответы каждого
+экземпляра в слоты по минуте (час на экземпляр × сервер, два часа на
+сервер); перезапустившийся экземпляр добавляет то, что насчитал после
+перезапуска, а впервые увиденный и запущенный раньше контроллера — точка
+отсчёта, а не всплеск. В его `/status`:
+
+- `upstreams[].conn_stats` — сервер по его экземплярам: `total` (сумма
+  счётчиков экземпляров с их запуска), `last_5m`, `last_60m` (окна, с
+  `since` — началом данных окна, позже начала окна после перезапуска
+  контроллера), `instances` (чьи числа учтены), `instances_without_data`
+  (доступные экземпляры старше 1.9.0, которые их не сообщают), `stands_out`
+  (ниже);
+- `tunnels[].conn_stats` — то же для одной пары экземпляр × сервер (без
+  списков экземпляров);
+- `matrix[экземпляр][выход].conn` — последний час кратко: `established`,
+  `abnormal`, `slow_first_byte`, `first_byte_p95_seconds`.
+
+В каждом блоке счётчиков — `established`, `abnormal`, `abnormal_by_cause`,
+`abnormal_ratio`, `slow_first_byte` (первый байт позже 8 с), `slow_ratio`
+(среди получивших первый байт), `connect_p50_seconds`,
+`connect_p95_seconds`, `first_byte_p50_seconds`, `first_byte_p95_seconds`,
+`response_header_p95_seconds`, `response_headers`, `slow_response_headers`.
+Оценки — по корзинам (линейно внутри корзины; 30 значит «30 с или больше»);
+доли и оценки — `null`, если наблюдений нет. **Нет данных — это `null`, а не
+нули**: у экземпляра 1.8.0 в туннелях `conn_stats: null`, и он назван в
+`instances_without_data`; у сервера, ни один экземпляр которого их не
+сообщает, `conn_stats: null`.
+
+Метрики контроллера (счётчики с момента, когда контроллер впервые увидел
+пару, поэтому только растут, как бы ни перезапускались экземпляры; пара, не
+виденная час, пропадает):
+`watari_controller_tunnel_connections_established_total{instance,upstream}`,
+`watari_controller_tunnel_connections_abnormal_total{instance,upstream,cause}`,
+`watari_controller_tunnel_connect_duration_seconds{instance,upstream}`,
+`watari_controller_tunnel_first_byte_seconds{instance,upstream}`,
+`watari_controller_tunnel_response_header_seconds{instance,upstream}`
+(гистограммы), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
+
+**Заметка `server_stands_out`** (важность `note`: вердикт, тревогу и
+выкатку она не меняет никогда). За последний час сервер выделяется
+
+- обрывами (`kind: abnormal`) — не меньше 2% его установленных соединений
+  оборвались, не меньше 5 штук и не меньше чем втрое больше базы;
+- медленностью (`kind: slow`) — 95-й процентиль времени до первого байта не
+  меньше 2 с и не меньше чем втрое больше базы (при не менее чем 50 первых
+  байтах),
+
+если у него за час не меньше 50 соединений. База — медиана остальных
+серверов, у которых тоже не меньше 50 соединений (`basis: others`); если
+таких нет — собственный предыдущий час сервера, если в нём не меньше 50
+соединений (`basis: previous_hour`); иначе ничего не говорится. В тексте —
+сервер, его значение и база; в `upstreams[].conn_stats.stands_out` — `kind`,
+`basis`, `value`, `baseline`, `text`.
+
+**Как читать: это мы, VPN-сервер или дальняя сторона.**
+
+- Выделяется один сервер, остальные нет: путь через этот VPN-сервер (сам
+  сервер, его провайдер, репутация его выхода у адресатов). Сравните этот
+  сервер на разных экземплярах в матрице: одна картина на всех экземплярах —
+  дело в сервере; только на одном — в этом экземпляре (его узел, его
+  туннель).
+- У всех серверов одни и те же причины с одной частотой: дело в адресатах или
+  в клиентах, а не в туннелях. `no_data` с медленными первыми байтами на всех
+  серверах — обычно медленный адресат или адресат, не пускающий адреса
+  выходов; `idle_timeout` на всех — обычно долгоживущие соединения клиентов.
+- Медленный `connect_seconds` при нормальном `first_byte_seconds` — туннель
+  или DNS дальней стороны (соединение устанавливается через туннель);
+  наоборот — адресат медленно отвечает.
+- Одиночный `reset` или `no_data` за несколько часов на нагруженном сервере —
+  шум; строка журнала этого соединения (`end`, `first_byte_ms`, `upstream`,
+  `dest`) скажет, какой это был адресат.
+
 ## Служебный порт
 
 | Адрес | Что |
@@ -1158,6 +1296,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
 | `reload.sources` | объект | разбивка перечитывания по источникам: `config`, `tunnel` — у каждого `ok`, `last_at`, `last_error`. `reload.ok` — оба в порядке, `reload.last_error` — ошибки неисправных источников с префиксом `config:` / `tunnel:` |
 | `upstreams[].tunnel_starts_ok`, `tunnel_starts_failed`, `key_checks_failed` | число | подъёмы туннеля по исходу; `key_checks_failed` — новый ключ отвергнут проверкой без подъёма (прежний работает) |
 | `upstreams[].stalled_connections_closed` | число | соединения неисправного туннеля, закрытые без входящих данных дольше `health.timeout` |
+| `upstreams[].conn_stats` | объект | статистика соединений с запуска (1.9.0): `established`, `abnormal` по причинам, гистограммы `connect_seconds`, `first_byte_seconds`, `response_header_seconds` (см. «Статистика соединений по серверам») |
 | `upstreams[].destination_refused`, `destination_not_found` | число | отказы назначения при живом туннеле (RST, имени нет); в `connections_failed` не входят |
 | `upstreams[].exit` | объект | фактический выход: `ip`, `country`, `colo`, `detected_at`, `age_seconds`, `stale`, `country_mismatch`, `error`, `error_at`, `previous_ip`, `changed_at`, `detections_ok`, `detections_failed` (смысл — «Фактический выход») |
 
@@ -1176,6 +1315,9 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
   `watari_upstream_destination_failures_total{reason=refused|not_found}`, `watari_upstream_probes_total{result}`,
   `watari_upstream_tunnel_starts_total{result=ok|error|check_error}`,
   `watari_upstream_stalled_connections_closed_total`,
+  `watari_upstream_connections_abnormal_total{cause}`, `watari_upstream_connect_duration_seconds`,
+  `watari_upstream_first_byte_seconds`, `watari_upstream_response_header_seconds` (гистограммы, см.
+  «Статистика соединений по серверам»),
   `watari_upstreams_healthy`, `watari_dial_retries_total`;
 - сервер и выход: `watari_upstream_endpoint_resolves_total{result=ok|error}`,
   `watari_upstream_endpoint_resolve_error` (1 — последнее разрешение не удалось),
@@ -1813,6 +1955,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `controller_config_error` | note | новая конфигурация контроллера не применена |
 | `config_unknown_keys` | note | в действующей конфигурации контроллера или экземпляров, перечисленных в `instances`, есть ключи, которых их версия не знает; ключи пропущены, остальное применено (файл написан для более новой версии: см. `docs/operator.ru.md`, «Обновления и расхождение версий»). Одна запись для контроллера и по одной на каждый набор ключей у экземпляров |
 | `notify_restart_needed` | note | экземпляры, перечисленные в `instances`, работают с прежним `notify.queue`: изменённый применяется их перезапуском |
+| `server_stands_out` | note | сервер из `upstreams` за последний час выделяется обрывами или медленными первыми байтами — относительно остальных серверов или своего предыдущего часа (см. «Статистика соединений по серверам») |
 | `controller_config_split` | note | у копий контроллера разная конфигурация (хеш файла): новая доезжает до копий не одновременно |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded — если вид в `verdict.degrade_on`) | расхождения, см. ниже |
 | `account_pending` | degraded | управляемый выход копии ждёт параметров дольше `accounts.pending_grace` (2 мин; без блока `accounts` — тоже 2 мин, с объяснением «управляющий выключен»); в тексте — почему (агент недоступен, нет агента для выхода, последняя ошибка). Ожидание считается с момента, когда агент начал пускать контроллер, и с конца его последнего отказа в месте: пока агент не пускает кластер (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, отказы в месте), ожидание относится к этому отказу, а сверка, в которой регистрация удалась, предупреждения не даёт |
@@ -2095,8 +2238,10 @@ sha256:…» / «по центру», мест, лишних, аренда до,
 
 #### Ячейка `matrix[экземпляр][выход]`
 
-Ровно четыре поля: `state` (как у `tunnels[]`), `healthy`, `latency_ms`
-(сглаженная задержка или `null`), `stale` (данные экземпляра устарели).
+Четыре поля: `state` (как у `tunnels[]`), `healthy`, `latency_ms`
+(сглаженная задержка или `null`), `stale` (данные экземпляра устарели); с
+1.9.0 ещё `conn` (соединения за последний час, см. «Статистика соединений по
+серверам»), если экземпляр их сообщает и его данные свежие.
 Всё остальное о туннеле — в `tunnels[]` (`id` = `экземпляр/выход`).
 
 #### `controller`
@@ -2269,7 +2414,9 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
   `watari_controller_tunnels{state}` (пары по состоянию),
   `watari_controller_upstream_discrepancy{upstream,kind}` (1/0 по каждому виду расхождения),
   `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (значение — у скольких экземпляров),
-  `watari_controller_instance_node_info{instance,node}`. Метка `instance` —
+  `watari_controller_instance_node_info{instance,node}`, статистика соединений
+  `watari_controller_tunnel_*{instance,upstream}` и `watari_controller_upstream_stands_out{upstream,kind}`
+  (см. «Статистика соединений по серверам»). Метка `instance` —
   имя пода с первого цикла (SRV).
 
   **Метрики есть, собирать их в кластере пока нечем**: Prometheus в кластере

@@ -57,6 +57,8 @@ func parseTemplatesIn(l i18n.Lang, now func() time.Time) *template.Template {
 		"ms":     func(p *float64) string { return fmtMs(l, p) },
 		"secs":   func(p *float64) string { return fmtSecs(l, p) },
 		"num":    func(v any) string { return fmtNum(l, v) },
+		// connsum — one line about connection counters (connstats).
+		"connsum": func(v any) string { return connSummary(l, v) },
 		"dash": func(s string) string {
 			if strings.TrimSpace(s) == "" {
 				return "—"
@@ -214,6 +216,18 @@ func fmtMs(l i18n.Lang, p *float64) string {
 		return i18n.T(l, "ui.js.ms", "v", i18n.FormatFloat(l, v, 1))
 	}
 	return i18n.T(l, "ui.js.ms", "v", i18n.FormatFloat(l, math.Round(v), 0))
+}
+
+// connSummary is one line about connection counters (a ConnCounts or a
+// pointer to one; "—": none).
+func connSummary(l i18n.Lang, v any) string {
+	switch c := v.(type) {
+	case *controller.ConnCounts:
+		return controller.ConnSummary(l, c)
+	case controller.ConnCounts:
+		return controller.ConnSummary(l, &c)
+	}
+	return "—"
 }
 
 // fmtNum is an integer with the language's digit grouping.

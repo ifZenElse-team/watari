@@ -2,6 +2,8 @@ package upstream
 
 import (
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ifZenElse-team/watari/internal/connstats"
 )
 
 // Collector exposes upstream metrics, taking the state at scrape time: the set
@@ -40,13 +42,30 @@ var (
 	descExitAge    = prometheus.NewDesc("watari_upstream_exit_age_seconds", "Age of the exit information.", labels, nil)
 	descExitInfo   = prometheus.NewDesc("watari_upstream_exit_info", "Actual exit of the tunnel: address and country in labels (the value is always 1).", []string{"upstream", "exit_ip", "country"}, nil)
 	descExitMism   = prometheus.NewDesc("watari_upstream_exit_country_mismatch", "Exit country differs from upstreams[].country (1/0).", labels, nil)
+
+	descAbnormal  = prometheus.NewDesc("watari_upstream_connections_abnormal_total", "Established connections that ended abnormally, by cause: reset (by the destination side), timeout (of the TCP stack), no_data (nothing from the destination after the client sent data), idle_timeout (proxy.idle_timeout after data from the destination).", []string{"upstream", "cause"}, nil)
+	descConnectH  = prometheus.NewDesc("watari_upstream_connect_duration_seconds", "Time to establish a connection through the tunnel: far-side name resolution and the TCP handshake with the destination (successful connections).", labels, nil)
+	descFirstByte = prometheus.NewDesc("watari_upstream_first_byte_seconds", "Time from the client's first bytes (or from the connection, when the destination speaks first) to the first byte from the destination.", labels, nil)
+	descRespHdr   = prometheus.NewDesc("watari_upstream_response_header_seconds", "Plain HTTP requests (not CONNECT): time from the request written to the first byte of the response.", labels, nil)
 )
+
+// constHist is a connstats histogram as a Prometheus one (cumulative buckets).
+func constHist(d *prometheus.Desc, h connstats.Hist, lv ...string) prometheus.Metric {
+	b := make(map[float64]uint64, len(h.Buckets))
+	var cum uint64
+	for i, le := range h.Buckets {
+		cum += h.Counts[i]
+		b[le] = cum
+	}
+	return prometheus.MustNewConstHistogram(d, h.Count, h.SumSeconds, b, lv...)
+}
 
 // Describe implements prometheus.Collector.
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descHealthy, descUp, descState, descLatency, descHSAge, descTunRx, descTunTx,
 		descBytes, descActive, descConns, descConnFail, descProbes, descRetries, descHealthyN,
-		descResolves, descResolveErr, descEPChanges, descExitDet, descExitAge, descExitInfo, descExitMism, descDestFail, descStarts, descStalled} {
+		descResolves, descResolveErr, descEPChanges, descExitDet, descExitAge, descExitInfo, descExitMism, descDestFail, descStarts, descStalled,
+		descAbnormal, descConnectH, descFirstByte, descRespHdr} {
 		ch <- d
 	}
 }
@@ -93,6 +112,14 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(descResolves, counter, float64(sv.ResolvesFailed), n, "error")
 			ch <- prometheus.MustNewConstMetric(descResolveErr, gauge, b2f(sv.ResolveError != ""), n)
 			ch <- prometheus.MustNewConstMetric(descEPChanges, counter, float64(sv.Changes), n)
+		}
+		if cs := s.ConnStats; cs != nil {
+			for _, cause := range connstats.Causes {
+				ch <- prometheus.MustNewConstMetric(descAbnormal, counter, float64(cs.Abnormal[cause]), n, cause)
+			}
+			ch <- constHist(descConnectH, cs.Connect, n)
+			ch <- constHist(descFirstByte, cs.FirstByte, n)
+			ch <- constHist(descRespHdr, cs.ResponseHeader, n)
 		}
 		e := s.Exit
 		ch <- prometheus.MustNewConstMetric(descExitDet, counter, float64(e.DetectionsOK), n, "ok")

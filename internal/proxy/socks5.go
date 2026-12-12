@@ -130,7 +130,8 @@ func (s *Server) handleSOCKS(c net.Conn) {
 		s.finish(kindSOCKS, "CONNECT", client, dest, "", res, start, 0, 0, err)
 		return
 	}
-	s.metrics.dial(kindSOCKS, time.Since(dialStart))
+	connectD := time.Since(dialStart)
+	s.metrics.dial(kindSOCKS, connectD)
 	_ = c.SetWriteDeadline(time.Now().Add(s.headerTO))
 	if err := writeSocksReply(c, socksSucceeded); err != nil {
 		_ = up.Close()
@@ -146,7 +147,7 @@ func (s *Server) handleSOCKS(c net.Conn) {
 		pre = int64(n)
 	}
 	upB, downB := relay(c, up, s.pol().IdleTimeout)
-	s.finish(kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
+	s.finishWith(connAttrs(up, connectD), kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
 }
 
 var errSocksNoAcceptable = errors.New("the client offered no method without authentication")

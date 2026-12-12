@@ -1084,6 +1084,144 @@ were removed, see [Controller configuration](#controller-configuration)).
   are no client connections left, and exiting the process closes the devices
   (closing a device at the last moment gives nothing and only added risk).
 
+## Connection statistics per server
+
+When a request through the proxy goes wrong *behind* the proxy (the
+destination resets the connection, closes it before answering, answers after
+many seconds), the tunnel stays healthy and the instance logs the connection
+as established (`result: ok`): nothing in the verdict changes. The connection
+statistics answer the question these cases leave open — **is it us, the VPN
+server, or the far side** — with counters and fixed-bucket histograms only:
+no per-connection history is kept anywhere.
+
+**What the instance measures**, per upstream (server):
+
+- connections established through the tunnel (`established`, the same number
+  as `connections_total`) and the time to establish one: far-side name
+  resolution and the TCP handshake with the destination through the tunnel
+  (`connect_seconds`; successful connections);
+- the time to the first byte from the destination: from the client's first
+  bytes, or from the connection when the destination speaks first
+  (`first_byte_seconds`);
+- for plain HTTP requests (not CONNECT), the time from the request written to
+  the first byte of the response (`response_header_seconds`);
+- established connections that ended abnormally, by cause (`abnormal`):
+
+| Cause | What it means |
+|---|---|
+| `reset` | the destination side reset the connection (RST; a write into a connection it had closed) |
+| `timeout` | the TCP stack gave up (retransmission or keepalive), not the proxy's idle timeout |
+| `no_data` | the connection ended without a single byte from the destination although the client had sent data: EOF before any payload (a TLS handshake the destination cut), a client that gave up waiting, the idle timeout before an answer |
+| `idle_timeout` | closed by `proxy.idle_timeout` after data had come from the destination |
+
+  Only what can be known is counted: the end of a stream that carried data
+  both ways (an EOF in mid-stream) cannot be told from a normal close and is
+  not counted. Connections the instance closes itself (a tunnel being closed
+  or replaced, stalled connections of an unhealthy tunnel) are not counted
+  here either. One connection has at most one cause, in the order of the
+  table.
+
+The buckets are fixed: 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30 s and above. The
+cost is a few atomic operations per read and write of a connection and about
+40 counters per upstream; nothing is allocated per connection.
+
+The instance's `/status` has them in `upstreams[].conn_stats` (counters since
+the instance started):
+
+```json
+"conn_stats": {
+  "established": 1834,
+  "abnormal": {"reset": 1, "timeout": 0, "no_data": 3, "idle_timeout": 12},
+  "connect_seconds": {"buckets": [0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30],
+                      "counts": [1520, 280, 30, 4, 0, 0, 0, 0, 0, 0], "count": 1834, "sum_seconds": 171.2},
+  "first_byte_seconds": {"…": "the same shape"},
+  "response_header_seconds": {"…": "the same shape"}
+}
+```
+
+`counts` are per bucket, not cumulative; the last one (one more than
+`buckets`) counts those above the last bound. Metrics:
+`watari_upstream_connections_abnormal_total{upstream,cause}`,
+`watari_upstream_connect_duration_seconds{upstream}`,
+`watari_upstream_first_byte_seconds{upstream}`,
+`watari_upstream_response_header_seconds{upstream}` (histograms; established
+connections are `watari_upstream_connections_total`). The per-connection log
+line gets `connect_ms` and `first_byte_ms` (CONNECT and SOCKS5),
+`response_header_ms` (plain HTTP) and `end` (the cause, only for an abnormal
+end); `duration_ms`, `bytes_up` and `bytes_down` stay as they were.
+
+**What the controller makes of them.** It subtracts consecutive answers of
+each instance into one-minute slots (an hour per instance × server, two hours
+per server); an instance that restarted contributes what it counted since the
+restart, and one seen for the first time that started before the controller
+is a baseline, not a burst. In its `/status`:
+
+- `upstreams[].conn_stats` — the server over its instances: `total` (the sum
+  of the instances' counters since they started), `last_5m`, `last_60m`
+  (windows, with `since`: the start of the window's data, later than the
+  window's start after a controller restart), `instances` (whose numbers are
+  included), `instances_without_data` (reachable instances older than 1.9.0
+  that do not report them), `stands_out` (below);
+- `tunnels[].conn_stats` — the same for one instance × server (without the
+  instance lists);
+- `matrix[instance][upstream].conn` — the last hour in brief: `established`,
+  `abnormal`, `slow_first_byte`, `first_byte_p95_seconds`.
+
+Each counter block has `established`, `abnormal`, `abnormal_by_cause`,
+`abnormal_ratio`, `slow_first_byte` (first byte later than 8 s),
+`slow_ratio` (of the connections that got a first byte),
+`connect_p50_seconds`, `connect_p95_seconds`, `first_byte_p50_seconds`,
+`first_byte_p95_seconds`, `response_header_p95_seconds`, `response_headers`,
+`slow_response_headers`. The estimates come from the buckets (linear within a
+bucket; 30 means "30 s or more"); ratios and estimates are `null` without
+observations. **No data is `null`, never zeros**: an instance of 1.8.0 has
+`conn_stats: null` in its tunnels and is listed in `instances_without_data`;
+a server none of whose instances report them has `conn_stats: null`.
+
+Controller metrics (counters since the controller first saw the pair, so
+they only grow whatever the instances' restarts; a pair not seen for an hour
+disappears): `watari_controller_tunnel_connections_established_total{instance,upstream}`,
+`watari_controller_tunnel_connections_abnormal_total{instance,upstream,cause}`,
+`watari_controller_tunnel_connect_duration_seconds{instance,upstream}`,
+`watari_controller_tunnel_first_byte_seconds{instance,upstream}`,
+`watari_controller_tunnel_response_header_seconds{instance,upstream}`
+(histograms), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
+
+**The note `server_stands_out`** (severity `note`: it never changes the
+verdict, the alert or the rollout). Over the last hour a server stands out
+
+- by abnormal ends (`kind: abnormal`) — at least 2% of its established
+  connections ended abnormally, at least 5 of them, and at least 3 times the
+  baseline;
+- by slowness (`kind: slow`) — the 95th percentile of its time to the first
+  byte is at least 2 s and at least 3 times the baseline (with at least 50
+  first bytes),
+
+when it had at least 50 connections in the hour. The baseline is the median
+of the other servers with at least 50 connections (`basis: others`); with no
+such other server, the server's own previous hour with at least 50
+connections (`basis: previous_hour`); otherwise nothing is said. The text
+names the server, its value and the baseline; `upstreams[].conn_stats.stands_out`
+has `kind`, `basis`, `value`, `baseline`, `text`.
+
+**How to read them: is it us, the VPN server, or the far side.**
+
+- One server stands out and the others do not: the path through that VPN
+  server (the server itself, its provider, its exit's reputation with the
+  destinations). Compare the same server across instances in the matrix: the
+  same picture on every instance points at the server; one instance only
+  points at that instance (its node, its tunnel).
+- All servers show the same causes at the same rate: the destinations or the
+  clients, not the tunnels. `no_data` with slow first bytes on every server is
+  usually a destination that is slow or refuses the exit addresses;
+  `idle_timeout` on every server is usually long-lived client connections.
+- `connect_seconds` slow but `first_byte_seconds` normal: the tunnel or the
+  far-side DNS (the connection is set up through the tunnel); the reverse —
+  the destination is slow to answer.
+- A single `reset` or `no_data` in hours on a busy server is noise; the log
+  line of that connection (`end`, `first_byte_ms`, `upstream`, `dest`) tells
+  which destination it was.
+
 ## Service port
 
 | Path | What |
@@ -1231,6 +1369,7 @@ The fields of the previous version are unchanged (`instance`, `version`,
 | `reload.sources` | object | reload breakdown by source: `config`, `tunnel` — each with `ok`, `last_at`, `last_error`. `reload.ok` — both are ok, `reload.last_error` — errors of failing sources prefixed with `config:` / `tunnel:` |
 | `upstreams[].tunnel_starts_ok`, `tunnel_starts_failed`, `key_checks_failed` | number | tunnel bring-ups by outcome; `key_checks_failed` — a new key rejected by the check without bring-up (the previous one is working) |
 | `upstreams[].stalled_connections_closed` | number | connections of an unhealthy tunnel closed after no incoming data for longer than `health.timeout` |
+| `upstreams[].conn_stats` | object | connection statistics since start (1.9.0): `established`, `abnormal` by cause, histograms `connect_seconds`, `first_byte_seconds`, `response_header_seconds` (see [Connection statistics per server](#connection-statistics-per-server)) |
 | `upstreams[].destination_refused`, `destination_not_found` | number | destination failures while the tunnel is alive (RST, no such name); not included in `connections_failed` |
 | `upstreams[].exit` | object | the exit: `ip`, `country`, `colo`, `detected_at`, `age_seconds`, `stale`, `country_mismatch`, `error`, `error_at`, `previous_ip`, `changed_at`, `detections_ok`, `detections_failed` (meaning — see [Exit detection](#exit-detection)) |
 | `X_code`, `X_params` next to a text `X` | string, object | for the texts `upstreams[].problem`, `upstreams[].last_error`, `server.resolve_error`, `exit.error`, `managed.state_text`, `managed.last_rejected_error`, `managed.persist_error`, `reload.last_error`, `reload.sources.*.last_error`: the message key and its parameters (omitted when empty). They are emitted next to the text so that the controller renders the text in its own reader's language instead of relaying the instance's language; a reader that does not know the code (or an older reader that ignores these fields) shows the text as received. Low-level errors (network, file system) have no code |
@@ -1251,6 +1390,9 @@ Metrics:
   `watari_upstream_destination_failures_total{reason=refused|not_found}`, `watari_upstream_probes_total{result}`,
   `watari_upstream_tunnel_starts_total{result=ok|error|check_error}`,
   `watari_upstream_stalled_connections_closed_total`,
+  `watari_upstream_connections_abnormal_total{cause}`, `watari_upstream_connect_duration_seconds`,
+  `watari_upstream_first_byte_seconds`, `watari_upstream_response_header_seconds` (histograms, see
+  [Connection statistics per server](#connection-statistics-per-server)),
   `watari_upstreams_healthy`, `watari_dial_retries_total`;
 - server and exit: `watari_upstream_endpoint_resolves_total{result=ok|error}`,
   `watari_upstream_endpoint_resolve_error` (1 — the last resolution failed),
@@ -1916,6 +2058,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `controller_config_error` | note | a new controller config was not applied |
 | `config_unknown_keys` | note | the active configuration of the controller, or of the instances listed in `instances`, has keys their version does not know; the keys are skipped and the rest is applied (the file was written for a newer version: see `docs/operator.md`, "Upgrades and version skew"). One entry for the controller, one per distinct set of keys for the instances |
 | `notify_restart_needed` | note | the instances listed in `instances` keep the previous `notify.queue`: the changed one is applied by restarting them |
+| `server_stands_out` | note | the server in `upstreams` stands out over the last hour by abnormal ends or by slow first bytes, against the other servers or its own previous hour (see [Connection statistics per server](#connection-statistics-per-server)) |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
@@ -2200,8 +2343,11 @@ Metrics: `watari_controller_accounts_leader`, `watari_controller_accounts_agent_
 
 #### The `matrix[instance][upstream]` cell
 
-Exactly four fields: `state` (as in `tunnels[]`), `healthy`, `latency_ms`
-(smoothed latency or `null`), `stale` (the instance's data is stale).
+Four fields: `state` (as in `tunnels[]`), `healthy`, `latency_ms`
+(smoothed latency or `null`), `stale` (the instance's data is stale); since
+1.9.0 also `conn` (connections over the last hour, see
+[Connection statistics per server](#connection-statistics-per-server)) when
+the instance reports them and its data is fresh.
 Everything else about the tunnel is in `tunnels[]` (`id` = `instance/upstream`).
 
 #### `controller`
@@ -2388,7 +2534,9 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   `watari_controller_tunnels{state}` (pairs by state),
   `watari_controller_upstream_discrepancy{upstream,kind}` (1/0 for each kind of discrepancy),
   `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
-  `watari_controller_instance_node_info{instance,node}`. The `instance` label
+  `watari_controller_instance_node_info{instance,node}`, the connection statistics
+  `watari_controller_tunnel_*{instance,upstream}` and `watari_controller_upstream_stands_out{upstream,kind}`
+  (see [Connection statistics per server](#connection-statistics-per-server)). The `instance` label
   is the pod name from the first cycle on (SRV). Metric names, labels and
   HELP texts are English and do not depend on the language.
 

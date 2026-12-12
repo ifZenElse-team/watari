@@ -38,6 +38,20 @@ type Pool struct {
 	res       Resolver    // server names; nil: net.DefaultResolver
 	families  familyCache
 	usable    func(netip.Addr) bool // whether the pod has a route for the address family; nil: check with a socket
+	// clock times connections for their statistics (connstats); nil:
+	// time.Now. Tests set it before the first connection.
+	clock func() time.Time
+}
+
+// SetClock sets the clock that times connections for their statistics
+// (tests; before the first connection).
+func (p *Pool) SetClock(f func() time.Time) { p.clock = f }
+
+func (p *Pool) now() time.Time {
+	if p.clock != nil {
+		return p.clock()
+	}
+	return time.Now()
 }
 
 // SetAddrUsable sets the "does the pod have this address family" check (tests).

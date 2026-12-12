@@ -3,9 +3,12 @@ package proxy
 import (
 	"context"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/ifZenElse-team/watari/internal/upstream"
 )
 
 type metrics struct {
@@ -61,8 +64,32 @@ func (m *metrics) dial(kind string, d time.Duration) {
 // path or parameters), upstream, duration, bytes. This is what tinyproxy wrote
 // with LogLevel Info; the volume is hundreds of lines a minute, and without
 // this line there is no answer to "which upstream did the request go through
-// and why did it fail". Refusals and errors are warn.
+// and why did it fail". Refusals and errors are warn. A tunnelled connection
+// also has connect_ms, first_byte_ms (when a byte came from the destination)
+// and end (when it ended abnormally after being established: reset, timeout,
+// no_data, idle_timeout); a plain HTTP request has response_header_ms.
 func (s *Server) finish(kind, method, client, dest, up, result string, start time.Time, upB, downB int64, err error) {
+	s.finishWith(nil, kind, method, client, dest, up, result, start, upB, downB, err)
+}
+
+// connAttrs are the facts of a tunnelled connection (CONNECT, SOCKS5) for its
+// log line, after the relay closed it: the time to connect through the
+// tunnel, to the first byte from the destination, and an abnormal end (see
+// connstats.Causes).
+func connAttrs(c net.Conn, connect time.Duration) []slog.Attr {
+	f := upstream.FactsOf(c)
+	attrs := []slog.Attr{slog.Int64("connect_ms", connect.Milliseconds())}
+	if f.HasFirstByte {
+		attrs = append(attrs, slog.Int64("first_byte_ms", f.FirstByte.Milliseconds()))
+	}
+	if f.End != "" {
+		attrs = append(attrs, slog.String("end", f.End))
+	}
+	return attrs
+}
+
+// finishWith is finish with extra fields for the log line.
+func (s *Server) finishWith(extra []slog.Attr, kind, method, client, dest, up, result string, start time.Time, upB, downB int64, err error) {
 	s.metrics.conn(kind, result)
 	if upB > 0 {
 		s.metrics.bytes.WithLabelValues(kind, "up").Add(float64(upB))
@@ -93,6 +120,7 @@ func (s *Server) finish(kind, method, client, dest, up, result string, start tim
 	if result == resultOK {
 		attrs = append(attrs, slog.Int64("bytes_up", upB), slog.Int64("bytes_down", downB))
 	}
+	attrs = append(attrs, extra...)
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
