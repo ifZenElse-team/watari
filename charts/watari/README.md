@@ -105,6 +105,17 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
   --reset-then-reuse-values
 ```
 
+Upgrades in place work from 1.8.0 on. **Coming from 1.7 or earlier** (an
+installation with another API group) nothing is upgraded in place: the new
+operator does not see the old objects. Install the new version **beside**
+the old one (its own release name and operator namespace), create the
+`Egress` objects anew and register them at the agents, switch the
+applications to the new proxy addresses, and only then delete the old
+objects (with the old operator still running, so that their slots are
+released) and the old release. A 1.8.0 release candidate is removed (its
+objects first, with its operator running) and 1.8.0 installed anew. Details:
+[Upgrade](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#upgrade).
+
 - Values: give yours again (`-f values.yaml`) or reuse those of the release
   with `--reset-then-reuse-values` (Helm ≥ 3.14): the new defaults plus the
   values you set. Do not use `--reuse-values`: it renders the new chart with

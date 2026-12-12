@@ -351,12 +351,12 @@ run on the VPN server as root.
    name of its slots on this server, and the command that registers them:
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Run it with `<address>` replaced by the address the cluster connects from
    (the controller cannot know it):
    ```sh
-   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
    `-source` becomes the client's own `allowed_sources`: the agent accepts
    connections from that address, for this key only. The common
@@ -365,7 +365,7 @@ run on the VPN server as root.
    running service picks up the new file within 10 s (`systemctl reload
    bannin` applies it at once); no restart is needed. Instead of carrying the
    fingerprint here, you can issue a one-time join token with which the
-   cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1 -max-slots 2
+   cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1 -max-slots 4
    -source 198.51.100.7/32`
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
@@ -1346,7 +1346,7 @@ The cluster first, then the server, so that nothing is left behind and the
 cluster stops calling an agent that is gone:
 
 1. **In the cluster:** delete the Egress object (`kubectl -n watari delete
-   egress watari --wait`), or remove this server from its `spec.servers`.
+   egresses.watari.ifzenelse.space watari --wait`), or remove this server from its `spec.servers`.
    The controller then deletes its slots on this server through the agent,
    which must still be running and not `read_only`. Do this for every
    cluster registered here (`bannin client list`).
