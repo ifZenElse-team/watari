@@ -105,21 +105,28 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
 4. **Зарегистрировать кластер у агента.** Оператор создал пару ключей
    клиента для контроллера копий и имя для его мест на сервере (*кластер
-   мест*). Оба значения — в статусе:
+   мест*). В статусе есть команда, которая регистрирует оба:
 
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1      (хвост обозначает ваш кластер Kubernetes: у вас он другой)
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   #   (watari-3fa9c1: хвост обозначает ваш кластер Kubernetes, у вас он другой)
    ```
 
-   Отдайте их агенту — на VPN-сервере, от root (`-source` — адрес, с
-   которого приходит ваш кластер; агент будет принимать этот адрес для
-   этого ключа, общий `allowed_sources` может остаться пустым):
+   Выполните её на VPN-сервере от root, заменив `<address>` адресом, с
+   которого сервер видит ваш кластер (публичный адрес нод или их NAT;
+   контроллер узнать его не может):
 
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
+
+   Агент будет принимать этот адрес для этого ключа, общий
+   `allowed_sources` может остаться пустым. До регистрации объект говорит,
+   чего не хватает: `VERDICT critical` с причиной `NotRegisteredAtAgent`
+   (агент не знает ключ) или `AgentSourceNotAdmitted` (агент закрывает
+   соединения с адреса кластера), и эта команда — в `status.message` и в
+   `kubectl describe egress`.
 
    Вместо того чтобы нести отпечаток на сервер, администратор сервера
    может выпустить одноразовый токен регистрации (`bannin token create

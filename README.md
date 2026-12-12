@@ -106,21 +106,28 @@ The whole path from nothing to a working proxy. What it assumes:
 
 4. **Register the cluster at the agent.** The operator has made a client key
    pair for the controller and a name for its slots on the server (the
-   *peers cluster*). Read both from the status:
+   *peers cluster*). The status has the command that registers both:
 
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1      (the end identifies your Kubernetes cluster: yours differs)
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   #   (watari-3fa9c1: the end identifies your Kubernetes cluster, yours differs)
    ```
 
-   and give them to the agent, on the VPN server as root (`-source` is the
-   address your cluster connects from; the agent then accepts that address
-   for this key, and the common `allowed_sources` can stay empty):
+   Run it on the VPN server as root, with `<address>` replaced by the
+   address your cluster connects from as the server sees it (the public
+   address of the nodes or of their NAT; the controller cannot know it):
 
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
+
+   The agent then accepts that address for this key, and the common
+   `allowed_sources` can stay empty. Until then the object says what is
+   missing: `VERDICT critical` with the reason `NotRegisteredAtAgent` (the
+   agent does not know the key) or `AgentSourceNotAdmitted` (it closes
+   connections from the cluster's address), with this command in
+   `status.message` and in `kubectl describe egress`.
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create

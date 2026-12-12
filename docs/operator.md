@@ -142,14 +142,16 @@ EOF
 ssh root@vpn1.example.com bannin egress >> egress.yaml   # or: cat >> egress.yaml, paste the lines, Ctrl-D
 kubectl -n watari apply -f egress.yaml
 
-# 4. The controller's client fingerprint (the operator created the key pair)
-#    and the slot cluster (spec.peers.cluster; by default the operator makes it up) — give both to the agent:
-kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-# sha256:…  watari-3fa9c1
-#    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different — copy the value from the status)
-#    on the VPN server (as root), with the two values just printed and the address the cluster connects from:
-#      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
-#    (or by hand in the agent config: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
+# 4. Register the cluster at the agent: the status has the ready command with the
+#    controller's client fingerprint (the operator created the key pair) and the slot
+#    cluster (spec.peers.cluster; by default the operator makes it up)
+kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+# bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+#    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
+#    run it on the VPN server (as root) with <address> replaced by the address the
+#    cluster connects from (the controller cannot know it), for example:
+#      bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
 #    runs: the controller retries the agent with a backoff, then the instance gets a slot):

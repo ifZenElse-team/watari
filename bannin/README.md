@@ -326,15 +326,15 @@ run on the VPN server as root.
 7. **Register the cluster.** In the cluster, install the operator and apply
    the Egress object with the entry of step 4 (steps 2–3 of the watari
    quick start). Its status then gives the controller key fingerprint and the
-   name of its slots on this server:
+   name of its slots on this server, and the command that registers them:
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
    ```
-   Register them, together with the address the cluster connects from:
+   Run it with `<address>` replaced by the address the cluster connects from
+   (the controller cannot know it):
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` becomes the client's own `allowed_sources`: the agent accepts
    connections from that address, for this key only. The common

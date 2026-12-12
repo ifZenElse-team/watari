@@ -7,14 +7,14 @@
 # examples/minimal.ru.yaml.
 #
 # Create it in the namespace where the egress should live (kubectl -n <ns>
-# apply -f ...; the operator itself lives in its own namespace). Then take
-# the controller's client fingerprint and the slot cluster (by default the
+# apply -f ...; the operator itself lives in its own namespace). Then take the
+# command that registers the controller's client fingerprint and the slot cluster (by default the
 # operator makes it up: "<name>-<id>" or "<namespace>-<name>-<id>", where
 # <id> identifies your Kubernetes cluster, for example "watari-3fa9c1")
-#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# and register them at the bannin agent (on the VPN server, as root), with
-# the address the cluster connects from:
-#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.registerCommand}'
+# and run it at the bannin agent (on the VPN server, as root), with <address>
+# replaced by the address the cluster connects from:
+#   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 # Until then `kubectl describe egress` shows this command with the values
 # filled in.
 apiVersion: watari.ifzenelse.space/v1alpha1

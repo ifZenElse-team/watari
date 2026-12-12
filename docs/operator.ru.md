@@ -145,14 +145,16 @@ EOF
 ssh root@vpn1.example.com bannin egress >> egress.yaml   # или: cat >> egress.yaml, вставить строки, Ctrl-D
 kubectl -n watari apply -f egress.yaml
 
-# 4. Отпечаток клиента контроллера (оператор создал пару сам) и кластер мест
-#    (spec.peers.cluster; по умолчанию его составляет оператор) — оба агенту:
-kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-# sha256:…  watari-3fa9c1
-#    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой — берите значение из статуса)
-#    на VPN-сервере (от root), с двумя только что напечатанными значениями и адресом, с которого приходит кластер:
-#      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
-#    (или вручную в конфиге агента: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
+# 4. Регистрация кластера у агента: в статусе готовая команда с отпечатком клиента
+#    контроллера (оператор создал пару сам) и кластером мест (spec.peers.cluster; по
+#    умолчанию его составляет оператор)
+kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+# bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+#    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
+#    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
+#    кластер (контроллер узнать его не может), например:
+#      bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
 #    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем

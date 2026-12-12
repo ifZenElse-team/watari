@@ -6,14 +6,14 @@
 # рассчитан на это место.
 #
 # Создать в том namespace, где должен жить выход (kubectl -n <ns> apply -f ...;
-# сам оператор живёт в своём namespace). Затем отпечаток клиента контроллера
-# и кластер мест (по умолчанию его составляет оператор: «<имя>-<id>» или
+# сам оператор живёт в своём namespace). Затем команду, регистрирующую отпечаток клиента
+# контроллера и кластер мест (по умолчанию его составляет оператор: «<имя>-<id>» или
 # «<namespace>-<имя>-<id>», где <id> обозначает ваш кластер Kubernetes,
 # например «watari-3fa9c1») —
-#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# зарегистрировать у агента bannin (на VPN-сервере, от root) вместе с
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.registerCommand}'
+# выполнить у агента bannin (на VPN-сервере, от root), заменив <address>
 # адресом, с которого подключается кластер:
-#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 # До этого `kubectl describe egress` показывает эту команду с подставленными
 # значениями.
 apiVersion: watari.ifzenelse.space/v1alpha1

@@ -317,15 +317,15 @@ English: [README.md](README.md)
 7. **Регистрация кластера.** В кластере поставьте оператор и примените
    объект Egress с элементом шага 4 (шаги 2–3 быстрого старта watari). В его
    статусе появятся отпечаток ключа контроллера и имя его мест на этом
-   сервере:
+   сервере и команда, которая их регистрирует:
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
    ```
-   Зарегистрируйте их вместе с адресом, с которого подключается кластер:
+   Выполните её, заменив `<address>` адресом, с которого приходит кластер
+   (контроллер узнать его не может):
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` становится собственным `allowed_sources` клиента: агент
    принимает соединения с этого адреса и только для этого ключа. Общий
