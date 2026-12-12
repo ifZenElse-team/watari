@@ -144,9 +144,10 @@ func TestNewObjectGetsClusterID(t *testing.T) {
 }
 
 // An explicit spec.peers.cluster wins over a held default; removed again, the
-// object gets the current default. Naming the cluster moves every default to
-// the named form, a held one included.
-func TestHeldDefaultYieldsToSpecAndClusterName(t *testing.T) {
+// object keeps the cluster it holds (the explicit one: the status is the
+// memory). Naming the cluster later moves no running object: only new
+// objects get the named form.
+func TestHeldDefaultYieldsToSpecOnly(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	api.setKubeSystem(testKubeUID)
 	eng.set(engineOK)
@@ -165,13 +166,15 @@ func TestHeldDefaultYieldsToSpecAndClusterName(t *testing.T) {
 	a = api.egress(t, "watari", "watari")
 	a.Spec.Peers.Cluster = ""
 	reconcileAll(t, op, api, a)
-	wantCluster(t, api, "watari", "watari", "watari-watari-3fa9c1")
+	wantCluster(t, api, "watari", "watari", "explicit")
 
 	named := newTestOperator(t, api, eng)
 	named.opt.ClusterName = "prod"
-	reconcileAll(t, named, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "egress"))
-	wantCluster(t, api, "watari", "watari", "prod-watari-watari")
-	wantCluster(t, api, "team-b", "egress", "prod-team-b-egress")
+	reconcileAll(t, named, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "egress"),
+		egressIn("team-c", "egress", "uid-c", "2026-12-10T10:00:02Z"))
+	wantCluster(t, api, "watari", "watari", "explicit")
+	wantCluster(t, api, "team-b", "egress", "team-b-egress")
+	wantCluster(t, api, "team-c", "egress", "prod-team-c-egress")
 }
 
 // An operator that may not read kube-system (403) works without the
@@ -340,16 +343,50 @@ func TestHeldDefaultWithIDKeptWithoutIdentifier(t *testing.T) {
 	reconcileAll(t, denied, api, api.egress(t, "watari", "watari"), api.egress(t, long, "egress-europe"))
 	wantCluster(t, api, "watari", "watari", "watari-watari-"+testKubeID)
 	wantCluster(t, api, long, "egress-europe", longHeld)
+}
 
-	for held, want := range map[string]bool{
-		"watari-watari-3fa9c1": true, "watari-watari-000000": true,
-		"watari-watari-3fa9c": false, "watari-watari-3fa9cz": false, "watari-3fa9c1": false, "other-watari-3fa9c1": false,
-		"watari-watari3fa9c1": false, "3fa9c1": false,
-	} {
-		if got := heldDefaultWithID(held, "watari", "watari"); got != want {
-			t.Errorf("heldDefaultWithID(%q) = %v, want %v", held, got, want)
-		}
+// The default formula changes under a running object (an upgrade of a
+// release candidate in place turned "watari-3fa9c1" into
+// "watari-watari-3fa9c1"): the object keeps the cluster it holds, whatever
+// its form — the controller config is not touched, so nothing has to be
+// registered again at the agents and deletion releases the slots it really
+// has. Only a recreated object gets the current default.
+func TestFormulaChangeKeepsHeldCluster(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setKubeSystem(testKubeUID)
+	eng.set(engineOK)
+	op := newTestOperator(t, api, eng)
+	// held in a form no current formula gives: the old "<name>-<id>"
+	old := "watari-" + testKubeID
+	reconcileAll(t, op, api, holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", old))
+	wantCluster(t, api, "watari", "watari", old)
+	before := appliedControllerConfig(t, api, "watari", "watari")
+	if !strings.Contains(before, "cluster: "+old+"\n") {
+		t.Fatalf("controller config:\n%s", before)
 	}
+	// a restarted operator, also one that names the cluster now
+	named := newTestOperator(t, api, eng)
+	named.opt.ClusterName = "east"
+	reconcileAll(t, named, api, api.egress(t, "watari", "watari"))
+	wantCluster(t, api, "watari", "watari", old)
+	if got := appliedControllerConfig(t, api, "watari", "watari"); got != before {
+		t.Fatalf("the controller config changed:\n%s", got)
+	}
+	// deletion releases the held cluster
+	del := api.egress(t, "watari", "watari")
+	ts := "2026-12-10T11:59:00Z"
+	del.Metadata.DeletionTimestamp = &ts
+	api.setEgress(t, del)
+	eng.set(`{"verdict":"ok","accounts":{"enabled":true,"decommission":false}}`)
+	if _, err := named.reconcile(t.Context(), "watari", "watari"); err != nil {
+		t.Fatal(err)
+	}
+	if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: "+old+"\n") {
+		t.Fatalf("deletion must release the held cluster:\n%s", cm)
+	}
+	// a new object gets the current default
+	reconcileAll(t, named, api, egressIn("team-b", "egress", "uid-b", "2026-12-10T10:00:01Z"))
+	wantCluster(t, api, "team-b", "egress", "east-team-b-egress")
 }
 
 // "Forbidden" is not for ever: the operator asks for the identifier again

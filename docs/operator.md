@@ -149,11 +149,11 @@ kubectl -n watari apply -f egress.yaml
 #    (`egress` is the short name, fine for reading; commands that change or delete
 #    use the full egresses.watari.ifzenelse.space, see "Operations")
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
 #    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
-#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 #    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
@@ -190,7 +190,7 @@ join token"):
 ```sh
 # on the VPN server (as root): the cluster from status.peers.cluster (step 4: yours ends differently),
 # the address the cluster connects from
-bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (shown once)
 
 # in the cluster: the token as a Secret, and a reference to it in the object
@@ -335,9 +335,11 @@ applied.
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
 | `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
 | `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
+| `peers.refused[]` | the servers whose agent lets the cluster in but refuses slots of some instances, one entry per server and cause: `server`, `reason` (as the `Ready` reason: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (the agent's error code), `instances`, `message` (what is wrong and the command for the server, e.g. `bannin client add -update … -max-slots 8`). Empty: no agent refuses a slot |
+| `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
@@ -529,14 +531,18 @@ is always taken as is):
   together may have 32 characters (`team-payments-prod` + `egress-europe`
   fits); with `clusterName` 39 minus its length.
 
-**A running object keeps its value.** A default given without the
-identifier stays when the permission to read it appears later, and a
-default given with the identifier stays when the permission is taken away
-later: the value in `status.peers.cluster` does not move under a working
-controller. The value moves when you ask for it: `spec.peers.cluster`, or
-`clusterName` (then every default becomes `<clusterName>-<base>`) — in both
-cases by the procedure in "Setting `clusterName` on a running installation"
-below.
+**A running object keeps its value.** `status.peers.cluster` is the
+memory: once an object has a cluster, it keeps it until the object is
+recreated, whatever the default would give now — the permission to read the
+identifier appearing or being taken away, `clusterName` set later, an
+operator upgrade with another default form (upgrading a release candidate
+in place turned `watari-3fa9c1` into `watari-watari-3fa9c1`). A cluster that
+moved under a working controller would leave its slots at the agents under
+the old name, get no new ones under the new name (the agent client is
+registered for the old one) and release only the new name on deletion. The
+value moves only when you ask for it with `spec.peers.cluster`, by the
+procedure in "Moving a running object to another cluster" below. Removing
+`spec.peers.cluster` again keeps the value it gave.
 
 ### Several Kubernetes clusters on one VPN server
 
@@ -589,19 +595,51 @@ object of that Kubernetes cluster that uses the server:
 | mode `daemonset` | one per eligible node; count the nodes you may add |
 | switching the mode | both sets exist for a while: `count` + nodes (`docs/reference.md`, "Slots on VPN servers") |
 
-So a safe limit is the largest number of instances plus the other set of a
-mode switch. That is what the command in `status.peers.registerCommand`
-carries as `-max-slots`: `copies.count` plus the nodes eligible now (count
-alone while the controller cannot read the nodes), at most 250 — so a
-client registered by it has its own limit and the agent does not warn
-about an unlimited one. It is computed per object; several objects of one
+**The limit the status suggests** (`-max-slots` of
+`status.peers.registerCommand`, `accounts.register_slots` of the
+controller) is meant to be registered once, not raised at every scale-up;
+it is there to stop one cluster from taking a shared server. With `n`
+instances (`copies.count` in fixed mode, the eligible nodes in daemonset
+mode):
+
+- `max(2 × n, n + eligible nodes)` when the controller reads the nodes,
+  `2 × n` when it does not: room for a doubling of the count and for a mode
+  switch (both sets exist for a while); a rollout needs no extra slot;
+- never below 4, rounded up to a multiple of 4 (a node joining does not
+  change the command each time), at most 250 (what the agent accepts);
+- it only goes up while the object lives (`status.peers.registerCommand`
+  is the memory across controller restarts): nodes leaving or a passing
+  scale-down do not lower it; only a spec that shrank a lot (the new value
+  a quarter of the old one or less) brings it down.
+
+`count: 1` gives 4, `count: 2` with five eligible nodes 8, `count: 5`
+with thirty nodes 36. It is computed per object; several objects of one
 Kubernetes cluster at one server are several clients, each with its own
-limit. Raise it (the new command from the status, with `-update`) after
-raising `copies.count` or adding nodes. The sum of the limits should fit into `peers.max_slots` and
-into the free addresses of the server's subnet (every slot takes one
-address, next to people's entries). A refused slot does not interrupt
-anything: the new instance does not become healthy, the others keep working,
-`issues[]` shows `account_error` with `slot_limit`.
+limit.
+
+**When to raise it.** The controller reads the client's limit and its use
+from the agent (`GET /v1/peers`, `limits`; agent 1.8.0-rc.17 or newer). When
+the suggestion exceeds the registered limit, the object says so before the
+limit is hit — `status.peers.limitWarnings` (`AgentSlotLimitLow`), one
+Warning event, a note in the controller's `issues[]` and the web UI: "the
+slot limit of this cluster's client at the bannin agent is 4, 3 in use,
+while this egress may need up to 8 … `bannin client add -update … -max-slots 8`".
+Run that command on the server (`-update` replaces the client's file; the
+command repeats its name, clusters and sources as the agent tells them).
+If a limit is hit anyway, the slot is refused and the object says
+`AgentSlotLimit` with the same command (`status.peers.refused`); nothing
+else is interrupted: the new instance does not get its tunnel to that
+server, the others keep working.
+
+**Per client and for the whole agent.** `clients[].max_slots` (the limit
+above) bounds one client; `peers.max_slots` (32 by default, at most 250)
+bounds all clients of the agent together and is checked too. The sum of the
+client limits should fit into `peers.max_slots` and into the free addresses
+of the server's subnet (every slot takes one address, next to people's
+entries). When the room left under `peers.max_slots` is smaller than what
+this egress may still need, the object warns as well
+(`AgentServerSlotsLow`: raise `peers.max_slots` in `/etc/bannin/config.yaml`,
+`systemctl reload bannin`); when it is hit, `AgentServerFull`.
 
 On the shared VPN server, one command per cluster with the values from its
 status (`bannin/README.md`, "Registering a cluster"); the agent validates the
@@ -646,14 +684,15 @@ clients:
     max_slots: 12
 ```
 
-**Setting `clusterName` on a running installation** changes the wanted
-peers cluster of every object without `spec.peers.cluster`
-(`watari-watari-3fa9c1` becomes `east-watari-watari`) — for the
-operator this is the same as editing `spec.peers.cluster` of each of them
-(the same conflict check, the controller gets the new cluster in its config
-and is rolled, `status.peers.cluster` follows; an object deleted in the
-meantime still releases the cluster it holds). Objects with an explicit
-`spec.peers.cluster` are not affected. Order:
+**Setting `clusterName` on a running installation** gives the named form
+to new objects only: a running object keeps the cluster in its
+`status.peers.cluster` (see "A running object keeps its value").
+
+**Moving a running object to another cluster** (`watari-watari-3fa9c1` →
+`east-watari-watari`) is an edit of its `spec.peers.cluster`: the conflict
+check runs, the controller gets the new cluster in its config and is
+rolled, `status.peers.cluster` follows; an object deleted in the meantime
+still releases the cluster it holds. Order:
 
 1. at every agent add the new value next to the old one in the `clusters`
    of the same client (`clusters: [watari-watari-3fa9c1, east-watari-watari]`, where
@@ -661,7 +700,7 @@ meantime still releases the cluster it holds). Objects with an explicit
    a client registered with the command: `bannin client add -update -name
    east -key sha256:… -cluster watari-watari-3fa9c1 -cluster east-watari-watari`) —
    before the change, otherwise the controller gets `forbidden_cluster`;
-2. set `clusterName` (`helm upgrade`); check `status.peers.cluster`;
+2. set `spec.peers.cluster: east-watari-watari`; check `status.peers.cluster`;
 3. the slots are created anew under the new names, and the old ones have to
    go first: the instances keep their keys, and the agent refuses a key that
    still sits in another slot (`public_key_in_use` in `issues[]`). Nobody
@@ -796,7 +835,7 @@ validates the values: a mistyped key is an error.
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
 | `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
-| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<namespace>-<name>` instead of `<namespace>-<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
+| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<namespace>-<name>` instead of `<namespace>-<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it applies to new objects only, a running object keeps its `status.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
 | `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
 | `resources` | 10m/32Mi, limit 128Mi | `requests` and `limits` with `cpu`, `memory`, `ephemeral-storage` |
@@ -1993,6 +2032,7 @@ namespaces and checks:
 | Step | What is proven |
 |---|---|
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
+| `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest |
 | `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); back to fixed |

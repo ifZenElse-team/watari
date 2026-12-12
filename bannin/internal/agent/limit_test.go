@@ -51,6 +51,14 @@ func TestClientSlotLimit(t *testing.T) {
 	if msg := agent.MessageOf(err).In(i18n.EN); !strings.Contains(msg, "this client") || !strings.Contains(msg, "2") {
 		t.Fatalf("message: %q", msg)
 	}
+	// the error says which limit it is, as a machine value
+	if l := agent.LimitOf(err); l == nil || *l != (client.SlotLimit{Scope: client.LimitScopeClient, Max: 2, Used: 2}) {
+		t.Fatalf("limit: %+v", l)
+	}
+	if l, err := e.ag.Limits(limited.Clusters, limited.MaxSlots); err != nil ||
+		l.MaxSlots != 2 || l.Slots != 2 || l.ServerMaxSlots != 6 || l.ServerSlots != 5 {
+		t.Fatalf("limits: %+v %v", l, err)
+	}
 	// an existing slot is not a new one: confirm, change the label, replace the key
 	if r, err := put(limited, "demo/egress-0", k0); err != nil || r.Result != client.ResultUnchanged {
 		t.Fatalf("unchanged at the limit: %v %+v", err, r)
@@ -72,6 +80,9 @@ func TestClientSlotLimit(t *testing.T) {
 	}
 	if msg := agent.MessageOf(err).In(i18n.EN); strings.Contains(msg, "this client") {
 		t.Fatalf("the agent limit has its own message: %q", msg)
+	}
+	if l := agent.LimitOf(err); l == nil || *l != (client.SlotLimit{Scope: client.LimitScopeServer, Max: 6, Used: 6}) {
+		t.Fatalf("limit: %+v", l)
 	}
 	// a freed slot can be taken again
 	for _, s := range []string{"demo/egress-1", "demo2/egress-0"} {

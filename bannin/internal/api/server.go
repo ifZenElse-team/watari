@@ -3,6 +3,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -376,6 +377,17 @@ func (srv *Server) listPeers(w http.ResponseWriter, r *http.Request) {
 		srv.agentErr(w, r, err)
 		return
 	}
+	lim, err := srv.ag.Limits(info.client.Clusters, info.actor.MaxSlots)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	lim.Client = cmp.Or(info.client.Name, info.client.Identity())
+	lim.Sources = slices.Clone(info.client.Sources)
+	if lim.Sources == nil {
+		lim.Sources = []string{}
+	}
+	l.Limits = lim
 	writeJSON(w, http.StatusOK, l)
 }
 
@@ -517,7 +529,9 @@ func (srv *Server) agentErr(w http.ResponseWriter, r *http.Request, err error) {
 	if code == client.CodeServerUnavailable || code == client.CodeBusy {
 		w.Header().Set("Retry-After", "30")
 	}
-	writeErr(w, i18n.FromContext(r.Context()), statusOf(code), code, agent.MessageOf(err))
+	lang := i18n.FromContext(r.Context())
+	writeJSON(w, statusOf(code), client.ErrorBody{Error: client.ErrorInfo{Code: code, Message: agent.MessageOf(err).In(lang),
+		Limit: agent.LimitOf(err)}})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

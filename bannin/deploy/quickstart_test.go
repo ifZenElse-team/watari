@@ -97,3 +97,41 @@ func TestQuickStartSedEditsExample(t *testing.T) {
 		}
 	}
 }
+
+// TestQuickStartInstallBlock — step 1 of the quick start: what a release
+// candidate needs is in the command block itself (a comment line with -p,
+// not only the text around it), and the block removes the three downloaded
+// files once the installation is done.
+func TestQuickStartInstallBlock(t *testing.T) {
+	for _, doc := range []string{"../README.md", "../README.ru.md"} {
+		b, err := os.ReadFile(doc) // #nosec G304 -- files of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		i := strings.Index(text, "curl -fsSL -O $base/install.sh")
+		if i < 0 {
+			t.Fatalf("%s: no download line", doc)
+		}
+		end := strings.Index(text[i:], "```")
+		if end < 0 {
+			t.Fatalf("%s: the block is not closed", doc)
+		}
+		var lines []string
+		for _, l := range strings.Split(text[i:i+end], "\n") {
+			lines = append(lines, strings.TrimSpace(l))
+		}
+		install := -1
+		for j, l := range lines {
+			if l == "sh install.sh -S -v $V" {
+				install = j
+			}
+		}
+		if install < 1 || !strings.HasPrefix(lines[install-1], "# ") || !strings.HasSuffix(lines[install-1], " -p") {
+			t.Fatalf("%s: the line before the installation must be a comment ending with -p: %q", doc, lines)
+		}
+		if install+1 >= len(lines) || !strings.HasPrefix(lines[install+1], "rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json") {
+			t.Fatalf("%s: the downloaded files are not removed after the installation: %q", doc, lines)
+		}
+	}
+}

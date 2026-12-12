@@ -17,6 +17,10 @@
 #               Kubernetes cluster): objects, slots, HTTPS through the
 #               proxy, the controller NetworkPolicy (the operator from another
 #               namespace gets in, other pods do not);
+#   limits    - an Egress in e2e-a registered with `bannin client add
+#               -max-slots 1` (the count), the count raised to 2: within 60 s
+#               the object says AgentSlotLimit with the -update command in
+#               status.peers.refused; the command run at the agent -> 2/2;
 #   multi     - a second Egress with the same name in e2e-b (daemonset mode) and
 #               a second one in e2e-a: independent objects, kubectl get egress
 #               -A, the node-reader binding lists every controller;
@@ -53,7 +57,7 @@ K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-STEPS=${E2E_STEPS:-install managed multi rollout daemonset conflict security delete nsdelete modes}
+STEPS=${E2E_STEPS:-install managed limits multi rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
@@ -347,6 +351,37 @@ if has managed; then
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2,"changeInterval":"20s"}}}'
   wait_ok $NS e2e 2/2
   echo "  status.rollout.hint / promote command: $(K -n $NS get cm "$(K -n $NS get deploy e2e-controller -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
+fi
+
+if has limits; then
+  log "slot limit: $NS/lim registered with -max-slots equal to its count, the count raised"
+  egress_yaml $NS lim fixed 1 | K apply -f -
+  wait_for 240 "$NS/lim: controller client fingerprint and peers cluster in status" fingerprint_known $NS lim
+  LPIN=$(jp $NS lim '{.status.peers.clientKeyFingerprint}')
+  CL_LIM=$(pc $NS lim)
+  # As a person would register it for one instance: the limit equal to the
+  # count (registerCommand suggests more, see docs/operator.md).
+  docker exec e2e-awg bannin client add -config /etc/bannin/config.yaml -name lim -key "$LPIN" -cluster "$CL_LIM" -max-slots 1
+  wait_ok $NS lim 1/1
+  [ "$(slots "$CL_LIM")" = 1 ] || fail "$CL_LIM: $(slots "$CL_LIM") slots, expected 1"
+  lim_reason() { [ "$(K -n $NS get egress lim -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}')" = AgentSlotLimit ]; }
+  lim_command() { jp $NS lim '{.status.peers.refused[0].message}' | grep -o 'bannin client add -update .*$'; }
+  K -n $NS patch egress lim --type merge -p '{"spec":{"copies":{"count":2}}}'
+  wait_for 60 "$NS/lim: Ready reason AgentSlotLimit within 60 s of the change" lim_reason
+  echo "  status.message: $(jp $NS lim '{.status.message}')"
+  [ "$(jp $NS lim '{.status.peers.refused[0].reason} {.status.peers.refused[0].code}')" = "AgentSlotLimit slot_limit" ] ||
+    fail "status.peers.refused: $(jp $NS lim '{.status.peers.refused}')"
+  LCMD=$(lim_command) || fail "no -update command in status.peers.refused: $(jp $NS lim '{.status.peers.refused}')"
+  echo "  the command, run at the agent: $LCMD"
+  [[ "$LCMD" == *" -name lim -key $LPIN -cluster $CL_LIM -max-slots "* ]] || fail "unexpected command: $LCMD"
+  K -n $NS get events --field-selector involvedObject.name=lim,reason=AgentSlotLimit -o name | grep -q . || fail "no AgentSlotLimit event"
+  docker exec e2e-awg sh -c "$LCMD -config /etc/bannin/config.yaml"
+  wait_ok $NS lim 2/2
+  [ -z "$(jp $NS lim '{.status.peers.refused}')" ] || fail "status.peers.refused not empty after -update"
+  [ "$(slots "$CL_LIM")" = 2 ] || fail "$CL_LIM: $(slots "$CL_LIM") slots, expected 2"
+  K -n $NS delete egress lim --timeout=120s
+  [ "$(slots "$CL_LIM")" = 0 ] || fail "$CL_LIM: slots left after deletion"
+  docker exec e2e-awg rm -f /etc/bannin/clients.d/lim.yaml
 fi
 
 if has multi; then

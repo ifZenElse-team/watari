@@ -614,6 +614,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 		cc.ExpectedInstances = sv.expN
 		cfg = &cc
 	}
+	regSlots := c.registerSlots(cfg, sv.plan)
 	now := c.now()
 	// Lock order: c.mu and the scaler's lock are never held together (the
 	// scaler's evaluation reads the controller under its own lock released).
@@ -645,7 +646,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
 		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
-		lang: l,
+		lang: l, regSlots: regSlots,
 	})
 	rep.Controller.Version = c.opt.Version
 	rep.Controller.StartedAt = c.started.UTC()
@@ -669,6 +670,28 @@ type buildInput struct {
 	scale     scalingView
 	lead      leaderInput // the leader's information (on a follower — substituted)
 	lang      i18n.Lang   // language of the human-readable texts
+	// regSlots — the slot limit this egress suggests at an agent
+	// (Controller.registerSlots); 0 — compute it from cfg and the plan.
+	regSlots int
+}
+
+// registerSlots is the slot limit suggested now: RegisterSlots held by
+// StableRegisterSlots against what this controller suggested before.
+func (c *Controller) registerSlots(cfg *Config, p scalePlan) int {
+	now := RegisterSlots(cfg, p.eligibleN, p.eligibleKnown)
+	c.regSlotsMu.Lock()
+	defer c.regSlotsMu.Unlock()
+	c.regSlots = StableRegisterSlots(c.regSlots, now)
+	return c.regSlots
+}
+
+// registerSlotsOf is the slot limit of the report: the held one, or
+// computed from the input (a report built without a controller).
+func (in buildInput) registerSlotsOf() int {
+	if in.regSlots > 0 {
+		return in.regSlots
+	}
+	return RegisterSlots(in.cfg, in.scale.plan.eligibleN, in.scale.plan.eligibleKnown)
 }
 
 // leadSource is the source of the information only the leader produces

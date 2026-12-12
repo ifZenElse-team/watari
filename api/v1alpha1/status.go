@@ -110,16 +110,44 @@ type PeersStatus struct {
 	ClientSecretName string `json:"clientSecretName,omitempty"`
 	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
 	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
-	// The command that registers this cluster at a bannin agent, with its slot limit (-max-slots: the most slots the object can hold at one agent, count plus eligible nodes): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
+	// The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
 	RegisterCommand string `json:"registerCommand,omitempty"`
 	// Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.
 	Unregistered []string `json:"unregistered,omitempty"`
+	// Servers whose bannin agent lets this cluster in but refuses slots of some instances (the slot limit of this cluster's client, the agent's limit for all clients, a cluster not allowed to the key, read-only, no free address…): one entry per server and cause, with the instances it affects and what to run on the server. Empty: no agent refuses a slot.
+	Refused []PeersRefusal `json:"refused,omitempty"`
+	// Servers where a slot limit is lower than what this object may need (registerCommand's -max-slots), said before it is hit: the slot limit of this cluster's client (reason AgentSlotLimitLow) or the room left under the agent's limit for all clients, peers.max_slots (AgentServerSlotsLow). Nothing is refused yet; the message says what to raise and how. Empty: the limits are enough.
+	LimitWarnings []PeersLimitWarning `json:"limitWarnings,omitempty"`
 	// Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
 	SlotsHeldAt []string `json:"slotsHeldAt,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.
 	Servers int32 `json:"servers"`
+}
+
+// PeersRefusal is a bannin agent that refuses slots of this cluster for one cause.
+type PeersRefusal struct {
+	// Server (spec.servers[].name).
+	Server string `json:"server" egress:"required"`
+	// The cause, as the Ready reason it gives: AgentSlotLimit, AgentServerFull, AgentClusterNotAllowed, AgentReadOnly, AgentAddressExhausted, AgentKeyInUse, AgentRequestInvalid, AgentServerError, AgentBusy, AgentRefused, NotRegisteredAtAgent, AgentSourceNotAdmitted.
+	Reason string `json:"reason" egress:"required"`
+	// The agent's error code (slot_limit, forbidden_cluster, read_only…).
+	Code string `json:"code,omitempty"`
+	// Instances whose slots it refuses.
+	Instances []string `json:"instances,omitempty"`
+	// What is wrong and the command for the VPN server, in the operator's language.
+	Message string `json:"message,omitempty"`
+}
+
+// PeersLimitWarning is a slot limit at a bannin agent that is lower than what the object may need.
+type PeersLimitWarning struct {
+	// Server (spec.servers[].name).
+	Server string `json:"server" egress:"required"`
+	// AgentSlotLimitLow (this cluster's client, clients[].max_slots) or AgentServerSlotsLow (the agent's limit for all clients, peers.max_slots).
+	Reason string `json:"reason" egress:"required"`
+	// The limits, what the object may need and the command or config key that raises it, in the operator's language.
+	Message string `json:"message,omitempty"`
 }
 
 // ControllerStatus describes the controller.

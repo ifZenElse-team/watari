@@ -229,11 +229,15 @@ func (a *Agent) put(ctx context.Context, actor Actor, slot client.Slot, req clie
 	result := ""
 	switch {
 	case existing == nil:
-		if len(st.Slots) >= a.conf().Peers.MaxSlots {
-			return nil, errf(client.CodeSlotLimit, i18n.M("agent.slot_limit", "max", a.conf().Peers.MaxSlots))
+		if n, limit := len(st.Slots), a.conf().Peers.MaxSlots; n >= limit {
+			e := errf(client.CodeSlotLimit, i18n.M("agent.slot_limit", "max", limit))
+			e.Limit = &client.SlotLimit{Scope: client.LimitScopeServer, Max: limit, Used: n}
+			return nil, e
 		}
-		if actor.MaxSlots > 0 && slotsIn(st, actor.Clusters) >= actor.MaxSlots {
-			return nil, errf(client.CodeSlotLimit, i18n.M("agent.slot_limit_client", "max", actor.MaxSlots))
+		if n := slotsIn(st, actor.Clusters); actor.MaxSlots > 0 && n >= actor.MaxSlots {
+			e := errf(client.CodeSlotLimit, i18n.M("agent.slot_limit_client", "max", actor.MaxSlots))
+			e.Limit = &client.SlotLimit{Scope: client.LimitScopeClient, Max: actor.MaxSlots, Used: n}
+			return nil, e
 		}
 		// an own earlier slot with this key (deleted, not yet removed) — take it back
 		st.Unretire(pub)

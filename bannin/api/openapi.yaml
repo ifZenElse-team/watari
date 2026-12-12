@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: bannin — slot agent of watari for an AmneziaWG server
-  version: "1.2"
+  version: "1.3"
   description: |
     An agent on an AmneziaWG VPN server that creates, replaces and deletes
     **only its own** connections ("slots") on request of the watari
@@ -212,7 +212,10 @@ paths:
         A new slot is rejected with `slot_limit` when the agent holds
         `peers.max_slots` slots, or when the clusters of this client hold
         `clients[].max_slots` slots (if the client has such a limit; the
-        message tells which one). Existing slots are not affected.
+        message tells which one, and `error.limit` says it as a machine value:
+        `scope` client or server, `max`, `used`). Existing slots are not
+        affected. The list (`GET /v1/peers`, `limits`) shows both limits and
+        their use before a slot is refused.
 
         `applied: false` means the change is recorded in the agent state but
         not fully applied to the server (the reason is in `problem`);
@@ -456,6 +459,23 @@ components:
         live_error: {type: string, description: "Why live interface data is missing (human-readable, localized)."}
         last_reconcile_at: {type: ["string", "null"], format: date-time}
         read_only: {type: boolean}
+        limits: {$ref: "#/components/schemas/ClientLimits"}
+    ClientLimits:
+      type: object
+      description: |
+        The caller's own registration and the slot limits that apply to its
+        new slots, with their use now: a controller can tell that a limit is
+        near before a slot is refused, and write the exact command that
+        changes the registration. Since agent 1.8.0-rc.17.
+      required: [client, clusters, sources, max_slots, slots, server_max_slots, server_slots]
+      properties:
+        client: {type: string, description: "`clients[].name` of the caller (its identity when it has no name)."}
+        clusters: {type: array, items: {type: string}, description: "Clusters whose slots the caller manages."}
+        sources: {type: array, items: {type: string}, description: "The caller's own `allowed_sources`; empty — the common `allowed_sources` apply."}
+        max_slots: {type: integer, minimum: 0, description: "`clients[].max_slots`; 0 — no limit of its own."}
+        slots: {type: integer, minimum: 0, description: "Slots in the caller's clusters now."}
+        server_max_slots: {type: integer, minimum: 0, description: "`peers.max_slots`, the limit of the whole agent."}
+        server_slots: {type: integer, minimum: 0, description: "Slots of every client now."}
     ServerInfo:
       type: object
       required: [name, agent_version, public_key, listen_port, subnet, obfuscation, client, fingerprint]
@@ -505,3 +525,15 @@ components:
                      server_state_invalid, rate_limited, busy, internal,
                      invalid_join_token, already_registered, join_conflict, join_unavailable]
             message: {type: string, description: "Human-readable message (localized, see Accept-Language)."}
+            limit:
+              type: object
+              description: |
+                `slot_limit` only: which limit refused the new slot — `client`
+                (`clients[].max_slots` of the caller) or `server`
+                (`peers.max_slots`), its value and the slots counted against
+                it. Since agent 1.8.0-rc.17.
+              required: [scope, max, used]
+              properties:
+                scope: {type: string, enum: [client, server]}
+                max: {type: integer, minimum: 0}
+                used: {type: integer, minimum: 0}

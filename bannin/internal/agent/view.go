@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -145,6 +146,19 @@ func (a *Agent) peerView(name string, sl *state.Slot, d *amnezia.Dump) client.Pe
 		p.Live = lv
 	}
 	return p
+}
+
+// Limits are the slot limits of a client with these clusters and limit
+// (clients[].max_slots, 0: none) and their use now: the slots in its
+// clusters and in total, against peers.max_slots. Client and Sources are
+// left to the caller. Does not block mutating operations.
+func (a *Agent) Limits(clusters []string, maxSlots int) (*client.ClientLimits, error) {
+	st, err := a.load()
+	if err != nil {
+		return nil, err
+	}
+	return &client.ClientLimits{Clusters: slices.Clone(clusters), MaxSlots: maxSlots, Slots: slotsIn(st, clusters),
+		ServerMaxSlots: a.conf().Peers.MaxSlots, ServerSlots: len(st.Slots)}, nil
 }
 
 // List returns own slots (filter — those allowed to the client; nil — all)

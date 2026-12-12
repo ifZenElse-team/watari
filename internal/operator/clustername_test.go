@@ -87,10 +87,11 @@ func TestClusterNameDefaultAndExplicit(t *testing.T) {
 	}
 }
 
-// Setting the option on an existing installation is the same as changing
-// spec.peers.cluster of every object with the default: the controller gets
-// the new cluster (the same config as with an explicit value), the status
-// follows, and an object being deleted still releases the cluster it holds.
+// Setting the option on an existing installation moves no running object
+// (the cluster it holds stays, the controller config is untouched); a new
+// object gets the named form, the same controller config as with an
+// explicit spec.peers.cluster; an object being deleted still releases the
+// cluster it holds.
 func TestClusterNameOnExistingInstallation(t *testing.T) {
 	const want = "east-team-a-egress"
 	// by the option
@@ -111,11 +112,23 @@ func TestClusterNameOnExistingInstallation(t *testing.T) {
 	named.opt.ClusterName = "east"
 	reconcileAll(t, named, api, api.egress(t, "team-a", "egress"))
 	got := api.egress(t, "team-a", "egress")
-	if c := condition(got.Status, v1.CondReconciled); c == nil || c.Status != "True" || got.Status.Peers.Cluster != want {
-		t.Fatalf("after: %+v %+v", c, got.Status.Peers)
+	if c := condition(got.Status, v1.CondReconciled); c == nil || c.Status != "True" || got.Status.Peers.Cluster != "team-a-egress" {
+		t.Fatalf("a running object keeps its cluster: %+v %+v", c, got.Status.Peers)
 	}
-	byOption := appliedControllerConfig(t, api, "team-a", "egress")
-	if !strings.Contains(byOption, "cluster: "+want+"\n") || strings.Contains(byOption, "cluster: team-a-egress\n") {
+	if after := appliedControllerConfig(t, api, "team-a", "egress"); after != before {
+		t.Fatalf("the option changed the controller config of a running object:\n%s", after)
+	}
+	// a new object gets the named form
+	api1, eng1 := newFakeAPI(t), newFakeEngine(t)
+	eng1.set(engineOK)
+	named1 := newTestOperator(t, api1, eng1)
+	named1.opt.ClusterName = "east"
+	reconcileAll(t, named1, api1, egressIn("team-a", "egress", "uid-a", "2026-12-10T10:00:00Z"))
+	if got := api1.egress(t, "team-a", "egress").Status.Peers.Cluster; got != want {
+		t.Fatalf("new object: %q", got)
+	}
+	byOption := appliedControllerConfig(t, api1, "team-a", "egress")
+	if !strings.Contains(byOption, "cluster: "+want+"\n") {
 		t.Fatalf("controller config:\n%s", byOption)
 	}
 

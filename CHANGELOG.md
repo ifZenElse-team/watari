@@ -2,6 +2,101 @@
 
 ## Unreleased
 
+## v1.8.0-rc.17 — 2026-12-12
+
+### Changed
+
+- **A running object keeps its peers cluster, whatever the default formula
+  gives now.** The operator held a default once given only in the forms
+  the current formula produces (`<base>`, `<base>-<id>`): an object upgraded
+  in place from a release candidate with another form (`watari-3fa9c1` →
+  `watari-watari-3fa9c1`) had its cluster moved under a working controller.
+  Its slots stayed at the agent under the old name, no new slot could be had
+  under the new one (the agent client was registered for the old name), and
+  deletion released only the new name, leaving the old slots behind. Now any
+  value in `status.peers.cluster` stays until the object is recreated; only
+  an explicit `spec.peers.cluster` changes it (removing it again keeps the
+  value it gave). Setting the operator's `clusterName` on a running
+  installation therefore applies to new objects only; to move a running
+  object, set its `spec.peers.cluster` (docs/operator.md, "Moving a running
+  object to another cluster").
+- **An agent that refuses a slot is no longer invisible.** The controller
+  knew three connection-level causes (`NotRegisteredAtAgent`,
+  `AgentSourceNotAdmitted`, `AgentUnreachable`); an agent that let the
+  cluster in but refused a slot was a note (`account_error`) only, and the
+  object said `VERDICT ok`, `Ready=AllHealthy`, "1 of 2 instances ready".
+  Now every error code the agent may answer to a slot request has a cause of
+  its own: `agent_slot_limit` (the slot limit of this cluster's client,
+  `clients[].max_slots`), `agent_server_full` (the agent's limit for all
+  clients, `peers.max_slots`), `agent_cluster_not_allowed`
+  (`forbidden_cluster`: the key is registered for other clusters),
+  `agent_read_only`, `agent_address_exhausted`, `agent_key_in_use`,
+  `agent_request_invalid` (the agent rejects the request itself: versions
+  differ), `agent_server_error`, `agent_busy` (passing: a note) and
+  `agent_refused` (a code this controller does not know). Each has its own
+  text in English and Russian saying what is wrong and, where one exists,
+  the exact command for the VPN server — `bannin client add -update -name
+  <client> -key … -cluster … -max-slots <n> [-source …]` with the client's
+  name, clusters and sources as the agent tells them, for the first and the
+  third; the config key for the agent's limit; step 6 of the agent's quick
+  start for read-only. It is shown where the connection-level causes are:
+  the controller issue (degraded while other tunnels work, critical and the
+  verdict's reason while none is healthy), the object's `status.message`
+  and `Ready` reason (`AgentSlotLimit`, `AgentClusterNotAllowed`, …), one
+  Warning event per reason, the web UI (the agent card) and the planned
+  change: a scale-up instance the agent refuses is not "starting" — its
+  phase says the agent refuses its slot and why, and the start grace no
+  longer covers it. A follower controller replica shows the leader's
+  refusals. When the agent's list shows that the registration or the limits
+  changed (`-update`, `peers.max_slots`, `read_only`, a freed slot), the
+  refused slots are asked for again at once instead of after their backoff.
+- **The slot limit in `registerCommand` is practical.** `-max-slots` was the
+  instance count (1 for `count: 1`): the eligible nodes were counted only in
+  per-node and daemonset modes, never in fixed mode, so every scale-up hit
+  the limit. It is now `max(2 × count, count + eligible nodes)` (`2 × count`
+  while the nodes are unknown), at least 4, rounded up to a multiple of 4,
+  at most 250 — room for a doubling of the count and for a mode switch
+  without a trip to the server, while still stopping one cluster from
+  taking a shared server. The value only goes up while the object lives
+  (the controller holds it, the operator keeps it in the status across
+  controller restarts): nodes leaving or a passing scale-down do not change
+  the command; a spec that shrank to a quarter or less brings it down.
+  When the controller sees at the agent (its new `limits`) that the
+  client's limit is lower than that, or that the room under the agent's
+  `peers.max_slots` is too small, the object says so before the limit is
+  hit: `status.peers.limitWarnings[]` (`AgentSlotLimitLow`,
+  `AgentServerSlotsLow`) with the numbers and the `-update` command or the
+  config key, one Warning event, a note in the controller's `issues[]`
+  (`agent_slot_limit_low`, `agent_server_slots_low`) and the web UI. The
+  operator documentation explains how the number is derived, when to raise
+  it and the per-client against the agent-wide limit.
+
+### Added
+
+- `status.peers.refused[]` of the Egress object (`server`, `reason`, `code`,
+  `instances`, `message`): the servers whose agent lets the cluster in but
+  refuses slots, next to `status.peers.unregistered`.
+- Controller `/status`: `upstreams[].agent.slot_refusals[]` (`kind`, `code`,
+  `instances`, `text`), `upstreams[].agent.limits` (the registration and the
+  slot limits with their use, as the agent tells them),
+  `tunnels[].account.refused`; `/v1/replica` relays the agent's code of a
+  slot error (`agent_code`, `agent_limit`).
+- Agent API (OpenAPI 1.3, fields only added): `GET /v1/peers` answers
+  `limits` — the caller's client name, clusters, own sources,
+  `max_slots`/`slots` and `server_max_slots`/`server_slots`; a `slot_limit`
+  error carries `error.limit` (`scope` client or server, `max`, `used`).
+- e2e step `limits`: a client registered with `-max-slots` equal to the
+  count, the count raised: `AgentSlotLimit` within 60 s with the command;
+  the command run at the agent: ready.
+
+### Fixed
+
+- **Agent quick start, step 1** (`bannin/README.md`): the `-p` a release
+  candidate needs is a comment line in the command block, not only a remark
+  in brackets next to it, and the block removes the three downloaded files
+  (`install.sh`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`) after the
+  installation.
+
 ## v1.8.0-rc.16 — 2026-12-12
 
 ### Changed

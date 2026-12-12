@@ -61,6 +61,38 @@ type TunnelAccount struct {
 	// follower whose leader did not answer — errors of mutating calls are
 	// unknown); "" for a key from a file.
 	LastErrorSource string `json:"last_error_source"`
+	// Refused — the agent knows this controller but refuses this slot: the
+	// issue kind of the cause (agent_slot_limit, agent_cluster_not_allowed…,
+	// see upstreams[].agent.slot_refusals); absent otherwise.
+	Refused string `json:"refused,omitempty"`
+}
+
+// AgentSlotRefusal — upstreams[].agent.slot_refusals[]: the agent knows this
+// controller but refuses slots of some instances, for one cause.
+type AgentSlotRefusal struct {
+	Kind      string   `json:"kind"`      // issue kind: agent_slot_limit, agent_server_full…
+	Code      string   `json:"code"`      // the agent's error code (slot_limit, forbidden_cluster…)
+	Instances []string `json:"instances"` // whose slots are refused
+	Text      string   `json:"text"`      // what is wrong and the command for the server
+}
+
+// AgentLimitWarning — upstreams[].agent.limit_warnings[].
+type AgentLimitWarning struct {
+	Kind string `json:"kind"`
+	Text string `json:"text"`
+}
+
+// AgentLimits — upstreams[].agent.limits: this controller's registration at
+// the agent and the slot limits with their use, as the agent tells them in
+// its list (null: an agent older than 1.8.0-rc.17).
+type AgentLimits struct {
+	Client         string   `json:"client"`
+	Clusters       []string `json:"clusters"`
+	MaxSlots       int      `json:"max_slots"` // clients[].max_slots; 0 — none of its own
+	Slots          int      `json:"slots"`     // slots of the client's clusters
+	ServerMaxSlots int      `json:"server_max_slots"`
+	ServerSlots    int      `json:"server_slots"`
+	ReadOnly       bool     `json:"read_only"`
 }
 
 // UpstreamAgent — upstreams[].agent: the server's bannin agent.
@@ -125,6 +157,16 @@ type UpstreamAgent struct {
 	// Join — registration with a join token (servers[].join_token_file);
 	// null — no token is configured for the server.
 	Join *AgentJoin `json:"join"`
+	// SlotRefusals — the agent knows this controller but refuses slots, by
+	// cause (empty: it refuses none).
+	SlotRefusals []AgentSlotRefusal `json:"slot_refusals"`
+	// Limits — the registration and the slot limits at the agent.
+	Limits *AgentLimits `json:"limits"`
+	// LimitWarnings — a limit at the agent is lower than what this egress
+	// may need (accounts.register_slots), said before it is hit: kind
+	// agent_slot_limit_low or agent_server_slots_low, and the text with
+	// what to do. Empty: the limits are enough.
+	LimitWarnings []AgentLimitWarning `json:"limit_warnings"`
 
 	// For the summary (text view): the first error and "… and N more"; not in JSON.
 	lastErrSummary, renewErrSummary string
@@ -236,7 +278,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
 		if v.cliCert.pin != "" && acc.Cluster != "" {
-			info.RegisterSlots = RegisterSlots(in.cfg, len(in.scale.plan.Eligible))
+			info.RegisterSlots = in.registerSlotsOf()
 			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster, info.RegisterSlots)
 		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
@@ -272,9 +314,24 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	// agentIssue — an agent that does not answer or refuses this controller;
 	// added after the tunnels are known (escalation, see below).
 	// sev "" — only during an outage; outageSev — the severity then.
-	type agentIssue struct{ up, sev, kind, text, outageSev, outageText string }
+	type agentIssue struct {
+		up, sev, kind, text, outageSev, outageText string
+		insts                                      []string
+	}
 	var agentIssues []agentIssue
 	waiting := map[string]bool{} // upstreams whose usable instances wait for parameters
+	agents := map[string]*UpstreamAgent{}
+	need := 0 // the slot limit this egress may need at one agent
+	if acc != nil {
+		need = in.registerSlotsOf()
+	}
+	// Slots the agents refuse (they know this controller): by upstream and
+	// cause, in the order of the tunnels.
+	type refusalAgg struct {
+		in    refusalIn
+		insts []string
+	}
+	refusals := map[string]map[string]*refusalAgg{}
 	for i := range rep.Upstreams {
 		u := &rep.Upstreams[i]
 		srv, ok := agentOf(u.Name)
@@ -283,7 +340,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		}
 		st := v.servers[u.Name]
 		ag := &UpstreamAgent{URL: srv.Agent, Reachable: st.reachable, Fingerprint: st.fingerprint, ForeignSlot: st.foreign,
-			OrphanSlots: []AgentSlot{}, LastRenewAt: ptrTime(st.lastRenew), RenewError: errLine(l, st.renewErr),
+			OrphanSlots: []AgentSlot{}, SlotRefusals: []AgentSlotRefusal{}, LimitWarnings: []AgentLimitWarning{}, LastRenewAt: ptrTime(st.lastRenew), RenewError: errLine(l, st.renewErr),
 			LastOKAt: ptrTime(st.lastOK), LastError: errLine(l, st.lastErr),
 			lastErrSummary: errSummary(l, st.lastErr), renewErrSummary: errSummary(l, st.renewErr), RenewSource: in.leadSource()}
 		if st.lastErr != nil {
@@ -375,6 +432,11 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if st.checked && !st.reachable {
 			ag.UnreachableSince, ag.Attempts, ag.NextTryAt = ptrTime(st.downSince), st.attempts, ptrTime(st.nextTry)
 		}
+		if lm := st.limits; lm != nil && st.reachable {
+			ag.Limits = &AgentLimits{Client: lm.Client, Clusters: nonNil(lm.Clusters), MaxSlots: lm.MaxSlots, Slots: lm.Slots,
+				ServerMaxSlots: lm.ServerMaxSlots, ServerSlots: lm.ServerSlots, ReadOnly: st.readOnly}
+		}
+		agents[u.Name] = ag
 		u.Agent = ag
 		switch {
 		case st.checked && !st.reachable && st.refusal != "" && srv.JoinTokenFile == "":
@@ -382,7 +444,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// which of the two it is and what to run on the server. (With a
 			// join token the controller registers itself; see below.)
 			ag.Refused = st.refusal
-			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster, RegisterSlots(in.cfg, len(in.scale.plan.Eligible)))
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster, need)
 			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
 				outageSev: SeverityCritical, outageText: text})
 		case st.checked && !st.reachable:
@@ -498,7 +560,32 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			}
 			ta.Delivered = accountActive(place, ms, fp, st.info)
 		}
+		refused := ""
+		if ss.lastErr != nil && hasAgent && synced && st.reachable {
+			refused = slotRefusalKind(ss.code, ss.limit)
+		}
 		switch {
+		case refused != "":
+			// The agent answers and knows this controller, but turns the
+			// slot down: say why instead of "waiting for registration".
+			ta.Refused = refused
+			ta.State, ta.StatusText = AccountPendingRegistration, i18n.T(l, "accounts.status.refused", "why", refusalShort(refused, ss.code))
+			byKind := refusals[t.Upstream]
+			if byKind == nil {
+				byKind = map[string]*refusalAgg{}
+				refusals[t.Upstream] = byKind
+			}
+			a := byKind[refused]
+			if a == nil {
+				a = &refusalAgg{in: refusalIn{kind: refused, upstream: t.Upstream, agent: srv.Agent, pin: v.cliCert.pin,
+					cluster: acc.Cluster, need: need, limits: st.limits, info: st.info}}
+				byKind[refused] = a
+			}
+			a.insts = append(a.insts, t.Instance)
+			a.in.code, a.in.err = ss.code, ss.lastErr
+			if ss.limit != nil {
+				a.in.limit = ss.limit
+			}
 		case ms.State == managed.StateRejected:
 			ta.State, ta.StatusText = AccountRejected, i18n.T(l, "accounts.status.rejected", "error", oneline.SummaryIn(l, rejected))
 		case ta.Registered == nil:
@@ -516,7 +603,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		default:
 			ta.State, ta.StatusText = AccountActive, i18n.T(l, "accounts.status.active")
 		}
-		if lastErrShort != "" && ta.State != AccountActive {
+		if lastErrShort != "" && ta.State != AccountActive && refused == "" {
 			ta.StatusText = i18n.T(l, "accounts.status.with_error", "status", ta.StatusText, "error", lastErrShort)
 		}
 		t.Account = ta
@@ -533,7 +620,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if ms.State == managed.StateRejected {
 			rep.add(SeverityDegraded, IssueAccountRejected, i18n.T(l, "accounts.issue.rejected", "upstream", t.Upstream,
 				"instance", t.Instance, "error", oneline.SummaryIn(l, rejected)), []string{t.Instance}, []string{t.Upstream})
-		} else if ms.State != managed.StateReady && ms.WaitingSince != nil && now.Sub(*ms.WaitingSince) >= grace {
+		} else if ms.State != managed.StateReady && ms.WaitingSince != nil && now.Sub(*ms.WaitingSince) >= grace && refused == "" {
 			p := pending[t.Upstream]
 			if p == nil {
 				p = &pend{}
@@ -550,7 +637,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			p.insts = append(p.insts, t.Instance)
 			p.parts = append(p.parts, part)
 		}
-		if ss.lastErr != nil {
+		if ss.lastErr != nil && refused == "" {
 			rep.add(SeverityNote, IssueAccountError, i18n.T(l, "accounts.issue.error", "upstream", t.Upstream, "instance", t.Instance,
 				"op", accOpText(ss.lastOp), "error", errSummary(l, ss.lastErr)), []string{t.Instance}, []string{t.Upstream})
 		}
@@ -560,14 +647,50 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	// instances of its upstream wait for their slots: it is critical then,
 	// and it comes before no_healthy_tunnels (added later, sorted stably),
 	// so it is the verdict's reason, the object's Ready reason and event.
+	for _, up := range sortedKeysOf(refusals) {
+		for _, kind := range sortedKeysOf(refusals[up]) {
+			a := refusals[up][kind]
+			a.in.insts = a.insts
+			text := slotRefusalText(l, a.in)
+			if ag := agents[up]; ag != nil {
+				ag.SlotRefusals = append(ag.SlotRefusals, AgentSlotRefusal{Kind: kind, Code: a.in.code, Instances: a.insts, Text: text})
+			}
+			agentIssues = append(agentIssues, agentIssue{up: up, sev: refusalSeverity(kind), kind: kind, text: text,
+				outageSev: SeverityCritical, outageText: text, insts: a.insts})
+		}
+	}
+	// A limit at the agent that is lower than what this egress may need is
+	// said before it is hit (a note): nothing is refused yet.
+	for _, u := range rep.Upstreams {
+		srv, ok := agentOf(u.Name)
+		st := v.servers[u.Name]
+		ag := agents[u.Name]
+		if !ok || ag == nil || !st.reachable || st.limits == nil || acc.Decommission {
+			continue
+		}
+		lm := st.limits
+		if lm.MaxSlots > 0 && need > lm.MaxSlots && refusals[u.Name][IssueAgentSlotLimit] == nil {
+			text := i18n.T(l, "accounts.issue.slot_limit_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.MaxSlots,
+				"used", lm.Slots, "need", need, "command", UpdateCommand(v.cliCert.pin, acc.Cluster, need, lm))
+			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentSlotLimitLow, Text: text})
+			rep.add(SeverityNote, IssueAgentSlotLimitLow, text, nil, []string{u.Name})
+		}
+		more, free := need-lm.Slots, lm.ServerMaxSlots-lm.ServerSlots
+		if lm.ServerMaxSlots > 0 && more > free && refusals[u.Name][IssueAgentServerFull] == nil {
+			text := i18n.T(l, "accounts.issue.server_slots_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.ServerMaxSlots,
+				"used", lm.ServerSlots, "free", max(free, 0), "more", more, "need", need)
+			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentServerSlotsLow, Text: text})
+			rep.add(SeverityNote, IssueAgentServerSlotsLow, text, nil, []string{u.Name})
+		}
+	}
 	sum := rep.Summary
 	outage := in.cycles > 0 && sum.InstancesReachable > 0 && (sum.InstancesReady == 0 || sum.TunnelsHealthy == 0)
 	for _, a := range agentIssues {
 		switch {
 		case outage && waiting[a.up]:
-			rep.add(a.outageSev, a.kind, a.outageText, nil, []string{a.up})
+			rep.add(a.outageSev, a.kind, a.outageText, a.insts, []string{a.up})
 		case a.sev != "":
-			rep.add(a.sev, a.kind, a.text, nil, []string{a.up})
+			rep.add(a.sev, a.kind, a.text, a.insts, []string{a.up})
 		}
 	}
 	for _, up := range sortedKeysOf(pending) {

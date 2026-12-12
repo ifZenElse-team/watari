@@ -74,6 +74,9 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	// Limit — which limit refused a new slot (slot_limit from an agent of
+	// 1.8.0-rc.17 or newer); nil otherwise.
+	Limit *SlotLimit
 }
 
 func (e *Error) Error() string {
@@ -210,7 +213,7 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	if resp.StatusCode >= 300 {
 		var eb ErrorBody
 		if json.Unmarshal(raw, &eb) == nil && eb.Error.Code != "" {
-			return &Error{Status: resp.StatusCode, Code: eb.Error.Code, Message: eb.Error.Message}
+			return &Error{Status: resp.StatusCode, Code: eb.Error.Code, Message: eb.Error.Message, Limit: eb.Error.Limit}
 		}
 		return &Error{Status: resp.StatusCode, Code: "http_" + fmt.Sprint(resp.StatusCode), Message: truncate(string(raw), 200)}
 	}

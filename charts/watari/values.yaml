@@ -109,9 +109,9 @@ allowUnsafeSecurityContext: false
 # differ between Kubernetes clusters; set a name to have readable values at
 # a shared VPN server
 # (docs/operator.md, "Several Kubernetes clusters on one VPN server").
-# Setting or changing it on a running installation changes the peers cluster
-# of the objects without spec.peers.cluster: allow the new values at the
-# agents first.
+# Setting or changing it on a running installation applies to new objects
+# only: a running object keeps the cluster in its status.peers.cluster until
+# it is recreated (to move it, set spec.peers.cluster).
 clusterName: ""
 
 # Operator language: en | ru. Conditions, events and status.message of Egress

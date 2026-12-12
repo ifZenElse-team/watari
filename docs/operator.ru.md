@@ -152,11 +152,11 @@ kubectl -n watari apply -f egress.yaml
 #    (`egress` — короткое имя, для чтения годится; команды, которые меняют или удаляют,
 #    пишут полное egresses.watari.ifzenelse.space, см. «Эксплуатация»)
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
 #    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
-#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 #    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
@@ -194,7 +194,7 @@ kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenel
 ```sh
 # на VPN-сервере (от root): кластер из status.peers.cluster (шаг 4: у вас хвост другой)
 # и адрес, с которого приходит кластер
-bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (показывается один раз)
 
 # в кластере: токен в Secret и ссылка на него в объекте
@@ -336,9 +336,11 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | связь с агентами: кластер, выданный контроллеру (появляется после применения; не меняется, пока объект заблокирован), и отпечаток — оба прописать агенту |
 | `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -source <address>`; `<address>` заменить адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
 | `peers.unregistered` | серверы, чей агент отвечает, но пока не пускает кластер (ключ там не зарегистрирован или адрес не допущен): на них выполнить `registerCommand`. Пусто — регистрировать нечего |
+| `peers.refused[]` | серверы, чей агент пускает кластер, но отказывает в местах некоторым копиям, по записи на сервер и причину: `server`, `reason` (как причина `Ready`: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (код ошибки агента), `instances`, `message` (что не так и команда для сервера, например `bannin client add -update … -max-slots 8`). Пусто — ни один агент не отказывает |
+| `peers.limitWarnings[]` | до того, как в предел упрутся: серверы, где предел мест клиента этого кластера ниже `-max-slots` из `registerCommand` (`reason` `AgentSlotLimitLow`) или запас под пределом агента для всех клиентов слишком мал (`AgentServerSlotsLow`): `server`, `reason`, `message` (числа и команда с `-update` или ключ конфига; одно событие Warning, когда появляется). Ни в чём ещё не отказано. Пусто — пределов хватает |
 | `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
-| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
 ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые копии из
@@ -529,14 +531,18 @@ namespace не мешают друг другу (на уровне класте�
   вместе остаётся 32 символа (`team-payments-prod` + `egress-europe`
   помещаются); с `clusterName` — 39 минус его длина.
 
-**Работающий объект сохраняет своё значение.** Значение, выданное без
-идентификатора, остаётся, если право читать его появилось позже, а значение
-с идентификатором — если это право позже отняли: значение в
-`status.peers.cluster` не меняется под работающим контроллером. Значение
-меняется, когда вы об этом просите: через `spec.peers.cluster` или через
-`clusterName` (тогда каждое значение по умолчанию становится
-`<clusterName>-<основа>`) — в обоих случаях по порядку из «Задать
-`clusterName` на работающей установке» ниже.
+**Работающий объект сохраняет своё значение.** `status.peers.cluster` —
+это память: получив кластер, объект сохраняет его, пока его не пересоздадут,
+что бы ни давало значение по умолчанию сейчас — появилось или отнято право
+читать идентификатор, позже задан `clusterName`, обновление оператора с
+другой формой значения по умолчанию (обновление кандидата в выпуск на месте
+превратило `watari-3fa9c1` в `watari-watari-3fa9c1`). Кластер, сменившийся
+под работающим контроллером, оставил бы его места у агентов под старым
+именем, не получил бы новых под новым (клиент у агента зарегистрирован на
+старое) и при удалении снял бы только новое имя. Значение меняется только
+по вашей просьбе — через `spec.peers.cluster`, по порядку из «Перевести
+работающий объект на другой кластер» ниже. Если затем убрать
+`spec.peers.cluster`, остаётся выданное им значение.
 
 ### Несколько кластеров Kubernetes на одном VPN-сервере
 
@@ -590,19 +596,51 @@ Egress этого кластера Kubernetes, который работает �
 | режим `daemonset` | по одному на подходящую ноду; учтите ноды, которые можете добавить |
 | смена режима | какое-то время существуют оба набора: `count` + ноды (`docs/reference.ru.md`, «Места на VPN-серверах») |
 
-Итого надёжный предел — наибольшее число копий плюс второй набор при смене
-режима. Именно его несёт команда из `status.peers.registerCommand` как
-`-max-slots`: `copies.count` плюс подходящие сейчас ноды (только count, пока
-контроллер не может читать ноды), не больше 250 — так у клиента,
-зарегистрированного ею, есть свой предел, и агент не предупреждает о
-клиенте без предела. Он считается на объект; несколько объектов одного
+**Предел, который предлагает статус** (`-max-slots` в
+`status.peers.registerCommand`, `accounts.register_slots` контроллера),
+рассчитан на то, чтобы зарегистрировать его один раз, а не поднимать при
+каждом наращивании; он нужен, чтобы один кластер не занял общий сервер
+целиком. При `n` копиях (`copies.count` в режиме fixed, подходящие ноды в
+режиме daemonset):
+
+- `max(2 × n, n + подходящие ноды)`, когда контроллер читает ноды, и
+  `2 × n`, когда нет: запас на удвоение числа копий и на смену режима
+  (какое-то время существуют оба набора); выкатке лишнее место не нужно;
+- не меньше 4, с округлением вверх до кратного 4 (появление ноды не меняет
+  команду каждый раз), не больше 250 (столько принимает агент);
+- пока объект живёт, он только растёт (`status.peers.registerCommand` —
+  память между перезапусками контроллера): ушедшие ноды или временное
+  уменьшение его не опускают; опускает только сильно уменьшенный spec
+  (новое значение — четверть старого или меньше).
+
+`count: 1` даёт 4, `count: 2` при пяти подходящих нодах — 8, `count: 5`
+при тридцати нодах — 36. Он считается на объект; несколько объектов одного
 кластера Kubernetes на одном сервере — несколько клиентов, у каждого свой
-предел. Поднимайте его (новая команда из статуса, с `-update`) после
-увеличения `copies.count` или добавления нод. Сумма пределов должна укладываться в `peers.max_slots` и в свободные
-адреса подсети сервера (каждое место занимает один адрес, рядом с записями
-людей). Отказ в месте ничего не прерывает: новая копия не становится
-исправной, остальные работают, в `issues[]` — `account_error` с
-`slot_limit`.
+предел.
+
+**Когда поднимать.** Контроллер читает у агента предел клиента и его
+занятость (`GET /v1/peers`, `limits`; агент 1.8.0-rc.17 или новее). Когда
+предложение больше зарегистрированного предела, объект говорит об этом до
+того, как в него упрутся, — `status.peers.limitWarnings`
+(`AgentSlotLimitLow`), одно событие Warning, заметка в `issues[]`
+контроллера и веб-интерфейс: «предел мест клиента этого кластера у агента
+bannin — 4, занято 3, а этому выходу может понадобиться до 8 …
+`bannin client add -update … -max-slots 8`». Выполните эту команду на
+сервере (`-update` заменяет файл клиента; команда повторяет его имя,
+кластеры и адреса, как их сообщает агент). Если в предел всё же упёрлись,
+агент отказывает в месте, и объект говорит `AgentSlotLimit` с той же
+командой (`status.peers.refused`); больше ничего не прерывается: новая
+копия не получает туннель к этому серверу, остальные работают.
+
+**На клиента и на весь агент.** `clients[].max_slots` (предел выше)
+ограничивает одного клиента; `peers.max_slots` (по умолчанию 32, не больше
+250) — всех клиентов агента вместе, и проверяется тоже. Сумма пределов
+клиентов должна укладываться в `peers.max_slots` и в свободные адреса
+подсети сервера (каждое место занимает один адрес, рядом с записями
+людей). Когда запас под `peers.max_slots` меньше, чем этому выходу ещё
+может понадобиться, объект тоже предупреждает (`AgentServerSlotsLow`:
+поднимите `peers.max_slots` в `/etc/bannin/config.yaml`,
+`systemctl reload bannin`); когда в него упёрлись — `AgentServerFull`.
 
 На общем VPN-сервере — по команде на кластер, со значениями из его статуса
 (`bannin/README.ru.md`, «Регистрация кластера»); агент сначала проверяет
@@ -648,14 +686,16 @@ clients:
     max_slots: 12
 ```
 
-**Задать `clusterName` на работающей установке** — значит поменять желаемый
-кластер мест каждого объекта без `spec.peers.cluster` (`watari-watari-3fa9c1`
-становится `east-watari-watari`): для оператора это то
-же, что правка `spec.peers.cluster` каждого из них (та же проверка
-конфликта, контроллер получает новый кластер в конфиге и перезапускается,
-`status.peers.cluster` меняется следом; объект, удаляемый в это время,
-по-прежнему снимает места того кластера, который держит). Объекты с явным
-`spec.peers.cluster` не затрагиваются. Порядок:
+**Задать `clusterName` на работающей установке** — значит дать именованную
+форму только новым объектам: работающий объект сохраняет кластер из своего
+`status.peers.cluster` (см. «Работающий объект сохраняет своё значение»).
+
+**Перевести работающий объект на другой кластер** (`watari-watari-3fa9c1` →
+`east-watari-watari`) — это правка его `spec.peers.cluster`: выполняется
+проверка конфликта, контроллер получает новый кластер в конфиге и
+перезапускается, `status.peers.cluster` меняется следом; объект, удаляемый
+в это время, по-прежнему снимает места того кластера, который держит.
+Порядок:
 
 1. у каждого агента добавьте новое значение рядом со старым в `clusters`
    того же клиента (`clusters: [watari-watari-3fa9c1, east-watari-watari]`, где первое —
@@ -663,7 +703,7 @@ clients:
    клиента, зарегистрированного командой: `bannin client add -update -name
    east -key sha256:… -cluster watari-watari-3fa9c1 -cluster east-watari-watari`) —
    до изменения, иначе контроллер получит `forbidden_cluster`;
-2. задайте `clusterName` (`helm upgrade`); проверьте `status.peers.cluster`;
+2. задайте `spec.peers.cluster: east-watari-watari`; проверьте `status.peers.cluster`;
 3. места заводятся заново под новыми именами, и сначала должны уйти старые:
    ключи у копий прежние, а ключ, который ещё лежит в другом месте, агент не
    принимает (`public_key_in_use` в `issues[]`). Старые места больше никто
@@ -794,7 +834,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
 | `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
-| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<namespace>-<имя>` вместо `<namespace>-<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
+| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<namespace>-<имя>` вместо `<namespace>-<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке действует только на новые объекты, работающий объект сохраняет свой `status.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
 | `lang`, `logLevel` | `en`, `info` | язык оператора (условия, события, `status.message`) и `spec.language` по умолчанию для объектов, где он не задан |
 | `extraArgs`, `extraEnv` | `[]` | дополнительные флаги `watari operator` (например `-resync=30s`) и переменные окружения его контейнера |
 | `resources` | 10m/32Mi, предел 128Mi | `requests` и `limits` с `cpu`, `memory`, `ephemeral-storage` |
@@ -1959,6 +1999,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 | Шаг | Что доказано |
 |---|---|
 | `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `watari-system` (status доходит) и больше никого (под `watari-system` без метки оператора и клиентский под — отказ) |
+| `limits` | Egress `lim` в `e2e-a` с одной копией, зарегистрированный у агента так, как это сделал бы человек для одной копии (`bannin client add … -max-slots 1`); число копий поднято до 2: за 60 с причина `Ready` — `AgentSlotLimit`, `status.peers.refused` называет сервер, причину, копию и команду `bannin client add -update … -max-slots <n>`, событие Warning; команда, выполненная у агента, → `2/2`; удаление объекта снимает оба места |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
 | `rollout` | смена `spec.image.tag`: обновлена ровно одна (пробная) копия, `waiting_promotion`, в подсказке `-n e2e-a`; аннотация promote — остальные |
 | `daemonset` | fixed → daemonset: DaemonSet с владельцем Egress, копия на каждой ноде, StatefulSet 0; два объекта в режиме daemonset одновременно сохраняют свои места (`<кластер>/<нода>`, кластеры разные); обратно fixed |

@@ -14,6 +14,8 @@ type Error struct {
 	Code string
 	Msg  i18n.Message
 	Err  error
+	// Limit — the limit a slot_limit error refers to (nil for other codes).
+	Limit *client.SlotLimit
 }
 
 // Error is English: "<code>: <message>[: <cause>]".
@@ -38,6 +40,15 @@ func CodeOf(err error) string {
 		return e.Code
 	}
 	return client.CodeInternal
+}
+
+// LimitOf returns the limit a slot_limit error refers to (nil otherwise).
+func LimitOf(err error) *client.SlotLimit {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Limit
+	}
+	return nil
 }
 
 // MessageOf returns the message for an API response (no details of

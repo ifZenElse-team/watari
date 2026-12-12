@@ -27,6 +27,28 @@ Public home: `github.com/ifZenElse-team/watari`.
   `github.com/ifZenElse-team/watari/bannin/client` (the module path of the
   repository changed).
 
+Refusals and slot limits (v1.8.0-rc.17):
+
+- **`GET /v1/peers` tells the caller its registration and the slot limits**
+  (`limits`, fields only added; OpenAPI 1.3): `client` (its name),
+  `clusters`, `sources` (its own `allowed_sources`), `max_slots` and `slots`
+  (`clients[].max_slots` and the slots of its clusters), `server_max_slots`
+  and `server_slots` (`peers.max_slots` and all slots). A controller can say
+  that a limit is near before a slot is refused, and write the exact
+  `bannin client add -update` command (the file is replaced, so the command
+  repeats the name, the clusters and the sources).
+- **`slot_limit` says which limit it is as a machine value**: `error.limit`
+  `{"scope": "client" | "server", "max": N, "used": M}`; before, only the
+  localized message told the client's limit from the agent's. Package
+  `client`: `Error.Limit`, `ErrorInfo.Limit`, `SlotLimit`,
+  `LimitScopeClient`/`LimitScopeServer`, `PeerList.Limits`, `ClientLimits`.
+
+- Quick start, step 1: the command block itself says what a release
+  candidate needs (`# a release candidate: add -p` above
+  `sh install.sh -S -v $V`; the text around it said so only in brackets),
+  and it removes the three downloaded files after the installation
+  (`rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json`).
+
 Quick start and operations (v1.8.0-rc.12):
 
 - `bannin egress [-json]`: this server as an entry of `spec.servers` of a

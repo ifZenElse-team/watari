@@ -165,6 +165,7 @@ func init() {
 		"planned.phase.pending":          "ждёт размещения",
 		"planned.phase.checking":         "запустилась, проверяет туннели",
 		"planned.phase.starting":         "запускается",
+		"planned.phase.refused":          "агент на {upstream} отказывает в месте: {why}",
 		"planned.phase.starting_updated": "запускается после обновления",
 		"planned.phase.node_down":        "нода не отвечает (на обслуживании) — копия вернётся вместе с нодой",
 

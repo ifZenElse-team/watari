@@ -45,25 +45,42 @@ func TestAgentRefusalKinds(t *testing.T) {
 	}
 }
 
-// TestRegisterSlots — the slot limit of the registration: the most slots
-// the cluster can hold at one agent (count + eligible nodes: both sets
-// during a mode switch), count alone while the nodes are unknown, the
-// expected instances without a scaling block, at most what the agent
-// accepts; the command carries it, and leaves it out when it is 0.
+// TestRegisterSlots — the slot limit this egress suggests: room for a
+// doubling of the count and for a mode switch (count + eligible nodes),
+// 2 × count while the nodes are unknown, never below 4, rounded up to a
+// multiple of 4, at most what the agent accepts; the command carries it,
+// and leaves it out when it is 0.
 func TestRegisterSlots(t *testing.T) {
+	fixed := func(n int) Config { return Config{Scaling: &Scaling{Mode: ScaleFixed, Count: n}} }
 	for _, c := range []struct {
 		cfg   Config
 		nodes int
+		known bool
 		want  int
 	}{
-		{Config{ExpectedInstances: 2}, 5, 2},
-		{Config{Scaling: &Scaling{Mode: "fixed", Count: 3}}, 0, 3},
-		{Config{Scaling: &Scaling{Mode: "fixed", Count: 3}}, 4, 7},
-		{Config{Scaling: &Scaling{Mode: "daemonset", Count: 3}}, 10, 13},
-		{Config{Scaling: &Scaling{Mode: "daemonset", Count: 64}}, 400, 250},
+		{fixed(1), 0, false, 4},  // the live case: count 1 gave -max-slots 1
+		{fixed(2), 0, false, 4},  // and count 2 gave 2
+		{fixed(2), 3, true, 8},   // max(4, 2+3) = 5 → 8
+		{fixed(2), 2, true, 4},   // max(4, 4)
+		{fixed(3), 0, false, 8},  // 6 → 8
+		{fixed(3), 4, true, 8},   // max(6, 7) → 8
+		{fixed(5), 30, true, 36}, // 35 → 36
+		{Config{ExpectedInstances: 2}, 5, false, 4},
+		{Config{ExpectedInstances: 3, Scaling: &Scaling{Mode: ScaleDaemonSet}}, 3, true, 8}, // daemonset: n = the nodes, 2n
+		{fixed(64), 400, true, 250},
+		{fixed(200), 0, false, 250},
 	} {
-		if got := RegisterSlots(&c.cfg, c.nodes); got != c.want {
-			t.Errorf("%+v, %d nodes: %d, want %d", c.cfg.Scaling, c.nodes, got, c.want)
+		if got := RegisterSlots(&c.cfg, c.nodes, c.known); got != c.want {
+			t.Errorf("%+v %d, %d nodes (known %v): %d, want %d", c.cfg.Scaling, c.cfg.ExpectedInstances, c.nodes, c.known, got, c.want)
+		}
+	}
+	// Held: only raised while the object lives; back only when the spec
+	// shrank a lot (a quarter or less).
+	for _, c := range []struct{ prev, now, want int }{
+		{0, 4, 4}, {4, 8, 8}, {8, 4, 8}, {8, 8, 8}, {20, 8, 20}, {20, 4, 4}, {16, 4, 4}, {250, 4, 4}, {36, 12, 36},
+	} {
+		if got := StableRegisterSlots(c.prev, c.now); got != c.want {
+			t.Errorf("StableRegisterSlots(%d, %d) = %d, want %d", c.prev, c.now, got, c.want)
 		}
 	}
 	if got := RegisterCommand("sha256:x", "egress-nl-3fa9c1", 7); got != "bannin client add -name egress-nl-3fa9c1 -key sha256:x -cluster egress-nl-3fa9c1 -max-slots 7 -source <address>" {
@@ -120,7 +137,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.SetClientMode(peerstest.ModePinned, peerstest.RandomPin(t))
 	rep := tc.round(t)
 	pin := rep.Accounts.ClientKeyFingerprint
-	cmd := "bannin client add -name cluster-a -key " + pin + " -cluster cluster-a -max-slots 1 -source <address>"
+	cmd := "bannin client add -name cluster-a -key " + pin + " -cluster cluster-a -max-slots 4 -source <address>"
 	if pin == "" || rep.Accounts.RegisterCommand != cmd {
 		t.Fatalf("register_command %q, want %q", rep.Accounts.RegisterCommand, cmd)
 	}
