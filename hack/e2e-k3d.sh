@@ -64,7 +64,7 @@
 #   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps;
 #   E2E_FROM_VERSION (1.8.0): the released version the upgrade step starts
 #     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
-#     ghcr.io/ifzenelse-team/watari:v<version>, pulled by the nodes);
+#     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and imported);
 #   E2E_UPGRADE_MODES ("fixed daemonset"): the objects of the upgrade step;
 #   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
 #   E2E_OLD_AGENT=1: the VPN server runs the RELEASED agent of
@@ -98,11 +98,17 @@ fail() {
   exit 1
 }
 # wait_for <seconds> <description> <command...>: wait until the command succeeds.
+# WAIT_EXPLAIN (optional, set for the call): a command whose output is
+# printed on a timeout, before the error (the state that explains it).
 wait_for() {
   local t=$1 what=$2; shift 2
   local end=$((SECONDS + t))
   until "$@" >/dev/null 2>&1; do
-    [ $SECONDS -lt $end ] || fail "timed out after ${t}s: $what"
+    if [ $SECONDS -ge $end ]; then
+      # shellcheck disable=SC2086 # a command with its arguments
+      if [ -n "${WAIT_EXPLAIN:-}" ]; then $WAIT_EXPLAIN >&2 || true; fi
+      fail "timed out after ${t}s: $what"
+    fi
     sleep 3
   done
   echo "  ok: $what ($((t - end + SECONDS))s)"
@@ -200,6 +206,26 @@ k3d kubeconfig get "$CL" > "$KUBECONFIG"
 CL_UP=1 # from here on a failure collects diagnostics (diag)
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 k3d image import "${IMAGES[@]}" "$CURL_IMAGE" -c "$CL" >/dev/null
+# The cluster is usable only when every node is Ready and the cluster DNS
+# answers: k3s brings CoreDNS up as an add-on after the API, and on a day of
+# slow pulls from the public registries that takes minutes. A step that
+# starts earlier fails on DNS (the operator cannot resolve the controller
+# Services), not on what it tests.
+cluster_ready() {
+  local notready
+  notready=$(K get nodes --no-headers 2>/dev/null | awk '$2 != "Ready" {print $1}')
+  [ -z "$notready" ] && [ -n "$(K get nodes --no-headers 2>/dev/null)" ] &&
+    [ "$(K -n kube-system get deploy coredns -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = True ]
+}
+cluster_not_ready() {
+  echo "  not ready yet:"
+  K get nodes --no-headers 2>&1 | awk '$2 != "Ready" {print "    node " $1 ": " $2}'
+  K -n kube-system get deploy coredns -o jsonpath='    coredns: {.status.readyReplicas}/{.spec.replicas} ready, Available={.status.conditions[?(@.type=="Available")].status}{"\n"}' 2>&1 || true
+  K -n kube-system get pods --no-headers 2>&1 | awk '$3 != "Running" && $3 != "Completed" {print "    kube-system pod " $1 ": " $3}'
+}
+t0=$SECONDS
+WAIT_EXPLAIN=cluster_not_ready wait_for 600 "the cluster is usable: every node Ready, coredns Available" cluster_ready
+echo "  cluster usable $((SECONDS - t0))s after k3d returned"
 K get nodes
 NODES=$(K get nodes --no-headers | wc -l | tr -d ' ')
 
@@ -252,8 +278,14 @@ YAML
 fingerprint_known() { [ -n "$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')" ] && [ -n "$(jp "$1" "$2" '{.status.peers.cluster}')" ]; }
 # register <ns> <name>: wait for the controller fingerprint and the cluster in
 # status and allow them at the agent.
+# egress_conditions <ns> <name>: the conditions and message of an Egress, for an error.
+egress_conditions() {
+  echo "  $1/$2 conditions:"
+  K -n "$1" get egress "$2" -o jsonpath='{range .status.conditions[*]}    {.type}={.status} {.reason}: {.message}{"\n"}{end}' 2>&1 || true
+  echo "  $1/$2 status.message: $(jp "$1" "$2" '{.status.message}' 2>/dev/null)"
+}
 register() {
-  wait_for 240 "$1/$2: controller client fingerprint and peers cluster in status" fingerprint_known "$1" "$2"
+  WAIT_EXPLAIN="egress_conditions $1 $2" wait_for 240 "$1/$2: controller client fingerprint and peers cluster in status" fingerprint_known "$1" "$2"
   local pin cluster
   pin=$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')
   cluster=$(jp "$1" "$2" '{.status.peers.cluster}')
@@ -554,13 +586,29 @@ if has upgrade; then
   if helm --kube-context "k3d-$CL" status watari -n $OPNS >/dev/null 2>&1; then
     fail "the upgrade step needs a cluster without the release watari in $OPNS (it runs first)"
   fi
+  # The released image is pulled once on the host and imported into the
+  # nodes like the tree's image (and the curl image of the probes, imported
+  # with the cluster): the run does not depend on every node pulling from
+  # ghcr.io. It is used as it is: the 1.8.0 chart's operator has
+  # image.pullPolicy IfNotPresent, and the controllers and instances
+  # spec.image.pullPolicy IfNotPresent (the CRD default), so nothing pulls an
+  # image that is already on the node.
+  UP_IMAGE=ghcr.io/ifzenelse-team/watari:v$FROM_VERSION
+  up_skip=
   if ! helm pull "$UP_CHART" --version "$FROM_VERSION" -d "$WORK/up" >"$WORK/up/pull.txt" 2>&1; then
-    echo "  SKIPPED: upgrade: the chart $UP_CHART:$FROM_VERSION cannot be pulled ($(tail -1 "$WORK/up/pull.txt"))"
+    up_skip="the chart $UP_CHART:$FROM_VERSION cannot be pulled ($(tail -1 "$WORK/up/pull.txt"))"
+  elif ! docker image inspect "$UP_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$UP_IMAGE" >"$WORK/up/pull-image.txt" 2>&1; then
+    up_skip="the image $UP_IMAGE cannot be pulled ($(tail -1 "$WORK/up/pull-image.txt"))"
+  fi
+  if [ -n "$up_skip" ]; then
+    echo "  SKIPPED: upgrade: $up_skip"
   else
+    t0=$SECONDS
+    k3d image import "$UP_IMAGE" -c "$CL" >/dev/null
+    echo "  $UP_IMAGE imported into the nodes ($((SECONDS - t0))s)"
     # The release as production has it: helm install with no values at all
-    # (image ghcr.io/ifzenelse-team/watari:v$FROM_VERSION, pulled by the nodes;
-    # the admission policies and the operator NetworkPolicy as that chart
-    # defaults them).
+    # (image $UP_IMAGE; the admission policies and the operator
+    # NetworkPolicy as that chart defaults them).
     helm --kube-context "k3d-$CL" install watari "$WORK/up/watari-$FROM_VERSION.tgz" -n $OPNS --create-namespace \
       --wait --timeout 6m >/dev/null
     echo "  operator image: $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
