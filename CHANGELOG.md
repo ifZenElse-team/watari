@@ -52,6 +52,12 @@
   all objects, and how to publish the web UI of more than one object (the
   chart's `uiIngress`/`uiHTTPRoute` serve one object: an Ingress by hand for
   the others).
+- **Documentation: coming from an installation with another API group.**
+  `docs/operator.md`, "Upgrade": nothing is upgraded in place; the new
+  version is installed beside the old one (its own release and operator
+  namespace), the objects are created and registered anew, applications
+  move to the new proxy addresses, and only then are the old objects (with
+  the old operator running) and the old release removed.
 
 ### Fixed
 

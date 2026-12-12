@@ -902,6 +902,20 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
   --reset-then-reuse-values
 ```
 
+**Coming from an installation with another API group (earlier
+versions).** Nothing is upgraded in place: the operator of this version
+does not see objects of another API group, so `helm upgrade` of the old
+release is not the way. Install the new version **beside** the old one:
+its own release name and its own operator namespace (cluster-wide objects
+are named after the release, and the API groups differ, so the CRDs and the
+objects do not clash). Create the `Egress` objects anew — in other
+namespaces or under other names than the old ones, whose derived objects
+would otherwise have the same names — and register them at the agents (new
+client keys, new peers clusters). Switch the applications to the new proxy
+addresses (`http://<object>.<namespace>.svc:8888`), and only then delete
+the old objects, with the old operator still running so that their slots
+are released, and the old release.
+
 **Which values.** Give your values again (`-f values.yaml`, as a GitOps
 tool does) or let Helm reuse those of the release with
 `--reset-then-reuse-values` (Helm ≥ 3.14): the defaults of the new chart
