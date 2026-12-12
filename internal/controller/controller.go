@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/internal/admin"
+	"github.com/ifZenElse-team/watari/internal/connstats"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/managed"
 )
@@ -156,6 +157,9 @@ type upstreamStatus struct {
 	// _code/_params siblings are defined in internal/managed).
 	KeySource string          `json:"key_source"`
 	Managed   *managed.Status `json:"managed"`
+	// Connection statistics (added in 1.9.0): nil from an older instance,
+	// which is "no data", not zeros (connstats.go).
+	ConnStats *connstats.Stats `json:"conn_stats"`
 }
 
 // target is one instance address and everything known about it.
@@ -295,6 +299,7 @@ type Controller struct {
 	waiters  atomic.Int64 // /check requests waiting now
 	alert    *alerter
 	intro    introTracker // servers being introduced (introduce.go)
+	conns    *connTracker // connection statistics windows (connstats.go)
 	acc      *accountsManager
 	scale    *scaler
 	replicas *replicaSync
@@ -351,6 +356,7 @@ func New(o Options) (*Controller, error) {
 		targets: map[string]*target{},
 		cfgKick: make(chan struct{}, 1),
 		changed: make(chan struct{}),
+		conns:   newConnTracker(o.Now()),
 
 		startupRetries: []time.Duration{time.Second, 2 * time.Second},
 	}
@@ -410,6 +416,7 @@ func (c *Controller) MetricsAddr() string {
 // Start opens the service port and starts polling in the background.
 func (c *Controller) Start() error {
 	c.started = c.now()
+	c.conns.setStarted(c.started)
 	cfg := c.cfg.Load()
 	ls, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -829,6 +836,7 @@ func (c *Controller) applyResult(r pollResult) {
 	t.pollErr, t.pollErrAt = nil, time.Time{}
 	t.lastOK, t.status, t.name = r.at, r.st, r.st.Instance
 	c.answered = true
+	c.conns.observe(r.st, r.at)
 }
 
 // prune removes addresses that no longer need to be shown (under c.mu):

@@ -325,6 +325,7 @@ func (a *App) Start(ctx context.Context) error {
 		Lang:     a.lang,
 	}))
 	mux.HandleFunc("PUT /v1/tunnels/{upstream}", a.handleTunnelParams)
+	mux.HandleFunc("PUT /v1/tunnels/{upstream}/awaiting", a.handleTunnelAwaiting)
 	a.admin = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,

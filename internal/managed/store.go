@@ -79,6 +79,12 @@ type account struct {
 	persistErr   error
 	persisted    bool
 	alerted      bool // the wait has already been notified this time
+	// The controller's word that the cluster awaits its registration at
+	// this upstream's agent (Awaiting): no waiting notification until
+	// awaitingUntil, and the alert clock restarts from awaitingAt. Not
+	// persisted: the controller repeats it.
+	awaitingAt    time.Time
+	awaitingUntil time.Time
 }
 
 // New returns an empty store.
@@ -363,6 +369,7 @@ func (s *Store) Offer(upstream string, p Params, pin, endpoint, from string, ins
 	a.params, a.receivedAt, a.confirmedAt, a.from = &cp, now, now, from
 	a.rejectedAt, a.rejected, a.alerted = time.Time{}, nil, false
 	a.waitingSince = time.Time{}
+	a.awaitingAt, a.awaitingUntil = time.Time{}, time.Time{}
 	s.persistLocked(upstream, a)
 	s.opt.Log.Info("managed upstream parameters received", "upstream", upstream, "slot", p.Slot, "address", p.Address,
 		"server", p.Server.Name, "server_fingerprint", p.Server.Fingerprint, "first", first, "from", from)
@@ -411,6 +418,11 @@ type Status struct {
 	PersistError       string         `json:"persist_error"`
 	PersistErrorCode   string         `json:"persist_error_code,omitempty"`
 	PersistErrorParams map[string]any `json:"persist_error_params,omitempty"`
+
+	// AwaitingRegistrationUntil: the controller said that the cluster awaits
+	// its registration at this server's agent; the waiting notification is
+	// not sent until then (absent: not said, or no longer in force).
+	AwaitingRegistrationUntil *time.Time `json:"awaiting_registration_until,omitempty"`
 }
 
 func tp(t time.Time) *time.Time {
@@ -462,7 +474,47 @@ func (s *Store) Status(upstream string, l i18n.Lang) *Status {
 	}
 	st.StateText = text.In(l)
 	st.StateTextCode, st.StateTextParams = i18n.Encode(text)
+	if a.params == nil && s.opt.Now().Before(a.awaitingUntil) {
+		st.AwaitingRegistrationUntil = tp(a.awaitingUntil)
+	}
 	return st
+}
+
+// MaxAwaiting bounds how long one word of the controller about an awaited
+// registration holds.
+const MaxAwaiting = time.Hour
+
+// Awaiting records the controller's word that the cluster awaits its
+// registration at the agent of upstream, for d (at most MaxAwaiting): the
+// instance cannot tell that the agent refuses the cluster, so without it the
+// wait would be notified after managed.alert_after although a person has to
+// run the registration command first (and the controller says so). The word
+// is accepted only for the current public key (like parameters). While it
+// holds no waiting notification is sent, and the alert clock restarts from
+// the last word: once the registration is made and the controller stops
+// saying it, a wait that still lasts alert_after is notified as usual.
+func (s *Store) Awaiting(upstream, publicKey string, d time.Duration, from string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.ensureLocked(upstream)
+	if err != nil {
+		return &OfferError{Code: CodeBadParams, Status: http.StatusInternalServerError, Msg: i18n.ErrMessage(err)}
+	}
+	if publicKey != a.key.Public() {
+		return &OfferError{Code: CodeKeyMismatch, Status: http.StatusConflict,
+			Msg: i18n.M("managed.offer.key_mismatch", "key", a.key.Public())}
+	}
+	if a.params != nil {
+		return nil // parameters are there: nothing waits
+	}
+	now := s.opt.Now()
+	first := !now.Before(a.awaitingUntil)
+	a.awaitingAt, a.awaitingUntil = now, now.Add(min(max(d, 0), MaxAwaiting))
+	if first {
+		s.opt.Log.Info("managed upstream awaits the registration of the cluster at the agent", "upstream", upstream,
+			"until", a.awaitingUntil.UTC(), "from", from)
+	}
+	return nil
 }
 
 // Alert: an upstream has been waiting for parameters longer than the threshold.
@@ -486,6 +538,12 @@ func (s *Store) DueAlerts(names []string, after time.Duration) []Alert {
 	for _, n := range names {
 		a, ok := s.accs[n]
 		if !ok || a.params != nil || a.alerted || a.waitingSince.IsZero() || now.Sub(a.waitingSince) < after {
+			continue
+		}
+		// The controller says the cluster awaits its registration: a
+		// person has to act at the agent first, and the controller tells
+		// that itself. The wait counts from its last word.
+		if now.Before(a.awaitingUntil) || !a.awaitingAt.IsZero() && now.Sub(a.awaitingAt) < after {
 			continue
 		}
 		a.alerted = true

@@ -264,7 +264,7 @@ API server (CRD schema) and by the operator, identically.
 | `copies.respectCapacity` | `true` | fixed: no more instances than nodes can take (one instance per node) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | placement and metadata of instance pods |
 | `copies.resources` | 50m/64Mi, memory limit 256Mi | instance container resources |
-| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
+| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile (also as the annotation `container.apparmor.security.beta.kubernetes.io/*: unconfined` in `copies.podAnnotations`), or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | planned change time limits (`docs/reference.md`, "Scaling") |
 | `servers[]` (required, 1…16, key `name`) | | upstream servers |
@@ -335,7 +335,7 @@ applied.
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | a change of the number of instances that is accepted but waits: the step (`to`; a scale-down goes one instance at a time), the controller's code of the reason (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.md`, `plan.blocked_by`), the earliest time when it is known in advance, and in words: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)". Absent when nothing waits. With verdict `ok`, `message` names it too; `Progressing` is True with reason `ScalingPostponed` (not for `dry_run`: `spec.copies.manage: false` waits for nothing) |
 | `version` | instance version from the template |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command. While a controller that has just started (an operator upgrade replaces it) has not read the StatefulSet yet, the last known phase stays; an object without one shows `unknown` — never `off`, which means "no rollouts" |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing`, `abnormalRatio`, `slowRatio` | upstreams across all instances; `abnormalRatio` / `slowRatio` — the share of connections through the server over the last hour that ended abnormally after being established / got their first byte later than 8 s, in whole percent (`"2%"`), only with at least 50 connections in the hour and a 1.9.0 controller (details and how to read them: `docs/reference.md`, "Connection statistics per server"; whole percent keeps the object from being rewritten on every poll); `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
 | `peers.clientIdentityKind`, `peers.clientIdentity` | how the agents are to recognise the cluster, decided by the controller's certificate: `key` (by `clientKeyFingerprint`: a self-signed certificate, the pair the operator creates or a pinned pair in `spec.peers.clientSecretName`) or `uri` / `cn` (by `clientIdentity`, the URI SAN or the Common Name of a certificate issued by a CA: it survives a reissue, the fingerprint does not). Empty from a controller older than 1.9.0 |
 | `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (with a certificate from a CA: `-uri <URI SAN>` or `-cn <CN>` instead of `-key`, as `clientIdentityKind` says; the agent trusts that CA). `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
@@ -365,6 +365,40 @@ the registration state (`AwaitingRegistration`, a Normal event, or
 still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
+
+Event reasons the operator writes (`kubectl get events --field-selector
+reason=<reason>`):
+
+| Reason | Type | When |
+|---|---|---|
+| `Reconciled` | Normal | the objects are applied again after a refusal or a failure (a change of the `Reconciled` reason) |
+| `InvalidSpec` | Warning | the object is not applied: an invalid or unsafe spec (the field is named) |
+| `ApplyFailed` | Warning | an object could not be applied (the API refused it) |
+| `OwnedByOther` | Warning | an object of that name belongs to something else |
+| `PeersClusterConflict` | Warning | another Egress of this cluster uses the same `peers.cluster` |
+| `SecretCreated` | Normal | the operator created a Secret (the web UI session key) |
+| `ClientKeyGenerated` | Normal | the operator generated the peers client key pair (a new object, or the Secret was deleted) |
+| `ControllerUnreachable`, `ControllerStarting` | Warning | the `Ready` reason while the controller does not answer or has just started (held back for a new object, above) |
+| `AllHealthy` | Normal | the verdict is ok again |
+| `VerdictDegraded` | Warning | the verdict is not ok and the controller names no issue kind |
+| any controller issue kind in CamelCase (`NoHealthyTunnels`, `UpstreamDown`, `NotRegisteredAtAgent`, `AgentSlotLimit`, …) | Warning | the `Ready` reason when the verdict is not ok ([docs/reference.md](reference.md), "Verdict") |
+| `AwaitingRegistration` | Normal | the cluster awaits its registration at an agent; the message has the command |
+| `ScalingCapacity` | Warning | more instances requested than the nodes can take (`CapacityLimited` True) |
+| `CapacityFits` | Normal | the instances fit the nodes again |
+| `ScalingPostponed` | Normal | a change of the number of instances waits (what, why, until when) |
+| `AgentJoined` | Normal | an agent registered this cluster with the join token |
+| `AgentJoinFailed` | Warning | an agent refused the join token |
+| `ServerAdded` | Normal | a server added to a working object is being introduced |
+| `ServerIntroduced` | Normal | that server is healthy on every instance |
+| `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | a slot limit at an agent is lower than what the object may need (`status.peers.limitWarnings`) |
+| `SlotsReleasing` | Normal | deletion: the controller releases the slots at the agents |
+| `SlotsReleased` | Normal | deletion: the slots are released |
+| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied) |
+| `SlotsReleaseTimeout` | Warning | deletion: the slots were not released within `deletion.timeout`; the object is deleted anyway, the agent lease releases the rest |
+| `SlotsReleaseAbandoned` | Warning | deletion: the controller Deployment is being deleted too (namespace deletion, foreground deletion), so the release was waited for only briefly; the object is deleted anyway, the agent lease releases the rest |
+
+The `Progressing` reasons (`RolloutInProgress`, `RolloutWaitingPromotion`,
+`ChangeInProgress`, `Stable`) are in the condition only and write no event.
 
 ### Several exit points
 
@@ -1429,8 +1463,9 @@ that namespace could have anyway: the instances have no ServiceAccount
 token, no host namespaces, no `hostPath`, and the passed-through
 `spec.copies.securityContext` / `podSecurityContext` are refused when they
 ask for `privileged`, `allowPrivilegeEscalation`, added capabilities, a
-non-default `procMount`, `Unconfined` seccomp/AppArmor profiles or Windows
-`hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
+non-default `procMount`, `Unconfined` seccomp/AppArmor profiles (the AppArmor
+one also as an `unconfined` pod annotation in `spec.copies.podAnnotations`)
+or Windows `hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
 with the field named, and nothing of it is applied; objects already running
 keep running as they were). The cluster administrator lifts this refusal
 for the whole operator with the chart value `allowUnsafeSecurityContext:
@@ -2175,7 +2210,10 @@ steps then default to `install managed` (the mixed-version case of an agent
 updated later than the cluster). The
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
-hand, `.github/workflows/e2e.yml`.
+hand, `.github/workflows/e2e.yml`. Its inputs map to the variables (`steps`,
+`from_version`, `upgrade_modes`, `old_agent`, `registry_mirror` →
+`E2E_REGISTRY_MIRROR`); `require_upgrade` is on by default there, so a
+skipped upgrade step fails the workflow run (`E2E_REQUIRE_UPGRADE=1`).
 
 When a step fails, the script collects the evidence before the cluster is
 deleted into `diag/` of its work directory (printed at the end and kept

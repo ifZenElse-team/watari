@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,7 +37,16 @@ type engineReport struct {
 		TotalInstances   int    `json:"total_instances"`
 		// Introducing: the server is being added (a 1.9.0 controller).
 		Introducing bool `json:"introducing"`
-		Exit        struct {
+		// ConnStats: connection statistics (a 1.9.0 controller; null from
+		// an older one, or when no instance reports them).
+		ConnStats *struct {
+			Last60m *struct {
+				Established   uint64   `json:"established"`
+				AbnormalRatio *float64 `json:"abnormal_ratio"`
+				SlowRatio     *float64 `json:"slow_ratio"`
+			} `json:"last_60m"`
+		} `json:"conn_stats"`
+		Exit struct {
 			IP      string `json:"ip"`
 			Country string `json:"country"`
 		} `json:"exit"`
@@ -301,6 +311,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),
 			Introducing: u.Introducing}
 		ss.ExitIP, ss.ExitCountry = u.Exit.IP, u.Exit.Country
+		if cs := u.ConnStats; cs != nil && cs.Last60m != nil && cs.Last60m.Established >= connStatusMin {
+			ss.AbnormalRatio, ss.SlowRatio = wholePercent(cs.Last60m.AbnormalRatio), wholePercent(cs.Last60m.SlowRatio)
+		}
 		if u.Agent != nil && r.Accounts.Enabled {
 			ok := u.Agent.Reachable
 			ss.AgentReachable = &ok
@@ -615,4 +628,20 @@ func (o *Operator) followAfter(n names, st *v1.EgressStatus, changed bool) time.
 		return 0
 	}
 	return statusFollow
+}
+
+// connStatusMin is the least number of connections over the last hour for
+// status.servers[] to show the shares of abnormal and slow ones (the
+// controller's own minimum for its note).
+const connStatusMin = 50
+
+// wholePercent is a share as whole percent ("2%"; "": none). Whole percent
+// keeps the object quiet: an hour's share rarely moves by a whole percent
+// between two reconciliations, and the status is written only when it
+// changes.
+func wholePercent(p *float64) string {
+	if p == nil {
+		return ""
+	}
+	return strconv.Itoa(int(math.Round(*p*100))) + "%"
 }

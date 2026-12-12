@@ -161,8 +161,32 @@ only gain fields.
   name resolved from a pod), retries every image and chart pull (5 times,
   15 s apart) and can have the nodes pull docker.io images through a mirror
   (`E2E_REGISTRY_MIRROR`). The e2e workflow has the inputs `from_version`,
-  `upgrade_modes` and `old_agent`, and runs every step when `steps` is
-  empty (its default now).
+  `upgrade_modes`, `old_agent`, `registry_mirror` and `require_upgrade`
+  (on by default: in the workflow a skipped upgrade step is a failure), and
+  runs every step when `steps` is empty (its default now).
+- **Connection statistics per server** (#37): broken and slow connections
+  behind the proxy, per server, at the cost of counters only. The
+  instances count, per upstream, the connections that ended abnormally
+  after being established by cause (`reset`, `timeout`, `no_data`,
+  `idle_timeout`) and keep fixed-bucket histograms of the time to connect
+  through the tunnel, to the first byte from the destination and of plain
+  HTTP response headers: `upstreams[].conn_stats` in their `/status`,
+  `watari_upstream_connections_abnormal_total{cause}`,
+  `watari_upstream_connect_duration_seconds`,
+  `watari_upstream_first_byte_seconds`,
+  `watari_upstream_response_header_seconds`; the connection log line gets
+  `connect_ms`, `first_byte_ms`, `response_header_ms` and `end`. The
+  controller adds them up per server and per instance × server, since start
+  and over the last 5 and 60 minutes (`upstreams[].conn_stats`,
+  `tunnels[].conn_stats`, `matrix[…][…].conn`, the text view, the web UI's
+  matrix and server cards, `watari_controller_tunnel_*` metrics), and adds
+  the note `server_stands_out` (never a verdict change) when one server's
+  share of abnormal ends or p95 of the first byte is at least three times
+  the other servers' median (or its own previous hour). An instance of
+  1.8.0 is "no data" (`conn_stats: null`, `instances_without_data`), not
+  zeros. `status.servers[]` of the Egress gets `abnormalRatio` and
+  `slowRatio` over the last hour in whole percent. How to read them:
+  `docs/reference.md`, "Connection statistics per server".
 
 ### Removed
 
@@ -207,9 +231,37 @@ only gain fields.
 
 ### Fixed
 
+- The controller's `/metrics` failed as a whole (a recovered panic) while a
+  tunnel was absent on an instance (the upstream not in its configuration):
+  the exit metric read the absent tunnel's exit.
 - Documentation: the agent is updated with `sh install.sh -S -v <new
   version>` (the signature checked) everywhere; `docs/operator.md` and the
   closing note of `bannin/README.md` gave it without `-S`.
+- A tunnel whose slot the agent refuses because it does not know this
+  cluster said "the agent does not know this cluster's key" in its status
+  and in the planned-change phase even when the agents recognise the
+  controller by its certificate's URI SAN or Common Name (CA mode): the
+  short text now names the certificate identity
+  (`accounts.client_identity_kind`).
+- Operator: an Egress with the AppArmor annotation
+  `container.apparmor.security.beta.kubernetes.io/*: unconfined` in
+  `spec.copies.podAnnotations` was applied and then refused by the chart's
+  admission policy, so the object did not say why its pods did not change.
+  The operator now refuses it itself (`Reconciled=False`, reason
+  `InvalidSpec`, the same text as the other unsafe security-context
+  settings) unless `allowUnsafeSecurityContext` is on.
+- Documentation: `docs/operator.md` did not list the event reasons
+  `SecretCreated`, `VerdictDegraded`, `SlotsReleasing`, `SlotsReleased` and
+  others; it now has a table of every event reason the operator writes
+  (type and when), and a test keeps it complete against the source.
+- An object waiting for its registration at an agent still got one
+  instance-side `managed_waiting` notification after `managed.alert_after`:
+  the instance cannot know the agent refuses the cluster. The leader now
+  tells the waiting instances so (`PUT /v1/tunnels/{upstream}/awaiting`, an
+  additive endpoint; the instance shows it as
+  `managed.awaiting_registration_until`), and they hold the notification
+  while it is said, counting the wait from the last word. Instances of
+  1.8.0 have no such endpoint and notify as before.
 
 ## v1.8.0 — 2026-12-12
 

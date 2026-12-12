@@ -1132,6 +1132,12 @@ spec:
                       introducing:
                         description: 'The server is being added to a working object: it has not been healthy on every instance yet, and is within the start grace or its agent awaits the registration. Its own problems do not count meanwhile (a planned change instead). Absent otherwise, and from a controller older than 1.9.0.'
                         type: boolean
+                      abnormalRatio:
+                        description: 'Share of the connections through this server over the last hour that ended abnormally after being established (reset, timeout, nothing from the destination, idle timeout), in whole percent ("2%"). Absent: fewer than 50 connections in the hour, or a controller older than 1.9.0. The details are in the controller''s /status (upstreams[].conn_stats).'
+                        type: string
+                      slowRatio:
+                        description: 'Share of the connections through this server over the last hour whose first byte from the destination came later than 8 s, in whole percent. Absent: as for abnormalRatio.'
+                        type: string
                 peers:
                   description: Connection to the bannin agents.
                   type: object

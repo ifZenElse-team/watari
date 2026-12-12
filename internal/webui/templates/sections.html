@@ -78,7 +78,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
   <tbody>
   {{range .Rows}}<tr>
     <th scope="row"><span class="mark s-{{.State.Class}}" title="{{.State.Label}}"><span aria-hidden="true">{{.State.Icon}}</span><span class="sr-only">{{.State.Label}}</span></span> <a href="#i-{{.Inst.Name}}">{{.Inst.Name}}</a><span class="sub">{{dash .Inst.Node}}</span></th>
-    {{range .Cells}}<td><a class="cell s-{{.State.Class}}" href="#{{.Anchor}}" data-tunnel="{{.Anchor}}" title="{{.Hint}}"><span class="cell-icon" aria-hidden="true">{{.State.Icon}}</span><span class="cell-text">{{if .Latency}}{{ms .Latency}}{{else}}{{.State.Label}}{{end}}</span><span class="sr-only">, {{.State.Label}}</span></a></td>{{end}}
+    {{range .Cells}}<td><a class="cell s-{{.State.Class}}" href="#{{.Anchor}}" data-tunnel="{{.Anchor}}" title="{{.Hint}}"><span class="cell-icon" aria-hidden="true">{{.State.Icon}}</span><span class="cell-text">{{if .Latency}}{{ms .Latency}}{{else}}{{.State.Label}}{{end}}</span>{{if .ConnAbnormal}}<span class="cell-conn s-warn" title="{{t "connstats.ui.cell_abnormal" "n" .ConnAbnormal}}"><span aria-hidden="true">✕</span>{{.ConnAbnormal}}<span class="sr-only"> {{t "connstats.ui.cell_abnormal" "n" .ConnAbnormal}}</span></span>{{end}}{{if .ConnSlow}}<span class="cell-conn s-warn" title="{{t "connstats.ui.cell_slow" "n" .ConnSlow}}"><span aria-hidden="true">⏱</span>{{.ConnSlow}}<span class="sr-only"> {{t "connstats.ui.cell_slow" "n" .ConnSlow}}</span></span>{{end}}<span class="sr-only">, {{.State.Label}}</span></a></td>{{end}}
   </tr>{{end}}
   </tbody>
 </table>
@@ -256,6 +256,11 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
 
 {{define "scList"}}{{if .Fresh}}<span class="s-ok">{{t "ui.api.fresh"}}</span>{{else if .Synced}}<span class="s-warn">{{t "ui.api.stale"}}</span>{{else}}<span class="s-warn">{{t "ui.api.not_received"}}</span>{{end}}{{if .Watching}} · watch{{else}} · {{t "ui.api.no_watch"}}{{end}}{{if .LastOKAt}} · {{ago .LastOKAt}}{{end}}{{if .Relists}} · relist {{.Relists}}{{end}}{{if .Forbidden}} · <span class="err">{{t "ui.api.forbidden"}}</span>{{end}}{{if .Error}} <span class="err">· {{.Error}}</span>{{end}}{{end}}
 
+{{define "connstats"}}{{if .}}{{if .StandsOut}}<dt><span class="badge s-warn"><span aria-hidden="true">!</span> {{t "connstats.ui.stands_out"}}</span></dt><dd><ul class="plain small">{{range .StandsOut}}<li>{{.Text}} <code class="code">{{.Kind}}</code></li>{{end}}</ul></dd>{{end}}
+    {{if .Last5m}}<dt>{{t "connstats.ui.last_5m"}}</dt><dd>{{connsum .Last5m}}</dd>{{end}}
+    {{if .Last60m}}<dt>{{t "connstats.ui.last_hour"}}</dt><dd>{{connsum .Last60m}}</dd>{{end}}
+    <dt>{{t "connstats.ui.total"}}</dt><dd>{{connsum .Total}}{{if .InstancesWithoutData}} <span class="sub">· {{t "connstats.ui.no_data_from" "instances" (join .InstancesWithoutData)}}</span>{{end}}</dd>{{else}}<dt>{{t "connstats.ui.total"}}</dt><dd class="sub">{{t "connstats.ui.no_data"}}</dd>{{end}}{{end}}
+
 {{define "sec-servers"}}
 <h2 id="h-servers">{{t "ui.servers.title"}}</h2>
 {{if .Upstreams}}<div class="cards">
@@ -272,6 +277,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
     <dt>{{t "ui.common.latency"}}</dt><dd>{{ms $u.LatencyMinMs}} / {{ms $u.LatencyAvgMs}} / {{ms $u.LatencyMaxMs}} <span class="sub">{{t "ui.servers.min_avg_max"}}</span></dd>
     <dt>{{t "ui.summary.conns"}}</dt><dd>{{t "ui.common.conns" "active" (num $u.ConnectionsActive) "total" (num $u.ConnectionsTotal) "failed" (num $u.ConnectionsFailed)}}</dd>
     <dt>{{t "ui.common.traffic"}}</dt><dd>{{t "ui.common.traffic_text" "in" (bytes $u.BytesIn) "out" (bytes $u.BytesOut)}}</dd>
+    {{template "connstats" $u.ConnStats}}
     {{if $u.LastError}}<dt>{{t "ui.common.last_error"}}</dt><dd class="err">{{$u.LastError}} <span class="sub">{{dash $u.LastErrorInstance}} · {{ago $u.LastErrorAt}}</span></dd>{{end}}
   </dl>
   {{with $u.Agent}}
@@ -342,6 +348,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
       <dt>{{t "ui.tunnels.handshake"}}</dt><dd>{{ago $t.LastHandshakeAt}}</dd>
       <dt>{{t "ui.summary.conns"}}</dt><dd>{{t "ui.common.conns" "active" (num $t.ConnectionsActive) "total" (num $t.ConnectionsTotal) "failed" (num $t.ConnectionsFailed)}}</dd>
       <dt>{{t "ui.common.traffic"}}</dt><dd>{{t "ui.tunnels.traffic_text" "in" (bytes $t.BytesIn) "out" (bytes $t.BytesOut) "rx" (bytes $t.TunnelRxBytes) "tx" (bytes $t.TunnelTxBytes)}}</dd>
+      {{template "connstats" $t.ConnStats}}
       <dt>{{t "ui.common.instance"}}</dt><dd>{{$t.Instance}} · {{t "ui.common.node" "node" (dash $t.Node)}} · <code>{{dash $t.InstanceAddress}}</code>{{if $t.Stale}} · <span class="badge s-warn"><span aria-hidden="true">!</span> {{t "ui.common.data_stale"}}</span>{{end}}</dd>
       <dt>{{t "ui.tunnels.server"}}</dt><dd>{{$t.Upstream}} · {{dash $t.Title}} · {{dash $t.Hosting}}, {{dash $t.City}}, {{t "ui.tunnels.expected" "country" (dash $t.ExpectedCountry)}}</dd>
       {{with $t.Server}}<dt>{{t "ui.servers.address"}}</dt><dd><code>{{.Host}}:{{.Port}}</code> → <code>{{dash .Address}}</code> <span class="sub">{{if eq .Source "config"}}{{t "ui.tunnels.from_config"}}{{else}}{{t "ui.tunnels.from_keyfile"}}{{end}}{{if .ResolvedAt}} · {{t "ui.tunnels.resolved" "at" (ago .ResolvedAt)}}{{end}}{{if .Changes}} · {{t "ui.tunnels.changes" "n" .Changes}}{{end}}</span>{{if .ResolveError}} <span class="err">· {{.ResolveError}} {{ago .ResolveErrorAt}}</span>{{end}}{{if .PreviousAddress}} <span class="sub">· {{t "ui.tunnels.previous" "prev" .PreviousAddress "at" (ago .ChangedAt)}}</span>{{end}}</dd>{{end}}

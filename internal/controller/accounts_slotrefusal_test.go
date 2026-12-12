@@ -69,7 +69,7 @@ func TestSlotRefusalForEveryAgentCode(t *testing.T) {
 			r := refusalIn{kind: kind, code: code, upstream: "vpn-1", agent: "https://vpn1.example.com:7443", insts: []string{"egress-1"},
 				id: ClientIdentity{Kind: IdentityKey, Pin: "sha256:x"}, cluster: "cluster-a", need: 8, limit: limit, limits: lim,
 				info: &client.ServerInfo{Subnet: "10.8.1.0/24"}, err: fmt.Errorf("bannin: HTTP 409 %s: refused", code)}
-			text, short := slotRefusalText(l, r), refusalShort(kind, code).In(l)
+			text, short := slotRefusalText(l, r), refusalShort(kind, code, r.id).In(l)
 			for what, s := range map[string]string{"text": text, "short": short} {
 				if s == "" || strings.ContainsAny(s, "{}") || strings.HasPrefix(s, "accounts.") {
 					t.Errorf("%s (%s) %s: %q", code, l, what, s)
@@ -350,5 +350,32 @@ func TestRegisterSlotsFixedModeNodes(t *testing.T) {
 	if is := hasIssue(r, IssueAgentServerSlotsLow); is == nil || is.Severity != SeverityNote ||
 		!strings.Contains(is.Text, "allows 5 slots for all its clients together (peers.max_slots), 2 in use, 3 free, while this egress may need 8 more") {
 		t.Fatalf("issues %v", issuesView(r))
+	}
+}
+
+// TestRefusalShortNamesTheIdentity — the short text of a request-level
+// "not registered" refusal follows how the agents recognise this
+// controller: its key, or its certificate's URI SAN / Common Name.
+func TestRefusalShortNamesTheIdentity(t *testing.T) {
+	for _, l := range i18n.Supported {
+		key := refusalShort(IssueNotRegisteredAtAgent, client.CodeUnauthenticated, ClientIdentity{Kind: IdentityKey, Pin: "sha256:x"}).In(l)
+		for _, id := range []ClientIdentity{
+			{Kind: IdentityURI, Value: "spiffe://example.com/ns/egress/sa/controller"},
+			{Kind: IdentityCN, Value: "egress-controller.example.com"},
+		} {
+			s := refusalShort(IssueNotRegisteredAtAgent, client.CodeUnauthenticated, id).In(l)
+			if s == key || !strings.Contains(s, id.Value) || strings.ContainsAny(s, "{}") {
+				t.Errorf("%s %s: %q (key: %q)", l, id.Kind, s, key)
+			}
+		}
+		if strings.ContainsAny(key, "{}") || key == "" {
+			t.Errorf("%s key: %q", l, key)
+		}
+	}
+	// refusedPhases takes the identity from the report.
+	rep := &Report{Accounts: AccountsInfo{ClientIdentityKind: IdentityURI, ClientIdentity: "spiffe://example.com/c"},
+		Tunnels: []TunnelReport{{Instance: "egress-1", Upstream: "vpn-1", Account: &TunnelAccount{Refused: IssueNotRegisteredAtAgent}}}}
+	if s := refusedPhases(rep)["egress-1"].In(i18n.Default); !strings.Contains(s, "spiffe://example.com/c") {
+		t.Errorf("refused phase: %q", s)
 	}
 }

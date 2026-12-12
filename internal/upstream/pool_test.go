@@ -394,6 +394,13 @@ watari_upstreams_healthy 1
 `), "watari_upstream_healthy", "watari_upstreams_healthy"); err != nil {
 		t.Error(err)
 	}
+	// Connection statistics (1.9.0): every cause, the histograms.
+	for name, want := range map[string]int{"watari_upstream_connections_abnormal_total": 4, "watari_upstream_connect_duration_seconds": 1,
+		"watari_upstream_first_byte_seconds": 1, "watari_upstream_response_header_seconds": 1} {
+		if n, err := testutil.GatherAndCount(reg, name); err != nil || n != want {
+			t.Errorf("%s: %d series, %v", name, n, err)
+		}
+	}
 	if n, err := testutil.GatherAndCount(reg); err != nil || n < 15 {
 		t.Errorf("metrics %d, %v", n, err)
 	}

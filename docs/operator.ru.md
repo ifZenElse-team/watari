@@ -267,7 +267,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.respectCapacity` | `true` | fixed: не больше копий, чем нод может их принять (одна копия на ноду) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | размещение и метаданные подов копий |
 | `copies.resources` | 50m/64Mi, предел памяти 256Mi | ресурсы контейнера копии |
-| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
+| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` (и аннотация `container.apparmor.security.beta.kubernetes.io/*: unconfined` в `copies.podAnnotations`) или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | сроки плановых изменений (`docs/reference.ru.md`, «Управление копиями») |
 | `servers[]` (обязательно, 1…16, ключ — `name`) | | серверы-выходы |
@@ -336,7 +336,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | изменение числа копий, которое принято, но ждёт: шаг (`to`; уменьшение идёт по одной копии), код причины от контроллера (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.ru.md`, `plan.blocked_by`), самое раннее время, если оно известно заранее, и словами: «число копий 2 → 3: ждёт, не раньше 14:02:10 UTC — между изменениями не меньше 2 мин (spec.copies.changeInterval)». Нет поля — ничего не ждёт. При вердикте `ok` его называет и `message`; `Progressing` — True с причиной `ScalingPostponed` (кроме `dry_run`: при `spec.copies.manage: false` ждать нечего) |
 | `version` | версия копий из шаблона |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | выпуск; `hint` — команда подтверждения. Пока только что запущенный контроллер (его заменяет, например, обновление оператора) не прочитал StatefulSet, остаётся последняя известная фаза; у объекта без неё — `unknown`, но не `off` («выпуск не ведётся») |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing` | выходы по всем копиям; `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен); `introducing` — сервер, добавленный в работающий объект и ещё не побывавший здоровым на всех копиях: его неполадки пока не считаются (вердикт остаётся `ok`, `Progressing` `ChangeInProgress`), одно событие Normal `ServerAdded`, когда он появляется, и одно `ServerIntroduced`, когда он здоров везде |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing`, `abnormalRatio`, `slowRatio` | выходы по всем копиям; `abnormalRatio` / `slowRatio` — доля соединений через сервер за последний час, оборвавшихся после установления / получивших первый байт позже 8 с, в целых процентах (`"2%"`), только при не менее чем 50 соединениях за час и контроллере 1.9.0 (подробности и как читать — `docs/reference.ru.md`, «Статистика соединений по серверам»; целые проценты не дают переписывать объект на каждом опросе); `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен); `introducing` — сервер, добавленный в работающий объект и ещё не побывавший здоровым на всех копиях: его неполадки пока не считаются (вердикт остаётся `ok`, `Progressing` `ChangeInProgress`), одно событие Normal `ServerAdded`, когда он появляется, и одно `ServerIntroduced`, когда он здоров везде |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | связь с агентами: кластер, выданный контроллеру (появляется после применения; не меняется, пока объект заблокирован), и отпечаток — оба прописать агенту |
 | `peers.clientIdentityKind`, `peers.clientIdentity` | как агенты должны узнавать кластер; решает сертификат контроллера: `key` (по `clientKeyFingerprint`: самоподписанный сертификат — пара, которую создаёт оператор, или закреплённая пара в `spec.peers.clientSecretName`) или `uri` / `cn` (по `clientIdentity`, URI SAN или Common Name сертификата, выпущенного центром: он переживает перевыпуск, отпечаток — нет). У контроллера старше 1.9.0 пусто |
 | `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -max-slots <n> -source <address>` (с сертификатом от центра — `-uri <URI SAN>` или `-cn <CN>` вместо `-key`, как говорит `clientIdentityKind`; агент доверяет этому центру). `-max-slots` — предел мест, который предлагает этот объект (`max(2 × count, count + подходящие ноды)`, не меньше 4, с округлением вверх до кратного 4, не больше 250; пока объект живёт, только растёт; «Предел, который предлагает статус» в [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). `<address>` в этом поле так и остаётся заглушкой: замените его адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер; `bannin rejected` на сервере покажет адреса, которые его агент только что отклонил). Команды `bannin client add -update …` в отказах (`peers.refused[]`) и предупреждениях о пределах (`peers.limitWarnings[]`) вместо неё несут настоящие имя клиента, его кластеры и адреса, как их сообщает агент (агент старше 1.8.0-rc.17 их не сообщает — тогда и там `<address>`). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
@@ -366,6 +366,40 @@ egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, �
 и условия по-прежнему говорят о каждом шаге; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
+
+Причины событий, которые пишет оператор (`kubectl get events --field-selector
+reason=<причина>`):
+
+| Причина | Тип | Когда |
+|---|---|---|
+| `Reconciled` | Normal | объекты снова применены после отказа или сбоя (смена причины `Reconciled`) |
+| `InvalidSpec` | Warning | объект не применён: неверная или небезопасная spec (поле названо) |
+| `ApplyFailed` | Warning | объект не удалось применить (API отказал) |
+| `OwnedByOther` | Warning | объект с таким именем принадлежит чему-то другому |
+| `PeersClusterConflict` | Warning | другой Egress этого кластера использует тот же `peers.cluster` |
+| `SecretCreated` | Normal | оператор создал Secret (ключ сессий веб-интерфейса) |
+| `ClientKeyGenerated` | Normal | оператор создал клиентскую пару ключей peers (новый объект или Secret удалён) |
+| `ControllerUnreachable`, `ControllerStarting` | Warning | причина `Ready`, пока контроллер не отвечает или только запустился (для нового объекта придерживается, см. выше) |
+| `AllHealthy` | Normal | вердикт снова ok |
+| `VerdictDegraded` | Warning | вердикт не ok, а вид проблемы контроллер не назвал |
+| любой вид проблемы контроллера в CamelCase (`NoHealthyTunnels`, `UpstreamDown`, `NotRegisteredAtAgent`, `AgentSlotLimit`, …) | Warning | причина `Ready`, когда вердикт не ok ([docs/reference.ru.md](reference.ru.md), «Вердикт») |
+| `AwaitingRegistration` | Normal | кластер ждёт регистрации у агента; в сообщении — команда |
+| `ScalingCapacity` | Warning | запрошено больше копий, чем могут принять ноды (`CapacityLimited` True) |
+| `CapacityFits` | Normal | копии снова помещаются на ноды |
+| `ScalingPostponed` | Normal | изменение числа копий ждёт (что, почему, до какого времени) |
+| `AgentJoined` | Normal | агент зарегистрировал этот кластер по токену регистрации |
+| `AgentJoinFailed` | Warning | агент отказал в токене регистрации |
+| `ServerAdded` | Normal | сервер, добавленный в работающий объект, вводится |
+| `ServerIntroduced` | Normal | этот сервер здоров на всех копиях |
+| `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | лимит мест у агента ниже, чем может понадобиться объекту (`status.peers.limitWarnings`) |
+| `SlotsReleasing` | Normal | удаление: контроллер снимает места у агентов |
+| `SlotsReleased` | Normal | удаление: места сняты |
+| `SlotsReleaseSkipped` | Normal | удаление: места не снимаются (`deletion.releaseSlots: false`, нет управляемых подключений или кластер peers ни разу не применялся) |
+| `SlotsReleaseTimeout` | Warning | удаление: места не сняты за `deletion.timeout`; объект всё равно удаляется, остальное снимет аренда у агента |
+| `SlotsReleaseAbandoned` | Warning | удаление: Deployment контроллера тоже удаляется (удаление namespace, foreground), поэтому снятия ждали недолго; объект всё равно удаляется, остальное снимет аренда у агента |
+
+Причины `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`,
+`ChangeInProgress`, `Stable`) есть только в условии, событий не пишут.
 
 ### Несколько точек выхода
 
@@ -1422,7 +1456,8 @@ namespace — **равносильно администрированию это
 хоста, нет `hostPath`, а передаваемые `spec.copies.securityContext` /
 `podSecurityContext` отклоняются, если просят `privileged`,
 `allowPrivilegeEscalation`, добавленные capabilities, `procMount` не по
-умолчанию, профили seccomp/AppArmor `Unconfined` или `hostProcess` в Windows
+умолчанию, профили seccomp/AppArmor `Unconfined` (AppArmor — и аннотацией
+пода `unconfined` в `spec.copies.podAnnotations`) или `hostProcess` в Windows
 (объект получает `Reconciled=False`, причина `InvalidSpec`, поле названо, и
 из него ничего не применяется; уже работающие объекты продолжают работать
 как были). Администратор кластера снимает этот отказ для всего оператора
@@ -2143,7 +2178,10 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 позже кластера). В проверки
 каждого изменения прогон не входит (нужны `/dev/net/tun` и NET_ADMIN для
 контейнера AmneziaWG, и он долгий): его запускают вручную,
-`.github/workflows/e2e.yml`.
+`.github/workflows/e2e.yml`. Его входы соответствуют переменным (`steps`,
+`from_version`, `upgrade_modes`, `old_agent`, `registry_mirror` →
+`E2E_REGISTRY_MIRROR`); `require_upgrade` там по умолчанию включён, так что
+пропущенный шаг upgrade проваливает прогон (`E2E_REQUIRE_UPGRADE=1`).
 
 Если шаг не прошёл, скрипт до удаления кластера собирает улики в `diag/`
 своего рабочего каталога (путь печатается в конце, каталог остаётся и без

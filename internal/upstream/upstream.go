@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ifZenElse-team/watari/internal/connstats"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -125,6 +126,10 @@ type Upstream struct {
 	startsErr      atomic.Uint64
 	startsCheckErr atomic.Uint64 // a new key rejected by the device check without start
 	stalledClosed  atomic.Uint64 // connections of an unhealthy tunnel closed for lack of incoming data
+
+	// cstats: connections established, their abnormal ends and timings
+	// (conn_stats in /status).
+	cstats connstats.Recorder
 }
 
 type dnsEntry struct {
@@ -684,6 +689,7 @@ func (u *Upstream) dial(ctx context.Context, host string, port uint16, s Setting
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.ConnectTimeout)
 	defer cancel()
+	start := u.pool.now()
 
 	addrs, err := u.resolve(ctx, t, host, s.DNSCacheTTL)
 	if err != nil {
@@ -707,7 +713,9 @@ func (u *Upstream) dial(ctx context.Context, host string, port uint16, s Setting
 	if c != nil {
 		u.total.Add(1)
 		u.active.Add(1)
-		return newTrackedConn(c, u, t), nil
+		now := u.pool.now()
+		u.cstats.Established(now.Sub(start))
+		return newTrackedConn(c, u, t, now), nil
 	}
 	if allRefused {
 		// Every address answered with RST: the answer came through the tunnel, a destination failure.
@@ -869,6 +877,13 @@ type Status struct {
 	// Managed is the state of the managed key (only with key_source: managed):
 	// the public key, the parameters from the controller. No private key here.
 	Managed any `json:"managed,omitempty"`
+
+	// ConnStats: connections established through the tunnel since the
+	// instance started, those that ended abnormally after being
+	// established (by cause) and the timings of connecting, of the first
+	// byte from the destination and of plain HTTP response headers (added
+	// in 1.9.0; an older instance does not send it).
+	ConnStats *connstats.Stats `json:"conn_stats,omitempty"`
 }
 
 // Status is StatusIn in English.
@@ -940,6 +955,8 @@ func (u *Upstream) StatusIn(l i18n.Lang) Status {
 	st.DestinationRefused, st.DestinationNotFound = u.destRefused.Load(), u.destNotFound.Load()
 	st.TunnelStartsOK, st.TunnelStartsFailed = u.startsOK.Load(), u.startsErr.Load()
 	st.KeyChecksFailed, st.StalledClosed = u.startsCheckErr.Load(), u.stalledClosed.Load()
+	cs := u.cstats.Stats()
+	st.ConnStats = &cs
 	return st
 }
 
