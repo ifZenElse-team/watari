@@ -100,6 +100,8 @@ type ServerStatus struct {
 	AgentJoin string `json:"agentJoin,omitempty"`
 	// Why the agent refused the join token (operator's language); never the token itself.
 	AgentJoinMessage string `json:"agentJoinMessage,omitempty"`
+	// The server is being added to a working object: it has not been healthy on every instance yet, and is within the start grace or its agent awaits the registration. Its own problems do not count meanwhile (a planned change instead). Absent otherwise, and from a controller older than 1.9.0.
+	Introducing bool `json:"introducing,omitempty"`
 }
 
 // PeersStatus is the connection to the bannin agents.

@@ -31,6 +31,8 @@ func init() {
 		"op.secret_created":       "created Secret {name}: {what}",
 		"op.secret.ui_session":    "UI session key",
 		"op.agent_joined":         "server {server}: the bannin agent registered this cluster with the join token",
+		"op.server_added":         "server {server} added: it is being introduced (registration at its agent, tunnels on every instance); its problems count once it has been healthy on every instance or the start grace is over",
+		"op.server_introduced":    "server {server} is healthy on every instance",
 		"op.agent_join_failed":    "server {server}: the bannin agent refused the join token: {error}",
 		"op.client_key_generated": "created a client key pair for the bannin agents (Secret {name}); fingerprint {pin}, cluster {cluster}: register them at every agent, on the VPN server as root (the command is in status.peers.registerCommand)",
 

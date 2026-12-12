@@ -34,7 +34,9 @@ type engineReport struct {
 		State            string `json:"state"`
 		HealthyInstances int    `json:"healthy_instances"`
 		TotalInstances   int    `json:"total_instances"`
-		Exit             struct {
+		// Introducing: the server is being added (a 1.9.0 controller).
+		Introducing bool `json:"introducing"`
+		Exit        struct {
 			IP      string `json:"ip"`
 			Country string `json:"country"`
 		} `json:"exit"`
@@ -296,7 +298,8 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		}
 	}
 	for _, u := range r.Upstreams {
-		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances)}
+		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),
+			Introducing: u.Introducing}
 		ss.ExitIP, ss.ExitCountry = u.Exit.IP, u.Exit.Country
 		if u.Agent != nil && r.Accounts.Enabled {
 			ok := u.Agent.Reachable

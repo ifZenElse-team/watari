@@ -3,6 +3,7 @@ package controller
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/peerstest"
@@ -75,5 +76,16 @@ func TestAwaitingRegistrationWithHealthyTunnels(t *testing.T) {
 	is := hasIssue(rep, IssueAwaitingRegistration)
 	if is == nil || is.Severity != SeverityNote || hasIssue(rep, IssueSourceNotAdmitted) != nil {
 		t.Fatalf("issues: %v", issuesView(rep))
+	}
+	// The server is being introduced (#34): its being down is not a
+	// problem while the registration is awaited, and no planned change runs
+	// against a deadline for it.
+	if rep.Verdict != VerdictOK || hasIssue(rep, IssueUpstreamDown) != nil || !findUpstream(rep, "vpn-1").Introducing ||
+		hasIssue(rep, IssuePlannedChange) != nil {
+		t.Fatalf("verdict %s, issues: %v", rep.Verdict, issuesView(rep))
+	}
+	tc.clk.Add(time.Hour)
+	if rep = tc.round(t); rep.Verdict != VerdictOK || hasIssue(rep, IssueUpstreamDown) != nil {
+		t.Fatalf("an hour later: %s %v", rep.Verdict, issuesView(rep))
 	}
 }

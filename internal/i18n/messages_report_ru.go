@@ -26,6 +26,8 @@ func init() {
 		"report.issue.poll_failed":             "{name}: последний опрос не удался ({error}), данные {age} назад",
 		"report.issue.upstream_partial":        "{upstream} не исправен у {names}",
 		"report.issue.upstream_not_configured": "{upstream} нет в конфигурации ни одного экземпляра",
+		"report.issue.introducing":             "{upstream} добавляется ({elapsed} из {limit}): {status}; его неполадки считаются, когда он побывает здоров на всех копиях или выйдет время",
+		"report.cause.server_added":            "сервер {upstream} добавлен в конфигурацию",
 		"report.issue.upstream_down":           "{upstream} не исправен у всех экземпляров",
 		"report.issue.rolling_update":          "идёт выкатка: версии {versions}",
 		"report.issue.instances_extra":         "экземпляров больше ожидаемого: {visible} при expected_instances {expected}",

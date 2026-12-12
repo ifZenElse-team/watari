@@ -294,6 +294,7 @@ type Controller struct {
 	metrics  *metrics
 	waiters  atomic.Int64 // /check requests waiting now
 	alert    *alerter
+	intro    introTracker // servers being introduced (introduce.go)
 	acc      *accountsManager
 	scale    *scaler
 	replicas *replicaSync
@@ -761,6 +762,7 @@ func (c *Controller) cycle(ctx context.Context) {
 	c.mu.Unlock()
 
 	rep := c.Report()
+	c.intro.observe(cfg, &rep, c.now())
 	c.scale.setHealth(healthOf(&rep, c.now()))
 	c.alert.observe(rep, c.now())
 	c.metrics.observeCycle(results)

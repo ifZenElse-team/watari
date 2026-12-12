@@ -42,6 +42,10 @@ const (
 	// Events about a join token (servers[].agent.joinTokenSecretRef).
 	ReasonAgentJoined     = "AgentJoined"
 	ReasonAgentJoinFailed = "AgentJoinFailed"
+	// Events about a server added to a working object (#34): added and
+	// being introduced; introduced (healthy on every instance).
+	ReasonServerAdded      = "ServerAdded"
+	ReasonServerIntroduced = "ServerIntroduced"
 )
 
 // States of a join token at an agent, as in the controller's /status

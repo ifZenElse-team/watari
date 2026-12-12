@@ -1295,6 +1295,11 @@ language (`language`, see [Configuration](#configuration)). Events:
 - an upstream recovered — with the downtime duration (without sound with
   `silent_recovery`);
 - the instance has no healthy tunnel left / has one again;
+- an upstream added to the configuration of a running instance is being
+  introduced until it has been healthy once: its loss is reported only
+  after 3 minutes from when it was added (the start grace, as at the
+  controller), then as usual; the upstreams of a starting instance get no
+  grace;
 - instance start (`notify_start`, off by default);
 - ℹ️ a server changed its address (the name started resolving to another
   address or the address was changed in the config; iterating addresses while
@@ -2023,6 +2028,7 @@ text with `format=text`). The selection also works for `GET /`.
 | `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | the most recent detection and its age |
 | `connections_*`, `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number | sums over the upstream's tunnels on reachable instances |
 | `discrepancies` | [object] | discrepancies of the upstream — entries of the same shape as `issues[]` (they are also in `issues`) |
+| `introducing` | bool; absent when false | the server is being added to a working egress ([Planned operations](#planned-operations), `server_added`): its own problems are not raised |
 
 Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 `degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
@@ -3618,6 +3624,7 @@ state of the StatefulSet, pods and nodes from the API:
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
 | a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
+| a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); only while some other tunnel is healthy. Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it. Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
 
 **Verdict.** Within the time limit and while the other instances are
 healthy: `ok`, `changing: true`, note `planned_change`;
