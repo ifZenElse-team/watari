@@ -73,6 +73,13 @@ version.
 
 ### Fixed
 
+- **`bannin rejected` was empty after a restart of the service** (an
+  update): the list lived in memory and the first refusal after the start
+  overwrote `<state dir>/rejected.json` with only the new ones. The service
+  now takes back at its start the entries of the file seen in the last 24
+  hours (with their times and counts; the log says `list of rejected source
+  addresses restored`), and the text of an empty list no longer says "since
+  it started".
 - **README: the update command checks the signature**: the closing
   note gave `sh install.sh -v <new version>`; it is `sh install.sh -S -v
   <new version>` everywhere now.

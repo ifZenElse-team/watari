@@ -375,9 +375,18 @@ func (c *cli) serve(args []string) int {
 	// The recently refused source addresses, for `bannin rejected` and
 	// `bannin client add` without -source: the state directory is fixed for
 	// the life of the service (a change of state.dir needs a restart).
-	srv.RecordRejected(rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
+	// The refusals of the last day before this start are kept (a restart,
+	// an update).
+	rec := rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
 		e.log.Warn("list of rejected source addresses not written", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
-	}))
+	})
+	if f, ok, err := rejected.Read(e.cfg.State.Dir); err != nil {
+		e.log.Warn("list of rejected source addresses not read; it starts empty", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
+	} else if ok {
+		e.log.Info("list of rejected source addresses restored", "path", rejected.Path(e.cfg.State.Dir),
+			"sources", rec.Restore(f), "max_age", rejected.RestoreMaxAge.String())
+	}
+	srv.RecordRejected(rec)
 	ln, err := srv.Listen()
 	if err != nil {
 		e.log.Error("API port", "error", err.Error())

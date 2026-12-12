@@ -11,6 +11,12 @@
 
 ### Fixed
 
+- **`bannin rejected` was empty after an agent restart or update**: the
+  service now takes back the refusals of the last 24 hours from
+  `<state dir>/rejected.json` at its start instead of overwriting the file
+  with the new ones; the text of an empty list no longer says "since it
+  started".
+
 - **Silence after `bannin client add`**: the slots came 31–110 s after the
   registration, because the controller backed off from an agent that
   refused it (30 s, 1 min, 2 min, … up to `retry_max`), so the longer the
