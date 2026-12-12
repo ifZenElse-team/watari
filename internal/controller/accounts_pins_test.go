@@ -15,10 +15,9 @@ import (
 	"github.com/ifZenElse-team/watari/internal/peerstest"
 )
 
-// Talking to agents without a CA (peers v0.2.0): verifying the agent by the
-// CA, by a pinned key or by either of the two; the fingerprint file on the
-// fly; a fully autonomous setup; compatibility with agent v0.1.0; live data
-// and server information.
+// Talking to agents without a CA: verifying the agent by the CA, by a pinned
+// key or by either of the two; the fingerprint file on the fly; a fully
+// autonomous setup; live data and server information.
 
 // pinEnv — one egress instance, a fake agent and a controller with the given tls block.
 type pinEnv struct {
@@ -300,32 +299,6 @@ func TestPinsRotateViaFile(t *testing.T) {
 	writeConfig(t, pinsFile, "vpn-1: ["+newPin+", "+third+"]\n")
 	if ag := e.agentReport(t); !ag.Reachable || ag.KeyFingerprint != third || ag.RejectedKeyFingerprint != "" {
 		t.Fatalf("after pinning: %+v", ag)
-	}
-}
-
-// TestPinsLegacyAgent — agent v0.1.0: no lease_ttl_seconds, does not
-// understand ?live=0. Works as before: renewal every renew_interval.
-func TestPinsLegacyAgent(t *testing.T) {
-	e := newPinEnv(t, func(e *pinEnv) (string, string) {
-		e.agent.SetLegacy(true)
-		e.agent.SetVersion("0.1.0")
-		return caBlock(e.agent), ""
-	})
-	e.waitActiveAfterRound(t)
-	ag := e.agentReport(t)
-	if ag.LeaseTTLSeconds != nil || ag.RenewIntervalSeconds == nil || *ag.RenewIntervalSeconds != 3600 || ag.Version != "0.1.0" {
-		t.Fatalf("agent v0.1.0: %+v", ag)
-	}
-	r1 := e.agent.Calls("RENEW")
-	e.tc.clk.Add(31 * time.Minute)
-	e.tc.round(t)
-	if e.agent.Calls("RENEW") != r1 {
-		t.Fatal("agent v0.1.0: renewal more often than renew_interval")
-	}
-	e.tc.clk.Add(30 * time.Minute)
-	e.tc.round(t)
-	if e.agent.Calls("RENEW") != r1+1 {
-		t.Fatal("agent v0.1.0: no renewal after renew_interval")
 	}
 }
 

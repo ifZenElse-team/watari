@@ -80,7 +80,7 @@ matching a zoned address against denied networks is unreliable.
 | `internal/controller` | the controller (`watari controller`): discovering and polling instances, the `/status` summary, `/check`, the table, metrics; the connection manager (`accounts.go`), leader election (`leader.go`), scaling (`scaling*.go`) and a minimal Kubernetes API client — list/watch, scale (`kube.go`) |
 | `internal/webui` | the controller's web UI (the `ui` block): read-only, password login, sessions across two replicas, live updates over WebSocket; `uiconfig` is the block's schema |
 | `internal/i18n` | message catalogs (English and Russian), language selection, rendering texts in the reader's language, codes for texts passed between processes |
-| `internal/peerstest` | a fake bannin agent for tests (HTTPS, mTLS, peers contract v0.2.0; agent key from a CA or self-signed, client verification ca / pinned / mixed, bannin agent v0.1.0 behaviour) |
+| `internal/peerstest` | a fake bannin agent for tests (HTTPS, mTLS, the agent contract; agent key from a CA or self-signed, client verification ca / pinned / mixed) |
 
 ## Configuration
 
@@ -574,8 +574,7 @@ controller only observes, as before. A reconciliation runs every
    the pod address**);
 3. renewal (`POST /v1/renew`) of the slots in use every `renew_interval` (1 h),
    but at least every quarter of the agent's lease term (`lease_ttl_seconds`
-   from `GET /v1/server`; bannin agent v0.1.0 does not report it — then
-   `renew_interval`), and at every reconciliation if some slot expires sooner
+   from `GET /v1/server`), and at every reconciliation if some slot expires sooner
    than this interval;
 4. cleanup (below).
 
@@ -2106,7 +2105,7 @@ registration).
 | `key_fingerprint` | string | the key the agent presented in the last successful handshake (`sha256:…`, as `bannin keygen`/`bannin check` print it) |
 | `rejected_key_fingerprint`, `rejected_at` | string, time / null | the last handshake was rejected: which key the agent presented (compare with the pinned one); `""` — not rejected |
 | `server_info_at` | time / null | when the server information was read (`version`, lease term); `version` is updated after an agent update (a new connection) and at least every 5 min |
-| `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — the agent does not report it (v0.1.0) |
+| `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — not known (the server information has not been read yet) |
 | `renew_interval_seconds` | number / null | the effective renewal interval for this agent |
 | `live_at` | time / null | when live slot data (handshakes) was last read as a list |
 | `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …; `join_token_unreadable` is the controller's own: the token file exists but cannot be read), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
@@ -3763,8 +3762,7 @@ reconciliation), a wrong fingerprint (also together with a CA), a fully
 standalone scheme (our own self-signed pair, the agent in pinned mode),
 replacing an agent's key through the fingerprint file on the fly and
 recovery after a key change made before pinning, an invalid fingerprint
-file, reconnecting after a key change without dropping connections, agent
-v0.1.0 (without `lease_ttl_seconds` and `?live=0`), the renewal interval
+file, reconnecting after a key change without dropping connections, the renewal interval
 derived from the lease lifetime, updating the agent version without
 changing the fingerprint, live data only when needed; checks of the
 configuration, the file format and the `-check` lines;

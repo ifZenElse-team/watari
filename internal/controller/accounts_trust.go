@@ -22,7 +22,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
-// Verification of bannin agents: a CA and/or pinned keys (peers v0.2.0).
+// Verification of bannin agents: a CA and/or pinned keys.
 //
 // Each server has its own: fingerprints of the agent's key from
 // servers[].pins and from the server's entry in tls.server_pins_file, and the

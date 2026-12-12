@@ -1,14 +1,13 @@
 // Package peerstest is a fake bannin agent for tests: a real HTTPS server that
 // requires a client certificate (mTLS, TLS 1.3) and has the same contract as
-// infrastructure/peers v0.2.0 (body types come from its client package;
-// ?live=0, lease_ttl_seconds). Slots are kept in memory; failures, changes of
+// the bannin agent (body types come from its client package; ?live=0,
+// lease_ttl_seconds). Slots are kept in memory; failures, changes of
 // the server parameters and handshakes are set by the test.
 //
 // The server key is a certificate from a CA shared with the client (the
 // default) or a self-signed pinned one (UseSelfSigned, like `bannin keygen`);
 // the client is verified in the modes ca (the default), pinned and mixed
-// (SetClientMode). The agent v0.1.0 mode (SetLegacy) has no lease_ttl_seconds
-// and no ?live=0. Certificates and keys are generated here and are good for
+// (SetClientMode). Certificates and keys are generated here and are good for
 // tests only.
 package peerstest
 
@@ -84,7 +83,6 @@ type Agent struct {
 	handshakes int
 
 	mu     sync.Mutex
-	legacy bool // agent v0.1.0: no lease_ttl_seconds, does not understand ?live=0
 	places map[string]*Place
 	next   int // the next address .N
 	info   client.ServerInfo
@@ -318,20 +316,10 @@ func (a *Agent) SetVersion(v string) {
 	a.info.AgentVersion = v
 }
 
-// SetLegacy — agent v0.1.0: no lease_ttl_seconds, does not understand
-// ?live=0 (live data always).
-func (a *Agent) SetLegacy(v bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.legacy = v
-}
-
 // serverInfoLocked — GET /v1/server: the lease term comes from the current setting.
 func (a *Agent) serverInfoLocked() client.ServerInfo {
 	info := a.info
-	if !a.legacy {
-		info.LeaseTTLSeconds = int64(a.lease / time.Second)
-	}
+	info.LeaseTTLSeconds = int64(a.lease / time.Second)
 	return info
 }
 
@@ -531,8 +519,8 @@ func (a *Agent) serve(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, a.unknownCode, "client not allowed")
 		return
 	}
-	// ?live=0 — without data of the running interface (agent v0.1.0 does not know the parameter).
-	live := a.legacy || r.URL.Query().Get("live") != "0"
+	// ?live=0 — without data of the running interface.
+	live := r.URL.Query().Get("live") != "0"
 	if r.Method == http.MethodGet && live && strings.HasPrefix(path, "/v1/peers") {
 		a.calls["LIVE"]++
 	}

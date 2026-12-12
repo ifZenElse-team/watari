@@ -615,8 +615,7 @@ func serverSituation(acc *Accounts, srv AgentServer, spec trustSpec) string {
 
 // renewEvery — the lease renewal interval: renew_interval, but at least a
 // quarter of the agent's lease term (lease_ttl_seconds from GET /v1/server;
-// agent v0.1.0 does not report it — then renew_interval as before), and no
-// more often than reconciliation.
+// not known yet — renew_interval), and no more often than reconciliation.
 func renewEvery(acc *Accounts, info *client.ServerInfo) time.Duration {
 	d := acc.RenewInterval.D()
 	if info != nil && info.LeaseTTLSeconds > 0 {
