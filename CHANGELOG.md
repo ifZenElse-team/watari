@@ -27,6 +27,17 @@ CRD status only gain fields; `kubectl get egress` gains the REASON column.
 
 ### Fixed
 
+- **A refusing agent read as unreachable now and then** (a Warning
+  `AgentUnreachable` while an object waited for its registration, frequent
+  with the 10 s retry): the agent refuses by closing the connection, and
+  the controller recognised only some of the forms the client then reads.
+  A broken pipe or a reset while writing (the ClientHello, the HTTP/2
+  preface) and HTTP/2's "client conn could not be established" now count
+  too — by the source filter before the handshake reached the agent, by
+  the key after it; a connection never made, DNS and timeouts stay
+  unreachable. The reported cause changes from one failure to another only
+  when two consecutive attempts agree, so one odd attempt changes no reason
+  and writes no event.
 - **`status.reason` (the REASON column) follows the headline in every
   state**: it is the reason of the `Ready` condition, also when the
   operator keeps the last known state through a controller restart from a
