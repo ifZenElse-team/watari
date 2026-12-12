@@ -163,8 +163,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
 #    runs: the controller retries the agent with a backoff, then the instance gets a slot):
 kubectl get egress -A
-# NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-# watari      watari   ok        1/1     v1.8.0    done      2m
+# NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
+# watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
 
 # 6. Use it from a pod of the same namespace (other namespaces: spec.proxy.networkPolicy.from)
 #    (the retries: with some CNIs, k3s/k3d with kube-router among them, the connections
@@ -349,7 +349,8 @@ applied.
 | `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
-ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
+ROLLOUT, REASON (the reason of the `Ready` condition: `AllHealthy`,
+`AwaitingRegistration`, …), AGE; with `-o wide` also MODE. READY is ready instances
 out of the requested number: with `spec.copies.count: 4` and three nodes
 that can take an instance it shows `ok` and `3/4` (the egress works, one
 instance has no node; the reason is in the `CapacityLimited` condition). Events (`kubectl describe

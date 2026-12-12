@@ -163,8 +163,8 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl get egress -A
-   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-   # watari      watari   ok        1/1     v1.8.0    done      2m
+   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
+   # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
    ```
 
    If it stays `unknown` or `critical`, `kubectl -n watari describe egress

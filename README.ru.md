@@ -163,8 +163,8 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    ```sh
    kubectl get egress -A
-   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-   # watari      watari   ok        1/1     v1.8.0    done      2m
+   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
+   # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
    ```
 
    Если вердикт остаётся `unknown` или `critical`, `kubectl -n watari

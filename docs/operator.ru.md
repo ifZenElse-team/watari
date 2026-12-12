@@ -167,8 +167,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем
 #    копия получает место):
 kubectl get egress -A
-# NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-# watari      watari   ok        1/1     v1.8.0    done      2m
+# NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
+# watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
 
 # 6. Пользоваться: из пода того же namespace (другие namespace — spec.proxy.networkPolicy.from)
 #    (повторы: при некоторых CNI, в том числе k3s/k3d с kube-router, соединения нового
@@ -350,7 +350,8 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента — мест у него там ещё не было, — `AwaitingRegistration` с командой в сообщении: Ready False, Degraded False, вердикт unknown, пока нет здоровых туннелей, событие Normal; агент, который перестал пускать кластер, у которого там уже были места, говорит почему — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
-ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые копии из
+ROLLOUT, REASON (причина условия `Ready`: `AllHealthy`,
+`AwaitingRegistration`, …), AGE; с `-o wide` — ещё MODE. READY — готовые копии из
 запрошенного числа: при `spec.copies.count: 4` и трёх нодах, способных
 принять копию, там `ok` и `3/4` (выход работает, одной копии негде встать;
 причина — в условии `CapacityLimited`). События (`kubectl describe

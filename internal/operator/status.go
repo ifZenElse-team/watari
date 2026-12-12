@@ -222,7 +222,15 @@ type statusInput struct {
 // result of applying the objects.
 func buildStatus(in statusInput) *v1.EgressStatus {
 	st := &v1.EgressStatus{ObservedGeneration: in.eg.Metadata.Generation, Peers: in.peers}
-	defer func() { registerCommand(st.Peers, registerSlots(in.rep, in.prev)) }()
+	defer func() {
+		// status.reason (the REASON column of kubectl get egress) is the
+		// headline reason in every state: the Ready condition's, also when
+		// a state is kept from an earlier status that had none.
+		if c := condition(st, v1.CondReady); c != nil && c.Reason != "" && st.Reason != c.Reason {
+			st.Reason, st.Message = c.Reason, c.Message
+		}
+		registerCommand(st.Peers, registerSlots(in.rep, in.prev))
+	}()
 	st.Controller = v1.ControllerStatus{ReadyReplicas: in.ctlReady, StatusURL: in.statusURL, PollError: in.pollErr}
 	var prevConds []v1.Condition
 	if in.prev != nil {

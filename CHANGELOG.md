@@ -4,6 +4,11 @@
 
 ### Changed
 
+- **`kubectl get egress` shows REASON by default** (the reason of the
+  `Ready` condition: `AllHealthy`, `AwaitingRegistration`, …, between
+  ROLLOUT and AGE; it was only in `-o wide`, which keeps MODE). A script
+  that reads the default columns by position sees one more; `-o jsonpath`
+  and `-o custom-columns` are not affected.
 - **`install.sh` on an update says what it replaced**: `updated bannin
   v1.8.0 → v1.9.0-rc.2` (it printed the line of a first installation) and
   that the configuration, keys, clients and state were not touched; on the
@@ -11,6 +16,11 @@
 
 ### Fixed
 
+- **`status.reason` (the REASON column) follows the headline in every
+  state**: it is the reason of the `Ready` condition, also when the
+  operator keeps the last known state through a controller restart from a
+  status that had none (`kubectl get egress` showed an empty REASON while
+  `conditions[Ready].reason` said `AwaitingRegistration`).
 - **Agent quick start: one numbering**: the hint of `install.sh` uses the
   README's step numbers (it said "-client-ca FILE in step 1" where step 1 of
   the README is the installation), gains the "go live" step and names the
