@@ -6,8 +6,8 @@
 #
 #   1. a k3d cluster (server + 3 agent nodes; k3s enforces NetworkPolicy); the
 #      watari image is built locally;
-#   2. helm install of the chart into watari-system (with the optional
-#      ValidatingAdmissionPolicies, so every step runs under them);
+#   2. helm install of the chart into watari-system (with the
+#      ValidatingAdmissionPolicies in Deny, so every step runs under them);
 #   3. the VPN server is an amneziavpn/amneziawg-go container in the cluster
 #      network (awg0 interface with obfuscation, NAT) with a real bannin agent
 #      inside it (pinned mode: keys pinned on both sides);
@@ -688,9 +688,12 @@ if has upgrade; then
 fi
 
 if has install; then
-  log "helm install into $OPNS (watch.mode all, the admission policies on)"
+  log "helm install into $OPNS (watch.mode all, the admission policies enforced)"
   # The operator may act only in namespaces labelled $ALLOW (admissionPolicy.namespaceLabel).
+  # The policies deny (by default they only warn): every step runs under
+  # them, and the security step proves the denials.
   helm_new install watari charts/watari -n $OPNS --create-namespace --set admissionPolicy.enabled=true \
+    --set 'admissionPolicy.validationActions={Deny}' \
     --set-string admissionPolicy.namespaceLabel=$ALLOW --wait --timeout 3m >/dev/null
   K -n $OPNS get deploy,pods
   for n in $NS $NSB e2e-c; do K create namespace $n >/dev/null; K label namespace $n $ALLOW >/dev/null; done

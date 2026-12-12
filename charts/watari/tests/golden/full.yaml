@@ -1,5 +1,13 @@
 ---
 # Source: watari/templates/extras.yaml
+# Ingress only: the service port (metrics and the kubelet probes) from
+# networkPolicy.metricsFrom (empty: from everyone), nothing else. Egress is
+# deliberately not restricted: the operator must reach the API server, and
+# whether a NetworkPolicy sees the kubernetes Service address (443) or the
+# endpoint behind it (often a host-network address on port 6443) depends on
+# the CNI (Cilium does not match the API server by ipBlock at all), so an
+# egress rule that is right everywhere cannot be written here
+# (docs/operator.md, "The operator NetworkPolicy").
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1972,24 +1980,8 @@ spec:
         !(has(variables.t.hostPID) && variables.t.hostPID) &&
         !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
-        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
-    - expression: >-
-        variables.t.containers.all(c, !has(c.securityContext) || (
-        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
-        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
-        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
-        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
-        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
-      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
-    - expression: >-
-        (!has(variables.t.securityContext) || (
-        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
-        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
-        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
-        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
-      message: watari pods may not use Unconfined seccomp or AppArmor profiles
+      message: watari pod templates may not use host namespaces, hostPath volumes or init containers
     - expression: >-
         has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
         (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
@@ -2058,11 +2050,17 @@ spec:
         !(request.namespace in ['kube-system','kube-public','kube-node-lease']) &&
         has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?'watari.example.com/allowed'].orValue('') == 'true'
       message: the watari operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
+    # The label is not required of Services: spec.proxy.service.labels of
+    # the object are written onto the proxy Service after the operator's
+    # own labels and may replace app.kubernetes.io/managed-by. The owner,
+    # which ties the object to an Egress and to the garbage collector, is
+    # required of every kind.
     - expression: >-
-        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator' &&
+        (request.resource.resource == 'services' ||
+        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator') &&
         has(variables.o.metadata.ownerReferences) &&
         variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == 'watari.ifzenelse.space/v1alpha1' && has(r.controller) && r.controller)
-      message: the watari operator may only manage objects it owns (label app.kubernetes.io/managed-by=watari-operator and an Egress owner)
+      message: the watari operator may only manage objects it owns (an Egress owner, and the label app.kubernetes.io/managed-by=watari-operator except on Services)
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -2098,24 +2096,8 @@ spec:
         !(has(variables.t.hostPID) && variables.t.hostPID) &&
         !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
-        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
-    - expression: >-
-        variables.t.containers.all(c, !has(c.securityContext) || (
-        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
-        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
-        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
-        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
-        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
-      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
-    - expression: >-
-        (!has(variables.t.securityContext) || (
-        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
-        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
-        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
-        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
-      message: watari pods may not use Unconfined seccomp or AppArmor profiles
+      message: watari pod templates may not use host namespaces, hostPath volumes or init containers
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
@@ -2203,7 +2185,7 @@ metadata:
     example.com/team: net
 spec:
   policyName: watari-operator-controller-daemonsets
-  validationActions: [Deny]
+  validationActions: ["Warn","Audit"]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -2220,7 +2202,7 @@ metadata:
     example.com/team: net
 spec:
   policyName: watari-operator-operator-objects
-  validationActions: [Deny]
+  validationActions: ["Warn","Audit"]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -2237,7 +2219,7 @@ metadata:
     example.com/team: net
 spec:
   policyName: watari-operator-operator-pods
-  validationActions: [Deny]
+  validationActions: ["Warn","Audit"]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -2254,7 +2236,7 @@ metadata:
     example.com/team: net
 spec:
   policyName: watari-operator-operator-secrets
-  validationActions: [Deny]
+  validationActions: ["Warn","Audit"]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
@@ -2271,4 +2253,4 @@ metadata:
     example.com/team: net
 spec:
   policyName: watari-operator-operator-rolebindings
-  validationActions: [Deny]
+  validationActions: ["Warn","Audit"]

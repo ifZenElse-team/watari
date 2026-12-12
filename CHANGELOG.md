@@ -2,8 +2,42 @@
 
 ## Unreleased
 
+### Changed
+
+- **Chart defaults: the admission policies and the operator NetworkPolicy
+  are on** (#36). `admissionPolicy.enabled` and `networkPolicy.enabled` are
+  `true` by default. The policies come with the new value
+  `admissionPolicy.validationActions`, by default `[Warn, Audit]`: a
+  violation is reported (a warning that the operator logs as `Kubernetes API
+  warning`, an audit annotation, the API server's
+  `apiserver_validating_admission_policy_check_total`) and never refused,
+  so turning them on cannot stop the reconciliation of an egress; set
+  `[Deny]` to enforce them once the log is clean. The operator
+  NetworkPolicy admits only the service port 9090 (metrics, probes) and
+  leaves egress open (`docs/operator.md`, "The operator NetworkPolicy").
+  **An upgrade of a release that relied on the old defaults turns them
+  on**: to keep them off set `admissionPolicy.enabled=false` and
+  `networkPolicy.enabled=false`. The policies are cluster-wide objects: an
+  install with namespace rights only (`watch.mode: own` without the CRD and
+  node access) must set `admissionPolicy.enabled=false`, or the upgrade
+  fails with a permission error. **A release that set
+  `admissionPolicy.enabled: true` before** had them in `Deny` and now gets
+  `[Warn, Audit]`: set `admissionPolicy.validationActions={Deny}` to keep
+  denying.
+- The admission policies follow the operator where it is told to accept
+  more: with `allowUnsafeSecurityContext` their security context rules
+  (privileged, privilege escalation, added capabilities, procMount,
+  Unconfined profiles) are left out, as the operator's own check is; and
+  the label `app.kubernetes.io/managed-by` is no longer required of
+  Services, whose labels `spec.proxy.service.labels` may replace (the Egress
+  owner still is). Before, such valid objects were refused under the
+  policies.
+
 ### Added
 
+- The operator logs the warnings the Kubernetes API server returns with a
+  response (`"msg":"Kubernetes API warning"`, with the method, the path and
+  the text): an admission policy in `Warn` mode, a deprecated API.
 - End-to-end run (`hack/e2e-k3d.sh`): the step `upgrade` (first in the
   default order) upgrades a release of the **published** chart
   `E2E_FROM_VERSION` (1.8.0), installed with default values, to the chart and
