@@ -152,11 +152,11 @@ kubectl -n watari apply -f egress.yaml
 #    (`egress` — короткое имя, для чтения годится; команды, которые меняют или удаляют,
 #    пишут полное egresses.watari.ifzenelse.space, см. «Эксплуатация»)
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
 #    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
-#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 #    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
@@ -194,7 +194,7 @@ kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenel
 ```sh
 # на VPN-сервере (от root): кластер из status.peers.cluster (шаг 4: у вас хвост другой)
 # и адрес, с которого приходит кластер
-bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (показывается один раз)
 
 # в кластере: токен в Secret и ссылка на него в объекте
@@ -591,7 +591,14 @@ Egress этого кластера Kubernetes, который работает �
 | смена режима | какое-то время существуют оба набора: `count` + ноды (`docs/reference.ru.md`, «Места на VPN-серверах») |
 
 Итого надёжный предел — наибольшее число копий плюс второй набор при смене
-режима; сумма пределов должна укладываться в `peers.max_slots` и в свободные
+режима. Именно его несёт команда из `status.peers.registerCommand` как
+`-max-slots`: `copies.count` плюс подходящие сейчас ноды (только count, пока
+контроллер не может читать ноды), не больше 250 — так у клиента,
+зарегистрированного ею, есть свой предел, и агент не предупреждает о
+клиенте без предела. Он считается на объект; несколько объектов одного
+кластера Kubernetes на одном сервере — несколько клиентов, у каждого свой
+предел. Поднимайте его (новая команда из статуса, с `-update`) после
+увеличения `copies.count` или добавления нод. Сумма пределов должна укладываться в `peers.max_slots` и в свободные
 адреса подсети сервера (каждое место занимает один адрес, рядом с записями
 людей). Отказ в месте ничего не прерывает: новая копия не становится
 исправной, остальные работают, в `issues[]` — `account_error` с

@@ -149,11 +149,11 @@ kubectl -n watari apply -f egress.yaml
 #    (`egress` is the short name, fine for reading; commands that change or delete
 #    use the full egresses.watari.ifzenelse.space, see "Operations")
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
 #    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
-#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 #    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
@@ -190,7 +190,7 @@ join token"):
 ```sh
 # on the VPN server (as root): the cluster from status.peers.cluster (step 4: yours ends differently),
 # the address the cluster connects from
-bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (shown once)
 
 # in the cluster: the token as a Secret, and a reference to it in the object
@@ -590,7 +590,14 @@ object of that Kubernetes cluster that uses the server:
 | switching the mode | both sets exist for a while: `count` + nodes (`docs/reference.md`, "Slots on VPN servers") |
 
 So a safe limit is the largest number of instances plus the other set of a
-mode switch; the sum of the limits should fit into `peers.max_slots` and
+mode switch. That is what the command in `status.peers.registerCommand`
+carries as `-max-slots`: `copies.count` plus the nodes eligible now (count
+alone while the controller cannot read the nodes), at most 250 — so a
+client registered by it has its own limit and the agent does not warn
+about an unlimited one. It is computed per object; several objects of one
+Kubernetes cluster at one server are several clients, each with its own
+limit. Raise it (the new command from the status, with `-update`) after
+raising `copies.count` or adding nodes. The sum of the limits should fit into `peers.max_slots` and
 into the free addresses of the server's subnet (every slot takes one
 address, next to people's entries). A refused slot does not interrupt
 anything: the new instance does not become healthy, the others keep working,

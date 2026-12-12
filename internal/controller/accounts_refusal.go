@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -77,20 +78,45 @@ const (
 
 // RegisterCommand is the command that registers this cluster at a bannin
 // agent (on the VPN server, as root). The client name is the cluster: it is
-// unique per cluster and tells the file in clients.d whose it is. The source
-// is a placeholder: the controller cannot know the public address its
+// unique per cluster and tells the file in clients.d whose it is. maxSlots
+// (> 0) is the client's slot limit (RegisterSlots), so that the agent does
+// not warn about a client without one; 0 leaves it out. The source is a
+// placeholder: the controller cannot know the public address its
 // connections come from (the address of the nodes or of their NAT, as the
 // VPN server sees it).
-func RegisterCommand(pin, cluster string) string {
+func RegisterCommand(pin, cluster string, maxSlots int) string {
 	if pin == "" {
 		pin = registerFingerprintMissing
 	}
-	return "bannin client add -name " + cluster + " -key " + pin + " -cluster " + cluster + " -source " + registerSourcePlaceholder
+	limit := ""
+	if maxSlots > 0 {
+		limit = " -max-slots " + strconv.Itoa(maxSlots)
+	}
+	return "bannin client add -name " + cluster + " -key " + pin + " -cluster " + cluster + limit + " -source " + registerSourcePlaceholder
+}
+
+// maxClientSlots is the largest clients[].max_slots a bannin agent accepts.
+const maxClientSlots = 250
+
+// RegisterSlots is the slot limit of the registration: the most slots this
+// controller's cluster can hold at one agent. Every instance holds one slot
+// at every server it uses: count instances in fixed mode, one per eligible
+// node in daemonset mode; a rollout re-creates instances under the same
+// names (no extra slot), while a switch between the modes holds both sets
+// for a while. So: count + the eligible nodes (count alone while the nodes
+// are not known), at most what the agent accepts. Without a scaling block:
+// the expected number of instances.
+func RegisterSlots(cfg *Config, eligibleNodes int) int {
+	n := cfg.ExpectedInstances
+	if sc := cfg.Scaling; sc != nil {
+		n = sc.Count + eligibleNodes
+	}
+	return min(n, maxClientSlots)
 }
 
 // refusalIssue — the issue kind and text for a refusing agent.
-func refusalIssue(l i18n.Lang, refusal, upstream, agent, pin, cluster string) (string, string) {
-	cmd := RegisterCommand(pin, cluster)
+func refusalIssue(l i18n.Lang, refusal, upstream, agent, pin, cluster string, maxSlots int) (string, string) {
+	cmd := RegisterCommand(pin, cluster, maxSlots)
 	if refusal == refusalKey {
 		return IssueNotRegisteredAtAgent, i18n.T(l, "accounts.issue.not_registered", "upstream", upstream, "agent", agent, "command", cmd)
 	}

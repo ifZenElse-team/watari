@@ -117,7 +117,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    # (egress — короткое имя, для чтения годится; команды, которые меняют или
    #  удаляют, пишут полное egresses.watari.ifzenelse.space: вид Egress может
    #  быть и у другой группы API)
-   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
    #   (watari-watari-3fa9c1: <namespace>-<имя>-<id>; хвост обозначает ваш кластер Kubernetes, у вас он другой)
    ```
 
@@ -126,8 +126,14 @@ NET_ADMIN, без root), несколько серверов одновреме�
    контроллер узнать его не может):
 
    ```sh
-   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
    ```
+
+   `-max-slots` — наибольшее число мест, которое этот объект может занять
+   на сервере (`copies.count` плюс подходящие ноды: при смене режима
+   существуют оба набора; здесь 2 — одна копия на одной ноде). После
+   увеличения `copies.count` или добавления нод выполните новую команду из
+   статуса ещё раз с `-update`.
 
    Агент будет принимать этот адрес для этого ключа, общий
    `allowed_sources` может остаться пустым. До регистрации объект говорит,
@@ -138,7 +144,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    Вместо того чтобы нести отпечаток на сервер, администратор сервера
    может выпустить одноразовый токен регистрации (`bannin token create
-   -cluster watari-watari-3fa9c1 -source 198.51.100.7/32`); токен кладут в Secret,
+   -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32`); токен кладут в Secret,
    на который объект ссылается в `spec.servers[].agent.joinTokenSecretRef`,
    и кластер регистрируется сам:
    [docs/operator.ru.md](docs/operator.ru.md#быстрый-старт).

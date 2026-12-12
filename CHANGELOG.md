@@ -39,6 +39,18 @@
   `internal/apigroup`), and so are the annotate, patch and delete commands
   in the README, the docs, the chart README, NOTES.txt and the examples;
   read-only examples keep `egress`, with a note at its first use.
+- **The registration command carries a slot limit.** `status.peers.registerCommand`
+  (and the controller's `accounts.register_command` and refusal texts)
+  registered the client without `-max-slots`, while the agent warns about
+  clients without a limit when several share a server. The command now
+  ends with `-max-slots <n>`, computed by the controller for the object
+  (`accounts.register_slots`): `copies.count` plus the eligible nodes —
+  the most slots it can hold at one agent, both sets existing while the
+  mode is switched; a rollout needs no extra slot; count alone while the
+  nodes cannot be read; at most 250. A client registered by the documented
+  command therefore has its own limit. The docs say how the number is
+  derived and to run the new command with `-update` after raising
+  `copies.count` or adding nodes.
 
 ### Added
 

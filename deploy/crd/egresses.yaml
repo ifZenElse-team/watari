@@ -1132,7 +1132,7 @@ spec:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
                     registerCommand:
-                      description: 'The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
+                      description: 'The command that registers this cluster at a bannin agent, with its slot limit (-max-slots: the most slots the object can hold at one agent, count plus eligible nodes): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
                       type: string
                     unregistered:
                       description: 'Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.'

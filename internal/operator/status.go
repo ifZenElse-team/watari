@@ -3,6 +3,7 @@ package operator
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ type engineReport struct {
 		Servers               int    `json:"servers"`
 		ServersReachable      int    `json:"servers_reachable"`
 		ClientKeyFingerprint  string `json:"client_key_fingerprint"`
+		RegisterSlots         int    `json:"register_slots"`
 		Decommission          bool   `json:"decommission"`
 		Decommissioned        bool   `json:"decommissioned"`
 		DecommissionRemaining int    `json:"decommission_remaining"`
@@ -180,7 +182,7 @@ type statusInput struct {
 // result of applying the objects.
 func buildStatus(in statusInput) *v1.EgressStatus {
 	st := &v1.EgressStatus{ObservedGeneration: in.eg.Metadata.Generation, Peers: in.peers}
-	defer registerCommand(st.Peers)
+	defer func() { registerCommand(st.Peers, registerSlots(in.rep, in.prev)) }()
 	st.Controller = v1.ControllerStatus{ReadyReplicas: in.ctlReady, StatusURL: in.statusURL, PollError: in.pollErr}
 	var prevConds []v1.Condition
 	if in.prev != nil {
@@ -406,15 +408,34 @@ func pendingOf(r *engineReport) *v1.PendingChange {
 }
 
 // registerCommand fills status.peers.registerCommand from the fingerprint
-// and the cluster, whoever told them (the controller or the last status).
-func registerCommand(p *v1.PeersStatus) {
+// and the cluster, whoever told them (the controller or the last status),
+// and the slot limit (0: none known).
+func registerCommand(p *v1.PeersStatus, slots int) {
 	if p == nil {
 		return
 	}
 	p.RegisterCommand = ""
 	if p.ClientKeyFingerprint != "" && p.Cluster != "" {
-		p.RegisterCommand = controller.RegisterCommand(p.ClientKeyFingerprint, p.Cluster)
+		p.RegisterCommand = controller.RegisterCommand(p.ClientKeyFingerprint, p.Cluster, slots)
 	}
+}
+
+// registerSlots is the slot limit of the registration: what the controller
+// computes (accounts.register_slots: the most slots the object can hold at
+// one agent); while it does not tell, the limit of the last status.
+func registerSlots(rep *engineReport, prev *v1.EgressStatus) int {
+	if rep != nil && rep.Accounts.RegisterSlots > 0 {
+		return rep.Accounts.RegisterSlots
+	}
+	if prev != nil && prev.Peers != nil {
+		f := strings.Fields(prev.Peers.RegisterCommand)
+		if i := slices.Index(f, "-max-slots"); i >= 0 && i+1 < len(f) {
+			if n, err := strconv.Atoi(f[i+1]); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 // keepPeers copies what only the controller tells about the peers (the

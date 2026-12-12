@@ -249,6 +249,26 @@ func TestFinalizeRemembersWhereSlotsWere(t *testing.T) {
 	}
 }
 
+// status.peers.registerCommand carries the slot limit the controller
+// computes (-max-slots), and keeps it while the controller does not tell it.
+func TestRegisterCommandSlotLimit(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	api.setEgress(t, sampleEgress())
+	eng.set(strings.Replace(engineOK, `"client_key_fingerprint":"sha256:abc"`, `"client_key_fingerprint":"sha256:abc","register_slots":6`, 1))
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	st := api.egress(t, "egress", "egress").Status
+	want := "bannin client add -name demo -key sha256:abc -cluster demo -max-slots 6 -source <address>"
+	if st.Peers.RegisterCommand != want {
+		t.Fatalf("registerCommand %q, want %q", st.Peers.RegisterCommand, want)
+	}
+	if got := registerSlots(nil, st); got != 6 {
+		t.Fatalf("limit kept from the last status: %d", got)
+	}
+}
+
 // The promote annotation overrides spec.rollout.promote; with the UI disabled
 // the UI Service (our own) is deleted; invalid fingerprints give InvalidSpec.
 func TestReconcilePromoteUIAndValidation(t *testing.T) {

@@ -171,6 +171,9 @@ type AccountsInfo struct {
 	// agent (on the VPN server, as root); <address> stands for the address
 	// the cluster connects from, which the controller cannot know.
 	RegisterCommand string `json:"register_command,omitempty"`
+	// RegisterSlots — the slot limit in register_command (RegisterSlots):
+	// the most slots this cluster can hold at one agent.
+	RegisterSlots int `json:"register_slots,omitempty"`
 	// AgentsCA — whether the agents' CA is set (tls.ca_file).
 	AgentsCA bool `json:"agents_ca"`
 	// ServerPinsFile — the agents' fingerprint file; null — not set.
@@ -233,7 +236,8 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
 		if v.cliCert.pin != "" && acc.Cluster != "" {
-			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster)
+			info.RegisterSlots = RegisterSlots(in.cfg, len(in.scale.plan.Eligible))
+			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster, info.RegisterSlots)
 		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
 			fi := &PinsFileInfo{Path: acc.TLS.ServerPinsFile, OK: pf.err == nil && pf.loaded, Loaded: pf.loaded,
@@ -378,7 +382,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// which of the two it is and what to run on the server. (With a
 			// join token the controller registers itself; see below.)
 			ag.Refused = st.refusal
-			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster)
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster, RegisterSlots(in.cfg, len(in.scale.plan.Eligible)))
 			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
 				outageSev: SeverityCritical, outageText: text})
 		case st.checked && !st.reachable:
