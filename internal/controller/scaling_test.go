@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -609,17 +610,55 @@ func TestScalingAPIFailures(t *testing.T) {
 		return !st.forbidden && st.err == nil
 	})
 	// No update permission on scale: the action is recorded with an error, an issue on the leader.
+	// The attempt is a real request to the fake API server: on a loaded
+	// machine it can fail before reaching it (a dial timeout on loopback was
+	// seen with -race and CPU burners). Such an attempt is an error too, but
+	// not the refusal under test: the controller tries again, and the test
+	// waits for the attempt the server answered. Every attempt must fail.
 	e.kube.setDeny("scale", true)
-	e.tc.clk.Add(time.Minute)
-	r = e.step(t)
-	if a := r.Scaling.LastAction; a == nil || a.Result != "error" || !strings.Contains(a.Error, "403") {
-		t.Fatalf("action: %+v", a)
-	}
+	waitUntil(t, "a refused PUT scale recorded", func() bool {
+		e.tc.clk.Add(time.Minute)
+		r = e.step(t)
+		a := r.Scaling.LastAction
+		if a == nil || a.Result != "error" {
+			t.Fatalf("action: %+v", a)
+		}
+		return strings.Contains(a.Error, "403")
+	})
 	if hasIssue(r, IssueScalingFailed) == nil {
 		t.Error("no scaling_failed")
 	}
 	if e.kube.replicas() != 3 {
 		t.Fatal("the number changed without permission")
+	}
+}
+
+// A refusal of the API is shown and blocks the change even while another
+// list has a passing error. TestScalingAPIFailures failed in CI this way:
+// breakWatches cut the StatefulSet watch too, and while it was reconnecting
+// (a non-forbidden "unexpected EOF") the pods' 403 was not looked at: the
+// plan went ahead unblocked, without scaling_forbidden. Here the
+// StatefulSet's passing error is set directly, at the same point.
+func TestScalingForbiddenNotMaskedByPassingError(t *testing.T) {
+	e := newScaleEnv(t, 3, "  mode: fixed\n  count: 3\n  manage: true\n", []string{"node-a", "node-b", "node-c"})
+	e.kube.reconcile()
+	wantPlan(t, e.step(t), ScaleNone, 0, "")
+	e.kube.setDeny("pods", true)
+	e.kube.breakWatches()
+	waitUntil(t, "403 visible", func() bool {
+		_, st := e.tc.scale.pods.snapshot()
+		return st.forbidden
+	})
+	e.reload(t, "  mode: fixed\n  count: 2\n  manage: true\n")
+	e.tc.scale.sts.fail(errors.New("watch statefulset: unexpected EOF"))
+	e.tc.scale.step(t.Context())
+	r := e.tc.Report()
+	wantPlan(t, r, ScaleDown, 2, BlockForbidden)
+	if is := hasIssue(r, IssueScalingForbidden); is == nil {
+		t.Fatalf("scaling_forbidden: %+v", r.Issues)
+	}
+	if len(e.kube.scalePuts()) != 0 {
+		t.Fatal("scaled down while pods may not be read")
 	}
 }
 

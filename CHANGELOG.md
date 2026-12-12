@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A Kubernetes API refusal is no longer hidden by a passing error of
+  another list.** The controller took the API error of a plan from the
+  first list with an error (StatefulSet, then pods, then nodes). While the
+  StatefulSet watch was reconnecting, a 403 on pods was not looked at: the
+  plan was not blocked, no `scaling_forbidden` issue was raised, and a
+  scale-down could be carried out on pod data the controller was no longer
+  allowed to refresh. A refusal of any list now wins: the plan is blocked by
+  `forbidden` in the same evaluation.
+
 ## v1.8.0-rc.15 — 2026-12-12
 
 ### Fixed
