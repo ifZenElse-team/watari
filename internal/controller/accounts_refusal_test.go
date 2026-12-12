@@ -40,7 +40,7 @@ func TestAgentRefusalKinds(t *testing.T) {
 		{"timeout", fmt.Errorf("list: %w", context.DeadlineExceeded), ""},
 		{"nil", nil, ""},
 	} {
-		if got := agentRefusal(c.err); got != c.want {
+		if got := agentRefusal(c.err, false); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -150,6 +150,15 @@ func (tc *testCtl) retry(t *testing.T) Report {
 	return tc.round(t)
 }
 
+// retryConfirmed — two retries: a failure of another kind than the one
+// reported changes the report on its second consecutive attempt
+// (settleRefusal).
+func (tc *testCtl) retryConfirmed(t *testing.T) Report {
+	t.Helper()
+	tc.retry(t)
+	return tc.retry(t)
+}
+
 // TestAgentNotRegisteredHeadline — an agent of a working object (the
 // cluster held slots there) that no longer lets the cluster in: the report
 // says so first (not "no healthy tunnel"), names which of the refusals it
@@ -198,7 +207,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.SetClientMode(peerstest.ModeCA)
 	agent.RefuseSource(true)
 	agent.DropConnections()
-	rep = tc.retry(t)
+	rep = tc.retryConfirmed(t)
 	wantHead(rep, IssueSourceNotAdmitted, refusalSource, "vpn-1: the bannin agent "+agent.URL()+" does not admit the address this cluster connects from")
 
 	// The same in Russian.
@@ -221,7 +230,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.DropConnections()
 	wantHead(tc.retry(t), IssueSourceNotAdmitted, refusalSource, "does not admit the address")
 	agent.RequireJoin("x", client.CodeUnauthenticated)
-	wantHead(tc.retry(t), IssueNotRegisteredAtAgent, refusalKey, "not registered at the bannin agent")
+	wantHead(tc.retryConfirmed(t), IssueNotRegisteredAtAgent, refusalKey, "not registered at the bannin agent")
 }
 
 // TestAgentUnreachableWhileWaiting — an agent nobody answers at, while the

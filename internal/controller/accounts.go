@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -132,9 +133,11 @@ type serverState struct {
 	backoff       time.Duration
 	// fast — nextTry is a refusal retry (refusalRetry), not a backoff;
 	// retryRanAt — the last loop turn that ran for refusal retries of this
-	// upstream (tick).
+	// upstream (tick); cand — a failure class waiting for confirmation
+	// (settleRefusal).
 	fast       bool
 	retryRanAt time.Time
+	cand       refusalCand
 	errSit     string // situation of the last error (agent address, TLS files): changed — attempt now
 	// toldAt — when the waiting instances were last told that the cluster
 	// awaits its registration (accounts_awaiting.go).
@@ -845,14 +848,14 @@ const retryLogEvery = time.Minute
 // and what a person or an alert rule counts at that level does not grow with
 // its duration. The repeats are spaced by the backoff itself; at its cap they
 // are additionally limited to one per retryLogEvery.
-func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op string, err error) {
+func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op string, err error, handshook bool) {
 	now := m.c.now()
 	e := stateErr(err)
 	m.mu.Lock()
 	// A refusal is the same news whatever the transport says this time (a
-	// connection closed before TLS reads as EOF or as a reset).
-	ref := agentRefusal(err)
-	first := st.reachable || !st.checked || ref != st.refusal || ref == "" && errEN(st.lastErr) != errEN(e)
+	// connection closed before TLS reads as EOF, a reset or a broken pipe).
+	ref := m.settleRefusal(st, agentRefusal(err, handshook))
+	first := st.reachable || !st.checked || ref != st.refusal || ref == "" && st.cand.ref == "" && errEN(st.lastErr) != errEN(e)
 	if st.downSince.IsZero() {
 		st.downSince, st.attempts = now, 0
 	}
@@ -863,12 +866,14 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	if st.refusal != "" {
 		st.acceptedSince = time.Time{}
 	}
-	if st.errSit != sit || st.fast != (st.refusal != "") {
+	// A refusal waiting for its confirmation is asked again soon too.
+	fast := st.refusal != "" || st.cand.ref != ""
+	if st.errSit != sit || st.fast != fast {
 		st.backoff = 0
 	}
 	st.errSit = sit
 	prev := st.backoff
-	st.fast = st.refusal != ""
+	st.fast = fast
 	if st.fast {
 		// It answers and refuses: asked again soon, without backoff
 		// (refusalRetry).
@@ -896,6 +901,37 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	}
 }
 
+// refusalCand — a class of failure (a refusal kind, "" — unreachable) other
+// than the one reported, seen on the last attempts.
+type refusalCand struct {
+	ref string
+	n   int
+}
+
+// settleRefusal returns the failure class to report for an attempt of class
+// ref (under m.mu). Changing from one failing class to another needs it on
+// two consecutive attempts: with an attempt every refusalRetry, a single odd
+// one (a transport form not recognised, an agent restarting) must not flip
+// the reason and the events of the object. The first failure after the
+// agent let the controller in is reported as it is, and so is the recovery.
+func (m *accountsManager) settleRefusal(st *serverState, ref string) string {
+	if !st.checked || st.reachable || ref == st.refusal {
+		st.cand = refusalCand{}
+		return ref
+	}
+	if st.cand.ref != ref || st.cand.n == 0 {
+		st.cand = refusalCand{ref: ref}
+	}
+	st.cand.n++
+	if st.cand.n < 2 {
+		m.c.log.Info("bannin agent: a failure of another kind than before; the reason changes if the next attempt confirms it",
+			"upstream", st.upstream, "reported", cmp.Or(st.refusal, "unreachable"), "seen", cmp.Or(ref, "unreachable"))
+		return st.refusal
+	}
+	st.cand = refusalCand{}
+	return ref
+}
+
 // syncServer — reconciliation with one agent; leaving — the server is
 // leaving (accounts.leaving): its slots are released, nothing is registered.
 func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Accounts, srv AgentServer, leaving, leader bool, in accInput) {
@@ -920,7 +956,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	cl, err := m.client(acc, srv, spec)
 	if err != nil {
-		m.serverErr(st, acc, sit, accOpList, i18n.Wrap(err, "accounts.agent_client"))
+		m.serverErr(st, acc, sit, accOpList, i18n.Wrap(err, "accounts.agent_client"), false)
 		return
 	}
 	tr := m.trustOf(srv.Upstream)
@@ -940,7 +976,11 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		listOpts = append(listOpts, client.WithoutLive())
 	}
 	var list *client.PeerList
+	// handshook: a handshake reached the agent during the call (agentRefusal).
+	var hs0 uint64
+	handshook := func() bool { return tr.view().handshakes > hs0 }
 	doList := func() error {
+		hs0 = tr.view().handshakes
 		return call(func(ctx context.Context) (e error) { list, e = cl.List(ctx, listOpts...); return })
 	}
 	err = doList()
@@ -953,7 +993,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	if err != nil {
 		m.joinWaiting(srv, st, err)
-		m.serverErr(st, acc, sit, accOpList, err)
+		m.serverErr(st, acc, sit, accOpList, err, handshook())
 		m.mu.Lock()
 		// The same condition as the awaiting_registration issue
 		// (accounts_report.go): the agent refuses a cluster that has never
@@ -986,10 +1026,11 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	m.mu.Unlock()
 	if needInfo {
 		var info *client.ServerInfo
+		hs0 = tr.view().handshakes
 		err := call(func(ctx context.Context) (e error) { info, e = cl.Server(ctx); return })
 		m.op(srv.Upstream, accOpServer, err)
 		if err != nil {
-			m.serverErr(st, acc, sit, accOpServer, err)
+			m.serverErr(st, acc, sit, accOpServer, err, handshook())
 			return
 		}
 		m.mu.Lock()
@@ -1030,7 +1071,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	st.checked, st.reachable, st.lastOK, st.lastErr, st.lastErrAt = true, true, now, nil, time.Time{}
 	st.refusal = ""
-	st.backoff, st.nextTry, st.errSit, st.fast = 0, time.Time{}, "", false
+	st.backoff, st.nextTry, st.errSit, st.fast, st.cand = 0, time.Time{}, "", false, refusalCand{}
 	st.downSince, st.attempts, st.downLogAt, st.toldAt = time.Time{}, 0, time.Time{}, time.Time{}
 	// The agent knows this controller: a refusal of a join token is history.
 	st.join.err, st.join.code, st.join.errAt, st.join.waiting = nil, "", time.Time{}, false

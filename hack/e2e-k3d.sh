@@ -1087,6 +1087,9 @@ if has ca; then
     sleep "$left"
   fi
   [ "$(ready_reason $NS ca)" = AwaitingRegistration ] || fail "$NS/ca before the late registration: $(ready_reason $NS ca)"
+  # The whole wait (an attempt every 10 s, the agent closing each one) is
+  # the registration awaited, never an unreachable agent.
+  [ -z "$(warnings $NS ca)" ] || fail "Warning events while waiting ${REGISTER_AFTER}s for the registration: $(warnings $NS ca)"
   # As printed, on the VPN server; the common allowed_sources admit the
   # cluster's address here, so -source is left out.
   docker exec e2e-awg sh -c "${CCMD% -source *} -config /etc/bannin/config.yaml"

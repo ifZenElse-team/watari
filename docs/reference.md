@@ -470,6 +470,17 @@ handshake). The controller logs such a refusal as one `WARN`, then an
 leader repeats the word to the waiting instances (`awaiting_registration`)
 once per `accounts.interval`.
 
+An agent refuses by closing the connection, and the client sees that in
+whatever form its moment gives: EOF, a reset, a broken pipe while it writes
+its ClientHello, or HTTP/2's "client conn could not be established". All
+of them count as the refusal: by the source filter when the handshake had
+not reached the agent yet, by the key when it had. Unreachable is a
+connection never made (refused, timeout, no route, DNS) or a timeout. The
+reported cause changes from one failure to another only when two
+consecutive attempts agree, so a single odd attempt does not change the
+reason or write an event; the agent letting the controller in is reported
+at once.
+
 Where the retries are visible while the agent is unreachable:
 
 - `/status`: `upstreams[].agent.unreachable_since` (the first failed
