@@ -456,9 +456,18 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// which of the two it is and what to run on the server. (With a
 			// join token the controller registers itself; see below.)
 			ag.Refused = st.refusal
-			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, id, acc.Cluster, need)
-			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
-				outageSev: SeverityCritical, outageText: text})
+			// The cluster has never held a slot there: the refusal is the
+			// registration not made yet (a new object, a server just
+			// added), not one that was lost — a waiting state, not a
+			// failure (no Warning event, no alert).
+			awaiting := !st.held && !srv.Held
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, id, acc.Cluster, need, awaiting)
+			sev, outageSev := SeverityDegraded, SeverityCritical
+			if awaiting {
+				sev, outageSev = SeverityNote, SeverityUnknown
+			}
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: sev, kind: kind, text: text,
+				outageSev: outageSev, outageText: text})
 		case st.checked && !st.reachable:
 			retry := retryMsg(st.nextTry, now)
 			text := i18n.T(l, "accounts.issue.agent_unreachable", "upstream", u.Name, "agent", srv.Agent,

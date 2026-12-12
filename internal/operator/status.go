@@ -372,12 +372,18 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 			reason = ReasonVerdictDegraded
 		}
 		st.Reason, st.Message = reason, text
-		status := "False"
-		if r.Verdict == "unknown" {
-			status = "Unknown"
+		status, degraded := "False", "True"
+		switch {
+		case waitingReasons[reason]:
+			// Waiting for a person (the registration at an agent): not
+			// ready, but nothing is broken — not degraded, and the event
+			// is Normal (transitionEvents).
+			degraded = "False"
+		case r.Verdict == "unknown":
+			status, degraded = "Unknown", "Unknown"
 		}
 		set(v1.CondReady, status, reason, i18n.Plain(text))
-		set(v1.CondDegraded, map[bool]string{true: "Unknown", false: "True"}[r.Verdict == "unknown"], reason, i18n.Plain(text))
+		set(v1.CondDegraded, degraded, reason, i18n.Plain(text))
 	}
 	// CapacityLimited: a warning of the controller that does not change the
 	// verdict (the egress works with fewer instances than requested), so
@@ -414,6 +420,11 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	st.Conditions = conds
 	return st
 }
+
+// waitingReasons are the Ready reasons of an object that waits for a
+// person, not of a failure: Ready False, Degraded False, Normal events
+// (controller issue kinds through camel; a test keeps them equal).
+var waitingReasons = map[string]bool{ReasonAwaitingRegistration: true}
 
 // blockedDryRun is the controller's blocked_by of a change that is not made
 // because spec.copies.manage is false (controller.BlockDryRun; a test keeps

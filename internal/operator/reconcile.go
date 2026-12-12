@@ -661,7 +661,7 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names,
 			}
 		}
 		kind := "Normal"
-		if now.Status == bad {
+		if now.Status == bad && (typ != v1.CondReady || !waitingReasons[now.Reason]) {
 			kind = "Warning"
 		}
 		logText := now.Message
@@ -736,7 +736,7 @@ func (o *Operator) flushStartEvent(ctx context.Context, eg *v1.Egress, n names, 
 		return
 	}
 	kind := "Normal"
-	if c.Status == "False" {
+	if c.Status == "False" && !waitingReasons[c.Reason] {
 		kind = "Warning"
 	}
 	logText := c.Message

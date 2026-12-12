@@ -157,7 +157,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
 #      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
-#    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
+#    until then the object says AwaitingRegistration (Ready False, not Degraded, a Normal
+#    event), with this command; `bannin rejected` on the server lists the address it refused
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
 #    runs: the controller retries the agent with a backoff, then the instance gets a slot):
@@ -343,7 +344,7 @@ applied.
 | `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
@@ -359,7 +360,7 @@ was created a moment ago, the controller has just started), `NoAnswerYet`,
 `AgentNotAskedYet`, `NoHealthyTunnels` and the like while the instances and
 their tunnels come up (also right after the registration at an agent) —
 writes an event only if it lasts 3 minutes. So a first installation shows
-the registration state (`NotRegisteredAtAgent`, `AgentSourceNotAdmitted`,
+the registration state (`AwaitingRegistration`, a Normal event, or
 `AgentUnreachable`) and then `AllHealthy`; the status and the conditions
 still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`

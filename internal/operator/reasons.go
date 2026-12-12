@@ -28,6 +28,11 @@ const (
 	ReasonScalingCapacity       = "ScalingCapacity"
 	ReasonCapacityFits          = "CapacityFits"
 	ReasonVerdictDegraded       = "VerdictDegraded"
+	// ReasonAwaitingRegistration: the controller's awaiting_registration —
+	// an agent at which the cluster has never held a slot does not let it
+	// in yet (a new object, a server just added). A waiting state, not a
+	// failure: Ready False, Degraded False, Normal events.
+	ReasonAwaitingRegistration  = "AwaitingRegistration"
 	ReasonSlotsReleasing        = "SlotsReleasing"
 	ReasonSlotsReleased         = "SlotsReleased"
 	ReasonSlotsReleaseTimeout   = "SlotsReleaseTimeout"

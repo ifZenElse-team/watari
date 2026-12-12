@@ -73,6 +73,13 @@ func agentRefusal(err error) string {
 const (
 	IssueNotRegisteredAtAgent = "not_registered_at_agent"   // the agent does not know the controller's key
 	IssueSourceNotAdmitted    = "agent_source_not_admitted" // the agent does not admit the address the controller connects from
+	// note (unknown while the instances of the upstream wait for their
+	// slots and no tunnel is healthy): an agent at which this cluster has
+	// never held a slot refuses it (key or source) — the registration has
+	// not been made yet. Not a failure: no Warning event, no alert. Once
+	// the cluster has held a slot there (servers[].held, the operator's
+	// status.peers.slotsHeldAt), a refusal is one of the two above.
+	IssueAwaitingRegistration = "awaiting_registration"
 	// unknown: the instances wait for their slots and the agent has not
 	// been asked yet (the controller has just started).
 	IssueAgentNotAskedYet      = "agent_not_asked_yet"
@@ -240,11 +247,28 @@ func StableRegisterSlots(prev, now int) int {
 	return min(prev, maxClientSlots)
 }
 
-// refusalIssue — the issue kind and text for a refusing agent.
-func refusalIssue(l i18n.Lang, refusal, upstream, agent string, id ClientIdentity, cluster string, maxSlots int) (string, string) {
+// refusalIssue — the issue kind and text for a refusing agent. awaiting:
+// the cluster has never held a slot at this agent (see
+// IssueAwaitingRegistration), so the refusal is the registration that has
+// not been made yet, not one that was lost.
+func refusalIssue(l i18n.Lang, refusal, upstream, agent string, id ClientIdentity, cluster string, maxSlots int, awaiting bool) (string, string) {
 	cmd := RegisterCommandFor(id, cluster, maxSlots)
 	addr := i18n.M("accounts.register.address")
 	switch {
+	case awaiting:
+		why := i18n.M("accounts.awaiting.why_source")
+		if refusal == refusalKey {
+			why = i18n.M("accounts.awaiting.why_key")
+			if id.Kind != IdentityKey {
+				why = i18n.M("accounts.awaiting.why_identity", "identity", id.Value)
+			}
+		}
+		text := i18n.T(l, "accounts.issue.awaiting_registration", "upstream", upstream, "agent", agent, "why", why,
+			"command", cmd, "address", addr)
+		if id.Kind != IdentityKey {
+			text += " " + i18n.T(l, "accounts.register.ca_note")
+		}
+		return IssueAwaitingRegistration, text
 	case refusal == refusalKey && id.Kind != IdentityKey:
 		return IssueNotRegisteredAtAgent, i18n.T(l, "accounts.issue.not_registered_identity", "upstream", upstream, "agent", agent,
 			"identity", id.Value, "command", cmd, "address", addr) + " " + i18n.T(l, "accounts.register.ca_note")
@@ -393,7 +417,7 @@ func slotRefusalText(l i18n.Lang, r refusalIn) string {
 		if r.kind == IssueNotRegisteredAtAgent {
 			refusal = refusalKey
 		}
-		_, text := refusalIssue(l, refusal, r.upstream, r.agent, r.id, r.cluster, r.need)
+		_, text := refusalIssue(l, refusal, r.upstream, r.agent, r.id, r.cluster, r.need, false)
 		return text
 	case IssueAgentSlotLimit:
 		want := max(r.need, usedOf(r.limit, r.limits)+len(r.insts))

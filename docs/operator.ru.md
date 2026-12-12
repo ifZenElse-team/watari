@@ -160,7 +160,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
 #      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
-#    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
+#    до этого объект говорит AwaitingRegistration (Ready False, не Degraded, событие Normal)
+#    с этой командой; `bannin rejected` на сервере покажет отклонённый адрес
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
 #    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем
@@ -344,7 +345,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `peers.limitWarnings[]` | до того, как в предел упрутся: серверы, где предел мест клиента этого кластера ниже `-max-slots` из `registerCommand` (`reason` `AgentSlotLimitLow`) или запас под пределом агента для всех клиентов слишком мал (`AgentServerSlotsLow`): `server`, `reason`, `message` (числа и команда с `-update` или ключ конфига; одно событие Warning, когда появляется). Ни в чём ещё не отказано. Пусто — пределов хватает |
 | `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
-| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента — мест у него там ещё не было, — `AwaitingRegistration` с командой в сообщении: Ready False, Degraded False, вердикт unknown, пока нет здоровых туннелей, событие Normal; агент, который перестал пускать кластер, у которого там уже были места, говорит почему — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
 ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые копии из
@@ -360,8 +361,8 @@ egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, �
 `NoAnswerYet`, `AgentNotAskedYet`, `NoHealthyTunnels` и подобные, пока
 поднимаются копии и их туннели (в том числе сразу после регистрации у
 агента), — пишет событие, только если держится 3 минуты. Поэтому первая
-установка показывает состояние регистрации (`NotRegisteredAtAgent`,
-`AgentSourceNotAdmitted`, `AgentUnreachable`), а затем `AllHealthy`; статус
+установка показывает состояние регистрации (`AwaitingRegistration`,
+событие Normal, или `AgentUnreachable`), а затем `AllHealthy`; статус
 и условия по-прежнему говорят о каждом шаге; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).

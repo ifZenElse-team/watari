@@ -228,6 +228,14 @@ func TestFinalizeRemembersWhereSlotsWere(t *testing.T) {
 	if got := eg.Status.Peers.SlotsHeldAt; !slices.Equal(got, []string{"vpn-1"}) {
 		t.Fatalf("status.peers.slotsHeldAt: %v", got)
 	}
+	// While the object works the controller is told too: a refusal there
+	// is a lost registration, not one awaited (#32).
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	if cm := api.get(path("", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string); !strings.Contains(cm, "held: true") {
+		t.Fatalf("controller config of a working object:\n%s", cm)
+	}
 	ts := op.now().Add(-6 * time.Minute).Format(time.RFC3339)
 	eg.Metadata.DeletionTimestamp = &ts
 	api.setEgress(t, eg)
