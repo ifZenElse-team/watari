@@ -28,19 +28,6 @@ import (
 // ([a-z0-9-]{1,40}).
 const maxCluster = 40
 
-// legacyPeersCluster is the default of the releases before the cluster
-// identifier: "<namespace>-<name>" (dots of the name become dashes), shortened
-// with a hash suffix when it is longer than the agent allows. It must never
-// change: an object that holds this value keeps it (peersCluster).
-func legacyPeersCluster(ns, name string) string {
-	s := strings.ToLower(ns + "-" + strings.ReplaceAll(name, ".", "-"))
-	if len(s) <= maxCluster {
-		return s
-	}
-	h := sha256.Sum256([]byte(ns + "/" + name))
-	return strings.TrimRight(s[:maxCluster-7], "-") + "-" + hex.EncodeToString(h[:3])
-}
-
 // defaultPeersCluster is the cluster of an object without
 // spec.peers.cluster. Its base is "<name>" when the namespace has the same
 // name, otherwise "<namespace>-<name>" (dots of the name become dashes). The
@@ -166,14 +153,13 @@ func ValidClusterName(v string) bool { return v == "" || clusterNameRe.MatchStri
 // peersCluster is the cluster an object asks for: spec.peers.cluster (taken
 // as is, never prefixed or suffixed) or the default.
 //
-// The default of an existing installation does not move by itself: an object
-// that already holds (status) the default of a previous release
-// (legacyPeersCluster) or the default without the identifier keeps it for as
-// long as the operator has no cluster name. Otherwise an upgrade, or a
-// permission to read the identifier given later, would change the cluster
-// under a working controller, and its slots at the agents with it. Naming
-// the cluster (Options.ClusterName) is an explicit act and gives the new
-// value.
+// The default of a running object does not move by itself: an object that
+// already holds (status) the default without the identifier, or with an
+// identifier the operator can no longer read, keeps it for as long as the
+// operator has no cluster name. Otherwise a permission to read the identifier
+// given (or taken away) later would change the cluster under a working
+// controller, and its slots at the agents with it. Naming the cluster
+// (Options.ClusterName) is an explicit act and gives the new value.
 func (o *Operator) peersCluster(eg *v1.Egress) string {
 	if eg.Spec.Peers != nil && eg.Spec.Peers.Cluster != "" {
 		return eg.Spec.Peers.Cluster
@@ -181,8 +167,7 @@ func (o *Operator) peersCluster(eg *v1.Egress) string {
 	ns, name := eg.Metadata.Namespace, eg.Metadata.Name
 	id := o.kubeID()
 	if held := heldCluster(eg); held != "" && o.opt.ClusterName == "" &&
-		(held == legacyPeersCluster(ns, name) || held == defaultPeersCluster("", "", ns, name) ||
-			(id == "" && heldDefaultWithID(held, ns, name))) {
+		(held == defaultPeersCluster("", "", ns, name) || (id == "" && heldDefaultWithID(held, ns, name))) {
 		return held
 	}
 	return defaultPeersCluster(o.opt.ClusterName, id, ns, name)

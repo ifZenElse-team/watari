@@ -57,7 +57,7 @@ type renderInput struct {
 	uiSession      *v1.SecretKeyRef
 
 	// configGen is the configuration generation of this operator: the suffix
-	// of the ConfigMap names ("": the bare names). See configs.go.
+	// of the ConfigMap names ("" in tests: the bare bases). See configs.go.
 	configGen string
 	// controllerLiveConfig is the ConfigMap the live Deployment mounts.
 	controllerLiveConfig string
@@ -261,8 +261,7 @@ func copiesConfig(in *renderInput) (string, error) {
 	if len(s.Proxy.AllowedDestinations) > 0 {
 		proxy["allowed_destinations"] = s.Proxy.AllowedDestinations
 	}
-	// Written only when set: the instance has the defaults, and an instance
-	// image older than these keys keeps accepting the config.
+	// Written only when set: the instance has the defaults.
 	if s.Proxy.ResponseHeaderTimeout != "" {
 		proxy["response_header_timeout"] = string(s.Proxy.ResponseHeaderTimeout)
 	}

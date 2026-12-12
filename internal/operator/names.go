@@ -69,8 +69,7 @@ type names struct {
 }
 
 // copiesConfig and controllerConfig are the bases of the ConfigMap names: the
-// operator writes <base>-<config generation> (configs.go); the bare base is
-// the name operators before 1.8 used.
+// operator writes <base>-<config generation> (configs.go).
 func (n names) copies() string             { return n.egress }
 func (n names) daemonSet() string          { return n.egress + "-node" }
 func (n names) copiesConfig() string       { return n.egress + "-config" }

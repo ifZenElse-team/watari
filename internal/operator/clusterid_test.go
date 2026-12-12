@@ -2,8 +2,6 @@ package operator
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -17,52 +15,6 @@ const (
 	testKubeUID = "3fa9c1d2-7b1e-4c55-9a0f-0123456789ab"
 	testKubeID  = "3fa9c1"
 )
-
-// oldDefault is the default peers cluster of the releases before the cluster
-// identifier, written out independently of the code: legacyPeersCluster must
-// give exactly this for ever.
-func oldDefault(ns, name string) string {
-	s := strings.ToLower(ns + "-" + strings.ReplaceAll(name, ".", "-"))
-	if len(s) <= 40 {
-		return s
-	}
-	h := sha256.Sum256([]byte(ns + "/" + name))
-	return strings.TrimRight(s[:33], "-") + "-" + hex.EncodeToString(h[:3])
-}
-
-// The previous default is frozen, and an object whose namespace and name
-// differ gets the same value from the new formula when there is neither a
-// cluster name nor an identifier.
-func TestLegacyPeersClusterFrozen(t *testing.T) {
-	for in, want := range map[[2]string]string{
-		{"watari", "watari"}: "watari-watari",
-		{"egress", "egress"}: "egress-egress",
-		{"Team-A", "out.eu"}: "team-a-out-eu",
-		{"team-a", "egress"}: "team-a-egress",
-		{"a-very-long-namespace-name-for-the-team", "egress-europe-primary"}: "a-very-long-namespace-name-for-th-" +
-			func() string {
-				h := sha256.Sum256([]byte("a-very-long-namespace-name-for-the-team/egress-europe-primary"))
-				return hex.EncodeToString(h[:3])
-			}(),
-	} {
-		if got := legacyPeersCluster(in[0], in[1]); got != want {
-			t.Errorf("%v: %q, want %q", in, got, want)
-		}
-	}
-	const long = "a-very-long-namespace-name-for-the-team"
-	for _, p := range [][2]string{{"watari", "watari"}, {"Team-A", "out.eu"}, {long, "egress-europe-primary"},
-		{strings.Repeat("n", 32) + "-", "x-long-name"}, {strings.Repeat("x", 41), strings.Repeat("x", 41)}} {
-		if got, want := legacyPeersCluster(p[0], p[1]), oldDefault(p[0], p[1]); got != want {
-			t.Errorf("%v: %q, was %q", p, got, want)
-		}
-		if p[0] == p[1] {
-			continue
-		}
-		if got, want := defaultPeersCluster("", "", p[0], p[1]), oldDefault(p[0], p[1]); got != want {
-			t.Errorf("%v without a cluster name and an identifier: %q, was %q", p, got, want)
-		}
-	}
-}
 
 // The default with the cluster identifier: no doubled name, the identifier
 // at the end, also after the shortening; with a cluster name the identifier
@@ -134,9 +86,10 @@ func TestKubeIDFromUID(t *testing.T) {
 	}
 }
 
-func heldLegacy(ns, name, uid, created string) *v1.Egress {
+// holding is an object whose controller was given cluster (status).
+func holding(ns, name, uid, created, cluster string) *v1.Egress {
 	eg := egressIn(ns, name, uid, created)
-	eg.Status = &v1.EgressStatus{Peers: &v1.PeersStatus{Cluster: legacyPeersCluster(ns, name)}}
+	eg.Status = &v1.EgressStatus{Peers: &v1.PeersStatus{Cluster: cluster}}
 	return eg
 }
 
@@ -195,59 +148,35 @@ func TestNewObjectGetsClusterID(t *testing.T) {
 	wantCluster(t, api3, "watari", "watari", "prod-watari")
 }
 
-// An existing installation does not change: an object that holds the previous
-// default keeps it through an upgrade and operator restarts, although the
-// operator now knows the cluster identifier. An explicit spec.peers.cluster
-// wins; so does naming the cluster (which also drops the doubled name).
-func TestLegacyDefaultKept(t *testing.T) {
-	const long = "a-very-long-namespace-name-for-the-team"
+// An explicit spec.peers.cluster wins over a held default; removed again, the
+// object gets the current default. Naming the cluster moves every default to
+// the named form, a held one included.
+func TestHeldDefaultYieldsToSpecAndClusterName(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	api.setKubeSystem(testKubeUID)
 	eng.set(engineOK)
-	a := heldLegacy("watari", "watari", "uid-a", "2026-12-10T10:00:00Z")
-	b := heldLegacy("team-b", "egress", "uid-b", "2026-12-10T10:00:01Z")
-	c := heldLegacy(long, "egress-europe-primary", "uid-c", "2026-12-10T10:00:02Z")
-	longLegacy := legacyPeersCluster(long, "egress-europe-primary")
-	for range 2 { // the upgrade, then a restart
-		reconcileAll(t, newTestOperator(t, api, eng), api, a, b, c)
-		wantCluster(t, api, "watari", "watari", "watari-watari")
-		wantCluster(t, api, "team-b", "egress", "team-b-egress")
-		wantCluster(t, api, long, "egress-europe-primary", longLegacy)
-		a, b, c = api.egress(t, "watari", "watari"), api.egress(t, "team-b", "egress"), api.egress(t, long, "egress-europe-primary")
-	}
-	// a new object next to them gets the new default
-	n := egressIn("team-n", "team-n", "uid-n", "2026-12-10T10:00:03Z")
 	op := newTestOperator(t, api, eng)
-	reconcileAll(t, op, api, a, b, c, n)
-	wantCluster(t, api, "team-n", "team-n", "team-n-3fa9c1")
-	wantCluster(t, api, "watari", "watari", "watari-watari")
+	// held without the identifier (given while the operator could not read it)
+	a := holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari")
+	b := holding("team-b", "egress", "uid-b", "2026-12-10T10:00:01Z", "team-b-egress")
+	reconcileAll(t, op, api, a, b)
+	wantCluster(t, api, "watari", "watari", "watari")
+	wantCluster(t, api, "team-b", "egress", "team-b-egress")
 
-	// spec.peers.cluster added to an object that holds the previous default
 	a = api.egress(t, "watari", "watari")
 	a.Spec.Peers.Cluster = "explicit"
 	reconcileAll(t, op, api, a)
 	wantCluster(t, api, "watari", "watari", "explicit")
-	// ...and removed again: the object no longer holds a default, so it gets
-	// the current one
 	a = api.egress(t, "watari", "watari")
 	a.Spec.Peers.Cluster = ""
 	reconcileAll(t, op, api, a)
 	wantCluster(t, api, "watari", "watari", "watari-3fa9c1")
 
-	// the cluster gets a name: every default moves to the named form
 	named := newTestOperator(t, api, eng)
 	named.opt.ClusterName = "prod"
 	reconcileAll(t, named, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "egress"))
 	wantCluster(t, api, "watari", "watari", "prod-watari")
 	wantCluster(t, api, "team-b", "egress", "prod-team-b-egress")
-
-	api2, eng2 := newFakeAPI(t), newFakeEngine(t)
-	api2.setKubeSystem(testKubeUID)
-	eng2.set(engineOK)
-	named2 := newTestOperator(t, api2, eng2)
-	named2.opt.ClusterName = "prod"
-	reconcileAll(t, named2, api2, heldLegacy("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"))
-	wantCluster(t, api2, "watari", "watari", "prod-watari")
 }
 
 // An operator that may not read kube-system (403) works without the
@@ -313,8 +242,7 @@ func TestClusterIDRetried(t *testing.T) {
 
 // Coinciding defaults are still caught by the conflict check: "a"/"b-c" and
 // "a-b"/"c", "x"/"y" and "x-y"/"x-y" (a namespace named as the object gives
-// the name alone), and a new object against one that holds a previous
-// default.
+// the name alone), and a new object against one that holds the cluster.
 func TestDefaultCoincidencesConflict(t *testing.T) {
 	conflict := func(t *testing.T, api *fakeAPI, ns, name, other, cluster string) {
 		t.Helper()
@@ -344,10 +272,12 @@ func TestDefaultCoincidencesConflict(t *testing.T) {
 		wantCluster(t, api, "x", "y", "x-y"+suffix)
 		conflict(t, api, "x-y", "x-y", "x/y", "x-y"+suffix)
 
-		// An object that holds the previous default "watari-watari": another
-		// one asking for that value (explicitly, or by its own default when
-		// there is no identifier) does not get it, whatever its age.
-		reconcileAll(t, op, api, heldLegacy("watari", "watari", "uid-5", "2026-12-10T10:00:04Z"))
+		// An object that holds "watari-watari": another one asking for that
+		// value (explicitly, or by its own default when there is no
+		// identifier) does not get it, whatever its age.
+		h := holding("watari", "watari", "uid-5", "2026-12-10T10:00:04Z", "watari-watari")
+		h.Spec.Peers.Cluster = "watari-watari"
+		reconcileAll(t, op, api, h)
 		wantCluster(t, api, "watari", "watari", "watari-watari")
 		e := egressIn("team-e", "out", "uid-6", "2026-12-01T00:00:00Z")
 		e.Spec.Peers.Cluster = "watari-watari"
@@ -366,14 +296,15 @@ func TestDefaultCoincidencesConflict(t *testing.T) {
 	}
 }
 
-// Deletion releases the cluster the controller was given: the previous
-// default an object holds, not the default a new object would get.
-func TestFinalizeReleasesHeldLegacy(t *testing.T) {
+// Deletion releases the cluster the controller was given: the default it
+// holds (here without the identifier), not the default a new object would
+// get.
+func TestFinalizeReleasesHeldCluster(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	api.setKubeSystem(testKubeUID)
 	eng.set(engineOK)
-	reconcileAll(t, newTestOperator(t, api, eng), api, heldLegacy("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"))
-	wantCluster(t, api, "watari", "watari", "watari-watari")
+	reconcileAll(t, newTestOperator(t, api, eng), api, holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari"))
+	wantCluster(t, api, "watari", "watari", "watari")
 	del := api.egress(t, "watari", "watari")
 	ts := "2026-12-10T11:59:00Z"
 	del.Metadata.DeletionTimestamp = &ts
@@ -385,7 +316,7 @@ func TestFinalizeReleasesHeldLegacy(t *testing.T) {
 		if _, err := op.reconcile(t.Context(), "watari", "watari"); err != nil {
 			t.Fatal(err)
 		}
-		if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: watari-watari\n") {
+		if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: watari\n") {
 			t.Fatalf("cluster name %q: deletion must release the held cluster:\n%s", name, cm)
 		}
 	}
