@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.14 — 2026-12-12
+
 ### Changed
 
 - **An edit of `spec.copies.count` (fixed mode) no longer waits for
