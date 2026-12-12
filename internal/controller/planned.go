@@ -842,10 +842,24 @@ var suppressible = []string{IssueInstanceNeverAnswered, IssueInstanceNotReady, I
 // cycle may see the new instances ("not ready: no healthy tunnels") before
 // the next computation gives them a transition; they belong to the switch
 // from their first appearance.
-func plannedTransit(ps plannedSnap, now time.Time, expected int, actions []ScalingAction, created map[string]time.Time) map[string]transitRec {
+//
+// gaps are the instances of a controller-run rollout whose pod is being
+// replaced according to a fresh pod list (the pod is terminating or gone,
+// its successor not there yet): the tracker sees that on its next
+// evaluation, but a replica that did not evict the pod itself (a follower,
+// or the leader after a restart) would meanwhile count the instance as
+// missing. Without a transition of its own they are recreated by the
+// rollout, the rule the tracker applies too.
+func plannedTransit(ps plannedSnap, now time.Time, expected int, actions []ScalingAction, created map[string]time.Time,
+	gaps map[string]transitRec) map[string]transitRec {
 	out := map[string]transitRec{}
 	if !ps.ok {
 		return out
+	}
+	for name, r := range gaps {
+		if _, ok := ps.transit[name]; !ok {
+			ps.transit[name] = r
+		}
 	}
 	if ps.switchToDS {
 		for name := range created {

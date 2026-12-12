@@ -312,7 +312,7 @@ API server (CRD schema) and by the operator, identically.
 | `controller.replicas` | `2` | controller replicas (one leader) |
 | `controller.resources`, `nodeSelector`, `tolerations`, `priorityClassName` | 10m/32Mi, limit 128Mi | |
 | `controller.pollInterval`, `degradeOn[]` | `5s`, — | |
-| `deletion.releaseSlots`, `timeout` | `true`, `5m` | release slots at agents before deletion (finalizer) |
+| `deletion.releaseSlots`, `timeout` | `true`, `5m` | release slots at agents before deletion (finalizer), and at the agent of a server removed from `servers` (counted from its removal; [Operations](#operations), "Removing a server") |
 
 CEL rules of the schema (an error is reported right at `kubectl apply`):
 name ≤ 40; `managed` requires `serverPublicKey` and `agent`, and the object
@@ -342,6 +342,8 @@ applied.
 | `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
 | `peers.refused[]` | the servers whose agent lets the cluster in but refuses slots of some instances, one entry per server and cause: `server`, `reason` (as the `Ready` reason: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (the agent's error code), `instances`, `message` (what is wrong and the command for the server, e.g. `bannin client add -update … -max-slots 8`). Empty: no agent refuses a slot |
 | `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
+| `peers.slotsHeldAt` | the servers at whose agent the controller has reported slots of this cluster, kept for the life of the object: on deletion an agent that does not answer is waited for only if it is listed here; a removed server stays listed until the controller reports its slots released |
+| `peers.leaving[]`: `server`, `agentURL`, `serverName`, `pins`, `since` | servers removed from `spec.servers` whose slots of this cluster the controller is releasing at their agent: the agent address, the name in its certificate and the fingerprints of its key (public values, never a secret; the agent is also verified with `spec.peers.caSecretRef`, if set) that are no longer in the spec, and when the server was removed. Kept until the controller reports the release or `deletion.timeout` has passed since `since`; absent when no server is leaving ([Operations](#operations), "Removing a server") |
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
 | `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
@@ -391,10 +393,10 @@ reason=<reason>`):
 | `ServerAdded` | Normal | a server added to a working object is being introduced |
 | `ServerIntroduced` | Normal | that server is healthy on every instance |
 | `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | a slot limit at an agent is lower than what the object may need (`status.peers.limitWarnings`) |
-| `SlotsReleasing` | Normal | deletion: the controller releases the slots at the agents |
-| `SlotsReleased` | Normal | deletion: the slots are released |
-| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied) |
-| `SlotsReleaseTimeout` | Warning | deletion: the slots were not released within `deletion.timeout`; the object is deleted anyway, the agent lease releases the rest |
+| `SlotsReleasing` | Normal | deletion: the controller releases the slots at the agents; a server removed from `servers` (named): the controller releases the slots at its agent |
+| `SlotsReleased` | Normal | deletion: the slots are released; a removed server (named): its slots are released, or there is nothing this controller can release there (the message says which) |
+| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied); a removed server (named): its slots are not released (`deletion.releaseSlots: false`, with the command that removes them, or no peers cluster was ever applied) |
+| `SlotsReleaseTimeout` | Warning | deletion: the slots were not released within `deletion.timeout`; the object is deleted anyway, the agent lease releases the rest. A removed server (named): its release was not reported within `deletion.timeout` of the removal (the agent does not answer, or the controller is older than 1.9.0); the message has the command that removes what is left |
 | `SlotsReleaseAbandoned` | Warning | deletion: the controller Deployment is being deleted too (namespace deletion, foreground deletion), so the release was waited for only briefly; the object is deleted anyway, the agent lease releases the rest |
 
 The `Progressing` reasons (`RolloutInProgress`, `RolloutWaitingPromotion`,
@@ -1748,6 +1750,52 @@ them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
 (Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
 
+**Removing a server.** Delete its entry from `spec.servers` (adding one is
+described in [status](#status), `introducing`). The instances drop it when
+the kubelet refreshes their file (up to about 90 s) and stop using its
+tunnel; the controller learns it within seconds. For a managed server the
+operator then keeps what the controller needs to reach its agent — no
+longer in the spec — in `status.peers.leaving` (address, name in the
+certificate, fingerprints, when it was removed; taken from the controller
+configuration it applied last) and writes it to the controller
+configuration as `accounts.leaving`. The controller registers and renews
+nothing there; once no instance reports the server any more (at most 3
+minutes after the removal: an instance whose file was not refreshed, such
+as one of an earlier configuration generation during an operator upgrade,
+loses that tunnel then), it releases all the slots of the cluster at that
+agent, as the deletion of the object does, and reports it; the operator
+drops the entry. Meanwhile it is a planned change (`server_removed`:
+`Progressing` `ChangeInProgress`, the controller's `/status` and the web
+UI, "Servers being removed"), the verdict stays `ok`, and
+`status.peers.slotsHeldAt` keeps the server until its slots are released.
+Events: one Normal `SlotsReleasing` naming the server, then one Normal
+`SlotsReleased`. The same shortcuts as on deletion apply: an agent that
+does not know the controller's key, or that does not answer and where the
+cluster never had a slot, holds nothing to release. The release is waited
+for up to `spec.deletion.timeout` (5 min) from the removal — an operator or
+controller restart meanwhile does not lose it, the status is its memory;
+after that the entry is dropped with the Warning `SlotsReleaseTimeout`,
+which names the server and the command that removes what may be left
+(`runuser -u bannin -- bannin delete -cluster <cluster> -yes` on that
+server); the agent lease releases the rest. With
+`spec.deletion.releaseSlots: false` nothing is released (one Normal
+`SlotsReleaseSkipped` with that command). A server **added back** (the same
+name) before the release finished stops leaving and keeps its slots: no
+delete, no new registration. A server **renamed** (its entry under another
+name, the same agent URL) is not released: slots are named after the
+cluster and the instance, not the server, so the slots at that agent are
+the renamed server's (`slotsHeldAt` follows the new name). Changing the
+agent URL of a server under the same name moves it to the new agent; the
+slots at the old one are left to its lease. Removing the **last** server
+with an agent releases its slots too: the controller keeps its connection
+to the agents (the `accounts` block with no servers but the leaving one,
+the client key pair and the CA mounted, `status.peers` with the cluster)
+until the release is reported or times out; then they go away, which
+restarts the controller pods once. A controller older than 1.9.0 (only
+while an upgrade replaces it: it reads the configuration of its own
+generation) does not release a removed server; if no new controller
+reports the release within the timeout, the entry ends with its Warning.
+
 **Deletion.** `kubectl delete egresses.watari.ifzenelse.space X`: the finalizer
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the
 controller (release all of its cluster's slots at the agents — the cluster
@@ -2191,7 +2239,7 @@ namespaces and checks:
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
 | `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
 | `ca` | an Egress `ca` in `e2e-a` with a client certificate from a throw-away CA (openssl, a URI SAN) in `spec.peers.clientSecretName`, the agent in mixed mode with that CA: before the registration the `Ready` reason is `AwaitingRegistration` with no Warning event; `status.peers.clientIdentityKind` is `uri`, `registerCommand` identifies the client by `-uri` (not `-key`) and works as printed; the certificate reissued with a new key: the object stays ok, the command does not change |
-| `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event |
+| `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event. Then it is removed from the object: its slots at the second agent are gone within 4 minutes, `SlotsReleasing` and `SlotsReleased` name it, no Warning event, verdict ok throughout |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest |
 | `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); back to fixed |

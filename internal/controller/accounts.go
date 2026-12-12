@@ -170,6 +170,15 @@ type serverState struct {
 	// of the cluster: held, or servers[].held (the operator remembers what
 	// earlier replicas saw).
 	held bool
+	// The server is leaving (accounts.leaving, leaving.go): since when (the
+	// wait for the instances counts from here), whether the agent has been
+	// asked since, the last slot list while leaving, the instances that
+	// still reported the upstream then.
+	leaving    bool
+	leaveSince time.Time
+	leaveTried bool
+	leaveAt    time.Time
+	leaveUsers []string
 }
 
 // liveSeen — the slot's handshake according to the agent's live data, and
@@ -520,9 +529,12 @@ func (m *accountsManager) step(ctx context.Context) bool {
 		m.c.log.Info("connection manager: controller replica role", "leader", lead.leader, "note", leaderNote(lead).String())
 	}
 	m.lead, m.leadAt = lead, now
-	// Upstreams removed from accounts.servers are forgotten.
+	// Upstreams removed from accounts.servers are forgotten, unless they are
+	// leaving (their slots are being released, leaving.go).
+	leaving := m.markLeaving(acc, now)
 	for up := range m.servers {
-		if !slices.ContainsFunc(acc.Servers, func(s AgentServer) bool { return s.Upstream == up }) {
+		if !slices.ContainsFunc(acc.Servers, func(s AgentServer) bool { return s.Upstream == up }) &&
+			!slices.ContainsFunc(leaving, func(s AgentServer) bool { return s.Upstream == up }) {
 			delete(m.servers, up)
 			delete(m.conns, up)
 			delete(m.trust, up)
@@ -532,7 +544,10 @@ func (m *accountsManager) step(ctx context.Context) bool {
 
 	var wg sync.WaitGroup
 	for _, srv := range acc.Servers {
-		wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, lead.leader, in) })
+		wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, false, lead.leader, in) })
+	}
+	for _, srv := range leaving {
+		wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, true, lead.leader, in) })
 	}
 	wg.Wait()
 	m.mu.Lock()
@@ -740,8 +755,9 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	}
 }
 
-// syncServer — reconciliation with one agent.
-func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Accounts, srv AgentServer, leader bool, in accInput) {
+// syncServer — reconciliation with one agent; leaving — the server is
+// leaving (accounts.leaving): its slots are released, nothing is registered.
+func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Accounts, srv AgentServer, leaving, leader bool, in accInput) {
 	spec := m.spec(acc, srv)
 	sit := serverSituation(acc, srv, spec)
 	m.mu.Lock()
@@ -753,6 +769,9 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	if !wait && acc.Decommission {
 		st.decomTried = true
+	}
+	if !wait && leaving {
+		st.leaveTried = true
 	}
 	m.mu.Unlock()
 	if wait {
@@ -786,7 +805,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	err = doList()
 	// Decommission registers nothing, a join included: a key the agent does
 	// not know holds no slots there.
-	if err != nil && leader && !acc.Decommission && m.tryJoin(ctx, acc, srv, cl, call, st, err) {
+	if err != nil && leader && !acc.Decommission && !leaving && m.tryJoin(ctx, acc, srv, cl, call, st, err) {
 		// The agent has just registered this controller: go on at once.
 		m.op(srv.Upstream, accOpList, err)
 		err = doList()
@@ -801,7 +820,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		awaiting := st.refusal != "" && !st.held && !srv.Held && srv.JoinTokenFile == ""
 		next := st.nextTry
 		m.mu.Unlock()
-		if awaiting && leader && !acc.Decommission {
+		if awaiting && leader && !acc.Decommission && !leaving {
 			m.tellAwaiting(ctx, acc, srv, in, next)
 		}
 		return
@@ -900,6 +919,10 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 
 	if acc.Decommission {
 		m.decommission(ctx, acc, srv, cl, call, leader, st, places)
+		return
+	}
+	if leaving {
+		m.leave(ctx, acc, srv, cl, call, leader, st, places, in)
 		return
 	}
 
@@ -1540,6 +1563,7 @@ func (m *accountsManager) view() accountsView {
 		cp := *s
 		cp.places = slices.Clone(s.places)
 		cp.live = maps.Clone(s.live)
+		cp.leaveUsers = slices.Clone(s.leaveUsers)
 		cp.orphans = make(map[string]*orphanState, len(s.orphans))
 		for n, o := range s.orphans {
 			oc := *o

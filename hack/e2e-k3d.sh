@@ -53,6 +53,9 @@
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
+#               then removed from the object: its slots at the second agent
+#               released within the bound, SlotsReleasing and SlotsReleased
+#               naming it, no Warning event, verdict ok throughout;
 #   multi     - a second Egress with the same name in e2e-b (daemonset mode) and
 #               a second one in e2e-a: independent objects, kubectl get egress
 #               -A, the node-reader binding lists every controller;
@@ -1108,6 +1111,35 @@ if has addserver; then
   wait_for 60 "$NS/add: ServerIntroduced event" event_seen $NS add ServerIntroduced
   verdict_is $NS add 2/2 || fail "$NS/add after vpn-2 came up: $(jp $NS add '{.status.verdict} {.status.reason}')"
   [ "$(warnings $NS add)" = "$BEFORE" ] || fail "Warning events while vpn-2 was added: $(warnings $NS add)"
+  # Removing the server releases the cluster's slots at its agent (#43):
+  # the instances drop vpn-2 when the kubelet refreshes their file (up to
+  # ~90 s), the controller then releases the slots; the object stays ok.
+  slots2() { docker exec e2e-awg2 bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk 'NR>1{print $1}' | grep -c "^$CL_ADD/" || true; }
+  [ "$(slots2)" = 2 ] || fail "$CL_ADD: $(slots2) slots at the second agent before the removal, expected 2"
+  log "vpn-2 removed from $NS/add: its slots at the second agent are released"
+  K -n $NS patch egress add --type json -p '[{"op":"test","path":"/spec/servers/1/name","value":"vpn-2"},{"op":"remove","path":"/spec/servers/1"}]'
+  wait_for 60 "$NS/add: SlotsReleasing event" event_seen $NS add SlotsReleasing
+  [ "$(jp $NS add '{.status.peers.leaving[0].server}')" = vpn-2 ] || fail "vpn-2 not in status.peers.leaving: $(jp $NS add '{.status.peers}')"
+  # Every check of the wait also looks at the verdict: ok throughout (the
+  # wait stops at the first other one, which then fails the step).
+  NOT_OK=""
+  released2() {
+    if ! verdict_is $NS add 2/2; then
+      NOT_OK=$(jp $NS add '{.status.verdict} {.status.ready} {.status.reason} {.status.message}')
+      return 0
+    fi
+    [ "$(slots2)" = 0 ] && event_seen $NS add SlotsReleased
+  }
+  wait_for 240 "$NS/add: the slots of $CL_ADD at the second agent released, SlotsReleased" released2
+  [ -z "$NOT_OK" ] || fail "$NS/add not ok while vpn-2 was being removed: $NOT_OK"
+  for r in SlotsReleasing SlotsReleased; do
+    msg=$(K -n $NS get events --field-selector "involvedObject.name=add,reason=$r" -o jsonpath='{.items[0].message}')
+    [[ "$msg" == *vpn-2* ]] || fail "$r event does not name vpn-2: $msg"
+    echo "  $r: $msg"
+  done
+  [ -z "$(jp $NS add '{.status.peers.leaving}')" ] || fail "vpn-2 still in status.peers.leaving: $(jp $NS add '{.status.peers.leaving}')"
+  verdict_is $NS add 2/2 || fail "$NS/add after vpn-2 was removed: $(jp $NS add '{.status.verdict} {.status.reason}')"
+  [ "$(warnings $NS add)" = "$BEFORE" ] || fail "Warning events while vpn-2 was removed: $(warnings $NS add)"
   K -n $NS delete egress add --timeout=120s
   docker rm -f e2e-awg2 >/dev/null
 fi

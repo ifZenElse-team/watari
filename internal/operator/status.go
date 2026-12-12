@@ -92,6 +92,15 @@ type engineReport struct {
 		Decommissioned        bool   `json:"decommissioned"`
 		DecommissionRemaining int    `json:"decommission_remaining"`
 		DecommissionText      string `json:"decommission_text"`
+		// Leaving: servers taken out whose slots are being released (a
+		// 1.9.0 controller; null from an older one).
+		Leaving []struct {
+			Upstream string `json:"upstream"`
+			Slots    int    `json:"slots"`
+			Released bool   `json:"released"`
+			Outcome  string `json:"outcome"`
+			Text     string `json:"text"`
+		} `json:"leaving"`
 	} `json:"accounts"`
 	Scaling struct {
 		Mode      string `json:"mode"`
@@ -605,6 +614,9 @@ func atTarget(st *v1.EgressStatus) bool {
 	}
 	if c.Pending != nil && c.Pending.BlockedBy != blockedDryRun {
 		return false // accepted and waiting: the change comes by itself
+	}
+	if st.Peers != nil && len(st.Peers.Leaving) > 0 {
+		return false // the slots of a removed server are being released
 	}
 	return st.Verdict == "ok" && !st.Changing && c.Ready >= want && c.Total == c.Desired
 }

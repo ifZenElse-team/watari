@@ -2292,6 +2292,7 @@ registration).
 | `client_cert_not_after`, `client_cert_self_signed`, `client_cert_error` | time / null, bool, string | the expiry of its own certificate, whether it is self-signed, a file read error |
 | `agents_ca` | bool | an agents' CA is set (`tls.ca_file`) |
 | `server_pins_file` | object / null | the fingerprints file (`null` — not set): `path`, `ok` (the last read succeeded), `loaded`, `loaded_at`, `upstreams` (upstreams in the file), `error`, `error_at` (an invalid file is not applied — the previous fingerprints stay in effect) |
+| `leaving` | array; `[]` when none, `null` without the `accounts` block (absent from a controller older than 1.9.0) | servers taken out of the egress whose slots are being released (`accounts.leaving`, written by the operator; [Planned operations](#planned-operations), `server_removed`): `upstream`, `agent`, `since` (when it was taken out), `reachable`, `slots` (the cluster's slots there by the last list), `instances` (instances that still report the upstream: the release waits for them, at most 3 minutes from `since`), `released` (nothing of the cluster is left there that this controller can release: the operator drops the entry), `outcome` (`released`; `not_client` — the agent does not know the controller's key; `never_held` — it does not answer and the cluster has never had a slot there; `shared_agent` — the agent is the agent of a server in `servers`, a renamed server, whose slots these are; empty while it goes on), `text` |
 
 `upstreams[].agent` — the server's bannin agent (`null` — it is not in `accounts.servers`):
 
@@ -2628,7 +2629,7 @@ accounts:                      # managed connections; no block = observation onl
     key_file: /etc/watari-controller/peers-tls/tls.key
     ca_file: /etc/watari-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
     server_pins_file: ""       # file "upstream: [sha256:…]": fingerprints of the agents' keys, re-read on the fly
-  servers:                     # at least one is required
+  servers:                     # at least one is required, unless leaving has one (the last server taken out)
     - upstream: vpn-1          # upstream name on the instances
       agent: "https://vpn-1.example.net:7443"
       server_name: ""          # name in the agent's certificate for CA verification; "" = from agent
@@ -2648,7 +2649,13 @@ accounts:                      # managed connections; no block = observation onl
   label: ""                    # slot label on the agent
   decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
                                # (/status accounts.decommissioned) when every agent has released them, refuses the key
-                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held)
+                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held);
+                               # the leaving servers are released with the rest
+  leaving: []                  # servers taken out of the egress (the operator writes them): the fields of servers[]
+                               # (no join) and since (RFC 3339, when it was taken out). Nothing is registered or renewed
+                               # there; once no instance reports the upstream (at most 3m after since) every slot of the
+                               # cluster there is released; /status accounts.leaving. An upstream also in servers (added
+                               # back) is a server again; an agent of a server in servers (renamed) releases nothing
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
   listen: ":8080"              # a separate port
@@ -3775,6 +3782,7 @@ state of the StatefulSet, pods and nodes from the API:
 | a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
 | a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); only while some other tunnel is healthy. Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it. Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
+| a **server taken out** of the egress: its slots are being released | the server is in `accounts.leaving` (the operator writes it when the server is removed from the object) and its agent may still hold slots of the cluster | none of its own: the release waits for the instances to stop reporting the upstream, at most 3 min from the removal; the operator drops the entry after `spec.deletion.timeout` (5 min) | `server_removed` "vpn-3 is being removed (40s): vpn-3: 3 slots to release once the instances stop using the server (still reported by egress-0; at most 2m20s more)"; `accounts.leaving[]`. The server is no longer in `upstreams` (its tunnel is not judged); released — over (the operator writes `SlotsReleased`) |
 
 **Verdict.** Within the time limit and while the other instances are
 healthy: `ok`, `changing: true`, note `planned_change`;
@@ -3857,7 +3865,7 @@ maintenance, disappearance, a free node), `rollout` (a rollout), `manual`
 |---|---|---|
 | `enabled`, `note` | bool, string | planned changes are recognized (a `scaling` block and fresh API data); why not |
 | `changing` | bool | = the top-level `changing` |
-| `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
+| `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`, `server_added`, `server_removed`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
 | `waiting[]` | object | accepted, not started yet: a change of the number of instances that waits (at most one; the leader's plan on a follower). The fields of `changes[]` plus `blocked_by` (the code of `scaling.plan.blocked_by`) and `not_before` (when known); `text`: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)", "… (on the way to 1)" for a scale-down of several steps, "…: not done — …" for a dry run. It does not make `changing` true and is not a `planned_change` note (the `scaling_pending` note tells it) |
 | `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. One line per instance: a scale-up or a rollout is listed as its instances' `instance_started` / `instance_updated`, a scale-down as `instance_stopped` (and `slots_removed`). Kept in the memory of the controller replicas: it starts empty after they restart |
 | `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries — the leader releases the slots — completed with the follower's own: a change the leader has not seen, because it restarted or took over after it, is still listed) |

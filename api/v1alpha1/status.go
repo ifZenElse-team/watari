@@ -130,10 +130,26 @@ type PeersStatus struct {
 	LimitWarnings []PeersLimitWarning `json:"limitWarnings,omitempty"`
 	// Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
 	SlotsHeldAt []string `json:"slotsHeldAt,omitempty"`
+	// Servers removed from spec.servers whose slots of this cluster the controller is releasing at their bannin agents: what it needs to reach the agent (no longer in the spec) is kept here until the release is reported or spec.deletion.timeout has passed since the removal. Absent when no server is leaving.
+	Leaving []PeersLeaving `json:"leaving,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.
 	Servers int32 `json:"servers"`
+}
+
+// PeersLeaving is a server removed from spec.servers whose slots are being released at its bannin agent.
+type PeersLeaving struct {
+	// Server (the former spec.servers[].name).
+	Server string `json:"server" egress:"required"`
+	// URL of its bannin agent (the former agent.url).
+	AgentURL string `json:"agentURL" egress:"required"`
+	// Name in the agent's certificate (the former agent.serverName).
+	ServerName string `json:"serverName,omitempty"`
+	// Fingerprints of the agent's public key (the former agent.pins), public values: the agent is verified by them and by spec.peers.caSecretRef, if set.
+	Pins []string `json:"pins,omitempty"`
+	// When the server was removed (RFC 3339).
+	Since string `json:"since" egress:"required"`
 }
 
 // PeersRefusal is a bannin agent that refuses slots of this cluster for one cause.

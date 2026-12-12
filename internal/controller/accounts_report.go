@@ -238,6 +238,10 @@ type AccountsInfo struct {
 	DecommissionRemaining int    `json:"decommission_remaining"`
 	Decommissioned        bool   `json:"decommissioned"`
 	DecommissionText      string `json:"decommission_text"`
+	// Leaving — servers taken out of the egress whose slots are being
+	// released (accounts.leaving, leaving.go); [] when there are none, null
+	// without the accounts block. Additions only.
+	Leaving []LeavingInfo `json:"leaving"`
 }
 
 // PinsFileInfo — accounts.server_pins_file: the state of the fingerprint file.
@@ -797,7 +801,8 @@ func accOpText(op string) i18n.Message {
 func applyDecommission(info *AccountsInfo, acc *Accounts, v accountsView, l i18n.Lang) {
 	info.Decommission = true
 	done, released, waiting, errs, skipped := true, 0, 0, []string{}, []i18n.Message{}
-	for _, srv := range acc.Servers {
+	all := acc.decomServers()
+	for _, srv := range all {
 		st, ok := v.servers[srv.Upstream]
 		listed := ok && !v.decomSince.IsZero() && !st.decomAt.Before(v.decomSince)
 		failed := ok && !listed && st.decomTried && st.lastErr != nil
@@ -836,10 +841,10 @@ func applyDecommission(info *AccountsInfo, acc *Accounts, v accountsView, l i18n
 	info.Decommissioned = done
 	switch {
 	case done && len(skipped) == 0:
-		info.DecommissionText = i18n.T(l, "accounts.decommission.done", "cluster", acc.Cluster, "servers", len(acc.Servers))
+		info.DecommissionText = i18n.T(l, "accounts.decommission.done", "cluster", acc.Cluster, "servers", len(all))
 	case done:
 		info.DecommissionText = i18n.T(l, "accounts.decommission.done_skipped", "cluster", acc.Cluster,
-			"released", released, "servers", len(acc.Servers), "skipped", i18n.Join(l, skipped, "; "))
+			"released", released, "servers", len(all), "skipped", i18n.Join(l, skipped, "; "))
 	default:
 		info.DecommissionText = i18n.T(l, "accounts.decommission.progress",
 			"cluster", acc.Cluster, "remaining", info.DecommissionRemaining, "waiting", waiting, "errors", decomErrs(errs))

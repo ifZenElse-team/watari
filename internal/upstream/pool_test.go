@@ -492,8 +492,15 @@ func TestDestinationErrorsNotBlamedOnTunnel(t *testing.T) {
 	if p.Retries() != 1 {
 		t.Errorf("a tunnel failure must be retried through another one: %d", p.Retries())
 	}
-	if st := statusOf(p, "a"); st.ConnectionsFailed != 1 || st.LastErrorKind != upstream.ErrKindConnect {
-		t.Errorf("tunnel failure not counted: %+v", st)
+	// Both tunnels count the failure, and each asks for an extra probe
+	// (through a failing tunnel it fails too). The probe runs concurrently
+	// and its failure becomes last_error as soon as it ends, so the test
+	// waits for that observable effect instead of racing it.
+	for _, name := range []string{"a", "b"} {
+		waitFor(t, name+": the extra probe after the failure", func() bool { return statusOf(p, name).ProbesFailed >= 1 })
+		if st := statusOf(p, name); st.ConnectionsFailed != 1 || st.LastErrorKind != upstream.ErrKindProbe {
+			t.Errorf("%s: tunnel failure not counted: %+v", name, st)
+		}
 	}
 }
 

@@ -305,6 +305,9 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
 </article>
 {{end}}
 </div>{{else}}<p class="empty">{{t "ui.servers.none"}}</p>{{end}}
+{{with .Rep.Accounts.Leaving}}<h3 id="h-leaving">{{t "ui.servers.leaving"}}</h3>
+<p class="sub">{{t "ui.servers.leaving_note"}}</p>
+<ul class="plain small">{{range .}}<li id="l-{{.Upstream}}">{{if .Released}}<span class="badge s-ok"><span aria-hidden="true">✓</span> {{t "ui.servers.leaving_released"}}</span>{{else}}<span class="badge s-info"><span aria-hidden="true">⟳</span> {{t "ui.servers.leaving_releasing"}}</span>{{end}} <strong>{{.Upstream}}</strong> <code>{{.Agent}}</code>{{if .Since}} <span class="sub">· {{t "ui.servers.leaving_since" "at" (ago .Since)}}</span>{{end}} — {{.Text}}</li>{{end}}</ul>{{end}}
 {{end}}
 
 {{define "sec-instances"}}
