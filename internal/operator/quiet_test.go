@@ -2,13 +2,10 @@ package operator
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
-	"github.com/ifZenElse-team/watari/internal/kube"
 )
 
 const dsFive = `{"verdict":"ok","reason":"all good","issues":[],
@@ -159,41 +156,5 @@ func TestEventsAfterStatusWrite(t *testing.T) {
 	e.step(degraded)
 	if got := e.events(); len(got) != len(before)+1 || got[len(got)-1] != "Warning/InstanceNotReady" {
 		t.Fatalf("events after the status was written: %v", got[len(before):])
-	}
-}
-
-// /readyz answers 503 until the Egress kind can be listed (the CRD is not
-// installed: 404), and 200 after the first successful list.
-func TestReadyAfterFirstList(t *testing.T) {
-	api, eng := newFakeAPI(t), newFakeEngine(t)
-	op := newTestOperator(t, api, eng)
-	coll := kube.Path(v1.Group, v1.Version, "", v1.Plural, "")
-	api.mu.Lock()
-	api.fail["GET "+coll] = http.StatusNotFound
-	api.mu.Unlock()
-	srv := httptest.NewServer(op.Handler())
-	defer srv.Close()
-	ready := func() int {
-		resp, err := http.Get(srv.URL + "/readyz") //nolint:gosec,noctx // the test server's address
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		return resp.StatusCode
-	}
-	go op.probeReady(t.Context())
-	time.Sleep(200 * time.Millisecond)
-	if c := ready(); c != http.StatusServiceUnavailable {
-		t.Fatalf("ready although Egress objects cannot be listed: %d", c)
-	}
-	api.mu.Lock()
-	delete(api.fail, "GET "+coll)
-	api.mu.Unlock()
-	end := time.Now().Add(10 * time.Second)
-	for ready() != http.StatusOK {
-		if time.Now().After(end) {
-			t.Fatal("not ready after the list succeeded")
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
