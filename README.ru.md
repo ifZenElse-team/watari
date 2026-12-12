@@ -271,6 +271,11 @@ API оператора — `v1alpha1`. Тексты для людей — на �
 контроллера, `spec.language: ru` объекта или `lang: ru` чарта; запрос —
 `?lang=` или `Accept-Language`); подробно — [docs/operator.ru.md](docs/operator.ru.md#языки).
 
+Безопасность: см. [SECURITY.md](SECURITY.md) (на английском) — об
+уязвимостях сообщают закрыто, через GitHub
+([Report a vulnerability](https://github.com/ifZenElse-team/watari/security/advisories/new)),
+а не в открытых issue.
+
 ## Лицензия
 
 MIT, см. [LICENSE](LICENSE). Лицензии сторонних модулей —

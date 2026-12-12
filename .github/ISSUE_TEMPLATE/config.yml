@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ifZenElse-team/watari/security/advisories/new
+    about: Report vulnerabilities privately through GitHub (see SECURITY.md), not in a public issue.

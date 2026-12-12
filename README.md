@@ -272,6 +272,11 @@ instance and controller configs, `spec.language: ru` in the object or
 `lang: ru` in the chart; per request: `?lang=` or `Accept-Language`); see
 [docs/operator.md](docs/operator.md#languages).
 
+Security: see [SECURITY.md](SECURITY.md) — vulnerabilities are reported
+privately through GitHub
+([Report a vulnerability](https://github.com/ifZenElse-team/watari/security/advisories/new)),
+not in public issues.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). Licenses of third-party modules are in
