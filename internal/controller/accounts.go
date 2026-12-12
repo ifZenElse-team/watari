@@ -93,6 +93,9 @@ type accountsManager struct {
 	cliCert  clientCertInfo          // the controller's own key pair (fingerprint, expiry)
 	// decomSince — since when accounts.decommission has been in effect (zero — not in effect).
 	decomSince time.Time
+	// noAwaiting — instances ("name@version") that do not take the
+	// awaiting-registration word (older than 1.9.0, accounts_awaiting.go).
+	noAwaiting map[string]bool
 }
 
 // infoRefresh — the server information (GET /v1/server: agent version, lease
@@ -791,6 +794,16 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	if err != nil {
 		m.joinWaiting(srv, st, err)
 		m.serverErr(st, acc, sit, accOpList, err)
+		m.mu.Lock()
+		// The same condition as the awaiting_registration issue
+		// (accounts_report.go): the agent refuses a cluster that has never
+		// held a slot there, and no join token registers it.
+		awaiting := st.refusal != "" && !st.held && !srv.Held && srv.JoinTokenFile == ""
+		next := st.nextTry
+		m.mu.Unlock()
+		if awaiting && leader && !acc.Decommission {
+			m.tellAwaiting(ctx, acc, srv, in, next)
+		}
 		return
 	}
 	m.op(srv.Upstream, accOpList, nil)

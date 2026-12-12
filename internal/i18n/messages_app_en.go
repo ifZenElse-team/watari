@@ -152,6 +152,7 @@ func init() {
 		"app.params.not_managed":      "the upstream uses a key file (key_source: file)",
 		"app.params.body_read":        "the body was not read or is larger than 64 KB",
 		"app.params.body_json":        "the body did not parse as JSON",
+		"app.params.awaiting_body":    "the body needs public_key and a positive for_seconds",
 
 		// Command line: flags and usage.
 		"cli.flags_usage":        "Usage of {cmd}:",

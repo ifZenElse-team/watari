@@ -496,6 +496,10 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
 - адрес места, маскировка, keepalive от подменённого отправителя — это только
   отказ в обслуживании этого выхода (выход перестанет быть исправным; проба
   это покажет, остальные выходы работают);
+- `PUT /v1/tunnels/{выход}/awaiting` от подменённого отправителя может лишь
+  придержать оповещение об ожидании этого выхода (не больше часа на запрос);
+  туннель, состояние и `/status` не меняются, ожидание по-прежнему видно в
+  `managed.state` и в отчёте контроллера;
 - DNS той стороны из параметров применяется, **только если не задан
   `tunnels.dns`**. Если задан — подмена DNS не проходит. Если нет — тот, кто
   дошёл до служебного порта, читает `/status` копии (публичный ключ, место,
@@ -804,6 +808,20 @@ watari controller -check -config controller.yaml      # по каждому се
 Заголовок `X-Watari-Controller` (имя копии контроллера) — справочно, в
 `managed.params_from` и журнал.
 
+`PUT /v1/tunnels/{выход}/awaiting` (с 1.9.0): контроллер сообщает, что
+кластер ждёт регистрации у агента этого выхода (заметка
+`awaiting_registration`: агент, у которого кластер ни разу не держал места,
+не пускает его). Тело `{"public_key": "<текущий ключ копии>", "for_seconds":
+<n>}` (не больше часа); ответ `200 {"result": "accepted"}`, ошибки — как
+выше (`key_mismatch` для чужого ключа). Ведущий шлёт его ждущим копиям этого
+сервера при каждой попытке у агента — на время до следующей попытки с
+запасом. Пока сообщение действует, копия не шлёт оповещение об ожидании
+(`managed.alert_after`) и считает ожидание от последнего сообщения: когда
+регистрация сделана и контроллер перестал это говорить, ожидание, которое
+всё ещё длится `managed.alert_after`, оповещается как обычно. У копии старше
+1.9.0 такой ручки нет (404): контроллер спрашивает её один раз (на копию и
+версию), и она оповещает об ожидании как раньше.
+
 ### `/status` копии: новые поля
 
 | Поле | Что |
@@ -811,7 +829,7 @@ watari controller -check -config controller.yaml      # по каждому се
 | `upstreams[].key_source` | `file` или `managed` |
 | `upstreams[].config_file` | у `managed` — `""` |
 | `upstreams[].server.source` | у `managed` — `managed` (адрес из параметров агента) или `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (DNS той стороны из применённых параметров, список; туннель использует его, только если не задан `tunnels.dns`), `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
+| `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (DNS той стороны из применённых параметров, список; туннель использует его, только если не задан `tunnels.dns`), `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`, `awaiting_registration_until` (с 1.9.0; пока контроллер говорит, что кластер ждёт регистрации у агента: до этого времени оповещения об ожидании нет). В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
 
 Метрики копии: `watari_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `watari_managed_waiting{upstream}` (1 — ждёт параметров). Оповещение:
@@ -1164,6 +1182,7 @@ SOCKS5), `response_header_ms` (обычный HTTP) и `end` (причина, т
 | `/status` | JSON: экземпляр, готовность, правило, по каждому выходу — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, байты туннеля и полезные, соединения (активные, всего, неудачные), пробы, сервер и фактический выход; последнее перечитывание; оповещения (хранилище по конфигурации и используемое, очередь); нода. Без секретов (ниже) |
 | `/metrics` | метрики в формате Prometheus; их же отдаёт порт метрик (ниже) |
 | `PUT /v1/tunnels/{выход}` | параметры управляемого выхода от контроллера (см. «Управляемые подключения») |
+| `PUT /v1/tunnels/{выход}/awaiting` | сообщение контроллера, что кластер ждёт регистрации у агента: оповещения об ожидании пока нет (с 1.9.0) |
 
 **Порт метрик** (`listen.metrics`, по умолчанию выключен). Служебный порт
 без аутентификации и принимает параметры туннелей, поэтому в кластере он

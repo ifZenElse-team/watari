@@ -150,6 +150,7 @@ func init() {
 		"app.params.not_managed":      "выход на файле ключа (key_source: file)",
 		"app.params.body_read":        "тело не прочитано или больше 64 КБ",
 		"app.params.body_json":        "тело не разобрано как JSON",
+		"app.params.awaiting_body":    "в теле нужны public_key и положительное for_seconds",
 
 		// Command line: flags and usage.
 		"cli.flags_usage":        "Использование {cmd}:",

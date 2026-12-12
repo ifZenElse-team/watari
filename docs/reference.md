@@ -526,6 +526,10 @@ no new secrets in the instance pod:
 - a slot address, obfuscation or keepalive from a spoofed sender is only a
   denial of service for this upstream (the upstream stops being healthy; the
   probe shows it, the other upstreams work);
+- `PUT /v1/tunnels/{upstream}/awaiting` from a spoofed sender can only hold
+  back the waiting notification of that upstream (for at most an hour per
+  request); the tunnel, the state and `/status` are not touched, and the
+  wait still shows in `managed.state` and the controller's report;
 - the far-side DNS from the parameters is applied **only if `tunnels.dns` is
   not set**. With it set, substituting DNS does not work. Without it, whoever
   reaches the service port can read the instance's `/status` (public key,
@@ -854,6 +858,21 @@ the background (at once, without waiting for `reload.interval`). Errors are
 The `X-Watari-Controller` header (the controller replica's name) is for
 reference only, it goes to `managed.params_from` and the log.
 
+`PUT /v1/tunnels/{upstream}/awaiting` (since 1.9.0): the controller says the
+cluster awaits its registration at the upstream's agent (the
+`awaiting_registration` note: an agent at which the cluster has never held
+a slot refuses it). Body `{"public_key": "<the instance's current key>",
+"for_seconds": <n>}` (at most an hour); answer `200 {"result": "accepted"}`,
+errors as above (`key_mismatch` for another key). The leader sends it to the
+waiting instances of that server at every attempt at the agent, for the time
+until the next attempt plus a margin. While the word holds the instance
+sends no waiting notification (`managed.alert_after`), and it counts the
+wait from the last word: once the registration is made and the controller
+stops saying it, a wait that still lasts `managed.alert_after` is notified
+as usual. An instance older than 1.9.0 has no such endpoint (404): the
+controller asks it once (per instance and version) and it notifies the wait
+as before.
+
 ### Instance `/status`: new fields
 
 | Field | What |
@@ -861,7 +880,7 @@ reference only, it goes to `managed.params_from` and the log.
 | `upstreams[].key_source` | `file` or `managed` |
 | `upstreams[].config_file` | `""` for `managed` |
 | `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
+| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`, `awaiting_registration_until` (since 1.9.0; while the controller says the cluster awaits its registration at the agent: no waiting notification until then). `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
 
 Instance metrics: `watari_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `watari_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
@@ -1231,6 +1250,7 @@ has `kind`, `basis`, `value`, `baseline`, `text`.
 | `/status` | JSON: instance, readiness, policy, for each upstream — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, tunnel and payload bytes, connections (active, total, failed), probes, server and exit; the last reload; notifications (configured and active store, queue); node. No secrets (below). Texts in the language of `?lang=` / `Accept-Language`, otherwise the instance language |
 | `/metrics` | metrics in Prometheus format; also served on the metrics port (below) |
 | `PUT /v1/tunnels/{upstream}` | parameters of a managed upstream from the controller (see [Managed connections](#managed-connections)) |
+| `PUT /v1/tunnels/{upstream}/awaiting` | the controller's word that the cluster awaits its registration at the agent: no waiting notification meanwhile (since 1.9.0) |
 
 **Metrics port** (`listen.metrics`, off by default). The service port has no
 authentication and accepts tunnel parameters, so in a cluster it is open

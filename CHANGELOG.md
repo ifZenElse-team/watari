@@ -254,6 +254,14 @@ only gain fields.
   `SecretCreated`, `VerdictDegraded`, `SlotsReleasing`, `SlotsReleased` and
   others; it now has a table of every event reason the operator writes
   (type and when), and a test keeps it complete against the source.
+- An object waiting for its registration at an agent still got one
+  instance-side `managed_waiting` notification after `managed.alert_after`:
+  the instance cannot know the agent refuses the cluster. The leader now
+  tells the waiting instances so (`PUT /v1/tunnels/{upstream}/awaiting`, an
+  additive endpoint; the instance shows it as
+  `managed.awaiting_registration_until`), and they hold the notification
+  while it is said, counting the wait from the last word. Instances of
+  1.8.0 have no such endpoint and notify as before.
 
 ## v1.8.0 — 2026-12-12
 
