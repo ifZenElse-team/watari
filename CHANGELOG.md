@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Added
+
+- **An operator replica that is not ready says why.** `/readyz` answers 503
+  with every watch scope (all namespaces, or a namespace of `watch.mode:
+  own`/`list`) whose `Egress` objects it has not listed yet and the last
+  error, in the request language; the log has one `WARN` line per scope and
+  change of the error, and an `INFO` line when the replica becomes ready.
+  A scope once listed is not listed again while the others are retried.
+- **`hack/e2e-k3d.sh` keeps evidence of a failed run** in `diag/` of its
+  work directory (nodes, pods, `describe` and logs of every pod outside
+  `kube-system`, current and previous, events by time, `helm list -A`, the
+  `Egress` objects, the bannin agent log); the e2e workflow uploads it as
+  the artifact `e2e-diag`.
+
 ## v1.8.0-rc.11 — 2026-12-12
 
 ### Changed

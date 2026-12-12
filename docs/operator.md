@@ -1559,6 +1559,17 @@ replicas): its alert and agent communication must work when the Kubernetes
 API is unavailable, and all leader actions are idempotent or protected by
 `resourceVersion`.
 
+**Readiness.** Every operator replica, the leader or not, is ready
+(`/readyz` 200) after it has listed the `Egress` kind once in every watch
+scope (all namespaces, or each namespace of `watch.mode: own`/`list`) on its
+own; leadership does not change it, and a ready replica stays ready. A scope
+that cannot be listed yet (the CRD is not installed, the Role of a watched
+namespace does not exist yet) is retried with a pause of 1 s doubling up to
+15 s, so a replica is ready at most about 15 s after the list becomes
+possible; the scopes already listed are not listed again. While not ready,
+`/readyz` answers 503 with each scope not listed yet and its last error, and
+the log has one `WARN` line per scope and change of the error.
+
 **Server-side apply with `force`**: the operator owns the fields it sets; an
 object of the same name that does not belong to the Egress (created by hand,
 by another tool or by a file-based installation) is never taken over
@@ -1684,6 +1695,14 @@ binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
 hand, `.github/workflows/e2e.yml`.
+
+When a step fails, the script collects the evidence before the cluster is
+deleted into `diag/` of its work directory (printed at the end and kept
+even without `E2E_KEEP`): nodes and pods of all namespaces, `describe` and
+logs (current and previous) of the operator, controller and instance pods,
+the events of all namespaces by time, `helm list -A`, the `Egress` objects as
+YAML and the bannin agent log of the VPN server container. The workflow
+uploads it as the artifact `e2e-diag`.
 
 ## Limitations
 

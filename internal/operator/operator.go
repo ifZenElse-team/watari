@@ -114,6 +114,17 @@ type Operator struct {
 	metrics *metrics
 	ready   chan struct{}
 	elector *kube.Elector
+
+	// Readiness (probeReady): listed holds the watch scopes this replica has
+	// listed at least once, listErr the last error of each scope not listed
+	// yet (nil: not tried yet). They are this replica's own and do not depend
+	// on leadership: resetTerm does not touch them, and once every scope is
+	// listed the replica stays ready.
+	readyMu sync.Mutex
+	listed  map[string]bool
+	listErr map[string]error
+	// wait sleeps between readiness attempts (tests replace it).
+	wait func(context.Context, time.Duration)
 }
 
 // egState is what the operator remembers about an object between
@@ -174,7 +185,8 @@ func New(kc *kube.Client, opt Options) *Operator {
 		http:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second},
 		state: map[string]*egState{}, cache: map[string]*v1.Egress{}, synced: map[string]bool{},
 		queue: make(chan string, 1024), pending: map[string]bool{}, running: map[string]bool{},
-		metrics: m, ready: make(chan struct{})}
+		metrics: m, ready: make(chan struct{}),
+		listed: map[string]bool{}, listErr: map[string]error{}, wait: sleep}
 }
 
 func key(ns, name string) string { return ns + "/" + name }
@@ -318,47 +330,109 @@ func (o *Operator) Run(ctx context.Context) error {
 	return nil
 }
 
+// readyBackoffMax caps the pause between readiness attempts: a replica
+// becomes ready at most this long (plus the requests) after the Egress kind
+// can be listed in every watch scope.
+const readyBackoffMax = 15 * time.Second
+
 // probeReady makes the replica ready after the first successful list of the
 // Egress kind in every watch scope: an operator that cannot work at all (the
 // CRD is not installed, no permission to list) stays not ready, so
 // `helm install --wait` and the Deployment status show it. Every replica
-// probes, the leader or not.
+// probes, the leader or not, on its own (the leader's watch and its "listed"
+// marks are not used). A scope once listed is not listed again; the others
+// are retried with a backoff of 1 s doubling up to readyBackoffMax. Every
+// scope that fails is logged once per change of its error; /readyz tells
+// the same.
 func (o *Operator) probeReady(ctx context.Context) {
+	start := time.Now()
 	backoff := time.Second
-	said := false
+	said := map[string]string{} // scope -> the error last logged
 	for ctx.Err() == nil {
-		var err error
+		left := 0
 		for _, scope := range o.scopes() {
+			o.readyMu.Lock()
+			done := o.listed[scope]
+			o.readyMu.Unlock()
+			if done {
+				continue
+			}
 			var list struct {
 				Kind string `json:"kind"`
 			}
-			if err = o.kc.Request(ctx, http.MethodGet, kube.Path(v1.Group, v1.Version, scope, v1.Plural, ""), url.Values{"limit": {"1"}}, "", nil, &list); err != nil {
-				break
+			err := o.kc.Request(ctx, http.MethodGet, kube.Path(v1.Group, v1.Version, scope, v1.Plural, ""), url.Values{"limit": {"1"}}, "", nil, &list)
+			if ctx.Err() != nil {
+				return
+			}
+			o.readyMu.Lock()
+			if err == nil {
+				o.listed[scope] = true
+				delete(o.listErr, scope)
+			} else {
+				o.listErr[scope] = err
+			}
+			o.readyMu.Unlock()
+			if err == nil {
+				if _, failed := said[scope]; failed {
+					o.log.Info("Egress objects listed in watch scope", "namespace", cmp.Or(scope, "*"))
+				}
+				continue
+			}
+			left++
+			if said[scope] != err.Error() {
+				said[scope] = err.Error()
+				o.log.Warn("not ready: Egress objects of a watch scope cannot be listed (CRD not installed, or no permission yet?), will retry",
+					"namespace", cmp.Or(scope, "*"), "error", err)
 			}
 		}
-		if err == nil {
+		if left == 0 {
 			close(o.ready)
+			o.log.Info("ready: Egress objects listed in every watch scope", "scopes", len(o.scopes()), "after", time.Since(start).Round(time.Millisecond).String())
 			return
 		}
-		if !said && ctx.Err() == nil {
-			said = true
-			o.log.Warn("not ready: Egress objects cannot be listed (is the CRD installed?), will retry", "error", err)
-		}
-		sleep(ctx, backoff)
-		backoff = min(backoff*2, 15*time.Second)
+		o.wait(ctx, backoff)
+		backoff = min(backoff*2, readyBackoffMax)
 	}
+}
+
+// notReady is the /readyz text of a replica that is not ready yet, in
+// language l: every watch scope not listed yet with its last error.
+func (o *Operator) notReady(l i18n.Lang) string {
+	o.readyMu.Lock()
+	defer o.readyMu.Unlock()
+	var b strings.Builder
+	for _, scope := range o.scopes() {
+		if o.listed[scope] {
+			continue
+		}
+		where := i18n.M("op.readyz.scope_all")
+		if scope != "" {
+			where = i18n.M("op.readyz.scope_ns", "namespace", scope)
+		}
+		if err := o.listErr[scope]; err != nil {
+			b.WriteString(i18n.T(l, "op.readyz.not_listed", "scope", where, "error", err))
+		} else {
+			b.WriteString(i18n.T(l, "op.readyz.not_tried", "scope", where))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 // Handler serves /healthz, /readyz and /metrics.
 func (o *Operator) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-o.ready:
 			_, _ = w.Write([]byte("ok\n"))
 		default:
+			l := i18n.FromRequest(r, o.opt.Lang)
+			i18n.SetHeaders(w, l, false)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(o.notReady(l)))
 		}
 	})
 	mux.Handle("GET /metrics", promhttp.HandlerFor(o.metrics.reg, promhttp.HandlerOpts{}))
@@ -437,7 +511,8 @@ func (o *Operator) lead(ctx context.Context) {
 }
 
 // resetTerm forgets what a previous leadership term of this process knew
-// about the set of objects: the cache and its "listed" marks, the queued
+// about the set of objects: the cache and its "listed" marks (those of the
+// leader's watch, not the readiness ones of probeReady), the queued
 // keys and the peers clusters claimed in memory. Another replica led in
 // between, so a decision (the peers cluster conflict check first of all)
 // taken from them would be taken from stale data.

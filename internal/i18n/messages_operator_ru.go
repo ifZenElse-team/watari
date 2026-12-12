@@ -72,5 +72,11 @@ func init() {
 		"op.flag.kube_ca_file":                  "центр API-сервера; пусто — ServiceAccount пода",
 		"op.flag.lang":                          "язык условий, событий и status.message и spec.language по умолчанию: en | ru",
 		"op.flag.log_level":                     "debug | info | warn | error",
+
+		// /readyz копии, которая ещё не готова.
+		"op.readyz.not_listed": "не готов: {scope}: список объектов Egress пока не получен: {error}",
+		"op.readyz.not_tried":  "не готов: {scope}: список объектов Egress ещё не получен (идёт первая попытка)",
+		"op.readyz.scope_all":  "все namespace",
+		"op.readyz.scope_ns":   "namespace {namespace}",
 	})
 }

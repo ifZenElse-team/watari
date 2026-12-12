@@ -74,5 +74,11 @@ func init() {
 		"op.flag.kube_ca_file":                  "API server CA; empty: the pod's ServiceAccount",
 		"op.flag.lang":                          "language of conditions, events and status.message, and the default spec.language: en | ru",
 		"op.flag.log_level":                     "debug | info | warn | error",
+
+		// /readyz of a replica that is not ready yet.
+		"op.readyz.not_listed": "not ready: {scope}: Egress objects cannot be listed yet: {error}",
+		"op.readyz.not_tried":  "not ready: {scope}: Egress objects not listed yet (the first attempt is in progress)",
+		"op.readyz.scope_all":  "all namespaces",
+		"op.readyz.scope_ns":   "namespace {namespace}",
 	})
 }
