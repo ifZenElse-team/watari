@@ -1,32 +1,15 @@
 # Security policy
 
-## Supported versions
+## Supported versions and reporting a vulnerability
 
-Security fixes are made for the latest minor release. Please upgrade to the
-latest release before reporting, if possible.
-
-## Reporting a vulnerability
-
-Please report vulnerabilities **privately**, not in public issues, through
-GitHub private vulnerability reporting of the repository:
-
-- <https://github.com/ifZenElse-team/watari/security/advisories/new>
-  (the "Report a vulnerability" button on the repository's Security tab).
-
-The report is visible only to you and the maintainers.
-
-Include, as far as you can:
-
-- the affected version (`bannin version`) and the `tls.mode` in use;
-- a description of the issue and its impact;
-- steps to reproduce or a proof of concept;
-- any logs (please remove private keys, PSKs and other secrets);
-- whether you would like to be credited.
-
-We aim to acknowledge a report within a few working days, agree on a fix and
-a disclosure date with you, and publish a fixed release together with an
-advisory. Please give us reasonable time to fix the issue before public
-disclosure.
+The agent is released together with watari and follows the project's
+policy: [SECURITY.md](../SECURITY.md) — supported versions, what to
+include and what to expect. In short: report it **privately** through
+GitHub private vulnerability reporting of the repository (the "Report a
+vulnerability" button on the Security tab, or
+<https://github.com/ifZenElse-team/watari/security/advisories/new>), never in
+a public issue. For the agent, add `bannin version` and the `tls.mode` in
+use.
 
 ## Deployment requirements (read before exposing the agent)
 

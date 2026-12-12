@@ -1,11 +1,41 @@
 # Security
 
+## Supported versions
+
+Security fixes are made in the latest release (from 1.8.0 on); release
+candidates and earlier versions are not fixed. Please check that the issue
+is still there in the latest release, if you can.
+
 ## Reporting a vulnerability
 
-Do not disclose a vulnerability in a public issue. Send the project owner a
-private message (the address is on the project page of the hosting
-platform); you will get an answer within a week. The latest released version
-is supported.
+Report vulnerabilities **privately** through GitHub private vulnerability
+reporting of this repository — this covers the operator, the controller,
+the instances, the Helm chart and the bannin agent:
+
+- the "Report a vulnerability" button on the repository's
+  [Security tab](https://github.com/ifZenElse-team/watari/security), or
+  directly <https://github.com/ifZenElse-team/watari/security/advisories/new>.
+
+The report is visible only to you and the maintainers. **Do not** open a
+public issue, pull request or discussion for a vulnerability, and do not
+publish details before a fixed release is out.
+
+Include, as far as you can:
+
+- the affected version (`watari -version`, the chart version, `bannin
+  version`) and how it is installed (chart values that matter, `watch.mode`,
+  whether the NetworkPolicies and admission policies are in force; for the
+  agent, `tls.mode`);
+- a description of the issue and its impact;
+- steps to reproduce or a proof of concept;
+- logs or status output, with private keys, PSKs, tokens, passwords and
+  other secrets removed;
+- whether you would like to be credited.
+
+What you can expect: the report is acknowledged in the advisory, the fix is
+made in a release, and the advisory is published together with it,
+crediting you if you wish. There are no fixed response times; please give
+the maintainers reasonable time to fix the issue before disclosing it.
 
 ## Security model (summary)
 

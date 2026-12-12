@@ -230,11 +230,10 @@ registers. So the agent is installed and started first, **without any
 client**, and the cluster is registered at the end. Every command below is
 run on the VPN server as root.
 
-1. **Install** ([Installation details](#installation-details)). `<version>`
-   is a release without `v`, the same as the watari chart (`1.8.0`, or a
-   release candidate such as `1.8.0-rc.12`):
+1. **Install** ([Installation details](#installation-details)). `V` is the
+   release without `v`, the same as the watari chart:
    ```sh
-   V=<version>
+   V=1.8.0
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
@@ -242,7 +241,7 @@ run on the VPN server as root.
      --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
-   # a release candidate: add -p
+   # a release candidate (X.Y.Z-rc.N): add -p
    sh install.sh -S -v $V
    rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json   # no longer needed
    ```
@@ -352,12 +351,12 @@ run on the VPN server as root.
    name of its slots on this server, and the command that registers them:
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Run it with `<address>` replaced by the address the cluster connects from
    (the controller cannot know it):
    ```sh
-   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
    `-source` becomes the client's own `allowed_sources`: the agent accepts
    connections from that address, for this key only. The common
@@ -366,7 +365,7 @@ run on the VPN server as root.
    running service picks up the new file within 10 s (`systemctl reload
    bannin` applies it at once); no restart is needed. Instead of carrying the
    fingerprint here, you can issue a one-time join token with which the
-   cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1 -max-slots 2
+   cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1 -max-slots 4
    -source 198.51.100.7/32`
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
@@ -1347,7 +1346,7 @@ The cluster first, then the server, so that nothing is left behind and the
 cluster stops calling an agent that is gone:
 
 1. **In the cluster:** delete the Egress object (`kubectl -n watari delete
-   egress watari --wait`), or remove this server from its `spec.servers`.
+   egresses.watari.ifzenelse.space watari --wait`), or remove this server from its `spec.servers`.
    The controller then deletes its slots on this server through the agent,
    which must still be running and not `read_only`. Do this for every
    cluster registered here (`bannin client list`).

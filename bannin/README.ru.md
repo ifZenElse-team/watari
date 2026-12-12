@@ -220,11 +220,10 @@ English: [README.md](README.md)
 агент ставится и запускается первым, **без единого клиента**, а кластер
 регистрируется в конце. Все команды ниже выполняются на VPN-сервере от root.
 
-1. **Установка** ([Установка подробно](#установка-подробно)). `<версия>` —
-   выпуск без `v`, та же, что у чарта watari (`1.8.0` или кандидат в
-   выпуск, например `1.8.0-rc.12`):
+1. **Установка** ([Установка подробно](#установка-подробно)). `V` —
+   выпуск без `v`, тот же, что у чарта watari:
    ```sh
-   V=<версия>
+   V=1.8.0
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # сам install.sh перечислен в подписанном SHA256SUMS: проверить подпись, затем скрипт
@@ -232,7 +231,7 @@ English: [README.md](README.md)
      --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
-   # кандидат в выпуск: добавьте -p
+   # кандидат в выпуск (X.Y.Z-rc.N): добавьте -p
    sh install.sh -S -v $V
    rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json   # больше не нужны
    ```
@@ -344,12 +343,12 @@ English: [README.md](README.md)
    сервере и команда, которая их регистрирует:
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Выполните её, заменив `<address>` адресом, с которого приходит кластер
    (контроллер узнать его не может):
    ```sh
-   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
    `-source` становится собственным `allowed_sources` клиента: агент
    принимает соединения с этого адреса и только для этого ключа. Общий
@@ -358,7 +357,7 @@ English: [README.md](README.md)
    служба подхватывает новый файл за 10 с (`systemctl reload bannin` —
    сразу); перезапуск не нужен. Вместо переноса отпечатка можно выпустить
    одноразовый токен регистрации, по которому кластер зарегистрируется сам:
-   `bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32`
+   `bannin token create -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32`
    ([Регистрация кластера по токену регистрации](#регистрация-кластера-по-токену-регистрации)).
 
    Контроллер повторяет обращения к агенту с нарастающей паузой, поэтому

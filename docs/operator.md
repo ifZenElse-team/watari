@@ -81,7 +81,10 @@ only cluster-wide trace of an object is its controller's entry in the
 node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
 the operator adds it with the object and removes it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
-name is at most 40 characters (a CRD rule).
+name is at most 40 characters and is a DNS-1035 label: lowercase letters,
+digits and `-`, starting with a letter and ending with a letter or digit
+(`exit-1`, not `exit.1` or `1exit`), since the names of its Services and
+instances are derived from it (CRD rules).
 
 ## Quick start
 
@@ -333,7 +336,7 @@ applied.
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command. While a controller that has just started (an operator upgrade replaces it) has not read the StatefulSet yet, the last known phase stays; an object without one shows `unknown` — never `off`, which means "no rollouts" |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
-| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`. `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
 | `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
 | `peers.refused[]` | the servers whose agent lets the cluster in but refuses slots of some instances, one entry per server and cause: `server`, `reason` (as the `Ready` reason: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (the agent's error code), `instances`, `message` (what is wrong and the command for the server, e.g. `bannin client add -update … -max-slots 8`). Empty: no agent refuses a slot |
 | `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
@@ -535,8 +538,7 @@ is always taken as is):
 memory: once an object has a cluster, it keeps it until the object is
 recreated, whatever the default would give now — the permission to read the
 identifier appearing or being taken away, `clusterName` set later, an
-operator upgrade with another default form (upgrading a release candidate
-in place turned `watari-3fa9c1` into `watari-watari-3fa9c1`). A cluster that
+operator upgrade with another default form. A cluster that
 moved under a working controller would leave its slots at the agents under
 the old name, get no new ones under the new name (the agent client is
 registered for the old one) and release only the new name on deletion. The
@@ -1242,7 +1244,7 @@ to it, because the annotation overrides the field:
   `kubectl annotate`. GitOps tools do not remove an annotation they did not
   set, so it stays and keeps overriding `spec.rollout.promote`: the next
   version needs a new value, or remove it with `kubectl -n <ns> annotate
-  egress <name> watari.ifzenelse.space/promote-`.
+  egresses.watari.ifzenelse.space <name> watari.ifzenelse.space/promote-`.
 
 ## Permissions and threat model
 
@@ -1760,6 +1762,16 @@ object. The third needs the operator's metrics; without a leader nothing is
 reconciled, while the proxies keep working.
 
 ## Upgrades and version skew
+
+**From 1.8.0 on, a version is upgraded in place**: `helm upgrade` to a
+newer chart ([Upgrade](#upgrade)) by the rules below, and the agent on a VPN
+server by `install.sh -v <new version>` (`bannin/README.md`, "Operations").
+**1.8.0 itself is installed from scratch.** There is no upgrade path to it
+from 1.7 or earlier (another API group and other names: install 1.8.0
+beside the old version, as [Upgrade](#upgrade) describes for another API
+group) nor from a 1.8.0 release candidate (delete its objects while its
+operator runs, uninstall it ([Uninstall](#uninstall)), remove its agents,
+then install 1.8.0 and its agents anew).
 
 One image holds three programs: the operator, the controller (`watari
 controller`) and the instance. `helm upgrade` replaces the operator at once,
