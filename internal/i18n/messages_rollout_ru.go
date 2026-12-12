@@ -197,6 +197,10 @@ func init() {
 		"planned.change.cleanup":        "подключения {instances} снимаются с {upstreams}: копия остановлена штатно",
 		"planned.change.overdue":        "{text} — срок вышел ({limit}), проблемы копии снова учитываются в вердикте",
 		"planned.change.config_wait":    "новая конфигурация применяется: ждём вторую копию контроллера, {elapsed} из {wait}",
+		"planned.waiting.text":          "число копий {from} → {to}{target}: ждёт — {why}",
+		"planned.waiting.until":         "число копий {from} → {to}{target}: ждёт, не раньше {at} — {why}",
+		"planned.waiting.not_done":      "число копий {from} → {to}{target}: не делается — {why}",
+		"planned.waiting.target":        " (на пути к {desired})",
 		"planned.change.config_overdue": "новая конфигурация доехала не до всех копий контроллера за {wait} — изменения числа копий применены по конфигурации ведущей",
 		"planned.issue":                 "плановое изменение — {text}",
 	})

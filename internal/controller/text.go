@@ -157,7 +157,7 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 			fmt.Fprintf(&b, "  %s %s\n", iconWarn, w)
 		}
 	}
-	if r.Planned.Enabled && (len(r.Planned.Changes) > 0 || len(r.Planned.Recent) > 0) {
+	if r.Planned.Enabled && (len(r.Planned.Changes) > 0 || len(r.Planned.Waiting) > 0 || len(r.Planned.Recent) > 0) {
 		b.WriteString("\n" + i18n.T(l, "text.planned") + "\n")
 		for _, ch := range r.Planned.Changes {
 			mark := "⏳"
@@ -165,6 +165,9 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 				mark = iconWarn
 			}
 			fmt.Fprintf(&b, "  %s %s\n", mark, ch.Text)
+		}
+		for _, ch := range r.Planned.Waiting {
+			fmt.Fprintf(&b, "  ⏸ %s\n", ch.Text)
 		}
 		for _, e := range r.Planned.Recent {
 			fmt.Fprintf(&b, "  ✓ %s — %s\n", fmtUTC(e.At), e.Text)

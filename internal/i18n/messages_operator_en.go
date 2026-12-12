@@ -41,6 +41,8 @@ func init() {
 		"op.rollout_in_progress":    "rollout of {version}: {phase}",
 		"op.rollout_waiting":        "rollout of {version}: canary {canary} has been verified and is awaiting promotion. {hint}",
 		"op.change_in_progress":     "planned change in progress: {text}",
+		"op.scaling_postponed":      "accepted, not made yet: {text}",
+		"op.with_pending":           "{message}; {pending}",
 		"op.stable":                 "no changes",
 		"op.capacity_fits":          "the requested number of instances fits on the nodes",
 

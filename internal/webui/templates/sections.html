@@ -24,8 +24,9 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
 <h2 id="h-planned">{{t "ui.planned.title"}}</h2>
 {{if not $p.P.Enabled}}<p class="muted small">{{if $p.P.Note}}{{$p.P.Note}}{{else}}{{t "ui.planned.disabled"}}{{end}}</p>
 {{else}}
-{{if $p.Changes}}<ul class="planned">{{range $p.Changes}}<li class="planned-item s-{{.State.Class}}">{{template "badge" .State}} <span class="planned-text">{{.C.Text}}</span>
-  <span class="sub">{{t "ui.planned.initiator" "who" .Initiator}}{{if .C.Since}} · {{t "ui.common.since" "at" (at .C.Since)}}{{end}}{{if .Left}} · {{t "ui.planned.left" "left" .Left}}{{end}}{{if .C.Suppressed}} · {{t "ui.planned.suppressed" "kinds" (join .C.Suppressed)}}{{end}}</span></li>{{end}}</ul>
+{{if or $p.Changes $p.Waiting}}<ul class="planned">{{range $p.Changes}}<li class="planned-item s-{{.State.Class}}">{{template "badge" .State}} <span class="planned-text">{{.C.Text}}</span>
+  <span class="sub">{{t "ui.planned.initiator" "who" .Initiator}}{{if .C.Since}} · {{t "ui.common.since" "at" (at .C.Since)}}{{end}}{{if .Left}} · {{t "ui.planned.left" "left" .Left}}{{end}}{{if .C.Suppressed}} · {{t "ui.planned.suppressed" "kinds" (join .C.Suppressed)}}{{end}}</span></li>{{end}}{{range $p.Waiting}}<li class="planned-item s-{{.State.Class}}">{{template "badge" .State}} <span class="planned-text">{{.C.Text}}</span>
+  <span class="sub">{{t "ui.planned.initiator" "who" .Initiator}}{{if .C.Cause}} · {{.C.Cause}}{{end}}</span></li>{{end}}</ul>
 {{else}}<p class="ok-line"><span class="mark s-ok" aria-hidden="true">✓</span> {{t "ui.planned.none"}}</p>{{end}}
 <h3>{{t "ui.planned.recent"}}{{if $p.Keep}} <span class="sub">{{if $p.From}}{{t "ui.planned.recent_keep_from" "keep" $p.Keep "from" $p.From}}{{else}}{{t "ui.planned.recent_keep" "keep" $p.Keep}}{{end}}</span>{{end}}</h3>
 {{if $p.Recent}}<ol class="planned-recent">{{range $p.Recent}}<li><span class="mark s-ok" aria-hidden="true">✓</span> {{.E.Text}} <span class="sub">{{at .E.At}} · {{.Initiator}}</span></li>{{end}}</ol>

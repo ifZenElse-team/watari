@@ -23,6 +23,7 @@ const (
 	ReasonRolloutInProgress     = "RolloutInProgress"
 	ReasonRolloutWaiting        = "RolloutWaitingPromotion"
 	ReasonChangeInProgress      = "ChangeInProgress"
+	ReasonScalingPostponed      = "ScalingPostponed"
 	ReasonStable                = "Stable"
 	ReasonScalingCapacity       = "ScalingCapacity"
 	ReasonCapacityFits          = "CapacityFits"

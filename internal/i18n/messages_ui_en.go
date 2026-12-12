@@ -196,6 +196,8 @@ func init() {
 		"ui.planned.from_leader":      "from the leader controller replica and this one",
 		"ui.planned.state_running":    "in progress",
 		"ui.planned.state_overdue":    "overdue",
+		"ui.planned.state_waiting":    "waiting",
+		"ui.planned.state_not_done":   "not done",
 		"ui.planned.in_progress":      "planned change in progress",
 		"ui.planned.and_more":         "and {n} more",
 		"ui.initiator.config":         "configuration in git",

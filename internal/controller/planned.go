@@ -64,7 +64,11 @@ type PlannedInfo struct {
 	// Changing: at least one planned change is in progress within its time limit (= the top-level changing).
 	Changing bool            `json:"changing"`
 	Changes  []PlannedChange `json:"changes"` // in progress now
-	Recent   []PlannedEvent  `json:"recent"`  // completed within recent_keep, newest first
+	// Waiting: accepted, but not started yet (a change of the number of
+	// instances that waits: why in text and blocked_by, until when in
+	// not_before). It does not make changing true.
+	Waiting []PlannedChange `json:"waiting"`
+	Recent  []PlannedEvent  `json:"recent"` // completed within recent_keep, newest first
 	// RecentSource: whose recent events — self or leader (a follower shows the leader's: the leader removes the slots).
 	RecentSource      string   `json:"recent_source"`
 	StartGraceSeconds *float64 `json:"start_grace_seconds"`
@@ -92,6 +96,11 @@ type PlannedChange struct {
 	Overdue bool `json:"overdue"`
 	// Suppressed: issues[] codes not raised because of this change (within the time limit).
 	Suppressed []string `json:"suppressed"`
+	// BlockedBy, NotBefore (planned.waiting only): why the change waits
+	// (the code of scaling.plan.blocked_by) and the earliest time it can be
+	// made, when known (null otherwise).
+	BlockedBy string     `json:"blocked_by,omitempty"`
+	NotBefore *time.Time `json:"not_before,omitempty"`
 }
 
 // PlannedEvent is a completed planned change. The leader's events travel to
@@ -285,6 +294,7 @@ func causeOf(in scaleInput, p *scalePlan) (i18n.Message, string) {
 			}
 			return i18n.M("planned.cause.fewer_nodes", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
 		}
+		p.ByCount = true
 		if sc.fromEgress() {
 			return i18n.M("planned.cause.count_egress", "setting", sc.setting("count"), "count", sc.Count), InitConfig
 		}
@@ -952,7 +962,14 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 	now := in.now
 	l := cmp.Or(in.lang, i18n.Default)
 	pi := &rep.Planned
-	pi.Changes, pi.Recent, pi.RecentSource = []PlannedChange{}, []PlannedEvent{}, SourceSelf
+	pi.Changes, pi.Waiting, pi.Recent, pi.RecentSource = []PlannedChange{}, []PlannedChange{}, []PlannedEvent{}, SourceSelf
+	if rep.Scaling.Enabled {
+		// The plan is the leader's on a follower: its reason is the one
+		// that matters.
+		if ch, ok := waitingChange(l, rep.Scaling.Plan, rep.Scaling.Desired); ok {
+			pi.Waiting = append(pi.Waiting, ch)
+		}
+	}
 	if !ps.enabled {
 		pi.Note = i18n.T(l, "planned.note.disabled")
 		return

@@ -200,6 +200,10 @@ func init() {
 		"planned.change.cleanup":        "connections of {instances} are being removed from {upstreams}: the instance stopped normally",
 		"planned.change.overdue":        "{text} — time limit exceeded ({limit}), the instance's problems count in the verdict again",
 		"planned.change.config_wait":    "new configuration being applied: waiting for the second controller replica, {elapsed} of {wait}",
+		"planned.waiting.text":          "instance count {from} → {to}{target}: waiting — {why}",
+		"planned.waiting.until":         "instance count {from} → {to}{target}: waiting, not earlier than {at} — {why}",
+		"planned.waiting.not_done":      "instance count {from} → {to}{target}: not done — {why}",
+		"planned.waiting.target":        " (on the way to {desired})",
 		"planned.change.config_overdue": "the new configuration did not reach all controller replicas within {wait} — instance count changes were applied per the leader's configuration",
 		"planned.issue":                 "planned change — {text}",
 	})

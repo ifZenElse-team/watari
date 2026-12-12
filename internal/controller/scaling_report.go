@@ -273,6 +273,17 @@ type ScalingPlan struct {
 	ConfigWait       string         `json:"config_wait"`
 	ConfigWaitCode   string         `json:"config_wait_code,omitempty"`
 	ConfigWaitParams map[string]any `json:"config_wait_params,omitempty"`
+	// Waiting: why the change waits, for people (one sentence per
+	// blocked_by code, the setting named as the person knows it); "" when
+	// nothing waits. NotBefore: the earliest time it can be made, when that
+	// is known in advance (change_interval); null otherwise.
+	Waiting       string         `json:"waiting"`
+	WaitingCode   string         `json:"waiting_code,omitempty"`
+	WaitingParams map[string]any `json:"waiting_params,omitempty"`
+	NotBefore     *time.Time     `json:"not_before"`
+	// Manual: the count was edited after the previous change, so
+	// change_interval does not apply to this change.
+	Manual bool `json:"manual"`
 }
 
 // localized re-renders the plan's texts in l from their codes (a plan
@@ -282,6 +293,7 @@ func (p ScalingPlan) localized(l i18n.Lang) ScalingPlan {
 	p.BlockedText = relayText(l, p.BlockedTextCode, p.BlockedTextParams, p.BlockedText)
 	p.Cause = relayText(l, p.CauseCode, p.CauseParams, p.Cause)
 	p.ConfigWait = relayText(l, p.ConfigWaitCode, p.ConfigWaitParams, p.ConfigWait)
+	p.Waiting = relayText(l, p.WaitingCode, p.WaitingParams, p.Waiting)
 	return p
 }
 
@@ -564,7 +576,7 @@ func applyScaling(rep *Report, in buildInput) {
 	}
 	info.Rollout = ScalingRollout{InProgress: p.Rollout, Text: p.rolloutText().In(l)}
 	pl := ScalingPlan{Action: p.Action, Replacement: p.Replacement, NextAllowed: ptrTime(p.NextAllowed), LastChange: ptrTime(p.LastChange),
-		Initiator: p.Initiator}
+		Initiator: p.Initiator, Manual: p.Manual}
 	pl.Reason, pl.ReasonCode, pl.ReasonParams = wireText(l, p.Reason)
 	pl.Cause, pl.CauseCode, pl.CauseParams = wireText(l, p.Cause)
 	pl.ConfigWait, pl.ConfigWaitCode, pl.ConfigWaitParams = wireText(l, p.ConfigWait)
@@ -582,6 +594,10 @@ func applyScaling(rep *Report, in buildInput) {
 		pl.Blocked, pl.BlockedBy, blockedText = true, p.Blocked, p.BlockedText
 	}
 	pl.BlockedText, pl.BlockedTextCode, pl.BlockedTextParams = wireText(l, blockedText)
+	if p.Action != ScaleNone && pl.Blocked {
+		pl.Waiting, pl.WaitingCode, pl.WaitingParams = wireText(l, waitingWhy(sc, pl.BlockedBy))
+		pl.NotBefore = ptrTime(waitingNotBefore(&p, pl.BlockedBy))
+	}
 	info.Plan, info.PlanSource = pl, SourceSelf
 	actions := v.actions
 	info.ActionsSource = in.leadSource()

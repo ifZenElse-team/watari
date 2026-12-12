@@ -251,7 +251,7 @@ spec:
                       minimum: 0
                       maximum: 3600
                     changeInterval:
-                      description: At most one change of the number of instances per this interval.
+                      description: 'At most one change of the number of instances per this interval: it damps changes nobody asked for one by one (node capacity, the further steps of a scale-down); an edit of count is acted on at once.'
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 2m
@@ -1073,6 +1073,27 @@ spec:
                       description: Instances ready.
                       type: integer
                       format: int32
+                    pending:
+                      description: A change of the number of instances that is accepted but waits (the controller's reason and, when known, the time); absent when nothing waits.
+                      type: object
+                      properties:
+                        from:
+                          description: Number of instances now.
+                          type: integer
+                          format: int32
+                        to:
+                          description: Number of instances after this step (a scale-down goes one instance at a time).
+                          type: integer
+                          format: int32
+                        blockedBy:
+                          description: 'Why it waits: the controller''s code (scaling.plan.blocked_by: interval, converging, rollout, not_ready, verdict, config_wait, dry_run, ...).'
+                          type: string
+                        notBefore:
+                          description: Not earlier than this time (RFC 3339), when known in advance (spec.copies.changeInterval); empty otherwise.
+                          type: string
+                        message:
+                          description: The change, why it waits and until when, in the operator's language.
+                          type: string
                 ready:
                   description: '"ready/requested" for kubectl get: "3/4" while fewer instances are ready than were asked for (including the ones the nodes cannot take, see copies.requested).'
                   type: string
