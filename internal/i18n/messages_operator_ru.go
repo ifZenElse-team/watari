@@ -10,7 +10,7 @@ func init() {
 		"op.invalid_spec":       "spec не принят: {error}",
 		"op.apply_failed":       "{kind} {name} не применён: {error}",
 		"op.owned_by_other":     "{kind} {name} уже принадлежит другому объекту ({owner}) — не трогаю; переименуйте Egress или удалите объект",
-		"op.adopt_failed":       "приём объекта прежней установки",
+		"op.not_owned":          "{kind} {name} уже есть и не принадлежит этому объекту — не трогаю; переименуйте Egress или удалите объект",
 		"op.rbac.role_mismatch": "RoleBinding {name} ссылается на {have}, а не на роль контроллера {want} (оператор не меняет и не удаляет RoleBinding) — удалите его, оператор создаст заново",
 		"op.peers_conflict":     "кластер мест peers {cluster} уже занят объектом Egress {other} через общий агент {agent}: контроллеры удаляли бы места друг друга, поэтому этот объект не применяется. Задайте здесь другой spec.peers.cluster (и разрешите его агенту) или уберите общий сервер",
 
@@ -25,7 +25,6 @@ func init() {
 		"op.spec.language":                "{field}: язык {lang} не поддерживается (есть: en, ru)",
 
 		// Events.
-		"op.adopted":              "{kind} {name} прежней установки взят под управление",
 		"op.secret_created":       "создан Secret {name}: {what}",
 		"op.secret.ui_session":    "ui session",
 		"op.agent_joined":         "сервер {server}: агент bannin зарегистрировал этот кластер по токену регистрации",

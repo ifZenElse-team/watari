@@ -15,7 +15,6 @@ const (
 	ReasonInvalidSpec           = "InvalidSpec"
 	ReasonApplyFailed           = "ApplyFailed"
 	ReasonOwnedByOther          = "OwnedByOther"
-	ReasonAdoptedObject         = "AdoptedObject"
 	ReasonSecretCreated         = "SecretCreated"
 	ReasonClientKeyGenerated    = "ClientKeyGenerated"
 	ReasonControllerUnreachable = "ControllerUnreachable"

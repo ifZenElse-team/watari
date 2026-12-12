@@ -163,8 +163,7 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		}
 	}
 	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
-	// is used (this is how the operator takes over the objects of a previous
-	// installation); objects owned by someone else are left alone.
+	// is used; objects that do not belong to this Egress are left alone.
 	var sts, dep existing
 	for _, it := range []struct {
 		group, res, name string
@@ -183,8 +182,8 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		if err != nil {
 			return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", it.kind, "name", it.name, "error", err)
 		}
-		if own, uid := ex.owner(); own != "" && uid != eg.Metadata.UID {
-			return in, ReasonOwnedByOther, i18n.M("op.owned_by_other", "kind", it.kind, "name", it.name, "owner", own)
+		if own, uid := ex.owner(); uid != eg.Metadata.UID {
+			return in, ReasonOwnedByOther, notOwned(it.kind, it.name, own)
 		}
 		if ex.Spec.Selector != nil && len(ex.Spec.Selector.MatchLabels) > 0 {
 			*it.sel = ex.Spec.Selector.MatchLabels
@@ -376,15 +375,8 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	case err != nil:
 		return err
 	default:
-		own, uid := ex.owner()
-		if own != "" && uid != eg.Metadata.UID {
-			return &ownedByOtherError{msg: i18n.M("op.owned_by_other", "kind", d.kind(), "name", d.name, "owner", own)}
-		}
-		if own == "" {
-			if err := o.adopt(ctx, path, d); err != nil {
-				return i18n.Wrap(err, "op.adopt_failed")
-			}
-			o.event(ctx, eg, "Normal", ReasonAdoptedObject, i18n.M("op.adopted", "kind", d.kind(), "name", d.name))
+		if own, uid := ex.owner(); uid != eg.Metadata.UID {
+			return &ownedByOtherError{msg: notOwned(d.kind(), d.name, own)}
 		}
 	}
 	if err := o.kc.Apply(ctx, path, d.body, nil); err != nil {
@@ -399,38 +391,15 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	return nil
 }
 
-// adopt replaces an object of a previous installation (with no owner)
-// entirely with the desired one (PUT with resourceVersion) and resets field
-// ownership (managedFields: [{}]): otherwise fields set by the previous
-// manager (GitOps, kubectl) that the operator does not set would stay in the
-// object forever (extra volumes in the template, minAvailable next to
-// maxUnavailable in a PDB). What must not change or is not owned by the
-// operator is kept: the StatefulSet's spec.replicas, the Service addresses.
-func (o *Operator) adopt(ctx context.Context, path string, d desired) error {
-	var cur obj
-	if err := o.kc.Get(ctx, path, &cur); err != nil {
-		return err
+// notOwned is the message for an object of the name the operator would use
+// that does not belong to the Egress: owned by another object (owner
+// "Kind/name") or by nothing (created by hand or by another tool). The
+// operator never takes such an object over.
+func notOwned(kind, name, owner string) i18n.Message {
+	if owner == "" {
+		return i18n.M("op.not_owned", "kind", kind, "name", name)
 	}
-	body := clone(d.body)
-	md := body["metadata"].(obj)
-	cmd, _ := cur["metadata"].(map[string]any)
-	md["resourceVersion"] = cmd["resourceVersion"]
-	md["managedFields"] = []obj{{}}
-	cspec, _ := cur["spec"].(map[string]any)
-	spec, _ := body["spec"].(map[string]any)
-	switch d.kind() {
-	case "StatefulSet":
-		if r, ok := cspec["replicas"]; ok {
-			spec["replicas"] = r
-		}
-	case "Service":
-		for _, k := range []string{"clusterIP", "clusterIPs", "ipFamilies", "ipFamilyPolicy"} {
-			if v, ok := cspec[k]; ok {
-				spec[k] = v
-			}
-		}
-	}
-	return o.kc.Request(ctx, http.MethodPut, path, nil, "", body, nil)
+	return i18n.M("op.owned_by_other", "kind", kind, "name", name, "owner", owner)
 }
 
 // clone is a deep copy of an object through JSON.

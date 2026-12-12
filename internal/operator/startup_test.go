@@ -89,7 +89,7 @@ func (e *startEnv) events() []string {
 		typ, _ := ev["type"].(string)
 		reason, _ := ev["reason"].(string)
 		switch reason {
-		case ReasonSecretCreated, ReasonClientKeyGenerated, ReasonAdoptedObject, ReasonReconciled:
+		case ReasonSecretCreated, ReasonClientKeyGenerated, ReasonReconciled:
 			continue
 		}
 		out = append(out, typ+"/"+reason)
