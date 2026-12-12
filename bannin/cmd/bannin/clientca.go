@@ -47,7 +47,7 @@ func unusedClientCA(configPath string, cfg *config.Config) string {
 		}
 	}
 	for _, p := range cands {
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() { // #nosec G703 -- paths from the config the administrator gave
 			return p
 		}
 	}
