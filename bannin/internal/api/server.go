@@ -51,6 +51,7 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 		return nil, err
 	}
 	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log)}
+	srv.rejects.admitted = func(a netip.Addr) bool { return srv.conf().SourceAllowed(a) || srv.joinAdmits(a) }
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)
 	srv.lim.Store(newLimiter(cfg.Limits.RequestsPerMinute, cfg.Limits.Burst))

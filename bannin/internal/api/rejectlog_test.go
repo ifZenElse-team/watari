@@ -19,8 +19,10 @@ func TestRejectLogIsBounded(t *testing.T) {
 	scheduled := 0
 	l := newRejectLog(slog.New(slog.NewJSONHandler(&buf, nil)))
 	l.after = func(_ time.Duration, f func()) { scheduled++; flush = f }
+	clock := time.Date(2026, 12, 12, 10, 0, 5, 0, time.UTC)
+	l.now = func() time.Time { return clock }
 	count := func(msg string) int { return strings.Count(buf.String(), msg) }
-	const first, summary = `"msg":"rejected: source address not allowed"`, "more connections without a record"
+	const first, summary = `"msg":"rejected: source address not allowed"`, "further connections in this period, not logged one by one"
 
 	one := netip.MustParseAddr("198.51.100.7")
 	for i := range 1000 {
@@ -41,8 +43,12 @@ func TestRejectLogIsBounded(t *testing.T) {
 	if scheduled != 1 || count(summary) != 0 {
 		t.Fatalf("scheduled %d, summaries %d", scheduled, count(summary))
 	}
+	clock = clock.Add(time.Minute)
 	flush()
-	want := fmt.Sprintf(`"connections":%d,"sources":%d,"period":"1m0s"`, 1000+600-rejectLoggedSources, 1+256)
+	// 999 more from the first address; 2 from each of the 9 other logged
+	// addresses less their logged one, 2 from each of the 247 others.
+	want := fmt.Sprintf(`"connections":%d,"sources":%d,"from":"2026-12-12T10:00:05Z","to":"2026-12-12T10:01:05Z"`,
+		1000+600-rejectLoggedSources, 1+256)
 	if count(summary) != 1 || !strings.Contains(buf.String(), want) {
 		t.Fatalf("summary: want %s in\n%s", want, buf.String()[strings.LastIndex(buf.String(), "{"):])
 	}
@@ -55,5 +61,37 @@ func TestRejectLogIsBounded(t *testing.T) {
 	flush()
 	if count(summary) != 0 {
 		t.Fatal("a summary without suppressed connections")
+	}
+}
+
+// Connections refused before the address was admitted (a client registered
+// with -source in the same period) are not summarised as if they were fresh
+// refusals; the others still are.
+func TestRejectLogSkipsAddressesAdmittedSince(t *testing.T) {
+	var buf bytes.Buffer
+	var flush func()
+	l := newRejectLog(slog.New(slog.NewJSONHandler(&buf, nil)))
+	l.after = func(_ time.Duration, f func()) { flush = f }
+	admitted := map[netip.Addr]bool{}
+	l.admitted = func(a netip.Addr) bool { return admitted[a] }
+	const summary = "not logged one by one"
+
+	cluster, scanner := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")
+	for i := range 3 {
+		l.reject(fmt.Sprintf("198.51.100.7:%d", 1024+i), cluster)
+	}
+	admitted[cluster] = true // bannin client add -source 198.51.100.7/32, applied
+	flush()
+	if strings.Contains(buf.String(), summary) {
+		t.Fatalf("a summary of refusals of an address admitted since:\n%s", buf.String())
+	}
+
+	for i := range 3 {
+		l.reject(fmt.Sprintf("203.0.113.9:%d", 1024+i), scanner)
+		l.reject(fmt.Sprintf("[::ffff:198.51.100.7]:%d", 2048+i), netip.AddrFrom16(cluster.As16()))
+	}
+	flush()
+	if !strings.Contains(buf.String(), summary) || !strings.Contains(buf.String(), `"connections":2,"sources":1`) {
+		t.Fatalf("the summary of the address still refused:\n%s", buf.String())
 	}
 }

@@ -23,24 +23,36 @@ const (
 // rejectLog writes the log of connections closed by the source filter: the
 // first connection of an address within a period is a record of its own (for
 // at most rejectLoggedSources addresses), everything else is counted and
-// reported once at the end of the period. The metric
+// reported once at the end of the period, with the times the period covers.
+// Connections from an address that the config admits by the end of the
+// period (a client registered in the meantime) are left out of the summary:
+// they were refused before the change, and the summary would read as a fresh
+// refusal of a client that already works. The metric
 // bannin_rejected_total{reason="source"} still counts every connection.
 type rejectLog struct {
 	log    *slog.Logger
 	window time.Duration
 	// after schedules the end of a period (time.AfterFunc; replaced in tests).
 	after func(time.Duration, func())
+	// now is the clock (replaced in tests).
+	now func() time.Time
+	// admitted reports whether the current config admits an address; nil —
+	// nothing is admitted.
+	admitted func(netip.Addr) bool
 
-	mu         sync.Mutex
-	open       bool // a period is running
-	seen       map[netip.Addr]struct{}
-	untracked  int // connections of addresses beyond rejectTrackedSources
-	logged     int // records written in this period
-	suppressed int // connections without a record in this period
+	mu    sync.Mutex
+	open  bool      // a period is running
+	start time.Time // when the period started (its first refused connection)
+	// seen holds, per address of this period, the connections without a
+	// record of their own.
+	seen      map[netip.Addr]int
+	untracked int // connections of addresses beyond rejectTrackedSources
+	logged    int // records written in this period
 }
 
 func newRejectLog(log *slog.Logger) *rejectLog {
-	return &rejectLog{log: log, window: rejectWindow, after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
+	return &rejectLog{log: log, window: rejectWindow, now: time.Now,
+		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) }}
 }
 
 // reject records one closed connection. remote is the address as the
@@ -50,22 +62,21 @@ func (l *rejectLog) reject(remote string, addr netip.Addr) {
 	addr = addr.Unmap()
 	l.mu.Lock()
 	if !l.open {
-		l.open, l.seen = true, map[netip.Addr]struct{}{}
+		l.open, l.start, l.seen = true, l.now(), map[netip.Addr]int{}
 		l.after(l.window, l.flush)
 	}
-	_, known := l.seen[addr]
+	n, known := l.seen[addr]
+	first := !known && l.logged < rejectLoggedSources
 	switch {
+	case first:
+		l.logged++
+		l.seen[addr] = 0
 	case known:
+		l.seen[addr] = n + 1
 	case len(l.seen) < rejectTrackedSources:
-		l.seen[addr] = struct{}{}
+		l.seen[addr] = 1
 	default:
 		l.untracked++
-	}
-	first := !known && l.logged < rejectLoggedSources
-	if first {
-		l.logged++
-	} else {
-		l.suppressed++
 	}
 	l.mu.Unlock()
 	if first {
@@ -73,19 +84,31 @@ func (l *rejectLog) reject(remote string, addr netip.Addr) {
 	}
 }
 
-// flush ends the period: one summary record when some connections had no
-// record of their own.
+// flush ends the period: one summary record of the connections that had no
+// record of their own, unless there are none (or all of them came from
+// addresses admitted by now).
 func (l *rejectLog) flush() {
 	l.mu.Lock()
-	suppressed, sources, more := l.suppressed, len(l.seen), l.untracked > 0
-	l.open, l.seen, l.untracked, l.logged, l.suppressed = false, nil, 0, 0, 0
+	seen, untracked, start := l.seen, l.untracked, l.start
+	l.open, l.seen, l.untracked, l.logged = false, nil, 0, 0
+	admitted := l.admitted
 	l.mu.Unlock()
-	if suppressed == 0 {
+	connections, sources := untracked, 0
+	for a, n := range seen {
+		if n == 0 || (admitted != nil && admitted(a)) {
+			continue
+		}
+		connections += n
+		sources++
+	}
+	if connections == 0 {
 		return
 	}
-	args := []any{"connections", suppressed, "sources", sources, "period", l.window.String()}
-	if more {
+	end := l.now()
+	args := []any{"connections", connections, "sources", sources,
+		"from", start.UTC().Format(time.RFC3339), "to", end.UTC().Format(time.RFC3339)}
+	if untracked > 0 {
 		args = append(args, "sources_at_least", true)
 	}
-	l.log.Warn("rejected: source address not allowed: more connections without a record of their own", args...)
+	l.log.Warn("rejected: source address not allowed: further connections in this period, not logged one by one", args...)
 }
