@@ -1,4 +1,35 @@
 ---
+# Source: watari/templates/extras.yaml
+# Ingress only: the service port (metrics and the kubelet probes) from
+# networkPolicy.metricsFrom (empty: from everyone), nothing else. Egress is
+# deliberately not restricted: the operator must reach the API server, and
+# whether a NetworkPolicy sees the kubernetes Service address (443) or the
+# endpoint behind it (often a host-network address on port 6443) depends on
+# the CNI (Cilium does not match the API server by ipBlock at all), so an
+# egress rule that is right everywhere cannot be written here
+# (docs/operator.md, "The operator NetworkPolicy").
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: 9090, protocol: TCP}
+---
 # Source: watari/templates/deployment.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -1843,3 +1874,356 @@ spec:
             httpGet: {path: /healthz, port: metrics}
             periodSeconds: 20
             failureThreshold: 3
+---
+# Source: watari/templates/extras.yaml
+# The controller may create and change only the instances' DaemonSet: with
+# the owner annotation and the set label, and with a pod template held to
+# the same rules as the instances' StatefulSet: no host namespaces, hostPath,
+# privileged or init containers, no privilege escalation, added
+# capabilities, procMount or Unconfined profiles, no ServiceAccount token
+# (docs/operator.md, "Permissions and threat model"). A controller is a
+# ServiceAccount named <Egress>-controller (watari-controller of a
+# file-based installation) that holds the marker verb of the controller role
+# on egresses and may not delete namespaces: the name alone is common
+# (other software has *-controller accounts), the marker alone is held by
+# every administrator with all verbs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: watari-operator-controller-daemonsets
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [daemonsets]
+  matchConditions:
+    - name: from-watari-controller
+      expression: >-
+        request.userInfo.username.matches('^system:serviceaccount:[^:]+:[^:]+-controller$') &&
+        authorizer.group('watari.ifzenelse.space').resource('egresses').namespace(request.namespace).check('watari-controller').allowed() &&
+        !authorizer.group('').resource('namespaces').check('delete').allowed()
+  variables:
+    - name: t
+      expression: object.spec.template.spec
+  validations:
+    - expression: >-
+        has(object.metadata.annotations) && object.metadata.annotations[?'watari.ifzenelse.space/owner'].orValue('') == 'watari-controller' &&
+        object.spec.selector.matchLabels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
+        object.spec.template.metadata.labels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
+        object.metadata.name.endsWith('-node')
+      message: the watari controller may only manage DaemonSets of watari instances
+    - expression: >-
+        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
+        !(has(variables.t.hostPID) && variables.t.hostPID) &&
+        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
+        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
+        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
+      message: watari pod templates may not use host namespaces, hostPath volumes or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)
+      message: watari pod templates may not have privileged containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: watari pods may not use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
+        (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
+      message: watari instances run without a ServiceAccount token
+---
+# Source: watari/templates/extras.yaml
+# The operator (its ServiceAccount only) may create, change and delete only
+# its own objects, and not in admissionPolicy.deniedNamespaces (and, with
+# admissionPolicy.namespaceLabel, only in namespaces with that label). No
+# parameter resources on purpose: parameters are resolved before
+# matchConditions, so a "namespace must contain an Egress" binding would
+# deny everyone's requests in the other namespaces. What RBAC cannot express
+# is split by resource (each policy type-checks against its own kinds):
+# objects - the label and the Egress owner on every object; pods - pod
+# templates without host namespaces, hostPath, privileged or init
+# containers, privilege escalation, added capabilities, procMount or
+# Unconfined profiles, the controller Deployment as its own ServiceAccount,
+# the instances without a token; secrets - the tls and Opaque types only (not
+# service-account-token); rolebindings - one controller ServiceAccount of
+# the same name bound to the controller role.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: watari-operator-operator-objects
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [configmaps, services, secrets, serviceaccounts]
+      - apiGroups: ["apps"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [statefulsets, deployments]
+      - apiGroups: ["policy"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [poddisruptionbudgets]
+      - apiGroups: ["networking.k8s.io"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networkpolicies]
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: from-watari-operator
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
+  variables:
+    - name: o
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+  validations:
+    - expression: >-
+        !(request.namespace in ['kube-system','kube-public','kube-node-lease'])
+      message: the watari operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
+    # The label is not required of Services: spec.proxy.service.labels of
+    # the object are written onto the proxy Service after the operator's
+    # own labels and may replace app.kubernetes.io/managed-by. The owner,
+    # which ties the object to an Egress and to the garbage collector, is
+    # required of every kind.
+    - expression: >-
+        (request.resource.resource == 'services' ||
+        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator') &&
+        has(variables.o.metadata.ownerReferences) &&
+        variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == 'watari.ifzenelse.space/v1alpha1' && has(r.controller) && r.controller)
+      message: the watari operator may only manage objects it owns (an Egress owner, and the label app.kubernetes.io/managed-by=watari-operator except on Services)
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: watari-operator-operator-pods
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [statefulsets, deployments]
+  matchConditions:
+    - name: from-watari-operator
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
+  variables:
+    - name: t
+      expression: object.spec.template.spec
+  validations:
+    - expression: >-
+        !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
+        !(has(variables.t.hostPID) && variables.t.hostPID) &&
+        !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
+        (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
+        (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
+      message: watari pod templates may not use host namespaces, hostPath volumes or init containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)
+      message: watari pod templates may not have privileged containers
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || (
+        !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
+        !(has(c.securityContext.capabilities) && has(c.securityContext.capabilities.add) && size(c.securityContext.capabilities.add) > 0) &&
+        !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
+        !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
+      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        (!has(variables.t.securityContext) || (
+        !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
+        !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
+        (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
+        k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
+      message: watari pods may not use Unconfined seccomp or AppArmor profiles
+    - expression: >-
+        request.resource.resource != 'deployments' ||
+        (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
+        variables.t.serviceAccountName == object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-') + '-controller')
+      message: the egress controller Deployment must run as its own ServiceAccount (<Egress>-controller)
+    - expression: >-
+        request.resource.resource != 'statefulsets' ||
+        (has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
+        (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default'))
+      message: watari instances run without a ServiceAccount token
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: watari-operator-operator-secrets
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [secrets]
+  matchConditions:
+    - name: from-watari-operator
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
+  validations:
+    - expression: object.type in ['kubernetes.io/tls', 'Opaque']
+      message: the watari operator may only create Secrets of the kubernetes.io/tls and Opaque types
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: watari-operator-operator-rolebindings
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["rbac.authorization.k8s.io"]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [rolebindings]
+  matchConditions:
+    - name: from-watari-operator
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
+  validations:
+    - expression: >-
+        object.roleRef.name == 'watari-operator-controller' && object.metadata.name.endsWith('-controller') &&
+        size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
+        object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == object.metadata.namespace
+      message: the watari operator may only bind a controller ServiceAccount of the same name to the controller role
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: watari-operator-controller-daemonsets
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  policyName: watari-operator-controller-daemonsets
+  validationActions: ["Warn","Audit"]
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: watari-operator-operator-objects
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  policyName: watari-operator-operator-objects
+  validationActions: ["Warn","Audit"]
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: watari-operator-operator-pods
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  policyName: watari-operator-operator-pods
+  validationActions: ["Warn","Audit"]
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: watari-operator-operator-secrets
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  policyName: watari-operator-operator-secrets
+  validationActions: ["Warn","Audit"]
+---
+# Source: watari/templates/extras.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: watari-operator-operator-rolebindings
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  policyName: watari-operator-operator-rolebindings
+  validationActions: ["Warn","Audit"]

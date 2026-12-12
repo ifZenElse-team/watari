@@ -6,13 +6,27 @@
 #
 #   1. a k3d cluster (server + 3 agent nodes; k3s enforces NetworkPolicy); the
 #      watari image is built locally;
-#   2. helm install of the chart into watari-system (with the optional
-#      ValidatingAdmissionPolicies, so every step runs under them);
+#   2. helm install of the chart into watari-system (with the
+#      ValidatingAdmissionPolicies in Deny, so every step runs under them);
 #   3. the VPN server is an amneziavpn/amneziawg-go container in the cluster
 #      network (awg0 interface with obfuscation, NAT) with a real bannin agent
 #      inside it (pinned mode: keys pinned on both sides);
 #   steps (E2E_STEPS, all by default):
-#   managed   - an Egress in e2e-a (fixed, 2 instances, keySource: managed, the
+#   upgrade   - runs first, on a cluster without a watari release: the
+#               PUBLISHED chart E2E_FROM_VERSION (1.8.0) with its default
+#               values and image, an Egress in e2e-up-fixed (fixed, 2
+#               instances) and one in e2e-up-ds (daemonset), registered and
+#               ok; a 1 req/s probe through each proxy; `helm upgrade
+#               --reset-then-reuse-values` to the chart and image of this
+#               tree with default values; the rollout gate, promotion with
+#               the command of status.rollout.hint, done. Asserted: no failed
+#               probe request, the peers cluster, the client fingerprint,
+#               the agent's clients and the slot names unchanged, no Warning
+#               event outside an allow-list, the old ConfigMaps retired,
+#               VERDICT/READY sane at every sample, the admission policies
+#               of the tree's defaults never refuse or warn. Then the release
+#               and its objects are removed (the CRD stays), so the other
+#               steps start as on a clean cluster; (fixed, 2 instances, keySource: managed, the
 #               default peers cluster, which ends with the identifier of this
 #               Kubernetes cluster): objects, slots, HTTPS through the
 #               proxy, the controller NetworkPolicy (the operator from another
@@ -56,9 +70,20 @@
 #   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
 #   E2E_BANNIN_BIN: a ready bannin agent binary for linux/amd64 (otherwise it is
 #     built from bannin/ of this tree),
-#   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps.
+#   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps;
+#   E2E_FROM_VERSION (1.8.0): the released version the upgrade step starts
+#     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
+#     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and imported);
+#   E2E_UPGRADE_MODES ("fixed daemonset"): the objects of the upgrade step;
+#   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
+#   E2E_OLD_AGENT=1: the VPN server runs the RELEASED agent of
+#     E2E_FROM_VERSION (bannin-linux-amd64 of the GitHub release, checked
+#     against its SHA256SUMS) with this tree's operator and controller; the
+#     steps then default to "install managed" (the mixed-version basics).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+FROM_VERSION=${E2E_FROM_VERSION:-1.8.0}
+if [ "${E2E_OLD_AGENT:-}" = 1 ] && [ -z "${E2E_STEPS:-}" ]; then E2E_STEPS="install managed"; fi
 CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
@@ -67,7 +92,7 @@ K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-STEPS=${E2E_STEPS:-install managed limits ca addserver multi rollout daemonset conflict security delete nsdelete modes}
+STEPS=${E2E_STEPS:-upgrade install managed limits ca addserver multi rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
@@ -83,11 +108,17 @@ fail() {
   exit 1
 }
 # wait_for <seconds> <description> <command...>: wait until the command succeeds.
+# WAIT_EXPLAIN (optional, set for the call): a command whose output is
+# printed on a timeout, before the error (the state that explains it).
 wait_for() {
   local t=$1 what=$2; shift 2
   local end=$((SECONDS + t))
   until "$@" >/dev/null 2>&1; do
-    [ $SECONDS -lt $end ] || fail "timed out after ${t}s: $what"
+    if [ $SECONDS -ge $end ]; then
+      # shellcheck disable=SC2086 # a command with its arguments
+      if [ -n "${WAIT_EXPLAIN:-}" ]; then $WAIT_EXPLAIN >&2 || true; fi
+      fail "timed out after ${t}s: $what"
+    fi
     sleep 3
   done
   echo "  ok: $what ($((t - end + SECONDS))s)"
@@ -120,6 +151,11 @@ diag() {
     done
   docker exec e2e-awg cat /var/log/peers.log > "$d/bannin-agent.log" 2>&1
   docker exec e2e-awg awg show > "$d/awg-show.txt" 2>&1
+  # The upgrade step: its samples, probe results and policy checks.
+  if [ -d "$WORK/up" ]; then
+    cp -R "$WORK/up" "$d/upgrade" 2>/dev/null
+    helm --kube-context "k3d-$CL" history watari -n $OPNS > "$d/upgrade/helm-history.txt" 2>&1
+  fi
 }
 cleanup() {
   local rc=$?
@@ -149,7 +185,25 @@ IMAGES=("$IMG:$TAG1" "$IMG:${TAG1}-b")
 
 log "bannin agent"
 PEERS=${E2E_BANNIN_BIN:-}
-if [ -z "$PEERS" ]; then
+# sha256_of <file>: its SHA-256 in hex (GNU coreutils or macOS).
+sha256_of() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'; }
+if [ "${E2E_OLD_AGENT:-}" = 1 ]; then
+  # The released agent with this tree's controller: the agent of a VPN server
+  # is updated by hand, later than the cluster, so this pair is the common
+  # skew. Asked for explicitly, so a download that fails stops the run
+  # instead of silently testing this tree's agent.
+  [ -z "$PEERS" ] || { echo "E2E_OLD_AGENT=1 and E2E_BANNIN_BIN exclude each other" >&2; exit 2; }
+  rel=https://github.com/ifZenElse-team/watari/releases/download/v$FROM_VERSION
+  mkdir -p "$WORK/old-agent"
+  PEERS=$WORK/old-agent/bannin-linux-amd64
+  curl -fsSL --retry 3 -o "$PEERS" "$rel/bannin-linux-amd64" && curl -fsSL --retry 3 -o "$WORK/old-agent/SHA256SUMS" "$rel/SHA256SUMS" ||
+    { echo "E2E_OLD_AGENT=1: cannot download the agent of v$FROM_VERSION from $rel" >&2; exit 1; }
+  want=$(awk '{n = $2; sub(/^\*/, "", n); sub(/.*\//, "", n); if (n == "bannin-linux-amd64") print $1}' "$WORK/old-agent/SHA256SUMS")
+  got=$(sha256_of "$PEERS")
+  [ -n "$want" ] && [ "$want" = "$got" ] || { echo "E2E_OLD_AGENT=1: bannin-linux-amd64 is $got, SHA256SUMS of v$FROM_VERSION says ${want:-nothing}" >&2; exit 1; }
+  chmod 755 "$PEERS"
+  echo "  the released agent v$FROM_VERSION (sha256 $got)"
+elif [ -z "$PEERS" ]; then
   PEERS=$WORK/bannin
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$PEERS" ./bannin/cmd/bannin
 fi
@@ -162,6 +216,26 @@ k3d kubeconfig get "$CL" > "$KUBECONFIG"
 CL_UP=1 # from here on a failure collects diagnostics (diag)
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 k3d image import "${IMAGES[@]}" "$CURL_IMAGE" -c "$CL" >/dev/null
+# The cluster is usable only when every node is Ready and the cluster DNS
+# answers: k3s brings CoreDNS up as an add-on after the API, and on a day of
+# slow pulls from the public registries that takes minutes. A step that
+# starts earlier fails on DNS (the operator cannot resolve the controller
+# Services), not on what it tests.
+cluster_ready() {
+  local notready
+  notready=$(K get nodes --no-headers 2>/dev/null | awk '$2 != "Ready" {print $1}')
+  [ -z "$notready" ] && [ -n "$(K get nodes --no-headers 2>/dev/null)" ] &&
+    [ "$(K -n kube-system get deploy coredns -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = True ]
+}
+cluster_not_ready() {
+  echo "  not ready yet:"
+  K get nodes --no-headers 2>&1 | awk '$2 != "Ready" {print "    node " $1 ": " $2}'
+  K -n kube-system get deploy coredns -o jsonpath='    coredns: {.status.readyReplicas}/{.spec.replicas} ready, Available={.status.conditions[?(@.type=="Available")].status}{"\n"}' 2>&1 || true
+  K -n kube-system get pods --no-headers 2>&1 | awk '$3 != "Running" && $3 != "Completed" {print "    kube-system pod " $1 ": " $3}'
+}
+t0=$SECONDS
+WAIT_EXPLAIN=cluster_not_ready wait_for 600 "the cluster is usable: every node Ready, coredns Available" cluster_ready
+echo "  cluster usable $((SECONDS - t0))s after k3d returned"
 K get nodes
 NODES=$(K get nodes --no-headers | wc -l | tr -d ' ')
 
@@ -214,8 +288,14 @@ YAML
 fingerprint_known() { [ -n "$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')" ] && [ -n "$(jp "$1" "$2" '{.status.peers.cluster}')" ]; }
 # register <ns> <name>: wait for the controller fingerprint and the cluster in
 # status and allow them at the agent.
+# egress_conditions <ns> <name>: the conditions and message of an Egress, for an error.
+egress_conditions() {
+  echo "  $1/$2 conditions:"
+  K -n "$1" get egress "$2" -o jsonpath='{range .status.conditions[*]}    {.type}={.status} {.reason}: {.message}{"\n"}{end}' 2>&1 || true
+  echo "  $1/$2 status.message: $(jp "$1" "$2" '{.status.message}' 2>/dev/null)"
+}
 register() {
-  wait_for 240 "$1/$2: controller client fingerprint and peers cluster in status" fingerprint_known "$1" "$2"
+  WAIT_EXPLAIN="egress_conditions $1 $2" wait_for 240 "$1/$2: controller client fingerprint and peers cluster in status" fingerprint_known "$1" "$2"
   local pin cluster
   pin=$(jp "$1" "$2" '{.status.peers.clientKeyFingerprint}')
   cluster=$(jp "$1" "$2" '{.status.peers.cluster}')
@@ -293,10 +373,385 @@ op_sa=system:serviceaccount:$OPNS:watari-operator
 ALLOW=e2e.example.com/egress=allowed
 helm_new() { helm --kube-context "k3d-$CL" "$@" --set image.repository=$IMG --set image.tag="$TAG1"; }
 
+# --- upgrade: from the released version, in place --------------------------
+# Self-contained: its own functions (up_*), namespaces (e2e-up-*), object
+# name (up) and work directory ($WORK/up, copied into diag/ on a failure).
+# It is the production case: a release installed by Helm with DEFAULT values
+# into watari-system, upgraded with DEFAULT values (whatever the defaults of
+# this tree are: the assertions on the admission policies and the operator
+# NetworkPolicy follow `helm template` of the tree), applications using the
+# proxy throughout.
+UP_CHART=oci://ghcr.io/ifzenelse-team/charts/watari
+UP_SLOW=${E2E_UPGRADE_SLOW:-3}
+UP_NS=()
+for m in ${E2E_UPGRADE_MODES:-fixed daemonset}; do
+  case $m in
+    fixed) UP_NS+=(e2e-up-fixed) ;;
+    daemonset) UP_NS+=(e2e-up-ds) ;;
+    *) echo "E2E_UPGRADE_MODES: unknown mode $m (fixed, daemonset)" >&2; exit 2 ;;
+  esac
+done
+up_mode() { if [ "$1" = e2e-up-ds ]; then echo daemonset; else echo fixed; fi; }
+# up_put / up_get <ns> <key> [value]: values recorded before the upgrade (files, not
+# associative arrays: bash 3.2 of macOS has none).
+up_put() { printf '%s\n' "$3" > "$WORK/up/$1.$2"; }
+up_get() { cat "$WORK/up/$1.$2"; }
+# up_expect <ns>: the READY count of the object: 2 in fixed mode, one per node in daemonset mode.
+up_expect() { if [ "$(up_mode "$1")" = daemonset ]; then echo "$NODES"; else echo 2; fi; }
+# up_yaml <ns>: the object, with the fields of the API of E2E_FROM_VERSION only
+# (the old CRD would prune or refuse newer ones): not egress_yaml, which
+# follows this tree. minReadySeconds 15 instead of 60 keeps the rollout of
+# four daemonset instances short; it is not what the probe depends on (an
+# instance is replaced only after the previous one is ready).
+up_yaml() {
+  cat <<YAML
+apiVersion: $GROUP/v1alpha1
+kind: Egress
+metadata: {name: up, namespace: $1}
+spec:
+  copies: {mode: $(up_mode "$1"), count: 2, changeInterval: 20s, minReadySeconds: 15}
+  peers: {interval: 10s}
+  rollout: {soak: 20s, pause: 5s}
+  servers:
+    - name: vpn-1
+      endpoint: "$AWG_IP:33355"
+      serverPublicKey: "$SERVER_KEY"
+      agent: {url: "https://$AWG_IP:7443", pins: ["$AGENT_PIN"]}
+      title: e2e
+  health: {interval: 5s}
+YAML
+}
+up_images() { K -n "$1" get pods -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
+up_slots() { docker exec e2e-awg bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk -v c="$1/" 'NR > 1 && index($1, c) == 1 {print $1}' | sort; }
+# up_agent_clients: a digest of the agent's client configuration (the
+# clients the script registered and those of `bannin client add`).
+up_agent_clients() { docker exec e2e-awg sh -c 'cat /etc/bannin/config.yaml /etc/bannin/clients.d/*.yaml 2>/dev/null | sha256sum' | awk '{print $1}'; }
+up_cms() { K -n "$1" get cm -l app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort; }
+up_phase_is() { [ "$(jp "$1" up '{.status.rollout.phase}')" = "$2" ]; }
+# up_done <ns>: rollout done, verdict ok, every instance on this tree's image.
+up_done() {
+  [ "$(jp "$1" up '{.status.rollout.phase}{.status.verdict}')" = doneok ] || return 1
+  local imgs
+  imgs=$(up_images "$1")
+  [ -n "$imgs" ] && ! grep -qvxF "$IMG:$TAG1" <<<"$imgs"
+}
+# up_old_cms_gone <ns> <names...>: none of the ConfigMaps left, and the
+# StatefulSet and the Deployment no longer list previous configurations.
+up_old_cms_gone() {
+  local ns=$1 cm ann; shift
+  for cm in "$@"; do K -n "$ns" get cm "$cm" >/dev/null 2>&1 && return 1; done
+  ann="{.metadata.annotations.${GROUP//./\\.}/previous-configs}"
+  [ -z "$(K -n "$ns" get sts up -o jsonpath="$ann")" ] && [ -z "$(K -n "$ns" get deploy up-controller -o jsonpath="$ann")" ]
+}
+# The probe: a pod in the object's namespace (the proxy NetworkPolicy lets
+# that namespace in) that asks through the proxy once a second until
+# /tmp/stop exists, as the project's acceptance probe does: a generous
+# --max-time (60 s), so a slow answer is not a lost one; every request that
+# fails or answers anything but 204 counts as failed, an answer slower than
+# $2 seconds as slow. It first waits for its first answer (the first-second
+# NetworkPolicy gap of a new pod, see THROUGH), and only then reports ready.
+UP_PROBE='url=https://www.gstatic.com/generate_204
+i=0; until curl -s -o /dev/null -m 10 -x "$1" "$url"; do i=$((i+1)); [ $i -lt 60 ] || { echo "PROBE never-ready"; exit 2; }; sleep 1; done
+echo "PROBE ready"
+n=0; fail=0; slow=0
+while [ ! -f /tmp/stop ]; do
+  n=$((n+1))
+  out=$(curl -sS -o /dev/null -m 60 -x "$1" -w "%{http_code} %{time_total}" "$url" 2>&1); rc=$?
+  code=${out%% *}; t=${out##* }
+  if [ $rc -ne 0 ] || [ "$code" != 204 ]; then fail=$((fail+1)); echo "PROBE fail $(date -u +%H:%M:%S) rc=$rc $out"
+  elif awk -v t="$t" -v s="$2" "BEGIN { exit !(t > s) }"; then slow=$((slow+1)); echo "PROBE slow $(date -u +%H:%M:%S) ${t}s"; fi
+  sleep 1
+done
+echo "PROBE total=$n fail=$fail slow=$slow"'
+up_probe_ready() { K -n "$1" logs up-probe 2>/dev/null | grep -q '^PROBE ready'; }
+up_probe_ended() { K -n "$1" logs up-probe 2>/dev/null | grep -q '^PROBE total='; }
+# up_sampler: every 5 s, one line per object: time ns verdict|ready|phase|Ready reason.
+# In the background until $WORK/up/stop exists or the script is gone.
+up_sampler() {
+  local ns s
+  while [ ! -f "$WORK/up/stop" ] && kill -0 $$ 2>/dev/null; do
+    for ns in "${UP_NS[@]}"; do
+      s=$(K -n "$ns" get egress up -o jsonpath='{.status.verdict}|{.status.ready}|{.status.rollout.phase}|{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null) || s=read-error
+      echo "$(date -u +%H:%M:%S) $ns $s"
+    done >> "$WORK/up/samples.txt"
+    sleep 5
+  done
+}
+# up_samples_sane: every sample has the verdict ok or degraded (the
+# operator keeps the last known verdict while the controller restarts, so
+# unknown or critical is a fault), READY n/m with m at least the expected
+# count and at most one instance not ready (a rollout replaces one instance
+# at a time), and the Ready reason never says that the agent refuses the
+# cluster (which would need a new registration). A sample that could not be
+# read (kubectl from the host) is counted, not judged.
+up_samples_sane() {
+  local t ns s v r p reason n m e bad=0 deg=0 errs=0 total=0
+  while read -r t ns s; do
+    if [ "$s" = read-error ]; then errs=$((errs + 1)); continue; fi
+    total=$((total + 1))
+    IFS='|' read -r v r p reason <<<"$s"
+    n=${r%/*} m=${r#*/} e=$(up_expect "$ns")
+    if [ "$v" = degraded ]; then deg=$((deg + 1)); fi
+    if [[ ! "$v" =~ ^(ok|degraded)$ ]] || [[ ! "$n" =~ ^[0-9]+$ ]] || [[ ! "$m" =~ ^[0-9]+$ ]] ||
+      [ "$m" -lt "$e" ] || [ "$n" -lt $((e - 1)) ] || [[ "$reason" =~ ^(NotRegisteredAtAgent|AgentSourceNotAdmitted)$ ]]; then
+      echo "    insane sample: $t $ns verdict=$v ready=$r phase=$p reason=$reason"
+      bad=$((bad + 1))
+    fi
+  done < "$WORK/up/samples.txt"
+  echo "  samples: $total (degraded $deg, unreadable $errs), insane $bad"
+  [ "$total" -gt 0 ] && [ "$bad" = 0 ]
+}
+# up_warnings: the Warning events of the step's namespaces, one line per
+# occurrence: uid|count|time|namespace|reason|object|message (lines of a
+# message with a line break are dropped: they do not start with a uid).
+up_warnings() {
+  local ns
+  for ns in "$OPNS" "${UP_NS[@]}"; do
+    K -n "$ns" get events --field-selector type=Warning -o jsonpath='{range .items[*]}{.metadata.uid}|{.count}|{.lastTimestamp}{.eventTime}|{.metadata.namespace}|{.reason}|{.involvedObject.kind}/{.involvedObject.name}|{.message}{"\n"}{end}' 2>/dev/null || true
+  done | grep -E '^[0-9a-f]{8}-[0-9a-f-]{27}\|' || true
+}
+# up_warning_allowed <reason> <message>: the allow-list.
+#   - Unhealthy, readiness or startup probe: a pod that starts (startupProbe
+#     every second until /healthz answers, readiness until /readyz does) or
+#     an old instance that is draining (/readyz fails during preStop, so the
+#     Service drops it before it stops); expected for every replaced pod.
+#     A failed liveness probe is not allowed (it restarts a container).
+#   - FailedToUpdateEndpointSlices / FailedToUpdateEndpoint: the
+#     EndpointSlice/Endpoints controller lost an optimistic-concurrency race
+#     while pods churn, and retries by itself; no traffic depends on it.
+up_warning_allowed() {
+  case $1 in
+    Unhealthy) [[ "$2" == "Readiness probe failed"* || "$2" == "Startup probe failed"* ]] ;;
+    FailedToUpdateEndpointSlices | FailedToUpdateEndpoint) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# up_vap_decisions: the decisions other than "allow" that the admission
+# policies of the release (watari-operator-*) have taken so far, from the
+# API server's counter apiserver_validating_admission_policy_check_total
+# ("<policy> <enforcement action> <count>"; with the policies in Warn mode
+# the operator's writes pass, so this, not a failed reconcile, shows a
+# rule that a valid object breaks). A line "allow <total>" first.
+up_vap_decisions() {
+  K get --raw /metrics 2>/dev/null | awk '
+    /^apiserver_validating_admission_policy_check_total\{/ {
+      if (!match($0, /[{,]policy="[^"]*"/)) next
+      p = substr($0, RSTART + 9, RLENGTH - 10); sub(/^"/, "", p)
+      if (index(p, "watari-operator-") != 1) next
+      a = "?"; if (match($0, /enforcement_action="[^"]*"/)) a = substr($0, RSTART + 20, RLENGTH - 21)
+      if (a == "allow") { allow += $NF; next }
+      if ($NF + 0 > 0) other[p " " a] += $NF
+    }
+    END { printf "allow %d\n", allow; for (k in other) printf "%s %d\n", k, other[k] }'
+}
+# up_policy_rendered <kind> <name>: the tree's chart with default values renders that object.
+up_policy_rendered() {
+  helm template watari charts/watari -n $OPNS --set image.repository=$IMG --set image.tag="$TAG1" |
+    awk -v k="kind: $1" -v n="  name: $2" '$0 == k {kind = 1} /^---/ {kind = 0} kind && $0 == n {found = 1} END {exit !found}'
+}
+# up_dryrun_old: the objects of the released version as they are, checked
+# against the admission policies of this tree before anything is upgraded:
+# the policies are rendered under another name (e2e-vapcheck-*, Deny, for
+# the real operator ServiceAccount), and as the operator every object it
+# patches (StatefulSet, Deployment, Services, ConfigMaps, PDBs,
+# NetworkPolicies) gets an empty server-side dry-run patch; as the
+# controller, the DaemonSet a dry-run update (its verb). The policies are
+# evaluated on every write, a no-op one included; a control first proves it
+# (an empty patch of a ConfigMap the operator does not own must be refused).
+# Secrets, ServiceAccounts and RoleBindings are only ever created, never
+# updated, by the operator: an existing one is not written again.
+up_dryrun_old() {
+  local ns o out sa
+  helm template watari charts/watari -n $OPNS --show-only templates/extras.yaml --set admissionPolicy.enabled=true \
+    --set networkPolicy.enabled=false --set fullnameOverride=e2e-vapcheck --set serviceAccount.create=false \
+    --set serviceAccount.name=watari-operator | sed -E 's/^( *validationActions:).*/\1 [Deny]/' > "$WORK/up/vapcheck.yaml"
+  K apply -f "$WORK/up/vapcheck.yaml" >/dev/null
+  up_control_refused() {
+    ! out=$(K -n "${UP_NS[0]}" patch cm kube-root-ca.crt --as="$op_sa" --dry-run=server --type=merge -p '{}' 2>&1) &&
+      grep -q "e2e-vapcheck-operator-operator-objects" <<<"$out"
+  }
+  wait_for 60 "the check policies are in force (an empty patch of a foreign ConfigMap is refused)" up_control_refused
+  for ns in "${UP_NS[@]}"; do
+    for o in $(K -n "$ns" get sts,deploy,svc,cm,pdb,netpol -l app.kubernetes.io/instance=up -o name); do
+      out=$(K -n "$ns" patch "$o" --as="$op_sa" --dry-run=server --type=merge -p '{}' 2>&1) ||
+        fail "the policies of this tree refuse the operator's update of $ns/$o of v$FROM_VERSION: $out"
+      ! grep -qi warning <<<"$out" || fail "the policies of this tree warn on $ns/$o of v$FROM_VERSION: $out"
+      echo "$ns $o: passes" >> "$WORK/up/vapcheck.txt"
+    done
+    if [ "$(up_mode "$ns")" = daemonset ]; then
+      sa=system:serviceaccount:$ns:up-controller
+      out=$(K -n "$ns" get ds up-node -o json | K replace --as="$sa" --dry-run=server -f - 2>&1) ||
+        fail "the policies of this tree refuse the controller's update of DaemonSet $ns/up-node of v$FROM_VERSION: $out"
+      ! grep -qi warning <<<"$out" || fail "the policies of this tree warn on DaemonSet $ns/up-node: $out"
+      echo "$ns daemonset/up-node (as the controller): passes" >> "$WORK/up/vapcheck.txt"
+    fi
+  done
+  K delete -f "$WORK/up/vapcheck.yaml" >/dev/null
+  echo "  $(wc -l < "$WORK/up/vapcheck.txt" | tr -d ' ') objects of v$FROM_VERSION pass the admission policies of this tree (as their writers, dry run)"
+}
+
+if has upgrade; then
+  log "upgrade: from the published chart $FROM_VERSION (default values) to this tree"
+  mkdir -p "$WORK/up"
+  if helm --kube-context "k3d-$CL" status watari -n $OPNS >/dev/null 2>&1; then
+    fail "the upgrade step needs a cluster without the release watari in $OPNS (it runs first)"
+  fi
+  # The released image is pulled once on the host and imported into the
+  # nodes like the tree's image (and the curl image of the probes, imported
+  # with the cluster): the run does not depend on every node pulling from
+  # ghcr.io. It is used as it is: the 1.8.0 chart's operator has
+  # image.pullPolicy IfNotPresent, and the controllers and instances
+  # spec.image.pullPolicy IfNotPresent (the CRD default), so nothing pulls an
+  # image that is already on the node.
+  UP_IMAGE=ghcr.io/ifzenelse-team/watari:v$FROM_VERSION
+  up_skip=
+  if ! helm pull "$UP_CHART" --version "$FROM_VERSION" -d "$WORK/up" >"$WORK/up/pull.txt" 2>&1; then
+    up_skip="the chart $UP_CHART:$FROM_VERSION cannot be pulled ($(tail -1 "$WORK/up/pull.txt"))"
+  elif ! docker image inspect "$UP_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$UP_IMAGE" >"$WORK/up/pull-image.txt" 2>&1; then
+    up_skip="the image $UP_IMAGE cannot be pulled ($(tail -1 "$WORK/up/pull-image.txt"))"
+  fi
+  if [ -n "$up_skip" ]; then
+    echo "  SKIPPED: upgrade: $up_skip"
+  else
+    t0=$SECONDS
+    k3d image import "$UP_IMAGE" -c "$CL" >/dev/null
+    echo "  $UP_IMAGE imported into the nodes ($((SECONDS - t0))s)"
+    # The release as production has it: helm install with no values at all
+    # (image $UP_IMAGE; the admission policies and the operator
+    # NetworkPolicy as that chart defaults them).
+    helm --kube-context "k3d-$CL" install watari "$WORK/up/watari-$FROM_VERSION.tgz" -n $OPNS --create-namespace \
+      --wait --timeout 6m >/dev/null
+    echo "  operator image: $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
+    for ns in "${UP_NS[@]}"; do
+      K create namespace "$ns" >/dev/null
+      up_yaml "$ns" | K apply -f -
+    done
+    for ns in "${UP_NS[@]}"; do register "$ns" up; done
+    for ns in "${UP_NS[@]}"; do wait_ok "$ns" up "$(up_expect "$ns")/$(up_expect "$ns")" 600; done
+    for ns in "${UP_NS[@]}"; do
+      c=$(pc "$ns" up)
+      up_put "$ns" pc "$c"
+      up_put "$ns" fp "$(jp "$ns" up '{.status.peers.clientKeyFingerprint}')"
+      up_put "$ns" slots "$(up_slots "$c")"
+      up_put "$ns" cms "$(up_cms "$ns")"
+      [ -n "$(up_get "$ns" slots)" ] || fail "$ns/up: no slots at the agent"
+      [ -n "$(up_get "$ns" cms)" ] || fail "$ns/up: no ConfigMaps of v$FROM_VERSION found by label"
+      echo "  $ns/up ($(up_mode "$ns")): cluster $c, slots $(up_get "$ns" slots | xargs), ConfigMaps $(up_get "$ns" cms | xargs)"
+    done
+    UP_CLIENTS=$(up_agent_clients)
+    [ -n "$UP_CLIENTS" ] || fail "the agent's client configuration cannot be read"
+    up_dryrun_old
+
+    log "upgrade: probes through the proxies (1 req/s), status samples every 5 s"
+    for ns in "${UP_NS[@]}"; do
+      K -n "$ns" run up-probe --image="$CURL_IMAGE" --restart=Never --command -- sh -c "$UP_PROBE" probe "http://up.$ns.svc:8888" "$UP_SLOW" >/dev/null
+    done
+    for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe gets its first answer" up_probe_ready "$ns"; done
+    up_sampler & UP_SAMPLER=$!
+    up_warnings > "$WORK/up/warnings-before.txt"
+    up_vap_decisions > "$WORK/up/vap-before.txt"
+
+    log "upgrade: helm upgrade --reset-then-reuse-values to this tree (chart and image $IMG:$TAG1)"
+    t0=$SECONDS
+    helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
+    echo "  helm upgrade done in $((SECONDS - t0))s; operator image $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
+    # What the defaults of this tree install is asserted to be there.
+    for b in watari-operator-operator-objects watari-operator-controller-daemonsets; do
+      if up_policy_rendered ValidatingAdmissionPolicyBinding "$b"; then
+        K get validatingadmissionpolicybinding "$b" >/dev/null || fail "the default values render the admission policy binding $b, the cluster has none"
+        echo "  admission policy binding $b: $(K get validatingadmissionpolicybinding "$b" -o jsonpath='{.spec.validationActions}')"
+      else
+        echo "  admission policy binding $b: not part of the default values"
+      fi
+    done
+    if up_policy_rendered NetworkPolicy watari-operator; then
+      K -n $OPNS get networkpolicy watari-operator >/dev/null || fail "the default values render the operator NetworkPolicy, the cluster has none"
+      echo "  operator NetworkPolicy: on"
+    else
+      echo "  operator NetworkPolicy: not part of the default values"
+    fi
+
+    log "upgrade: the instances wait for promotion; promoted with status.rollout.hint"
+    for ns in "${UP_NS[@]}"; do
+      wait_for 600 "$ns/up: canary verified, rollout awaiting promotion" up_phase_is "$ns" waiting_promotion
+      n_new=$(up_images "$ns" | grep -cxF "$IMG:$TAG1" || true)
+      [ "$n_new" = 1 ] || fail "$ns/up: $n_new instances on the new version before promotion (expected exactly the canary)"
+    done
+    for ns in "${UP_NS[@]}"; do
+      hint=$(jp "$ns" up '{.status.rollout.hint}')
+      echo "  $ns/up hint: $hint"
+      read -r -a cmd <<<"$hint"
+      [ "${cmd[0]:-}" = kubectl ] && [[ " $hint " == *" -n $ns "* && "$hint" == *"/promote=$TAG1 "* ]] ||
+        fail "$ns/up: status.rollout.hint is not the promote command for $TAG1: $hint"
+      K "${cmd[@]:1}" >/dev/null
+    done
+    for ns in "${UP_NS[@]}"; do wait_for 900 "$ns/up: rollout done, every instance on $TAG1, verdict ok" up_done "$ns"; done
+
+    log "upgrade: the evidence"
+    for ns in "${UP_NS[@]}"; do K -n "$ns" exec up-probe -- touch /tmp/stop; done
+    for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe has stopped" up_probe_ended "$ns"; done
+    touch "$WORK/up/stop"
+    wait "$UP_SAMPLER" 2>/dev/null || true
+    for ns in "${UP_NS[@]}"; do
+      K -n "$ns" logs up-probe > "$WORK/up/probe-$ns.txt"
+      grep -E '^PROBE (fail|slow)' "$WORK/up/probe-$ns.txt" | head -20 | sed 's/^/    /' || true
+      res=$(grep '^PROBE total=' "$WORK/up/probe-$ns.txt")
+      echo "  $ns: $res"
+      [[ "$res" =~ total=([0-9]+)\ fail=([0-9]+) ]] || fail "$ns: no probe result"
+      [ "${BASH_REMATCH[2]}" = 0 ] || fail "$ns: ${BASH_REMATCH[2]} of ${BASH_REMATCH[1]} probe requests through the proxy failed during the upgrade"
+      [ "${BASH_REMATCH[1]}" -ge 60 ] || fail "$ns: only ${BASH_REMATCH[1]} probe requests: the probe did not run through the upgrade"
+    done
+    up_samples_sane || fail "kubectl get egress: VERDICT/READY not sane during the upgrade ($WORK/up/samples.txt)"
+    for ns in "${UP_NS[@]}"; do
+      c=$(up_get "$ns" pc)
+      [ "$(pc "$ns" up)" = "$c" ] || fail "$ns/up: the peers cluster changed: $c -> $(pc "$ns" up)"
+      [ "$(jp "$ns" up '{.status.peers.clientKeyFingerprint}')" = "$(up_get "$ns" fp)" ] || fail "$ns/up: the controller's client key changed (a new registration would be needed)"
+      slots_now=$(up_slots "$c")
+      [ "$slots_now" = "$(up_get "$ns" slots)" ] || fail "$ns/up: slots $(up_get "$ns" slots | xargs) -> $(xargs <<<"$slots_now") (expected the same slots, reused)"
+      [ -z "$(jp "$ns" up '{.status.controller.pollError}')" ] || fail "$ns/up: the operator cannot reach the controller: $(jp "$ns" up '{.status.controller.pollError}')"
+      # shellcheck disable=SC2046 # the names are one per line, without spaces
+      wait_for 300 "$ns/up: the ConfigMaps of v$FROM_VERSION retired" up_old_cms_gone "$ns" $(up_get "$ns" cms)
+      echo "  $ns/up: cluster, client key and slots unchanged; ConfigMaps now $(up_cms "$ns" | xargs)"
+    done
+    [ "$(up_agent_clients)" = "$UP_CLIENTS" ] || fail "the agent's client configuration changed during the upgrade"
+    echo "  the agent's clients unchanged: no new registration"
+    up_warnings > "$WORK/up/warnings-after.txt"
+    awk -F'|' 'NR == FNR {seen[$1 "|" $2 "|" $3] = 1; next} !seen[$1 "|" $2 "|" $3]' \
+      "$WORK/up/warnings-before.txt" "$WORK/up/warnings-after.txt" > "$WORK/up/warnings-new.txt"
+    bad=0 allowed=0
+    while IFS='|' read -r _ _ _ wns reason obj msg; do
+      if up_warning_allowed "$reason" "$msg"; then allowed=$((allowed + 1)); continue; fi
+      echo "    Warning event: $wns $obj $reason: $msg"
+      bad=$((bad + 1))
+    done < "$WORK/up/warnings-new.txt"
+    echo "  Warning events during the upgrade: $allowed allowed (probe failures of starting/draining pods, endpoint retries), $bad others"
+    [ "$bad" = 0 ] || fail "Warning events during the upgrade outside the allow-list"
+    up_vap_decisions > "$WORK/up/vap-after.txt"
+    echo "  admission policies of the release: $(head -1 "$WORK/up/vap-after.txt") evaluations"
+    [ "$(wc -l < "$WORK/up/vap-after.txt" | tr -d ' ')" -le 1 ] || { sed 's/^/    /' "$WORK/up/vap-after.txt"; fail "the admission policies refused or warned on a write during the upgrade"; }
+    if K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=-1 2>/dev/null | grep '"msg":"Kubernetes API warning"' | head -5 | grep .; then
+      fail "the operator got warnings from the API server during the upgrade"
+    fi
+
+    log "upgrade: cleanup (objects deleted while the operator runs, release removed, CRD kept)"
+    for ns in "${UP_NS[@]}"; do K -n "$ns" delete egress up --wait=false >/dev/null; done
+    for ns in "${UP_NS[@]}"; do
+      wait_for 300 "$ns/up deleted, its slots released" gone -n "$ns" get egress up
+      [ -z "$(up_slots "$(up_get "$ns" pc)")" ] || fail "$(up_get "$ns" pc): slots left after deletion"
+    done
+    helm --kube-context "k3d-$CL" uninstall watari -n $OPNS --wait >/dev/null
+    for ns in "${UP_NS[@]}"; do K delete namespace "$ns" --wait=false >/dev/null; done
+    echo "  upgrade from $FROM_VERSION passed"
+  fi
+fi
+
 if has install; then
-  log "helm install into $OPNS (watch.mode all, the admission policies on)"
+  log "helm install into $OPNS (watch.mode all, the admission policies enforced)"
   # The operator may act only in namespaces labelled $ALLOW (admissionPolicy.namespaceLabel).
+  # The policies deny (by default they only warn): every step runs under
+  # them, and the security step proves the denials.
   helm_new install watari charts/watari -n $OPNS --create-namespace --set admissionPolicy.enabled=true \
+    --set 'admissionPolicy.validationActions={Deny}' \
     --set-string admissionPolicy.namespaceLabel=$ALLOW --wait --timeout 3m >/dev/null
   K -n $OPNS get deploy,pods
   for n in $NS $NSB e2e-c; do K create namespace $n >/dev/null; K label namespace $n $ALLOW >/dev/null; done

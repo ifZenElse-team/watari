@@ -83,7 +83,7 @@ func runOperator(args []string, errOut io.Writer) int {
 	_ = lv.UnmarshalText([]byte(*level))
 	o.Log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lv})).With("component", "operator")
 	o.Identity = operator.Identity()
-	kc, err := kube.New(kube.Config{Server: *server, TokenFile: *token, CAFile: *ca})
+	kc, err := kube.New(kube.Config{Server: *server, TokenFile: *token, CAFile: *ca, Log: o.Log})
 	if err != nil {
 		_, _ = fmt.Fprintln(errOut, i18n.Text(l, i18n.Wrap(err, "op.cli.kube_api")))
 		return 1

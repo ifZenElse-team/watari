@@ -1,7 +1,8 @@
 # All namespaces without node access for the controllers; the image by
 # digest without a tag; an existing ServiceAccount; no PodDisruptionBudget;
 # the user of the pod left to the platform (OpenShift restricted SCC);
-# no aggregated roles; names from fullnameOverride.
+# no aggregated roles; names from fullnameOverride; the admission policies
+# enforced (Deny) and the operator NetworkPolicy off.
 controllerNodeAccess: false
 image: {digest: "sha256:1111111111111111111111111111111111111111111111111111111111111111"}
 serviceAccount: {create: false, name: existing-operator}
@@ -9,3 +10,5 @@ pdb: {enabled: false}
 podSecurityContext: {runAsUser: null, runAsGroup: null}
 rbac: {aggregate: false}
 fullnameOverride: vpn-exit
+admissionPolicy: {validationActions: [Deny]}
+networkPolicy: {enabled: false}

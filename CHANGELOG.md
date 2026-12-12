@@ -49,6 +49,34 @@
   self-signed** (#30), also in `ca` and `mixed` modes; the
   `spec.peers.caSecretRef` hint only for a CA-issued one. `bannin check`
   says how a controller verifies the agent.
+- **Chart defaults: the admission policies and the operator NetworkPolicy
+  are on** (#36). `admissionPolicy.enabled` and `networkPolicy.enabled` are
+  `true` by default. The policies come with the new value
+  `admissionPolicy.validationActions`, by default `[Warn, Audit]`: a
+  violation is reported (a warning that the operator logs as `Kubernetes API
+  warning`, an audit annotation, the API server's
+  `apiserver_validating_admission_policy_check_total`) and never refused,
+  so turning them on cannot stop the reconciliation of an egress; set
+  `[Deny]` to enforce them once the log is clean. The operator
+  NetworkPolicy admits only the service port 9090 (metrics, probes) and
+  leaves egress open (`docs/operator.md`, "The operator NetworkPolicy").
+  **An upgrade of a release that relied on the old defaults turns them
+  on**: to keep them off set `admissionPolicy.enabled=false` and
+  `networkPolicy.enabled=false`. The policies are cluster-wide objects: an
+  install with namespace rights only (`watch.mode: own` without the CRD and
+  node access) must set `admissionPolicy.enabled=false`, or the upgrade
+  fails with a permission error. **A release that set
+  `admissionPolicy.enabled: true` before** had them in `Deny` and now gets
+  `[Warn, Audit]`: set `admissionPolicy.validationActions={Deny}` to keep
+  denying.
+- The admission policies follow the operator where it is told to accept
+  more: with `allowUnsafeSecurityContext` their security context rules
+  (privileged, privilege escalation, added capabilities, procMount,
+  Unconfined profiles) are left out, as the operator's own check is; and
+  the label `app.kubernetes.io/managed-by` is no longer required of
+  Services, whose labels `spec.proxy.service.labels` may replace (the Egress
+  owner still is). Before, such valid objects were refused under the
+  policies.
 
 ### Added
 
@@ -70,6 +98,22 @@
   client CA with the right owner and mode and prints the config lines; the
   example config has the block ready; the `install.sh` hint names the
   choice of mode.
+- The operator logs the warnings the Kubernetes API server returns with a
+  response (`"msg":"Kubernetes API warning"`, with the method, the path and
+  the text): an admission policy in `Warn` mode, a deprecated API.
+- End-to-end run (`hack/e2e-k3d.sh`): the step `upgrade` (first in the
+  default order) upgrades a release of the **published** chart
+  `E2E_FROM_VERSION` (1.8.0), installed with default values, to the chart and
+  image of the tree with `helm upgrade --reset-then-reuse-values`, with a
+  fixed and a daemonset object carrying traffic: no failed request through
+  the proxies, no new registration at the agent (peers cluster, client key,
+  slots unchanged), promotion with the command of `status.rollout.hint`, the
+  old ConfigMaps retired, no unexpected Warning event, the admission
+  policies of the defaults never refuse or warn. `E2E_OLD_AGENT=1` runs the
+  released agent (checked against the release's `SHA256SUMS`) with the
+  tree's controller. The e2e workflow has the inputs `from_version`,
+  `upgrade_modes` and `old_agent`, and runs every step when `steps` is
+  empty (its default now).
 
 ### Removed
 
@@ -111,6 +155,12 @@
   versions by changing the image in git and promoting the canary
   (`rollout.promote`, `/check?rollout=canary|done&release=…`) instead of
   `deploy-canary` / `deploy-all` with `partition`.
+
+### Fixed
+
+- Documentation: the agent is updated with `sh install.sh -S -v <new
+  version>` (the signature checked) everywhere; `docs/operator.md` and the
+  closing note of `bannin/README.md` gave it without `-S`.
 
 ## v1.8.0 — 2026-12-12
 

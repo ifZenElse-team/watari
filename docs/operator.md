@@ -93,7 +93,7 @@ The same path as in [README.md](../README.md#quick-start), with the details.
 What it assumes:
 
 - **Kubernetes ≥ 1.30.** The instances use the `preStop` `sleep` hook (on by
-  default since 1.30), and the optional admission policies are
+  default since 1.30), and the admission policies are
   `ValidatingAdmissionPolicy` `v1`. Helm ≥ 3.8 (OCI registries).
 - **A CNI that enforces NetworkPolicy.** The operator creates the policies
   either way; with a CNI that ignores them the proxy and the service ports
@@ -227,7 +227,7 @@ Which objects the operator sees is the chart value `watch.mode`:
 | `watch.mode` | Objects | Operator permissions | Needs at install |
 |---|---|---|---|
 | `all` (default) | in every namespace | ClusterRole + ClusterRoleBinding | cluster-admin (ClusterRoles, the CRD) |
-| `own` | only in the release namespace | Role in the release namespace | rights in that namespace; with `controllerNodeAccess: false` and `crds.enabled: false` — no cluster-wide objects at all (the default peers cluster then has no cluster identifier: [The peers cluster](#multiple-objects)) |
+| `own` | only in the release namespace | Role in the release namespace | rights in that namespace; with `controllerNodeAccess: false`, `crds.enabled: false` and `admissionPolicy.enabled: false` — no cluster-wide objects at all (the default peers cluster then has no cluster identifier: [The peers cluster](#multiple-objects)) |
 | `list` | in `watch.namespaces` | Role + RoleBinding in each of them (the chart creates them; the namespaces must exist) | rights in those namespaces (+ cluster rights for the node-reader objects and the CRD, unless turned off) |
 
 In `own` and `list` modes the controller role is also a Role in each
@@ -904,8 +904,8 @@ validates the values: a mistyped key is an error.
 | `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, release namespace, `30s` | the operator's metrics; requires the Prometheus Operator CRDs ([Metrics](#metrics)) |
 | `metrics.podMonitor.*` (the same keys) | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
-| `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
-| `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
+| `networkPolicy.enabled`, `metricsFrom` | `true`, `[]` | NetworkPolicy for the operator pods: ingress only to the service port 9090 (metrics, probes), from `metricsFrom` (empty: everyone); egress is not restricted ([The operator NetworkPolicy](#the-operator-networkpolicy)) |
+| `admissionPolicy.enabled`, `validationActions`, `deniedNamespaces`, `namespaceLabel` | `true`, `[Warn, Audit]`, `kube-system`/`kube-public`/`kube-node-lease`, `""` | ValidatingAdmissionPolicies for the controllers and the operator; `validationActions: [Deny]` enforces them ([Admission policies](#admission-policies)) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS. Further objects: an Ingress by hand per object ([Several exit points](#several-exit-points)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
@@ -1026,7 +1026,11 @@ plus the values you set before. Do not use `--reuse-values`: Helm then
 renders the new chart with the defaults of the chart the release was
 installed with, so a value added in the new chart is missing and a changed
 default keeps its old value. A kept value that the new chart does not know
-fails the upgrade (`values.schema.json`).
+fails the upgrade (`values.schema.json`). A changed default applies on
+upgrade: since 1.9.0 the admission policies (`Warn`, `Audit`) and the
+operator NetworkPolicy are on by default, so a release installed with the
+old defaults gets them; to keep them off set `admissionPolicy.enabled=false`
+and `networkPolicy.enabled=false`.
 
 What happens, in order:
 
@@ -1305,8 +1309,8 @@ to it, because the annotation overrides the field:
 
 The price of the default layout is that the operator has its permissions in
 every namespace. They are kept to what it does, and everything that RBAC
-cannot narrow is listed below together with what the optional admission
-policies add.
+cannot narrow is listed below together with what the admission policies
+add.
 
 ### Operator
 
@@ -1511,26 +1515,51 @@ default pods of an Egress pass that level.
   controller replicas; a replica that was unreachable or started later still
   accepts a copied cookie until `ui.sessionTTL`.
 
-### Admission policies (optional)
+### Admission policies
 
-`admissionPolicy.enabled: true` (Kubernetes ≥ 1.30) installs two
-ValidatingAdmissionPolicies with bindings in `Deny` mode; they close most of
-what RBAC cannot:
+`admissionPolicy.enabled` (on by default; Kubernetes ≥ 1.30) installs
+ValidatingAdmissionPolicies with their bindings; they close most of what
+RBAC cannot. What a violation does is `admissionPolicy.validationActions`:
+
+- `[Warn, Audit]` (the default): the request passes; the client gets a
+  warning, and the operator logs it (`"msg":"Kubernetes API warning"` with
+  the policy and the rule), the audit log gets an annotation, the API
+  server counts it (`apiserver_validating_admission_policy_check_total`,
+  `enforcement_action="warn"`). Nothing is refused, so no rule can stop the
+  reconciliation of a running egress — not on an upgrade that turns the
+  policies on, not with another admission component (a mutating webhook or
+  a policy engine) that rewrites pod templates, not for an object in a
+  namespace the policies exclude (`deniedNamespaces`).
+- `[Deny]` (or `[Deny, Audit]`): a violation is refused; this is what stops
+  a stolen token. Set it once the operator log has shown no `Kubernetes API
+  warning` for a while (every object is written at least on each resync):
+  `--set 'admissionPolicy.validationActions={Deny}'`. The end-to-end run
+  runs every step under `Deny`.
+
+`Deny` and `Warn` exclude each other (Kubernetes refuses the pair).
+`failurePolicy` is `Fail`: an error in evaluating a rule counts as a
+violation and gets the same action. Off: `admissionPolicy.enabled: false` —
+for an install with namespace rights only (the policies are cluster-wide
+objects) or where another policy engine enforces the same.
+
+The rules:
 
 - **Operator** (requests of the operator ServiceAccount only). Nothing in
   `admissionPolicy.deniedNamespaces` (`kube-system`, `kube-public`,
   `kube-node-lease`); with `admissionPolicy.namespaceLabel: key=value` only
   in namespaces with that label (label the namespaces that hold Egress
   objects — then a stolen token reaches no other namespace). Every object it
-  creates, changes or deletes must carry `app.kubernetes.io/managed-by:
-  watari-operator` and a controlling Egress owner (an object claiming a
-  non-existent owner is also removed by the garbage collector within
-  seconds). Pod templates: no `hostNetwork`/`hostPID`/`hostIPC`,
-  no `hostPath` volumes, no privileged or init containers, no
-  `allowPrivilegeEscalation: true`, nothing in `capabilities.add`, no
-  `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
-  profile (so with the policies on, such a `spec.copies.securityContext` is
-  denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
+  creates, changes or deletes must have a controlling Egress owner (an
+  object claiming a non-existent owner is also removed by the garbage
+  collector within seconds) and, except Services, the label
+  `app.kubernetes.io/managed-by: watari-operator` (`spec.proxy.service.labels`
+  of an object may replace that label on its proxy Service). Pod templates:
+  no `hostNetwork`/`hostPID`/`hostIPC`, no `hostPath` volumes, no init
+  containers, and — unless the operator runs with
+  `allowUnsafeSecurityContext`, which lifts the same check in the operator —
+  no privileged containers, no `allowPrivilegeEscalation: true`, nothing in
+  `capabilities.add`, no `procMount` other than `Default`, no `Unconfined`
+  seccomp or AppArmor profile (also as the pod annotation); the controller
   Deployment runs as its own ServiceAccount `<name>-controller` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
@@ -1573,13 +1602,36 @@ Secret, a Secret without the label, a RoleBinding of `default`, a
 RoleBinding to `admin`, deleting `kube-dns`, deleting a foreign Service in
 an Egress namespace, a privileged `hostNetwork` Deployment with a correct
 owner, a Deployment under another ServiceAccount — all denied; and every
-other step of the run works with the policies on). The policies are off by default
-because the chart then changes nothing in the cluster beyond its own
-objects; Pod Security Admission (`restricted`) on the Egress namespaces is a
-good addition.
+other step of the run works with the policies in `Deny`; the `upgrade`
+step checks that the objects of the released version pass them as they
+are, and that the defaults never refuse or warn during the upgrade). Pod
+Security Admission (`restricted`) on the Egress namespaces is a good
+addition.
 
-Other measures: the operator NetworkPolicy (`networkPolicy.enabled`);
-`watch.mode: own` or `list` when cluster-wide management is not needed.
+### The operator NetworkPolicy
+
+`networkPolicy.enabled` (on by default) puts a NetworkPolicy on the
+operator pods: **ingress only**, to the service port 9090 (metrics and the
+kubelet's probes), from `networkPolicy.metricsFrom` (empty: from
+everyone); every other port is closed. Without a CNI that enforces
+NetworkPolicy it has no effect.
+
+Egress is **not** restricted, on purpose. The operator talks to the API
+server, to DNS and to the `/status` port of every controller; the API
+server is the hard part. Whether a policy sees the `kubernetes` Service
+address (port 443) or the endpoint behind it (usually a host-network
+address, port 6443 on kubeadm and k3s) depends on the CNI and its mode
+(kube-proxy or eBPF service handling); Cilium does not match the API server
+by `ipBlock` at all (it needs its own `toEntities: kube-apiserver`), and a
+managed control plane changes its addresses. A rule that is wrong in one of
+these cuts the operator off the API server — every object then stops being
+reconciled — so the chart leaves egress open rather than guess. Restrict it
+with a policy of your own for your CNI (Calico: the endpoint address and
+6443; Cilium: `toEntities: [kube-apiserver]`), keeping DNS (53) and the
+controllers' port 9090 in the namespaces of the Egress objects.
+
+Other measures: `watch.mode: own` or `list` when cluster-wide management is
+not needed.
 
 ## Operations
 
@@ -1820,7 +1872,8 @@ reconciled, while the proxies keep working.
 
 **From 1.8.0 on, a version is upgraded in place**: `helm upgrade` to a
 newer chart ([Upgrade](#upgrade)) by the rules below, and the agent on a VPN
-server by `install.sh -v <new version>` (`bannin/README.md`, "Operations").
+server by `sh install.sh -S -v <new version>` (`bannin/README.md`,
+"Everyday operations": `-S` also checks the signature of the release).
 **1.8.0 itself is installed from scratch.** There is no upgrade path to it
 from 1.7 or earlier (another API group and other names: install 1.8.0
 beside the old version, as [Upgrade](#upgrade) describes for another API
@@ -2091,13 +2144,14 @@ module, so the build needs no private module and no token.
 `hack/e2e-k3d.sh` runs on a clean k3d cluster without external services
 (except internet access for probes; k3s enforces NetworkPolicy): it builds
 the image, runs `helm install` into `watari-system` (watching all namespaces,
-the admission policies on), brings up a VPN server (an
+the admission policies in `Deny`), brings up a VPN server (an
 `amneziavpn/amneziawg-go` container in the cluster network, NAT) with a real
 bannin agent inside (pinned mode), creates Egress objects in other
 namespaces and checks:
 
 | Step | What is proven |
 |---|---|
+| `upgrade` | the upgrade in place from a released version, as production runs it (first, on the cluster without a release): the **published** chart `E2E_FROM_VERSION` (1.8.0) installed with no values (its image from ghcr.io), an Egress in `e2e-up-fixed` (fixed, 2 instances) and one in `e2e-up-ds` (daemonset), registered, ok; their objects as they are pass the admission policies of this tree (a server-side dry-run update as the operator and as the controller, under copies of the policies in `Deny`); a probe through each proxy once a second; `helm upgrade --reset-then-reuse-values` to the chart and image of this tree with its default values; the canary waits for promotion (exactly one instance on the new version), the command of `status.rollout.hint` promotes, the rollout ends `done`. No failed probe request (slower answers are counted, not failed: `--max-time 60`); `VERDICT` ok or degraded and at most one instance not ready at every sample (every 5 s); the peers cluster, the controller's client key, the agent's client configuration and the slot names unchanged (no new registration); the ConfigMaps of the old generation deleted; no Warning event but probe failures of starting or draining pods and EndpointSlice retries; the admission policies of the release never refused or warned (the API server's `apiserver_validating_admission_policy_check_total`), the operator got no API warnings; the operator reaches the controllers. The release is then removed (the CRD stays). Without access to the chart the step is skipped with a line saying so. `E2E_UPGRADE_MODES` picks the objects |
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
 | `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
 | `ca` | an Egress `ca` in `e2e-a` with a client certificate from a throw-away CA (openssl, a URI SAN) in `spec.peers.clientSecretName`, the agent in mixed mode with that CA: before the registration the `Ready` reason is `AwaitingRegistration` with no Warning event; `status.peers.clientIdentityKind` is `uri`, `registerCommand` identifies the client by `-uri` (not `-key`) and works as printed; the certificate reissued with a new key: the object stays ok, the command does not change |
@@ -2113,7 +2167,11 @@ namespaces and checks:
 
 Requires docker, k3d, kubectl, helm, git, openssl (and go, unless a prebuilt agent
 binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
-`E2E_STEPS` selects steps. The
+`E2E_STEPS` selects steps. `E2E_OLD_AGENT=1` runs the **released** agent of
+`E2E_FROM_VERSION` (`bannin-linux-amd64` of the GitHub release, checked
+against its `SHA256SUMS`) with the operator and controller of this tree; the
+steps then default to `install managed` (the mixed-version case of an agent
+updated later than the cluster). The
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
 hand, `.github/workflows/e2e.yml`.
@@ -2123,7 +2181,9 @@ deleted into `diag/` of its work directory (printed at the end and kept
 even without `E2E_KEEP`): nodes and pods of all namespaces, `describe` and
 logs (current and previous) of the operator, controller and instance pods,
 the events of all namespaces by time, `helm list -A`, the `Egress` objects as
-YAML and the bannin agent log of the VPN server container. The workflow
+YAML and the bannin agent log of the VPN server container; for the `upgrade`
+step also its status samples, probe results, policy checks and `helm
+history`. The workflow
 uploads it as the artifact `e2e-diag`.
 
 ## Limitations
