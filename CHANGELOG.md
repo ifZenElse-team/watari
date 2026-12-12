@@ -23,6 +23,17 @@
   `hack/e2e-k3d.sh` now changes the count 2 → 3 → 2 and requires the new
   count within 20 s and a promotion acted on within 20 s.
 
+### Fixed
+
+- **The negative NetworkPolicy checks of `hack/e2e-k3d.sh` can no longer
+  pass vacuously.** A brand-new pod is refused or dropped for about its
+  first second anyway, so a single refused request proved nothing. Each
+  check now first reaches a target the pod is allowed to reach (the API
+  server for the probe pod in the operator namespace, the proxy for the
+  client pod), then tries the controller port five times over about ten
+  seconds, and every attempt must fail; a pod that never reaches its
+  allowed target fails the run as inconclusive.
+
 ## v1.8.0-rc.12 — 2026-12-12
 
 ### Changed
