@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.9.0-rc.1 — 2026-12-13
+
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with
 `--reset-then-reuse-values`, then promote the canary of every object (the
 command is in `status.rollout.hint`). Nothing is registered again: the peers
@@ -29,8 +31,16 @@ and the warning `statefulset_update_strategy` while Kubernetes keeps
 updating it by itself (see Removed for how to move). `/check` answers 400
 to a parameter it does not know. New waiting states instead of failures:
 `AwaitingRegistration` for an agent that has not registered the cluster
-yet, `introducing` for a server being added. `/status` and the CRD status
-only gain fields.
+yet, `introducing` for a server being added, `leaving` for a server removed
+while its slots are released. `/status` and the CRD status only gain fields.
+
+### Security
+
+- **Hardening on by default** (#36): the chart's admission policies, which
+  limit what the operator's and the controllers' ServiceAccounts may write,
+  and the operator NetworkPolicy are installed by default, the policies in
+  `[Warn, Audit]` (they report, never refuse). See Changed for what an
+  upgrade turns on and how to enforce them with `[Deny]`.
 
 ### Changed
 
@@ -296,6 +306,10 @@ only gain fields.
   daemonset-mode object during the promotion. The report now covers the
   instances whose pod an active controller-run rollout is replacing by the
   fresh pod list (terminating or gone), in both modes.
+- A text relayed from another process (an instance's `/status`, the
+  leader's `/v1/replica`) rendered as empty the part of it that was a
+  nested message with a code this binary does not have (a peer of another
+  version during an upgrade); it now falls back to the text as received.
 
 ## v1.8.0 — 2026-12-12
 
