@@ -32,7 +32,7 @@
 #               (PeersClusterConflict), the first one keeps its slots; fixed
 #               by another cluster;
 #   security  - kubectl auth can-i of the operator and the controller,
-#               admission policy denials;
+#               admission policy denials, an Egress name the CRD refuses;
 #   delete    - deleting an object: slots released, objects and the
 #               node-reader entry removed; an object the agent never let
 #               in is deleted within 30 s;
@@ -631,6 +631,10 @@ metadata:
   ownerReferences: [{apiVersion: $GROUP/v1alpha1, kind: Egress, name: e2e, uid: "$uid", controller: true}]
 YAML
   denied "Secret of type service-account-token with the label and owner" create -f "$WORK/token.yaml"
+  # The CRD rule on the name: a Service named after the object must be valid.
+  if out=$(egress_yaml $NS a.b fixed 1 | K apply --dry-run=server -f - 2>&1); then fail "an Egress named a.b accepted"; fi
+  grep -q "DNS-1035" <<<"$out" || fail "an Egress named a.b refused, but not by the name rule: $out"
+  echo "    denied: an Egress named a.b (CRD rule: DNS-1035 label)"
 fi
 
 if has delete; then

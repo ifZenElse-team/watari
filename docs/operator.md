@@ -81,7 +81,10 @@ only cluster-wide trace of an object is its controller's entry in the
 node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
 the operator adds it with the object and removes it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
-name is at most 40 characters (a CRD rule).
+name is at most 40 characters and is a DNS-1035 label: lowercase letters,
+digits and `-`, starting with a letter and ending with a letter or digit
+(`exit-1`, not `exit.1` or `1exit`), since the names of its Services and
+instances are derived from it (CRD rules).
 
 ## Quick start
 

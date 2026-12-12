@@ -1305,6 +1305,8 @@ spec:
           x-kubernetes-validations:
             - rule: self.metadata.name.size() <= 40
               message: metadata.name must be at most 40 characters (names of instances and services are derived from it)
+            - rule: self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+              message: 'metadata.name must be a DNS-1035 label: lowercase letters, digits and ''-'', starting with a letter and ending with a letter or digit (names of Services and instances are derived from it)'
             - rule: '!self.spec.servers.exists(s, has(s.keySource) && s.keySource == ''file'') || (has(self.spec.tunnels) && has(self.spec.tunnels.keysSecretName) && self.spec.tunnels.keysSecretName != '''')'
               message: 'spec.tunnels.keysSecretName is required when a server uses keySource: file'
               reason: FieldValueRequired

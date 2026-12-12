@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Changed
+
+- **The Egress name must be a DNS-1035 label** (a new CRD rule next to the
+  40-character one): lowercase letters, digits and `-`, starting with a
+  letter and ending with a letter or digit. Kubernetes allows a custom
+  resource named `a.b` or `1x`, but the Services and instances named after
+  it cannot be created; such an object is now refused when it is applied.
+
 ## v1.8.0-rc.17 — 2026-12-12
 
 ### Changed
