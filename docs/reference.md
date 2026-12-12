@@ -3646,8 +3646,8 @@ maintenance, disappearance, a free node), `rollout` (a rollout), `manual`
 | `enabled`, `note` | bool, string | planned changes are recognized (a `scaling` block and fresh API data); why not |
 | `changing` | bool | = the top-level `changing` |
 | `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
-| `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text` |
-| `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries: the leader releases the slots) |
+| `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. One line per instance: a scale-up or a rollout is listed as its instances' `instance_started` / `instance_updated`, a scale-down as `instance_stopped` (and `slots_removed`). Kept in the memory of the controller replicas: it starts empty after they restart |
+| `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries — the leader releases the slots — completed with the follower's own: a change the leader has not seen, because it restarted or took over after it, is still listed) |
 | `start_grace_seconds`, `stop_grace_seconds`, `recent_keep_seconds` | number / null | the effective time limits |
 
 Added to other blocks: `changing`, `warnings` (top level);

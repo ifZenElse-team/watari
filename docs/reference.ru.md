@@ -3411,8 +3411,8 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 | `enabled`, `note` | bool, строка | плановые изменения различаются (блок `scaling` и свежие данные API); почему нет |
 | `changing` | bool | = верхний `changing` |
 | `changes[]` | объект | идущие: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (для `cleanup`), `from`/`to` (число копий), `text`, `since`, `deadline` (`null` — без срока), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
-| `recent[]` | объект | завершённые за `recent_keep`, новые первыми (до 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text` |
-| `recent_source` | строка | `self` или `leader` (у ведомой — недавние ведущей: снятие мест делает она) |
+| `recent[]` | объект | завершённые за `recent_keep`, новые первыми (до 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. Строка на копию: увеличение числа копий и выпуск версии видны как `instance_started` / `instance_updated` их копий, уменьшение — как `instance_stopped` (и `slots_removed`). Хранится в памяти копий контроллера: после их перезапуска начинается заново |
+| `recent_source` | строка | `self` или `leader` (у ведомой — недавние ведущей: снятие мест делает она, — дополненные своими: изменение, которого ведущая не видела, потому что перезапустилась или стала ведущей позже, всё равно в списке) |
 | `start_grace_seconds`, `stop_grace_seconds`, `recent_keep_seconds` | число / null | действующие сроки |
 
 Добавлено в другие блоки: `changing`, `warnings` (верхний уровень);

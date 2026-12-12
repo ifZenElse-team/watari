@@ -25,6 +25,17 @@
 
 ### Fixed
 
+- **"Planned changes → Recent" no longer comes out empty after a completed
+  change.** On a follower the list was the leader's alone, so a change the
+  leader had not seen (it restarted or took over after it) was hidden
+  behind its empty list; now the follower completes it with what it saw
+  itself (the same change from both is listed once). A new instance that
+  is already ready the first time the controller sees it (it started
+  between two computations) now completes the scale-up with its
+  "started and ready" line instead of none. The texts say that the list is
+  kept in the memory of the controller replicas (it starts empty after they
+  restart) and that on a follower it comes from the leader and this
+  replica; `docs/reference.md` says what counts: one line per instance.
 - **The negative NetworkPolicy checks of `hack/e2e-k3d.sh` can no longer
   pass vacuously.** A brand-new pod is refused or dropped for about its
   first second anyway, so a single refused request proved nothing. Each
