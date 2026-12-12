@@ -118,9 +118,16 @@ type serverState struct {
 	// (refusalSource, refusalKey; "" — it answers, or cannot be reached at
 	// all): see agentRefusal.
 	refusal string
-	nextTry time.Time
-	backoff time.Duration
-	errSit  string // situation of the last error (agent address, TLS files): changed — attempt now
+	// acceptedSince — since when the agent has let this controller in, not
+	// refusing it since (zero while it refuses, and before it first let the
+	// controller in; an agent that cannot be reached does not reset it). A
+	// wait of the instances for their parameters is counted from it
+	// (account_pending): before, the wait is the agent's refusal, a
+	// person's to resolve, and its own issue says so.
+	acceptedSince time.Time
+	nextTry       time.Time
+	backoff       time.Duration
+	errSit        string // situation of the last error (agent address, TLS files): changed — attempt now
 	// The current outage (zero while the agent answers): since when it has
 	// not answered, how many attempts have failed, and when a failed attempt
 	// was last logged (the log is rate-limited, see serverErr).
@@ -189,10 +196,14 @@ type slotState struct {
 	// code — the agent's error code of lastErr ("" — not an agent answer);
 	// limit — the limit of a slot_limit answer (nil when it does not say).
 	// The report turns them into a refusal (slotRefusalKind).
-	code    string
-	limit   *client.SlotLimit
-	nextTry time.Time
-	backoff time.Duration
+	code  string
+	limit *client.SlotLimit
+	// refusedAt — the last time the agent refused this slot for a cause of
+	// its own (slotRefusalKind: a slot limit, a cluster not allowed…); a
+	// wait for the parameters is counted from after it (account_pending).
+	refusedAt time.Time
+	nextTry   time.Time
+	backoff   time.Duration
 	// errSit — the situation lastErr and the backoff refer to (slotSituation):
 	// slot, public key and pod address of the instance, its version, server
 	// fingerprint, kind of operation. When it changes, the backoff no longer
@@ -697,6 +708,9 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	st.checked, st.reachable = true, false
 	st.lastErr, st.lastErrAt = e, now
 	st.refusal = agentRefusal(err)
+	if st.refusal != "" {
+		st.acceptedSince = time.Time{}
+	}
 	if st.errSit != sit {
 		st.backoff = 0
 	}
@@ -830,6 +844,9 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 				ss.backoff, ss.nextTry = 0, time.Time{}
 			}
 		}
+	}
+	if st.acceptedSince.IsZero() {
+		st.acceptedSince = now
 	}
 	st.checked, st.reachable, st.lastOK, st.lastErr, st.lastErrAt = true, true, now, nil, time.Time{}
 	st.refusal = ""
@@ -1223,6 +1240,9 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 			st.held = true
 		}
 		ss.registeredAt = now
+		if slotRefusalKind(ss.code, ss.limit) != "" {
+			ss.refusedAt = now // refused until this registration
+		}
 		ss.clearErr()
 		m.mu.Unlock()
 		m.c.log.Info("slot registered", "upstream", srv.Upstream, "slot", slot.String(), "result", resp.Result,
@@ -1286,6 +1306,9 @@ func (m *accountsManager) slotErrAgent(acc *Accounts, upstream, inst, op, sit st
 	ss.code, ss.limit = "", nil
 	if ce != nil {
 		ss.code, ss.limit = ce.Code, ce.Limit
+		if slotRefusalKind(ce.Code, ce.Limit) != "" {
+			ss.refusedAt = now
+		}
 	}
 	ss.backoff = nextBackoff(ss.backoff, acc)
 	ss.nextTry = now.Add(ss.backoff)

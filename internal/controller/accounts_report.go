@@ -643,7 +643,8 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if ms.State == managed.StateRejected {
 			rep.add(SeverityDegraded, IssueAccountRejected, i18n.T(l, "accounts.issue.rejected", "upstream", t.Upstream,
 				"instance", t.Instance, "error", oneline.SummaryIn(l, rejected)), []string{t.Instance}, []string{t.Upstream})
-		} else if ms.State != managed.StateReady && ms.WaitingSince != nil && now.Sub(*ms.WaitingSince) >= grace && refused == "" {
+		} else if since := pendingSince(ms.WaitingSince, st, synced, ss); ms.State != managed.StateReady && !since.IsZero() &&
+			now.Sub(since) >= grace && refused == "" {
 			p := pending[t.Upstream]
 			if p == nil {
 				p = &pend{}
@@ -653,9 +654,9 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			if why == "" {
 				why = lastErrShort
 			}
-			part := i18n.T(l, "accounts.pending.part", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)))
+			part := i18n.T(l, "accounts.pending.part", "instance", t.Instance, "age", i18n.Age(now.Sub(since)))
 			if why != "" {
-				part = i18n.T(l, "accounts.pending.part_why", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)), "why", why)
+				part = i18n.T(l, "accounts.pending.part_why", "instance", t.Instance, "age", i18n.Age(now.Sub(since)), "why", why)
 			}
 			p.insts = append(p.insts, t.Instance)
 			p.parts = append(p.parts, part)
@@ -727,6 +728,31 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	for _, o := range cleanups {
 		rep.add(SeverityNote, IssueAccountCleanup, o.text, []string{o.inst}, []string{o.up})
 	}
+}
+
+// pendingSince is where the wait of an instance for the parameters of a
+// managed upstream starts to count against pending_grace (account_pending):
+// its own waiting_since, but not before the agent began to let this
+// controller in (acceptedSince) nor before the agent last refused the slot
+// for a cause of its own. While the agent refuses the cluster (awaiting
+// its registration, a source not admitted, a slot limit…) the wait is that
+// refusal's, a person's to resolve, and its own issue tells it; nor is a
+// wait resolved in the reconciliation that registered the cluster a
+// warning. An agent that cannot be reached does not stop the count (its
+// own issue is a note while other tunnels work). Zero: not waiting, or the
+// agent refuses the controller now.
+func pendingSince(waiting *time.Time, st serverState, synced bool, ss slotState) time.Time {
+	if waiting == nil || (synced && !st.reachable && st.refusal != "") {
+		return time.Time{}
+	}
+	since := *waiting
+	if synced && st.acceptedSince.After(since) {
+		since = st.acceptedSince
+	}
+	if ss.refusedAt.After(since) {
+		since = ss.refusedAt
+	}
+	return since
 }
 
 // retryMsg — when the next attempt to reach an agent is, in words. The text
