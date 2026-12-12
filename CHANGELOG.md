@@ -66,6 +66,46 @@
     to keep reading old keys) and the alert and text header `watari`;
   - `watari controller keygen -name` defaults to `watari-controller`.
 
+### Removed
+
+- **Everything that existed only for versions before 1.8.0.** 1.8.0 is
+  installed from scratch: there is no upgrade path from 1.7 or from the
+  1.8.0 release candidates (delete the Egress objects with the old operator
+  running, uninstall the release, remove the CRD, install this version; on
+  the VPN servers install the agent anew). Gone:
+  - chart: the filling of values that the `values.yaml` of an earlier chart
+    lacked under `helm upgrade --reuse-values` (use
+    `--reset-then-reuse-values`; `--reuse-values` is not supported), and
+    the values `clusterWide` and `egress.*` with their messages: the schema
+    rejects them like any unknown key;
+  - operator: the adoption of a file-based installation (objects of a
+    derived name without an owner are left alone with `OwnedByOther` and
+    the message `op.not_owned`; the event `AdoptedObject` is gone), and with
+    it the `update` verb of the operator role on ConfigMaps, Services,
+    StatefulSets, Deployments, PodDisruptionBudgets and NetworkPolicies
+    (everything is server-side apply);
+  - operator: the peers cluster default of the releases before the cluster
+    identifier (`<namespace>-<name>`) is no longer kept for objects that
+    hold it; the special case of the bare ConfigMap names `<name>-config`;
+  - controller: the bannin agent v0.1.0 case (no `lease_ttl_seconds`, no
+    `?live=0`);
+  - bannin: `tls.mode` is required (a config without it fails with a message
+    naming `pinned` and `ca`; it no longer means `ca`); `install.sh` no
+    longer moves an installation from the agent's previous name `peers`;
+    the frozen v0.1.0 and v0.2.0 client copies and their tests;
+  - end-to-end run: the steps `migrate` (adoption of a file-based
+    installation) and `layout` (moving an operator of `E2E_OLD_REF` to its
+    own namespace) with `E2E_OLD_REF` and `E2E_NETRC`;
+  - documentation: moving to the operator's own namespace, migrating from a
+    file-based installation, the API group change of rc.1–rc.4, the history
+    of earlier versions in "Upgrades and version skew", the bannin sections
+    "Upgrading from v0.1.0 / v0.2.0", the `/status` changes against schema
+    v2.
+
+  The plain manifests in `deploy/k8s` stay: they are the installation
+  without the operator. Still deprecated and kept: `scaling.mode: per-node`
+  and the `partition` rollout scheme of a file-based installation.
+
 ### Fixed
 
 - **The proxy test command of the quick start retries.** On k3s and k3d
