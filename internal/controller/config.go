@@ -165,6 +165,68 @@ type Accounts struct {
 	// this on when an Egress object is deleted, before removing the
 	// finalizer). The result is /status accounts.decommissioned.
 	Decommission bool `yaml:"decommission"`
+	// Leaving — servers taken out of the egress whose slots of this cluster
+	// are still to be released (the operator writes them when a server is
+	// removed from the Egress object, and drops them once the release is
+	// reported or its time is up): the controller registers and renews
+	// nothing there, waits until no instance reports the upstream any more
+	// (at most leaveUseWait from since), then releases the cluster's slots
+	// at the agent and reports it in /status accounts.leaving. An entry
+	// whose upstream is also in servers (the server was added back) or
+	// whose agent is the agent of a server (renamed) releases nothing.
+	Leaving []LeavingServer `yaml:"leaving"`
+}
+
+// LeavingServer — a server whose slots are being released (accounts.leaving):
+// the agent fields of servers[], and since when it is leaving.
+type LeavingServer struct {
+	AgentServer `yaml:",inline"`
+	// Since — when the server was taken out (RFC 3339): the wait for the
+	// instances counts from here. "" — from when this controller first saw
+	// the entry.
+	Since string `yaml:"since"`
+}
+
+// since — Since as a time (zero when empty or not a time).
+func (s LeavingServer) since() time.Time {
+	t, err := time.Parse(time.RFC3339, s.Since)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// leavingActive — the leaving servers whose upstream is not in servers (a
+// server added back is a server again), each upstream once.
+func (a *Accounts) leavingActive() []LeavingServer {
+	var out []LeavingServer
+	for _, l := range a.Leaving {
+		if slices.ContainsFunc(a.Servers, func(s AgentServer) bool { return s.Upstream == l.Upstream }) ||
+			slices.ContainsFunc(out, func(o LeavingServer) bool { return o.Upstream == l.Upstream }) {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// sharedAgent — the upstream of a server whose agent is the agent of the
+// leaving server l ("" — none): the server was renamed, its slots (named
+// after the cluster and the instance, not the server) are the ones in use.
+func (a *Accounts) sharedAgent(l LeavingServer) string {
+	for _, s := range a.Servers {
+		if sameAgent(s.Agent, l.Agent) {
+			return s.Upstream
+		}
+	}
+	return ""
+}
+
+// sameAgent reports whether two agent URLs name the same agent (a trailing
+// slash and the case of the scheme and host do not matter).
+func sameAgent(a, b string) bool {
+	norm := func(s string) string { return strings.ToLower(strings.TrimSuffix(s, "/")) }
+	return norm(a) == norm(b)
 }
 
 // AccountsTLS — the controller's own key pair and what agents are verified
@@ -238,6 +300,12 @@ func (a *Accounts) applyDefaults() {
 
 var clusterRe = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 
+// validAgentURL reports whether s is https://host[:port] without a path.
+func validAgentURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.User == nil
+}
+
 // validate — errors of the accounts block (certificate files are not read
 // here: CI does not have them).
 func (a *Accounts) validate() []error {
@@ -255,6 +323,11 @@ func (a *Accounts) validate() []error {
 	if a.TLS.CAFile == "" && a.TLS.ServerPinsFile == "" {
 		var without []string
 		for _, s := range a.Servers {
+			if len(s.Pins) == 0 {
+				without = append(without, s.Upstream)
+			}
+		}
+		for _, s := range a.Leaving {
 			if len(s.Pins) == 0 {
 				without = append(without, s.Upstream)
 			}
@@ -278,8 +351,7 @@ func (a *Accounts) validate() []error {
 			add(i18n.Errorf("ctlconfig.accounts.server_upstream_dup", "i", i, "value", strconv.Quote(s.Upstream)))
 		}
 		seen[s.Upstream] = true
-		u, err := url.Parse(s.Agent)
-		if err != nil || u.Scheme != "https" || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
+		if !validAgentURL(s.Agent) {
 			add(i18n.Errorf("ctlconfig.accounts.server_agent", "i", i, "value", strconv.Quote(s.Agent)))
 		}
 		if s.ServerName != "" && !config.ValidHostname(s.ServerName) {
@@ -292,6 +364,25 @@ func (a *Accounts) validate() []error {
 		}
 		if s.JoinTokenFile != "" && !filepath.IsAbs(s.JoinTokenFile) {
 			add(i18n.Errorf("ctlconfig.accounts.join_token_file", "i", i, "value", strconv.Quote(s.JoinTokenFile)))
+		}
+	}
+	for i, s := range a.Leaving {
+		if !nameRe.MatchString(s.Upstream) {
+			add(i18n.Errorf("ctlconfig.accounts.leaving_upstream", "i", i, "value", strconv.Quote(s.Upstream)))
+		}
+		if !validAgentURL(s.Agent) {
+			add(i18n.Errorf("ctlconfig.accounts.leaving_agent", "i", i, "value", strconv.Quote(s.Agent)))
+		}
+		if s.ServerName != "" && !config.ValidHostname(s.ServerName) {
+			if _, err := netip.ParseAddr(s.ServerName); err != nil {
+				add(i18n.Errorf("ctlconfig.accounts.leaving_server_name", "i", i, "value", strconv.Quote(s.ServerName)))
+			}
+		}
+		if _, err := parsePinList(s.Pins); err != nil {
+			add(i18n.Wrap(err, "ctlconfig.accounts.leaving_pins", "i", i))
+		}
+		if s.Since != "" && s.since().IsZero() {
+			add(i18n.Errorf("ctlconfig.accounts.leaving_since", "i", i, "value", strconv.Quote(s.Since)))
 		}
 	}
 	if a.Interval.D() < time.Second {

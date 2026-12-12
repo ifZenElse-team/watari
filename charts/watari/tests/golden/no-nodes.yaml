@@ -989,11 +989,11 @@ spec:
                   type: object
                   properties:
                     releaseSlots:
-                      description: Release the instances' slots at the bannin agents before deletion (finalizer).
+                      description: Release the instances' slots at the bannin agents before deletion (finalizer), and at the agent of a server removed from spec.servers.
                       type: boolean
                       default: true
                     timeout:
-                      description: How long to wait for the slots to be released; after that the object is deleted anyway (the agent lease releases the slots).
+                      description: How long to wait for the slots to be released; after that the object is deleted anyway (the agent lease releases the slots). A server removed from spec.servers is waited for as long, counted from its removal (status.peers.leaving[].since).
                       type: string
                       pattern: ^(0|([0-9]+(\.[0-9]+)?(ms|s|m|h))+)$
                       default: 5m
@@ -1214,6 +1214,33 @@ spec:
                       type: array
                       items:
                         type: string
+                    leaving:
+                      description: 'Servers removed from spec.servers whose slots of this cluster the controller is releasing at their bannin agents: what it needs to reach the agent (no longer in the spec) is kept here until the release is reported or spec.deletion.timeout has passed since the removal. Absent when no server is leaving.'
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - server
+                          - agentURL
+                          - since
+                        properties:
+                          server:
+                            description: Server (the former spec.servers[].name).
+                            type: string
+                          agentURL:
+                            description: URL of its bannin agent (the former agent.url).
+                            type: string
+                          serverName:
+                            description: Name in the agent's certificate (the former agent.serverName).
+                            type: string
+                          pins:
+                            description: 'Fingerprints of the agent''s public key (the former agent.pins), public values: the agent is verified by them and by spec.peers.caSecretRef, if set.'
+                            type: array
+                            items:
+                              type: string
+                          since:
+                            description: When the server was removed (RFC 3339).
+                            type: string
                     serversReachable:
                       description: Agents reachable.
                       type: integer

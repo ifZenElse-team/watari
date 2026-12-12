@@ -126,6 +126,16 @@ func init() {
 		"accounts.decommission.left":            "{upstream}: not answering ({error}); slots of the cluster there: {slots}; if they are left behind, remove them on that server: {command}",
 		"accounts.decommission.slots_unknown":   "not listed since this controller started",
 
+		// A server taken out of the egress (accounts.leaving).
+		"accounts.leaving.planned":        "{upstream} is being removed ({elapsed}): {state}",
+		"accounts.leaving.cause":          "server {upstream} taken out of the configuration",
+		"accounts.leaving.not_asked":      "{upstream}: its agent has not been asked yet",
+		"accounts.leaving.released":       "{upstream}: no slots of {cluster} are left at its agent",
+		"accounts.leaving.waiting":        "{upstream}: {slots} {slots:slot|slots} to release once the instances stop using the server (still reported by {instances}; at most {left} more)",
+		"accounts.leaving.releasing":      "{upstream}: releasing {slots} {slots:slot|slots} at its agent",
+		"accounts.leaving.release_failed": "{upstream}: {slots} {slots:slot|slots} not released yet ({error})",
+		"accounts.leaving.shared":         "{upstream}: its agent is the agent of {other} (the server was renamed), so its slots stay in use",
+
 		// watari controller -check.
 		"accounts.check.disabled":         "managed connections disabled (no accounts block)",
 		"accounts.check.enabled":          "managed connections: cluster {cluster}, agents: {agents}",
@@ -267,6 +277,11 @@ func init() {
 		"ctlconfig.accounts.server_agent":        "accounts.servers[{i}].agent: {value}; expected https://host[:port] without a path",
 		"ctlconfig.accounts.server_name":         "accounts.servers[{i}].server_name: {value}; a name or an address",
 		"ctlconfig.accounts.server_pins":         "accounts.servers[{i}].pins",
+		"ctlconfig.accounts.leaving_upstream":    "accounts.leaving[{i}].upstream: {value}; an upstream name",
+		"ctlconfig.accounts.leaving_agent":       "accounts.leaving[{i}].agent: {value}; expected https://host[:port] without a path",
+		"ctlconfig.accounts.leaving_server_name": "accounts.leaving[{i}].server_name: {value}; a name or an address",
+		"ctlconfig.accounts.leaving_pins":        "accounts.leaving[{i}].pins",
+		"ctlconfig.accounts.leaving_since":       "accounts.leaving[{i}].since: {value}; a time in RFC 3339",
 		"ctlconfig.accounts.interval":            "accounts.interval: at least 1s",
 		"ctlconfig.accounts.renew_interval":      "accounts.renew_interval: from 1m to 6h (the agent's lease is a day; renew noticeably more often)",
 		"ctlconfig.accounts.orphan_after":        "accounts.orphan_after: at least 1m",

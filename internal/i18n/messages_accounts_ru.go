@@ -126,6 +126,16 @@ func init() {
 		"accounts.decommission.left":            "{upstream}: не отвечает ({error}); места кластера там: {slots}; если они останутся, снимите их на этом сервере: {command}",
 		"accounts.decommission.slots_unknown":   "не перечислялись с запуска этого контроллера",
 
+		// Сервер, убранный из выхода (accounts.leaving).
+		"accounts.leaving.planned":        "{upstream} убирается ({elapsed}): {state}",
+		"accounts.leaving.cause":          "сервер {upstream} убран из конфигурации",
+		"accounts.leaving.not_asked":      "{upstream}: его агента ещё не спрашивали",
+		"accounts.leaving.released":       "{upstream}: мест {cluster} у его агента не осталось",
+		"accounts.leaving.waiting":        "{upstream}: {slots} {slots:место|места|мест} снять, когда копии перестанут пользоваться сервером (о нём ещё сообщают {instances}; ждать не больше {left})",
+		"accounts.leaving.releasing":      "{upstream}: снимаются {slots} {slots:место|места|мест} у его агента",
+		"accounts.leaving.release_failed": "{upstream}: {slots} {slots:место|места|мест} ещё не сняты ({error})",
+		"accounts.leaving.shared":         "{upstream}: его агент — агент {other} (сервер переименован), поэтому его места остаются в работе",
+
 		// watari controller -check.
 		"accounts.check.disabled":         "управляемые подключения выключены (нет блока accounts)",
 		"accounts.check.enabled":          "управляемые подключения: кластер {cluster}, агентов {agents}",
@@ -267,6 +277,11 @@ func init() {
 		"ctlconfig.accounts.server_agent":        "accounts.servers[{i}].agent: {value} — нужен https://хост[:порт] без пути",
 		"ctlconfig.accounts.server_name":         "accounts.servers[{i}].server_name: {value} — имя или адрес",
 		"ctlconfig.accounts.server_pins":         "accounts.servers[{i}].pins",
+		"ctlconfig.accounts.leaving_upstream":    "accounts.leaving[{i}].upstream: {value} — имя выхода",
+		"ctlconfig.accounts.leaving_agent":       "accounts.leaving[{i}].agent: {value} — нужен https://хост[:порт] без пути",
+		"ctlconfig.accounts.leaving_server_name": "accounts.leaving[{i}].server_name: {value} — имя или адрес",
+		"ctlconfig.accounts.leaving_pins":        "accounts.leaving[{i}].pins",
+		"ctlconfig.accounts.leaving_since":       "accounts.leaving[{i}].since: {value} — нужно время в RFC 3339",
 		"ctlconfig.accounts.interval":            "accounts.interval: не меньше 1s",
 		"ctlconfig.accounts.renew_interval":      "accounts.renew_interval: от 1m до 6h (аренда агента — сутки; продлевать заметно чаще)",
 		"ctlconfig.accounts.orphan_after":        "accounts.orphan_after: не меньше 1m",

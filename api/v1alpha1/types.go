@@ -464,8 +464,8 @@ type ControllerSpec struct {
 
 // DeletionSpec describes the deletion of the object.
 type DeletionSpec struct {
-	// Release the instances' slots at the bannin agents before deletion (finalizer).
+	// Release the instances' slots at the bannin agents before deletion (finalizer), and at the agent of a server removed from spec.servers.
 	ReleaseSlots *bool `json:"releaseSlots,omitempty" egress:"default=true"`
-	// How long to wait for the slots to be released; after that the object is deleted anyway (the agent lease releases the slots).
+	// How long to wait for the slots to be released; after that the object is deleted anyway (the agent lease releases the slots). A server removed from spec.servers is waited for as long, counted from its removal (status.peers.leaving[].since).
 	Timeout Duration `json:"timeout,omitempty" egress:"duration;default=\"5m\""`
 }

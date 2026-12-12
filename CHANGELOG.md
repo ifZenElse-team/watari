@@ -262,6 +262,28 @@ only gain fields.
   `managed.awaiting_registration_until`), and they hold the notification
   while it is said, counting the wait from the last word. Instances of
   1.8.0 have no such endpoint and notify as before.
+- **Removing a server releases its slots** (#43). A server removed from
+  `spec.servers` of a working object left the instances' slots at its
+  agent until their lease ran out: the controller forgot the server at once
+  and sent no delete, the object was `ok` without an event. Now the
+  operator keeps the removed server's agent address, name and fingerprints
+  in `status.peers.leaving` (written before the new configuration is
+  applied, so an operator or controller restart does not lose it; never a
+  secret) and lists it in the controller configuration as
+  `accounts.leaving`; the controller waits until no instance reports the
+  server (at most 3 minutes), then releases the cluster's slots there, as
+  the deletion of the object does, and reports it in `/status`
+  `accounts.leaving` (an additive field). Meanwhile it is a planned change
+  (`server_removed`), the verdict stays `ok`, `status.peers.slotsHeldAt`
+  keeps the server, and the events `SlotsReleasing` / `SlotsReleased` name
+  it; bounded by `spec.deletion.timeout`, after which the Warning
+  `SlotsReleaseTimeout` names the slots that may be left and the cleanup
+  command; `spec.deletion.releaseSlots: false` applies. A server added back
+  before the release keeps its slots; a renamed server (the same agent URL)
+  releases nothing. A 1.8.0 controller ignores `accounts.leaving` (an
+  unknown key it tolerates) and forgets the server as before; the operator
+  then stops at the timeout with the Warning. The web UI lists the servers
+  being removed. Closes #43.
 
 ## v1.8.0 — 2026-12-12
 

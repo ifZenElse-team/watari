@@ -49,7 +49,10 @@ type renderInput struct {
 	promote          string
 	promoteAnnotated bool
 	decommission     bool
-	serviceAccount   string // ServiceAccount of the controller pods
+	// leaving are the servers removed from spec.servers whose slots the
+	// controller releases (status.peers.leaving, leaving.go).
+	leaving        []v1.PeersLeaving
+	serviceAccount string // ServiceAccount of the controller pods
 	// appliedCluster is the peers cluster of the controller config once it has
 	// been applied ("": not applied in this reconciliation).
 	appliedCluster string
@@ -430,6 +433,9 @@ func controllerConfig(in *renderInput) (string, error) {
 		}
 		if in.decommission {
 			acc["decommission"] = true
+		}
+		if l := in.leavingConfig(); len(l) > 0 {
+			acc["leaving"] = l
 		}
 		cfg["accounts"] = acc
 	}

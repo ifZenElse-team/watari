@@ -1409,6 +1409,7 @@ func build(in buildInput) Report {
 		applyPlanned(&rep, buildInput{scale: scalingView{planned: plannedSnap{enabled: ps.enabled}}, lang: l}, nil, nil, nil)
 	}
 	applyIntroduce(&rep, in)
+	applyLeaving(&rep, in)
 	rep.Changing = rep.Planned.Changing
 	finishIssues(&rep)
 

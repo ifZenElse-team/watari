@@ -128,6 +128,15 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	in, reason, m := o.prepare(ctx, &work, n, false)
 	if reason == "" {
+		// A server removed from spec.servers is remembered in the status
+		// before the configuration without it is applied (leaving.go).
+		retry, err := o.updateLeaving(ctx, &eg, in)
+		if err != nil {
+			return 0, err
+		}
+		if retry {
+			return time.Second, nil
+		}
 		reason, m = o.applyAll(ctx, &work, in)
 	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
@@ -589,8 +598,10 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 				peers.ClientSecretName = eg.Status.Peers.ClientSecretName
 			}
 			// Where slots were seen is kept for the life of the object: the
-			// deletion waits only for those agents.
+			// deletion waits only for those agents. The servers being
+			// removed are kept as updateLeaving left them.
 			peers.SlotsHeldAt = slices.Clone(eg.Status.Peers.SlotsHeldAt)
+			peers.Leaving = slices.Clone(eg.Status.Peers.Leaving)
 		}
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
@@ -883,6 +894,10 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 		timeout = min(timeout, controllerGoneGrace)
 	}
 	in, reason, text := o.prepare(ctx, &work, n, true)
+	if eg.Status != nil && eg.Status.Peers != nil {
+		// Servers still leaving: their slots are released with the rest.
+		in.leaving = eg.Status.Peers.Leaving
+	}
 	if reason == "" {
 		// Only the controller config (with decommission): nothing else is
 		// touched. It goes to the ConfigMap the Deployment mounts now: the
