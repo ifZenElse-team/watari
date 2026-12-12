@@ -269,6 +269,35 @@ func TestRegisterCommandSlotLimit(t *testing.T) {
 	}
 }
 
+// A controller whose certificate is issued by a CA (1.9.0+) tells its
+// identity: status.peers gets the kind and the URI SAN, and the register
+// command identifies the cluster by -uri, not by the fingerprint of today's
+// key; while the controller is silent the identity stays. A controller of
+// 1.8.0 (engineOK, TestRegisterCommandSlotLimit) tells none: -key, as before.
+func TestRegisterCommandIdentity(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	api.setEgress(t, sampleEgress())
+	eng.set(strings.Replace(engineOK, `"client_key_fingerprint":"sha256:abc"`,
+		`"client_key_fingerprint":"sha256:abc","register_slots":8,"client_identity_kind":"uri","client_identity":"spiffe://example.com/ns/egress/watari"`, 1))
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	st := api.egress(t, "egress", "egress").Status
+	want := "bannin client add -name demo -uri spiffe://example.com/ns/egress/watari -cluster demo -max-slots 8 -source <address>"
+	if st.Peers.RegisterCommand != want || st.Peers.ClientIdentityKind != "uri" || st.Peers.ClientIdentity != "spiffe://example.com/ns/egress/watari" ||
+		st.Peers.ClientKeyFingerprint != "sha256:abc" {
+		t.Fatalf("peers: %+v", st.Peers)
+	}
+	p := &v1.PeersStatus{}
+	keepPeers(p, st.Peers)
+	p.Cluster = "demo"
+	registerCommand(p, 8)
+	if p.RegisterCommand != want {
+		t.Fatalf("kept while the controller is silent: %+v", p)
+	}
+}
+
 // The promote annotation overrides spec.rollout.promote; with the UI disabled
 // the UI Service (our own) is deleted; invalid fingerprints give InvalidSpec.
 func TestReconcilePromoteUIAndValidation(t *testing.T) {

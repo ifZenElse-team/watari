@@ -113,6 +113,10 @@ type Agent struct {
 	serverMax  int
 	readOnly   bool
 	noLimits   bool
+	// idURI, idCN, idKeys — how the client entry identifies the caller, as
+	// an agent of 1.9.0 or later tells it in the list (all empty: as 1.8.0).
+	idURI, idCN string
+	idKeys      []string
 	// refuseSource — close every new connection right after accepting it,
 	// before TLS: what an agent does to an address it does not admit.
 	refuseSource atomic.Bool
@@ -440,6 +444,15 @@ func (a *Agent) SetClient(name string, sources ...string) {
 	a.clientName, a.sources = name, append([]string{}, sources...)
 }
 
+// SetIdentity — the list tells how the client entry identifies the caller
+// (limits uri, cn, public_key_sha256), as an agent of 1.9.0 or later does;
+// by default it does not (as 1.8.0).
+func (a *Agent) SetIdentity(uri, cn string, keys ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.idURI, a.idCN, a.idKeys = uri, cn, slices.Clone(keys)
+}
+
 // SetReadOnly — the agent is read-only: PUT answers 503 read_only.
 func (a *Agent) SetReadOnly(v bool) {
 	a.mu.Lock()
@@ -462,7 +475,8 @@ func (a *Agent) limitsLocked() *client.ClientLimits {
 	}
 	own := a.ownLocked()
 	return &client.ClientLimits{Client: a.clientName, Clusters: slices.Clone(a.clusters), Sources: slices.Clone(a.sources),
-		MaxSlots: a.clientMax, Slots: own, ServerMaxSlots: a.serverMax, ServerSlots: len(a.places)}
+		MaxSlots: a.clientMax, Slots: own, ServerMaxSlots: a.serverMax, ServerSlots: len(a.places),
+		URI: a.idURI, CN: a.idCN, Keys: slices.Clone(a.idKeys)}
 }
 
 // ownLocked is the number of slots in the clusters of the controller's client.

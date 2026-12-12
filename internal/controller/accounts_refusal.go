@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"net"
@@ -79,23 +80,107 @@ const (
 	registerFingerprintMissing = "sha256:…"
 )
 
-// RegisterCommand is the command that registers this cluster at a bannin
-// agent (on the VPN server, as root). The client name is the cluster: it is
-// unique per cluster and tells the file in clients.d whose it is. maxSlots
-// (> 0) is the client's slot limit (RegisterSlots), so that the agent does
-// not warn about a client without one; 0 leaves it out. The source is a
-// placeholder: the controller cannot know the public address its
-// connections come from (the address of the nodes or of their NAT, as the
-// VPN server sees it).
-func RegisterCommand(pin, cluster string, maxSlots int) string {
+// How an agent is to recognise this controller (ClientIdentity.Kind,
+// /status accounts.client_identity_kind, status.peers.clientIdentityKind):
+//
+//   - IdentityKey: by the fingerprint of its key (`-key sha256:…`; the agent
+//     in pinned or mixed mode). The controller's certificate is self-signed:
+//     the pair the operator creates, or a pinned pair of the user's;
+//   - IdentityURI: by the URI SAN of a certificate issued by a CA the agent
+//     trusts (`-uri`; the agent in ca or mixed mode). A CA-issued
+//     certificate is usually short-lived and reissued with a new key, so its
+//     fingerprint would stop working at the next reissue;
+//   - IdentityCN: the same by the Common Name (`-cn`), for a CA-issued
+//     certificate without a URI SAN.
+const (
+	IdentityKey = "key"
+	IdentityURI = "uri"
+	IdentityCN  = "cn"
+)
+
+// ClientIdentity is how this controller registers at an agent.
+type ClientIdentity struct {
+	Kind  string // IdentityKey | IdentityURI | IdentityCN
+	Value string // the URI SAN or the CN; "" for IdentityKey
+	Pin   string // the key fingerprint ("" — not known)
+}
+
+// identityOf decides how the agents are to recognise a controller with this
+// certificate. The certificate decides, not a setting: a self-signed one
+// (the operator's pair, a pinned pair from spec.peers.clientSecretName) can
+// only be recognised by its key; a certificate issued by a CA is recognised
+// by its identity, which survives a reissue — the URI SAN when it has one
+// (the first; the form a CA for workloads issues), else the Common Name.
+// A CA-issued certificate with neither falls back to the key.
+func identityOf(ci clientCertInfo) ClientIdentity {
+	id := ClientIdentity{Kind: IdentityKey, Pin: ci.pin}
+	switch {
+	case ci.pin == "" || ci.selfSign:
+	case ci.uri != "":
+		id.Kind, id.Value = IdentityURI, ci.uri
+	case ci.cn != "":
+		id.Kind, id.Value = IdentityCN, ci.cn
+	}
+	return id
+}
+
+// identityText is how the agents recognise this controller, in words.
+func identityText(id ClientIdentity) i18n.Message {
+	switch id.Kind {
+	case IdentityURI:
+		return i18n.M("accounts.identity.uri", "uri", id.Value)
+	case IdentityCN:
+		return i18n.M("accounts.identity.cn", "cn", id.Value)
+	}
+	return i18n.M("accounts.identity.key", "pin", cmp.Or(id.Pin, registerFingerprintMissing))
+}
+
+// flags is the identification part of a bannin client add command.
+func (id ClientIdentity) flags() string {
+	switch id.Kind {
+	case IdentityURI:
+		return "-uri " + shellWord(id.Value)
+	case IdentityCN:
+		return "-cn " + shellWord(id.Value)
+	}
+	pin := id.Pin
 	if pin == "" {
 		pin = registerFingerprintMissing
 	}
+	return "-key " + pin
+}
+
+// shellWord quotes s for a POSIX shell when it is not a plain word.
+func shellWord(s string) string {
+	if s != "" && plainWordRe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+var plainWordRe = regexp.MustCompile(`^[A-Za-z0-9._:/@%+=,-]+$`)
+
+// RegisterCommand is the command that registers this cluster at a bannin
+// agent by the fingerprint of its key (RegisterCommandFor with IdentityKey).
+func RegisterCommand(pin, cluster string, maxSlots int) string {
+	return RegisterCommandFor(ClientIdentity{Kind: IdentityKey, Pin: pin}, cluster, maxSlots)
+}
+
+// RegisterCommandFor is the command that registers this cluster at a bannin
+// agent (on the VPN server, as root), identified as id says. The client
+// name is the cluster: it is unique per cluster and tells the file in
+// clients.d whose it is. maxSlots (> 0) is the client's slot limit
+// (RegisterSlots), so that the agent does not warn about a client without
+// one; 0 leaves it out. The source is a placeholder: the controller cannot
+// know the public address its connections come from (the address of the
+// nodes or of their NAT, as the VPN server sees it; `bannin rejected` on
+// the server lists the addresses it has just refused).
+func RegisterCommandFor(id ClientIdentity, cluster string, maxSlots int) string {
 	limit := ""
 	if maxSlots > 0 {
 		limit = " -max-slots " + strconv.Itoa(maxSlots)
 	}
-	return "bannin client add -name " + cluster + " -key " + pin + " -cluster " + cluster + limit + " -source " + registerSourcePlaceholder
+	return "bannin client add -name " + cluster + " " + id.flags() + " -cluster " + cluster + limit + " -source " + registerSourcePlaceholder
 }
 
 // maxClientSlots is the largest clients[].max_slots a bannin agent accepts.
@@ -156,12 +241,19 @@ func StableRegisterSlots(prev, now int) int {
 }
 
 // refusalIssue — the issue kind and text for a refusing agent.
-func refusalIssue(l i18n.Lang, refusal, upstream, agent, pin, cluster string, maxSlots int) (string, string) {
-	cmd := RegisterCommand(pin, cluster, maxSlots)
-	if refusal == refusalKey {
-		return IssueNotRegisteredAtAgent, i18n.T(l, "accounts.issue.not_registered", "upstream", upstream, "agent", agent, "command", cmd)
+func refusalIssue(l i18n.Lang, refusal, upstream, agent string, id ClientIdentity, cluster string, maxSlots int) (string, string) {
+	cmd := RegisterCommandFor(id, cluster, maxSlots)
+	addr := i18n.M("accounts.register.address")
+	switch {
+	case refusal == refusalKey && id.Kind != IdentityKey:
+		return IssueNotRegisteredAtAgent, i18n.T(l, "accounts.issue.not_registered_identity", "upstream", upstream, "agent", agent,
+			"identity", id.Value, "command", cmd, "address", addr) + " " + i18n.T(l, "accounts.register.ca_note")
+	case refusal == refusalKey:
+		return IssueNotRegisteredAtAgent, i18n.T(l, "accounts.issue.not_registered", "upstream", upstream, "agent", agent, "command", cmd,
+			"address", addr)
 	}
-	return IssueSourceNotAdmitted, i18n.T(l, "accounts.issue.source_not_admitted", "upstream", upstream, "agent", agent, "command", cmd)
+	return IssueSourceNotAdmitted, i18n.T(l, "accounts.issue.source_not_admitted", "upstream", upstream, "agent", agent, "command", cmd,
+		"address", addr)
 }
 
 // Issue kinds of an agent that knows this controller but refuses a slot
@@ -278,7 +370,8 @@ type refusalIn struct {
 	kind, code      string
 	upstream, agent string
 	insts           []string
-	pin, cluster    string
+	id              ClientIdentity
+	cluster         string
 	need            int                  // the slot limit this egress may need (RegisterSlots)
 	limit           *client.SlotLimit    // of the last slot_limit answer
 	limits          *client.ClientLimits // from the agent's list
@@ -300,7 +393,7 @@ func slotRefusalText(l i18n.Lang, r refusalIn) string {
 		if r.kind == IssueNotRegisteredAtAgent {
 			refusal = refusalKey
 		}
-		_, text := refusalIssue(l, refusal, r.upstream, r.agent, r.pin, r.cluster, r.need)
+		_, text := refusalIssue(l, refusal, r.upstream, r.agent, r.id, r.cluster, r.need)
 		return text
 	case IssueAgentSlotLimit:
 		want := max(r.need, usedOf(r.limit, r.limits)+len(r.insts))
@@ -309,7 +402,7 @@ func slotRefusalText(l i18n.Lang, r refusalIn) string {
 			lim = i18n.M("accounts.refusal.limit_known", "max", mx, "used", used)
 		}
 		return i18n.T(l, "accounts.refusal.slot_limit", "upstream", r.upstream, "agent", r.agent, "instances", insts,
-			"limit", lim, "need", want, "command", UpdateCommand(r.pin, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
+			"limit", lim, "need", want, "command", UpdateCommandFor(r.id, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
 	case IssueAgentServerFull:
 		lim := i18n.M("accounts.refusal.limit_reached")
 		if r.limit != nil {
@@ -328,7 +421,7 @@ func slotRefusalText(l i18n.Lang, r refusalIn) string {
 			want = max(want, r.limits.MaxSlots)
 		}
 		return i18n.T(l, "accounts.refusal.cluster_not_allowed", "upstream", r.upstream, "agent", r.agent, "instances", insts,
-			"allowed", allowed, "cluster", r.cluster, "command", UpdateCommand(r.pin, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
+			"allowed", allowed, "cluster", r.cluster, "command", UpdateCommandFor(r.id, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
 	case IssueAgentAddressExhausted:
 		subnet := "?"
 		if r.info != nil && r.info.Subnet != "" {
@@ -385,19 +478,39 @@ func usedOf(limit *client.SlotLimit, lim *client.ClientLimits) int {
 // them (lim: GET /v1/peers, limits); without them (an older agent) it is
 // the register command with -update and the <address> placeholder.
 func UpdateCommand(pin, cluster string, maxSlots int, lim *client.ClientLimits) string {
-	if pin == "" {
-		pin = registerFingerprintMissing
-	}
+	return UpdateCommandFor(ClientIdentity{Kind: IdentityKey, Pin: pin}, cluster, maxSlots, lim)
+}
+
+// UpdateCommandFor is UpdateCommand for a controller identified as id. The
+// identification repeats the client's file too: the agent tells it
+// (limits uri, cn, public_key_sha256; an agent of 1.9.0 or later), so the
+// form the administrator registered with stays; from an older agent it is
+// id's own (the URI SAN or CN of a CA-issued certificate, else the key).
+func UpdateCommandFor(id ClientIdentity, cluster string, maxSlots int, lim *client.ClientLimits) string {
 	name, clusters, sources := cluster, []string{cluster}, []string{registerSourcePlaceholder}
+	ident := id.flags()
 	if lim != nil {
 		if clientNameRe.MatchString(lim.Client) {
 			name = lim.Client
 		}
 		clusters = append(slices.DeleteFunc(slices.Clone(lim.Clusters), func(c string) bool { return c == cluster }), cluster)
 		sources = lim.Sources
+		if lim.Identified() {
+			var parts []string
+			if lim.URI != "" {
+				parts = append(parts, "-uri "+shellWord(lim.URI))
+			}
+			if lim.CN != "" {
+				parts = append(parts, "-cn "+shellWord(lim.CN))
+			}
+			for _, k := range lim.Keys {
+				parts = append(parts, "-key "+shellWord(k))
+			}
+			ident = strings.Join(parts, " ")
+		}
 	}
 	var b strings.Builder
-	b.WriteString("bannin client add -update -name " + name + " -key " + pin)
+	b.WriteString("bannin client add -update -name " + name + " " + ident)
 	for _, c := range clusters {
 		b.WriteString(" -cluster " + c)
 	}

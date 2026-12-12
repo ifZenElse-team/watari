@@ -1131,8 +1131,14 @@ spec:
                     clientKeyFingerprint:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
+                    clientIdentityKind:
+                      description: 'How the bannin agents are to recognise this cluster, decided by the controller''s certificate: key (by clientKeyFingerprint: a self-signed certificate, the pair the operator creates or a pinned pair of spec.peers.clientSecretName), uri or cn (by clientIdentity: a certificate issued by a CA, whose key changes with every reissue; the agent trusts that CA, tls.mode ca or mixed). registerCommand uses this form. Empty: not told yet (a controller older than 1.9.0 registers by the key).'
+                      type: string
+                    clientIdentity:
+                      description: The URI SAN (clientIdentityKind uri) or the Common Name (cn) of the controller's certificate that the agents register (bannin client add -uri / -cn). Empty for key.
+                      type: string
                     registerCommand:
-                      description: 'The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
+                      description: 'The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): it identifies the cluster as clientIdentityKind says (-key, -uri or -cn). Run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it; `bannin rejected` on the server lists the addresses its agent has just refused). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
                       type: string
                     unregistered:
                       description: 'Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.'

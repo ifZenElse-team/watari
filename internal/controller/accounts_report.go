@@ -209,6 +209,14 @@ type AccountsInfo struct {
 	ClientCertNotAfter   *time.Time `json:"client_cert_not_after"`
 	ClientCertSelfSigned bool       `json:"client_cert_self_signed"`
 	ClientCertError      string     `json:"client_cert_error"`
+	// ClientIdentityKind — how the agents are to recognise this controller,
+	// decided by its certificate (identityOf): key (by the fingerprint, a
+	// self-signed certificate), uri or cn (by the URI SAN or the Common Name
+	// of a certificate issued by a CA: its key changes with every reissue).
+	// ClientIdentity — the URI SAN or the CN ("" for key). Empty while the
+	// certificate is not read.
+	ClientIdentityKind string `json:"client_identity_kind,omitempty"`
+	ClientIdentity     string `json:"client_identity,omitempty"`
 	// RegisterCommand — the command that registers this cluster at a bannin
 	// agent (on the VPN server, as root); <address> stands for the address
 	// the cluster connects from, which the controller cannot know.
@@ -262,6 +270,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	l := in.lang
 	info := &rep.Accounts
 	info.Enabled = acc != nil
+	id := identityOf(v.cliCert)
 	if acc != nil && acc.Decommission {
 		applyDecommission(info, acc, v, l)
 	}
@@ -277,9 +286,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.AgentsCA = acc.TLS.CAFile != ""
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
+		if v.cliCert.pin != "" {
+			info.ClientIdentityKind, info.ClientIdentity = id.Kind, id.Value
+		}
 		if v.cliCert.pin != "" && acc.Cluster != "" {
 			info.RegisterSlots = in.registerSlotsOf()
-			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster, info.RegisterSlots)
+			info.RegisterCommand = RegisterCommandFor(id, acc.Cluster, info.RegisterSlots)
 		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
 			fi := &PinsFileInfo{Path: acc.TLS.ServerPinsFile, OK: pf.err == nil && pf.loaded, Loaded: pf.loaded,
@@ -444,7 +456,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// which of the two it is and what to run on the server. (With a
 			// join token the controller registers itself; see below.)
 			ag.Refused = st.refusal
-			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster, need)
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, id, acc.Cluster, need)
 			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
 				outageSev: SeverityCritical, outageText: text})
 		case st.checked && !st.reachable:
@@ -530,6 +542,8 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		case !synced || !st.reachable:
 			reason = i18n.T(l, "accounts.reason.not_polled", "agent", srv.Agent)
 			switch {
+			case synced && st.refusal == refusalKey && srv.JoinTokenFile == "" && id.Kind != IdentityKey:
+				reason = i18n.T(l, "accounts.reason.refused_identity", "agent", srv.Agent, "identity", id.Value)
 			case synced && st.refusal == refusalKey && srv.JoinTokenFile == "":
 				reason = i18n.T(l, "accounts.reason.refused_key", "agent", srv.Agent)
 			case synced && st.refusal == refusalSource && srv.JoinTokenFile == "":
@@ -577,7 +591,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			}
 			a := byKind[refused]
 			if a == nil {
-				a = &refusalAgg{in: refusalIn{kind: refused, upstream: t.Upstream, agent: srv.Agent, pin: v.cliCert.pin,
+				a = &refusalAgg{in: refusalIn{kind: refused, upstream: t.Upstream, agent: srv.Agent, id: id,
 					cluster: acc.Cluster, need: need, limits: st.limits, info: st.info}}
 				byKind[refused] = a
 			}
@@ -671,7 +685,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		lm := st.limits
 		if lm.MaxSlots > 0 && need > lm.MaxSlots && refusals[u.Name][IssueAgentSlotLimit] == nil {
 			text := i18n.T(l, "accounts.issue.slot_limit_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.MaxSlots,
-				"used", lm.Slots, "need", need, "command", UpdateCommand(v.cliCert.pin, acc.Cluster, need, lm))
+				"used", lm.Slots, "need", need, "command", UpdateCommandFor(id, acc.Cluster, need, lm))
 			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentSlotLimitLow, Text: text})
 			rep.add(SeverityNote, IssueAgentSlotLimitLow, text, nil, []string{u.Name})
 		}
