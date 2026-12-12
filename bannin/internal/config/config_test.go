@@ -83,7 +83,7 @@ allowed_sources: [203.0.113.0/24]
 
 const minimal = `
 server: {name: vpn1}
-tls: {cert_file: /a, key_file: /b, client_ca_file: /c}
+tls: {mode: ca, cert_file: /a, key_file: /b, client_ca_file: /c}
 clients: [{uri: "spiffe://x/y", clusters: [c1]}]
 allowed_sources: [10.0.0.0/8]
 `
@@ -129,7 +129,7 @@ func TestNoClients(t *testing.T) {
 		"empty list":    none + "clients: []\n",
 		"with sources":  none + "allowed_sources: [203.0.113.0/24]\n",
 		"empty sources": none + "allowed_sources: []\n",
-		"ca mode":       "server: {name: vpn1}\ntls: {cert_file: /a, key_file: /b, client_ca_file: /c}\n",
+		"ca mode":       "server: {name: vpn1}\ntls: {mode: ca, cert_file: /a, key_file: /b, client_ca_file: /c}\n",
 	} {
 		c, err := Parse([]byte(in))
 		if err != nil {
@@ -164,19 +164,27 @@ func TestNoClients(t *testing.T) {
 	}
 }
 
-// v0.1.0: a config without tls.mode means ca mode, behavior unchanged.
-func TestV010ConfigIsCA(t *testing.T) {
+// tls.mode is required, and the error names the values.
+func TestTLSModeRequired(t *testing.T) {
+	_, err := Parse([]byte(strings.Replace(minimal, "mode: ca, ", "", 1)))
+	if err == nil || !strings.Contains(err.Error(), "tls.mode is required") ||
+		!strings.Contains(err.Error(), "pinned") || !strings.Contains(err.Error(), "ca (") {
+		t.Fatalf("a config without tls.mode: %v", err)
+	}
+}
+
+// ca mode: clients by URI SAN or CN, a client CA is required.
+func TestCAMode(t *testing.T) {
 	c, err := Parse([]byte(minimal))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.TLS.Mode != ModeCA || !c.TLS.UsesCA() || c.TLS.UsesPins() {
-		t.Fatalf("default mode: %q", c.TLS.Mode)
+		t.Fatalf("mode: %q", c.TLS.Mode)
 	}
 	if cl, ok := c.ClientByIdentity([]string{"spiffe://x/y"}, ""); !ok || cl.Identity() != "spiffe://x/y" {
 		t.Fatal("client by URI")
 	}
-	// no tls.client_ca_file in ca mode is an error, as in v0.1.0
 	if _, err := Parse([]byte(strings.Replace(minimal, ", client_ca_file: /c", "", 1))); err == nil {
 		t.Fatal("ca mode without a CA must be an error")
 	}

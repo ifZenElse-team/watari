@@ -116,10 +116,10 @@ func joinFinal(err error) bool {
 	return false
 }
 
-// joinErr — a join refusal as kept in the state. 404 and 405 come from an
-// agent that has no join endpoint; unauthenticated — from an agent that
+// joinErr — a join refusal as kept in the state. 404 and 405 come from
+// something that is not a bannin agent; unauthenticated — from an agent that
 // knows clients by CA certificates only (tls.mode ca, where nothing can be
-// registered by key) or from an older one in that mode.
+// registered by key).
 func joinErr(err error) error {
 	var ce *client.Error
 	if errors.As(err, &ce) && (ce.Status == http.StatusNotFound || ce.Status == http.StatusMethodNotAllowed ||

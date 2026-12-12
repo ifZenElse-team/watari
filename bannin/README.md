@@ -42,7 +42,7 @@ config), a systemd unit and a YAML config. The Go package for controllers is
 6. [Security and threat model](#security-and-threat-model)
 7. [Operations](#operations)
 8. [Installation details](#installation-details)
-9. [Compatibility and upgrading](#compatibility-and-upgrading)
+9. [Compatibility](#compatibility)
 10. [Limitations](#limitations)
 11. [Development and tests](#development-and-tests)
 12. [Release process](#release-process)
@@ -440,7 +440,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `state.backups` | `20` | copies kept per file; 0…1000 (0 — none) |
 | `listen.api` | `:7443` | HTTPS API, mTLS only |
 | `listen.local` | `127.0.0.1:9201` | `/healthz` and `/metrics`; loopback only (no authentication on this port) |
-| `tls.mode` | `ca` | `ca`, `pinned` (no CA) or `mixed` (both — during a migration). When omitted, `ca` (a v0.1.0 config keeps working) |
+| `tls.mode` | — (required) | `pinned` (no CA), `ca` or `mixed` (both — during a migration) |
 | `tls.cert_file`, `tls.key_file` | — (required) | the agent certificate and key; re-read on change |
 | `tls.client_ca_file` | — | required in `ca` and `mixed`; must not be set in `pinned` |
 | `clients[].uri` | — | exact URI SAN of the client certificate (`ca`, `mixed`; preferred) |
@@ -683,10 +683,8 @@ slot of its cluster as its own (it deletes the ones it does not know), so:
   identifier of the Kubernetes cluster (`watari-3fa9c1`), so defaults differ
   by themselves; for readable values set the operator's cluster name
   (`clusterName` in the chart: the default becomes `<clusterName>-<name>`,
-  `east-watari` in the examples here) or an explicit `spec.peers.cluster`.
-  Installations older than watari 1.8.0 keep their earlier default
-  `<namespace>-<name>`, the same in every Kubernetes cluster (see
-  `docs/operator.md`, "Several Kubernetes clusters on one VPN server");
+  `east-watari` in the examples here) or an explicit `spec.peers.cluster`
+  (see `docs/operator.md`, "Several Kubernetes clusters on one VPN server");
 - **`clients[].max_slots`** bounds one client: when the clusters of the
   client hold that many slots, a new slot is refused with `409 slot_limit`
   (the message names the client's limit); confirming a slot, changing its
@@ -876,7 +874,7 @@ log `rejected: source address not allowed for this client`,
 does not work from the addresses of another. A client certificate is mandatory; how it is checked depends on
 `tls.mode`:
 
-- `ca` (default; a v0.1.0 config works unchanged): against the CA in
+- `ca`: against the CA in
   `tls.client_ca_file` (with `extKeyUsage clientAuth` and validity checks).
   The client identity is the exact URI SAN (`clients[].uri`, preferred) or CN
   (`clients[].cn`).
@@ -938,7 +936,7 @@ import "<module>/client" // the module path is set in go.mod
 
 // pinned mode: own self-signed pair and the agent key fingerprint(s)
 tlsCfg, err := client.PinnedTLSConfig("/keys/tls.crt", "/keys/tls.key", "sha256:…")
-// ca mode (as in v0.1.0)
+// ca mode
 tlsCfg, err := client.TLSConfigFromFiles("/tls/tls.crt", "/tls/tls.key", "/tls/ca.crt", "vpn1.example.com")
 // general form: pins from a file (re-read), CA and pins together (migration)
 tlsCfg, err := client.NewTLSConfig(client.TLSOptions{CertFile: …, KeyFile: …,
@@ -949,7 +947,7 @@ slot, _ := client.MakeSlot("demo", "egress-1")
 resp, err := c.Put(ctx, slot, client.PutRequest{PublicKey: pub})   // resp.Peer.Address, resp.Server
 rn, err := c.Renew(ctx, slots...)                                   // rn.ServerFingerprint, rn.Results
 l, err := c.List(ctx, client.WithoutLive())                         // ?live=0 — no awg show
-si, err := c.Server(ctx)                                            // si.LeaseTTLSeconds (0 from a v0.1.0 agent)
+si, err := c.Server(ctx)                                            // si.LeaseTTLSeconds
 if client.IsCode(err, client.CodePublicKeyInUse) { … }
 
 // client key pair for pinned mode (what an operator's keygen command does):
@@ -1346,9 +1344,9 @@ login) and adds it to the `docker` group, installs `/usr/local/bin/bannin`,
 creates `/var/lib/bannin` (0700) and `/etc/bannin/clients.d` (`root:bannin
 0750`, the files of `bannin client add`; created on an upgrade too). It is idempotent: running the same version
 again changes nothing and does not restart the service. It does nothing to
-Amnezia or Docker and never creates or overwrites `config.yaml`: a config
-from an earlier version keeps working unchanged, and if it has no `include`
-line the installer prints the line that `bannin client add` needs. If a
+Amnezia or Docker and never creates or overwrites `config.yaml`: an
+existing config is used as it is, and if it has no `include` line the
+installer prints the line that `bannin client add` needs. If a
 config exists, it runs `bannin check` and only then restarts the service.
 
 **Release signature.** `SHA256SUMS` comes from the same source as the
@@ -1392,7 +1390,7 @@ Everything else is the same as for a release: the files of the tag
 tag, the version reported by the binary (`bannin v1.2.3-rc.1`), idempotence.
 To go back, run `install.sh` with the previous version.
 
-## Compatibility and upgrading
+## Compatibility
 
 ### What has been verified
 
@@ -1420,39 +1418,6 @@ Assumed (not covered by automated tests):
 - **systemd hardening** of the unit was checked against documentation only.
 
 Tunnel addresses: IPv4 only, interface subnet /16…/30.
-
-### Upgrading from v0.2.0
-
-- The config is accepted unchanged — **unless one cluster is listed under
-  two `clients[]` entries**: such a file is now a config error (run
-  `bannin check` before the upgrade; a `ca` → `pinned` migration written as
-  two rules for one cluster becomes one rule with both `uri` and
-  `public_key_sha256`). Behaviour is otherwise unchanged **except the
-  language of human-readable output, which becomes English by default**. To
-  keep Russian set `language: ru` in the config (or `BANNIN_LANG=ru`).
-- API `message`/`problem`/`problems`/`live_error` texts become English unless
-  the client sends `Accept-Language: ru` or the config says `language: ru`.
-  Machine codes are unchanged; v0.1.0 and v0.2.0 clients keep working
-  (tested with frozen copies of the v0.1.0 and v0.2.0 client packages,
-  `internal/compat/testdata/clientv010` and `clientv020`).
-- Journal messages are now English. If you have alerts or searches on Russian
-  log `msg` strings, update them; field names are unchanged.
-- `install.sh` now needs `-u` (or `-d`) and an explicit `-t` for a token.
-
-### Upgrading from v0.1.0
-
-- A v0.1.0 config is accepted unchanged and means `tls.mode: ca`; the API
-  behaves the same for a v0.1.0 client (tested against a frozen copy of the
-  v0.1.0 `client` package). New in responses is only `lease_ttl_seconds` (an
-  old client ignores it).
-- The unit got `ExecReload` — `install.sh` installs the new unit and runs
-  `systemctl daemon-reload`.
-- The client is re-checked on every request (not only at the handshake): a
-  client removed from `clients` is rejected on an open connection too. In
-  `ca` mode the chain is still verified by TLS at the handshake; certificate
-  validity is not re-checked on an open connection (as in v0.1.0).
-- New metrics: `bannin_tls_mode`, `bannin_config_reloads_total`.
-- Plus everything from "Upgrading from v0.2.0".
 
 ## Limitations
 
@@ -1526,9 +1491,8 @@ Covered by tests:
   and on reload); the per-client slot limit (its clusters only, new slots
   only, not the command line, changed by a reload); `bannin list -cluster`
   and `bannin delete -cluster` (confirmation, only that cluster).
-- **Compatibility:** `?live=0` without `awg show`; `lease_ttl_seconds`; the
-  v0.1.0 client (frozen copy `internal/compat/testdata/clientv010`) against the new
-  agent in ca and mixed; v0.1.0 config → ca; mode checks.
+- **Protocol:** `?live=0` without `awg show`; `lease_ttl_seconds`;
+  `tls.mode` required; mode checks.
 - **Client package:** re-reading the CA and the pins file, IP address without
   `serverName`, CA and pins together; `keygen`/`fingerprint` (both
   algorithms, file modes, refusal to overwrite, fingerprint from a

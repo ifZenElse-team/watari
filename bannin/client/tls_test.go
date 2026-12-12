@@ -245,7 +245,7 @@ func TestCAFileReload(t *testing.T) {
 	}
 }
 
-// The agent address is an IP and serverName is empty: the IP in the certificate is checked (as in v0.1.0).
+// The agent address is an IP and serverName is empty: the IP in the certificate is checked.
 func TestCAByIPAddress(t *testing.T) {
 	dir := t.TempDir()
 	cf, kf, _ := clientPair(t, dir)

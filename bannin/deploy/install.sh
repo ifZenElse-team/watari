@@ -35,7 +35,7 @@
 # Does nothing with Amnezia or Docker; never creates or overwrites
 # /etc/bannin/config.yaml. Creates /etc/bannin/clients.d (the files of
 # `bannin client add`) on a new installation and on an upgrade alike; an
-# existing config is read as before, with or without an include line.
+# existing config is used as it is (the include line is optional).
 #
 # Release signature: SHA256SUMS of a project release is signed with cosign
 # (keyless) by the release workflow; the bundle is SHA256SUMS.sigstore.json.
@@ -318,30 +318,6 @@ install -d -o root -g bannin -m 0750 /etc/bannin /etc/bannin/tls /etc/bannin/cli
 install -o root -g bannin -m 0640 "$TMP/config.example.yaml" /etc/bannin/config.example.yaml
 install -o root -g bannin -m 0640 "$TMP/config.example.ru.yaml" /etc/bannin/config.example.ru.yaml
 
-# An installation under the agent's previous name (peers): its config, keys and
-# state move to the new places. The old service is stopped first (two agents
-# must not work with one server), its files stay where they were — for a
-# rollback: systemctl disable --now bannin && systemctl enable --now peers.
-MIGRATED=0
-if [ ! -f /etc/bannin/config.yaml ] && [ -f /etc/peers/config.yaml ]; then
-  echo "found an installation under the previous name (peers): moving its config, keys and state"
-  systemctl stop peers 2>/dev/null || true
-  cp -a /etc/peers/. /etc/bannin/
-  chown -R root:bannin /etc/bannin
-  sed -i -e 's|/etc/peers|/etc/bannin|g' -e 's|/var/lib/peers|/var/lib/bannin|g' /etc/bannin/config.yaml
-  if [ -d /var/lib/peers ]; then
-    cp -a /var/lib/peers/. /var/lib/bannin/
-    chown -R bannin:bannin /var/lib/bannin
-  fi
-  MIGRATED=1
-fi
-# back_to_peers: the new agent did not pass its check — the old one works again.
-back_to_peers() {
-  [ "$MIGRATED" = 1 ] || return 0
-  rm -f /etc/bannin/config.yaml
-  systemctl start peers 2>/dev/null && echo "the previous service (peers) is running again; /etc/bannin/config.yaml removed, fix the cause and run the installer again"
-}
-
 CHANGED=0
 if ! cmp -s "$TMP/$BIN" /usr/local/bin/bannin 2>/dev/null; then
   install -o root -g root -m 0755 "$TMP/$BIN" /usr/local/bin/bannin.new
@@ -371,27 +347,21 @@ EOF
   exit 0
 fi
 
-# A config from before clients.d keeps working as it is; `bannin client add`
-# needs one more line in it and says so itself. The config is never edited here.
+# A config without an include line works; `bannin client add` and join
+# tokens need it, so say so. The config is never edited here.
 if ! grep -Eq '^include:' /etc/bannin/config.yaml; then
   echo "note: /etc/bannin/config.yaml has no include line; to register clusters with 'bannin client add', add:"
   echo "  include: [clients.d/*.yaml]"
 fi
 
 if [ "$CHECK" = 1 ]; then
-  runuser -u bannin -- /usr/local/bin/bannin check || { back_to_peers; die "bannin check failed — the service was not restarted (-n to skip)"; }
+  runuser -u bannin -- /usr/local/bin/bannin check || die "bannin check failed — the service was not restarted (-n to skip)"
 fi
 
 systemctl enable bannin >/dev/null 2>&1
 if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet bannin; then
-  systemctl restart bannin || { back_to_peers; die "bannin did not start"; }
+  systemctl restart bannin || die "bannin did not start"
   echo "service bannin restarted"
 else
   echo "no changes: version $VERSION is already installed and running"
-fi
-if [ "$MIGRATED" = 1 ]; then
-  systemctl disable peers >/dev/null 2>&1 || true
-  echo "moved from peers: the old service is stopped and disabled; its files are kept for a rollback"
-  echo "  (/etc/peers, /var/lib/peers, /usr/local/bin/peers, /etc/systemd/system/peers.service, user peers) —"
-  echo "  remove them once the new agent has worked for a while"
 fi

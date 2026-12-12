@@ -26,7 +26,7 @@ import (
 const baseConfig = `
 server: {name: vpn-test, endpoint: vpn.example.net}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
-tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
+tls: {mode: ca, cert_file: /x, key_file: /x, client_ca_file: /x}
 clients: [{uri: "spiffe://example/demo/watari-controller", clusters: [demo]}]
 allowed_sources: [127.0.0.0/8]
 `

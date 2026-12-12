@@ -1,7 +1,7 @@
 package api_test
 
-// TLS modes (ca, pinned, mixed), live config reload, ?live=0,
-// lease_ttl_seconds and compatibility with the v0.1.0 client.
+// TLS modes (ca, pinned, mixed), live config reload, ?live=0 and
+// lease_ttl_seconds.
 
 import (
 	"context"
@@ -23,7 +23,6 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/api"
-	"github.com/ifZenElse-team/watari/bannin/internal/compat/testdata/clientv010"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
@@ -145,7 +144,7 @@ func (e *modeEnv) reload(tlsYAML, clientsYAML, extra string) error {
 }
 
 const (
-	tlsCA     = `tls: {cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
+	tlsCA     = `tls: {mode: ca, cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
 	tlsPinned = `tls: {mode: pinned, cert_file: %[1]s/pinned.crt, key_file: %[1]s/pinned.key}`
 	// mixed with the agent certificate from the CA (first step of the ca → pinned migration)
 	tlsMixedCA = `tls: {mode: mixed, cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
@@ -700,73 +699,12 @@ func (e *modeEnv) rawCAConfig() *tls.Config {
 	return &tls.Config{RootCAs: pool, ServerName: "vpn1.example.com", MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c}}
 }
 
-// The v0.1.0 client (a frozen copy of the package) against the new agent in
-// ca mode with a v0.1.0 config — the whole protocol.
-func TestCompatClientV010(t *testing.T) {
-	e := newModeEnv(t, tlsCA, clientsCA)
-	l := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
-	e.write("v010.crt", l.certPEM)
-	e.write("v010.key", l.keyPEM)
-	e.write("server-ca.crt", e.serverCA.pem)
-	tc, err := clientv010.TLSConfigFromFiles(e.path("v010.crt"), e.path("v010.key"), e.path("server-ca.crt"), "vpn1.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := clientv010.New("https://"+e.addr, tc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	si, err := c.Server(ctx)
-	if err != nil || si.PublicKey != e.fk.PubOf() || si.Fingerprint == "" || si.Obfuscation["S1"] != "72" {
-		t.Fatalf("%+v %v", si, err)
-	}
-	_, k := fake.GenKey()
-	psk := fake.GenPSK()
-	s, _ := clientv010.MakeSlot("demo", "egress-1")
-	r, err := c.Put(ctx, s, clientv010.PutRequest{PublicKey: k, PresharedKey: psk, Label: "v010"})
-	if err != nil || r.Result != clientv010.ResultCreated || !r.Applied || r.Peer.Address == "" || r.Server.Fingerprint != si.Fingerprint {
-		t.Fatalf("%+v %v", r, err)
-	}
-	ls, err := c.List(ctx)
-	if err != nil || len(ls.Peers) != 1 || ls.Peers[0].Live == nil || ls.ServerFingerprint != si.Fingerprint {
-		t.Fatalf("%+v %v", ls, err)
-	}
-	p, err := c.Get(ctx, s)
-	if err != nil || p.PublicKey != k || !p.PresharedKey {
-		t.Fatalf("%+v %v", p, err)
-	}
-	other, _ := clientv010.MakeSlot("other", "egress-1")
-	rn, err := c.Renew(ctx, s, other)
-	if err != nil || rn.Results[0].Result != clientv010.ResultRenewed || rn.Results[1].Result != clientv010.ResultForbidden {
-		t.Fatalf("%+v %v", rn, err)
-	}
-	if _, err := c.Put(ctx, other, clientv010.PutRequest{PublicKey: k}); !clientv010.IsCode(err, clientv010.CodeForbiddenCluster) {
-		t.Fatalf("foreign cluster: %v", err)
-	}
-	d, err := c.Delete(ctx, s)
-	if err != nil || d.Result != clientv010.ResultDeleted {
-		t.Fatalf("%+v %v", d, err)
-	}
-	if logs := e.logs.String(); !strings.Contains(logs, `"actor":"`+ctlURI+`"`) {
-		t.Fatal("the client name in the log is the URI, as in v0.1.0")
-	}
-	// the v0.1.0 client also works with an agent in mixed mode (agent certificate from the CA)
-	if err := e.reload(tlsMixedCA, clientsMixed(e.ctlPin), ""); err != nil {
-		t.Fatal(err)
-	}
-	c2, _ := clientv010.New("https://"+e.addr, tc)
-	if _, err := c2.List(ctx); err != nil {
-		t.Fatalf("v0.1.0 against an agent in mixed: %v", err)
-	}
-}
-
 // A config that could not be applied for a reason outside the config files
 // (here: a certificate file that is not there yet) is tried again by the
 // poll, without the config files changing, and reported once.
 func TestReloadRetriesAfterFailure(t *testing.T) {
 	e := newModeEnv(t, tlsCA, clientsCA)
-	later := `tls: {cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
+	later := `tls: {mode: ca, cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
 	if err := e.reload(later, clientsCA, ""); err == nil {
 		t.Fatal("a config with missing certificate files was applied")
 	}

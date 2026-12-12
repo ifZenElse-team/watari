@@ -53,7 +53,7 @@ listen:
 # Key pair of the agent: bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key
 # (self-signed, no expiry); hand its fingerprint to the controller.
 tls:                            # files are re-read live when replaced
-  mode: pinned                  # ca (default when omitted) | pinned (no CA) | mixed (both — during a migration)
+  mode: pinned                  # required: pinned (no CA) | ca | mixed (both — during a migration)
   cert_file: /etc/bannin/tls/agent.crt
   key_file: /etc/bannin/tls/agent.key   # secret: root:bannin 0640
 

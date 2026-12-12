@@ -10,7 +10,7 @@ info:
     allowed are closed before HTTP.
 
     How the client is identified depends on the agent's `tls.mode`:
-    - `ca` (default, as in v1): a certificate issued by the CA in
+    - `ca`: a certificate issued by the CA in
       `tls.client_ca_file`, identity is the URI SAN or CN from `clients`; the
       client verifies the agent certificate against the CA and the name;
     - `pinned` (no certificate authority): both sides use self-signed
@@ -19,17 +19,6 @@ info:
       `clients[].public_key_sha256`, and the client checks the pin of the
       agent key; certificate validity and chain are not checked;
     - `mixed`: both kinds of clients are accepted (zero-downtime migration).
-
-    Changes in 1.1 (agent 0.2.0, backward compatible): `?live=0` for
-    `GET /v1/peers` and `GET /v1/peers/{…}`, the `lease_ttl_seconds` field in
-    `ServerInfo`, modes `pinned` and `mixed`. Later agents also honour the
-    optional `Accept-Language` request header (see below); the protocol is
-    unchanged.
-
-    Changes in 1.2 (backward compatible): `POST /v1/join` — a controller the
-    agent does not know yet registers itself with a one-time join token
-    (`bannin token create`). An agent without the endpoint answers it like
-    any unknown path or, to a key it does not know, not at all.
 
     A slot is a stable identifier `<cluster>/<instance>`: an entry on the
     server belongs to the slot, and registering again with a new key replaces

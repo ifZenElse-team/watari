@@ -110,8 +110,7 @@ type Listen struct {
 // TLS modes (tls.mode).
 const (
 	// ModeCA — the client certificate is issued by a CA (tls.client_ca_file);
-	// the client is identified by URI SAN or CN. The v0.1.0 behavior; the
-	// default.
+	// the client is identified by URI SAN or CN.
 	ModeCA = "ca"
 	// ModePinned — no CA: the client is identified by its public key
 	// fingerprint (clients[].public_key_sha256); certificate chain and
@@ -124,7 +123,7 @@ const (
 
 // TLS is the mode and the certificate files.
 type TLS struct {
-	// Mode — ca (default) | pinned | mixed.
+	// Mode — pinned | ca | mixed; required.
 	Mode         string `yaml:"mode"`
 	CertFile     string `yaml:"cert_file"`
 	KeyFile      string `yaml:"key_file"`
@@ -445,11 +444,10 @@ func (c *Config) Validate() error {
 		add(i18n.M("config.listen.local_loopback"))
 	}
 
-	if c.TLS.Mode == "" {
-		c.TLS.Mode = ModeCA
-	}
 	switch c.TLS.Mode {
 	case ModeCA, ModePinned, ModeMixed:
+	case "":
+		add(i18n.M("config.tls.mode_required"))
 	default:
 		add(i18n.M("config.one_of", "field", "tls.mode", "values", "ca | pinned | mixed"))
 	}

@@ -54,7 +54,7 @@ listen:
 # bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key
 # (самоподписанный, без срока); его отпечаток передать контроллеру.
 tls:                            # файлы перечитываются на лету при замене
-  mode: pinned                  # ca (если не задано) | pinned (без центра) | mixed (оба — на время перехода)
+  mode: pinned                  # обязателен: pinned (без центра) | ca | mixed (оба — на время перехода)
   cert_file: /etc/bannin/tls/agent.crt
   key_file: /etc/bannin/tls/agent.key   # секрет: root:bannin 0640
 

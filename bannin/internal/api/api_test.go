@@ -140,7 +140,7 @@ server: {name: vpn-test}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
 state: {dir: %s}
 listen: {api: "127.0.0.1:0"}
-tls: {cert_file: %s, key_file: %s, client_ca_file: %s}
+tls: {mode: ca, cert_file: %s, key_file: %s, client_ca_file: %s}
 clients:
   - {uri: %q, clusters: [demo]}
   - {cn: "legacy-controller", clusters: [other]}

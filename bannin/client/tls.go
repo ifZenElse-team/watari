@@ -17,7 +17,7 @@ import (
 // trusts on the agent side.
 //
 // Mode ca: CAFile (and ServerName) — the agent certificate is verified against
-// the CA and the name, as in v0.1.0. Mode pinned: ServerPins and/or
+// the CA and the name. Mode pinned: ServerPins and/or
 // ServerPinsFile — the agent's public key must match one of the pins; chain,
 // validity and name are not checked. If both a CA and pins are set, either is
 // accepted (zero-downtime migration ca → pinned; see the README).
@@ -61,7 +61,7 @@ func (o TLSOptions) checkEvery() time.Duration {
 // certificate and key, the CA trusted for the agent certificate, and the
 // expected agent name in its certificate (serverName; empty means the name
 // from the address). All three files are reloaded when they change
-// (short-lived certificates, CA change). Compatible with v0.1.0.
+// (short-lived certificates, CA change).
 func TLSConfigFromFiles(certFile, keyFile, caFile, serverName string) (*tls.Config, error) {
 	return NewTLSConfig(TLSOptions{CertFile: certFile, KeyFile: keyFile, CAFile: caFile, ServerName: serverName})
 }

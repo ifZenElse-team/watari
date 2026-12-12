@@ -140,7 +140,7 @@ func (s *certStore) current() (*tls.Certificate, *x509.CertPool) {
 }
 
 // tlsConfig is TLS 1.3 with a mandatory client certificate. ca mode: TLS
-// verifies the chain against the CA (as in v0.1.0), the client name comes
+// verifies the chain against the CA, the client name comes
 // from the clients list. pinned and mixed modes: TLS accepts any certificate
 // (the TLS 1.3 handshake itself proves possession of the key) and the
 // decision is made in authenticate: the key fingerprint among the pinned

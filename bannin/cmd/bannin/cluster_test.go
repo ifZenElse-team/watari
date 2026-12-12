@@ -29,7 +29,7 @@ func cliEnv(t *testing.T, slots ...string) (cfgPath string, fk *fake.Container) 
 server: {name: vpn-test}
 amnezia: {docker: docker, container: ` + fake.Name + `, interface: ` + fake.Iface + `}
 state: {dir: ` + filepath.Join(dir, "state") + `}
-tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
+tls: {mode: ca, cert_file: /x, key_file: /x, client_ca_file: /x}
 clients:
   - {uri: "spiffe://example/one", clusters: [one]}
   - {uri: "spiffe://example/two", clusters: [two]}

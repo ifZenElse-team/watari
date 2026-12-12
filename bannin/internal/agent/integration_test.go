@@ -80,7 +80,7 @@ func TestIntegrationDocker(t *testing.T) {
 	cfg, err := config.Parse([]byte(`
 server: {name: it, endpoint: vpn.example.net}
 amnezia: {docker: docker, container_pattern: "^` + regexp.QuoteMeta(name) + `$"}
-tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
+tls: {mode: ca, cert_file: /x, key_file: /x, client_ca_file: /x}
 clients: [{uri: "spiffe://example/demo/watari-controller", clusters: [demo]}]
 allowed_sources: [127.0.0.0/8]
 `))

@@ -151,7 +151,7 @@ func TestTokenCreateRefusals(t *testing.T) {
 
 	// ca mode has no clients by key.
 	body, _ := os.ReadFile(cfg)
-	caBody := strings.Replace(string(body), "tls: {mode: pinned, cert_file: /x, key_file: /x}", "tls: {cert_file: /x, key_file: /x, client_ca_file: /x}", 1)
+	caBody := strings.Replace(string(body), "tls: {mode: pinned, cert_file: /x, key_file: /x}", "tls: {mode: ca, cert_file: /x, key_file: /x, client_ca_file: /x}", 1)
 	caBody = strings.Replace(caBody, `{name: demo-controller, public_key_sha256: ["`+testPin("A")+`"], clusters: [demo]}`, `{uri: "spiffe://example/demo", clusters: [demo]}`, 1)
 	if err := os.Remove(filepath.Join(filepath.Dir(cfg), "clients.d", "east.yaml")); err != nil {
 		t.Fatal(err)
