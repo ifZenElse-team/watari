@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.15 — 2026-12-12
+
 ### Fixed
 
 - **bannin: a controller key rotation no longer fails a request.** The agent
