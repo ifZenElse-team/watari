@@ -341,6 +341,53 @@ func TestInstallPrereleaseLikeARelease(t *testing.T) {
 	})
 }
 
+// What install.sh says about the binary: a first installation, an update
+// (from which version to which, and that the configuration, keys, clients
+// and state were not touched), a binary of the same version that differed,
+// and the same version already running. The version comes from the binary
+// that was there; none, or one that does not run, is a first installation.
+func TestInstallSaysWhatWasReplaced(t *testing.T) {
+	shells(t, func(t *testing.T, shell string) {
+		e := newShEnv(t, shell, false)
+		e.write("bin/old-bannin", "#!/bin/sh\n[ \"$1\" = version ] && echo 'bannin v1.8.0 (go1.25.5, linux/amd64)'\n", 0o755)
+		e.write("bin/broken-bannin", "#!/bin/sh\nexit 3\n", 0o755)
+		base := `VERSION=1.9.0-rc.1; GOT="bannin v1.9.0-rc.1 (go1.25.5, linux/amd64)"; `
+		for _, c := range []struct{ body, want string }{
+			{`say_binary "$(binary_version "$PWD/bin/old-bannin")"`, "updated bannin v1.8.0 → v1.9.0-rc.1 (/usr/local/bin/bannin)\n"},
+			{`say_binary "$(binary_version "$PWD/bin/none")"`, "installed /usr/local/bin/bannin (bannin v1.9.0-rc.1 (go1.25.5, linux/amd64))\n"},
+			{`say_binary "$(binary_version "$PWD/bin/broken-bannin")"`, "installed /usr/local/bin/bannin (bannin v1.9.0-rc.1 (go1.25.5, linux/amd64))\n"},
+			{`say_binary v1.9.0-rc.1`, "reinstalled bannin v1.9.0-rc.1: /usr/local/bin/bannin differed from the release binary\n"},
+			{`say_same`, "already at bannin v1.9.0-rc.1 and running: nothing replaced, nothing restarted\n"},
+		} {
+			if out, code := e.run(base + c.body); code != 0 || out != c.want {
+				t.Errorf("%s: exit %d, %q; want %q", c.body, code, out, c.want)
+			}
+		}
+		out, _ := e.run(base + "say_untouched")
+		for _, want := range []string{"not touched", "/etc/bannin/config.yaml", "clients.d/", "/etc/bannin/tls/", "clients", "/var/lib/bannin/"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("say_untouched: no %q in %q", want, out)
+			}
+		}
+	})
+	// The installation itself uses them: the version before replacing, the
+	// untouched line only on an update of a configured server.
+	b, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	for _, want := range []string{`PREV="$(binary_version /usr/local/bin/bannin)"`, `say_binary "$PREV"`,
+		`[ -n "$PREV" ] && [ -f /etc/bannin/config.yaml ]; then` + "\n  say_untouched", "else\n  say_same\nfi"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("install.sh does not have %q", want)
+		}
+	}
+	if strings.Index(script, `PREV="$(binary_version`) > strings.Index(script, "mv -f /usr/local/bin/bannin.new") {
+		t.Error("install.sh reads the previous version after replacing the binary")
+	}
+}
+
 // The hint of a new installation and the quick start of the README give the
 // same commands: the config installed readable by the service, the check run
 // as the service user with the default config path.

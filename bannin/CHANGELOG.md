@@ -30,6 +30,13 @@ version.
   The metrics count every refusal as before; `bannin rejected` counts every
   connection (its hint says that a waiting controller connects about every
   10 s).
+- **`install.sh` says what an update replaced**: `updated bannin v1.8.0 →
+  v1.9.0-rc.2 (/usr/local/bin/bannin)` instead of the line of a first
+  installation, then that the configuration, the keys, the registered
+  clients and the state were not touched; on the version already running,
+  `already at bannin v<version> and running: nothing replaced, nothing
+  restarted` (it said `no changes: version … is already installed and
+  running`).
 
 ### Added
 

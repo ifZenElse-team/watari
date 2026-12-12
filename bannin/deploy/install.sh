@@ -233,6 +233,35 @@ check_binary_version() {
   esac
 }
 
+# binary_version FILE — the version an installed binary reports ("v1.8.0");
+# empty when there is none or it does not run.
+binary_version() {
+  [ -x "$1" ] || return 0
+  "$1" version 2>/dev/null | awk 'NR == 1 && $1 == "bannin" { print $2 }' || true
+}
+
+# say_binary PREV — what replacing /usr/local/bin/bannin did; PREV is the
+# version of the binary that was there ("" — none: a first installation).
+say_binary() {
+  if [ -z "$1" ]; then
+    echo "installed /usr/local/bin/bannin ($GOT)"
+  elif [ "$1" = "v$VERSION" ]; then
+    echo "reinstalled bannin v$VERSION: /usr/local/bin/bannin differed from the release binary"
+  else
+    echo "updated bannin $1 → v$VERSION (/usr/local/bin/bannin)"
+  fi
+}
+
+# say_untouched — after an update: what an update never changes.
+say_untouched() {
+  echo "not touched: the configuration (/etc/bannin/config.yaml, clients.d/), the keys (/etc/bannin/tls/), the registered clients and the state (/var/lib/bannin/)"
+}
+
+# say_same — the version is installed already and the service runs.
+say_same() {
+  echo "already at bannin v$VERSION and running: nothing replaced, nothing restarted"
+}
+
 # For the tests of the functions above: nothing below runs.
 if [ "${BANNIN_INSTALL_FUNCTIONS_ONLY:-}" = 1 ]; then
   return 0 2>/dev/null || exit 0
@@ -318,18 +347,22 @@ install -d -o root -g bannin -m 0750 /etc/bannin /etc/bannin/tls /etc/bannin/cli
 install -o root -g bannin -m 0640 "$TMP/config.example.yaml" /etc/bannin/config.example.yaml
 install -o root -g bannin -m 0640 "$TMP/config.example.ru.yaml" /etc/bannin/config.example.ru.yaml
 
+PREV="$(binary_version /usr/local/bin/bannin)"
 CHANGED=0
 if ! cmp -s "$TMP/$BIN" /usr/local/bin/bannin 2>/dev/null; then
   install -o root -g root -m 0755 "$TMP/$BIN" /usr/local/bin/bannin.new
   mv -f /usr/local/bin/bannin.new /usr/local/bin/bannin
   CHANGED=1
-  echo "installed /usr/local/bin/bannin ($GOT)"
+  say_binary "$PREV"
 fi
 if ! cmp -s "$TMP/bannin.service" /etc/systemd/system/bannin.service 2>/dev/null; then
   install -o root -g root -m 0644 "$TMP/bannin.service" /etc/systemd/system/bannin.service
   systemctl daemon-reload
   CHANGED=1
   echo "installed /etc/systemd/system/bannin.service"
+fi
+if [ "$CHANGED" = 1 ] && [ -n "$PREV" ] && [ -f /etc/bannin/config.yaml ]; then
+  say_untouched
 fi
 
 if [ ! -f /etc/bannin/config.yaml ]; then
@@ -371,5 +404,5 @@ if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet bannin; then
   systemctl restart bannin || die "bannin did not start"
   echo "service bannin restarted"
 else
-  echo "no changes: version $VERSION is already installed and running"
+  say_same
 fi

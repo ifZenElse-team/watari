@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **`install.sh` on an update says what it replaced**: `updated bannin
+  v1.8.0 → v1.9.0-rc.2` (it printed the line of a first installation) and
+  that the configuration, keys, clients and state were not touched; on the
+  version already running, `already at bannin v<version>`.
+
 ### Fixed
 
 - **Silence after `bannin client add`**: the slots came 31–110 s after the

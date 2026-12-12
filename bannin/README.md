@@ -1399,7 +1399,9 @@ the firewall.
 - **Update:** from 1.8.0 on, `sh install.sh -S -v <new version>` updates
   the agent in place: the config, the keys, the state and the slots are
   kept; the service restarts in seconds and the startup grace protects the
-  slots. A release candidate of 1.8.0 is not updated: remove it to install
+  slots. It says `updated bannin v<old> → v<new>` and that the configuration,
+  keys, clients and state were not touched; on the version already running,
+  `already at bannin v<version>`. A release candidate of 1.8.0 is not updated: remove it to install
   again ([Removing the agent](#removing-the-agent)) and install the release
   anew.
 - **Change the config:** edit `/etc/bannin/config.yaml` (or a file in
