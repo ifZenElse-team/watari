@@ -146,6 +146,10 @@ type egState struct {
 	// secrets: when each generated Secret was last created or found to
 	// exist (secretDue).
 	secrets map[string]time.Time
+	// followFrom: since when the status has followed the controller closely
+	// (followAfter): the object is not at its target and this is the last
+	// time its status changed; zero while it is at its target.
+	followFrom time.Time
 }
 
 type metrics struct {

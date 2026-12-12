@@ -1732,7 +1732,13 @@ uploads it as the artifact `e2e-diag`.
   network between the operator namespace and the object namespace must
   allow it (the controller NetworkPolicy the operator creates admits the
   operator pods; an additional default-deny policy of the namespace must
-  too).
+  too). It is refreshed at every reconciliation, at least every 15 s; while
+  the egress is not at its target (instances not all there and ready, a
+  rollout step or a planned change in progress, a verdict other than `ok`,
+  the controller restarting) every 5 s, so `kubectl get egress` lags the
+  controller by a few seconds. A state that stays away from its target with
+  no change of the status for 10 minutes is refreshed at the regular period
+  again.
 - The cluster identifier in the default peers cluster is 6 hex characters
   (24 bits) of a random UID: enough to keep the installations of one VPN
   server apart, not a guarantee of uniqueness — if two Kubernetes clusters

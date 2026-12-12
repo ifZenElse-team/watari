@@ -583,8 +583,10 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
 		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
 		hold: o.holdState(in.n, rep)})
-	if eg.Status != nil && sameStatus(eg.Status, st) {
-		return 0, nil
+	changed := eg.Status == nil || !sameStatus(eg.Status, st)
+	follow := o.followAfter(in.n, st, changed)
+	if !changed {
+		return follow, nil
 	}
 	upd := *eg
 	upd.Status = st
@@ -602,7 +604,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
 	}
-	return 0, nil
+	return follow, nil
 }
 
 // sameStatus compares two statuses ignoring the poll time (otherwise status

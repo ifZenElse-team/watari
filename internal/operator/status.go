@@ -393,3 +393,61 @@ func condition(st *v1.EgressStatus, typ string) *v1.Condition {
 	}
 	return nil
 }
+
+// Following the controller.
+//
+// The status is a copy of the controller's report, refreshed by a
+// reconciliation: on every change of the object and on the regular resync
+// (Options.Resync, 15 s). While the egress is steady that is enough, and a
+// reconciliation (it applies every object) is not cheap. While something is
+// moving towards its target (instances starting or not yet ready, a rollout
+// step, a planned change, a verdict other than ok) the reader of `kubectl
+// get egress` waits for exactly that change, so the object is reconciled
+// again statusFollow after each reconciliation: the status lags the
+// controller by at most that plus one reconciliation. A state that stays
+// away from its target without any change of the status for statusFollowFor
+// (a server that is down for hours, a cluster waiting for its registration
+// at an agent) falls back to the resync, which still picks up the next
+// change within its period.
+const (
+	statusFollow    = 5 * time.Second
+	statusFollowFor = 10 * time.Minute
+)
+
+// atTarget reports whether the status describes an egress at its target:
+// verdict ok, every requested instance there and ready, no rollout step or
+// planned change in progress, a controller that tells its state. A rollout that waits for a promotion is at its
+// target until a person acts (that may take hours).
+func atTarget(st *v1.EgressStatus) bool {
+	c := st.Copies
+	want := max(c.Desired, c.Requested)
+	switch st.Rollout.Phase {
+	case "canary", "verify", "promoting", "blocked":
+		return false
+	}
+	if p := condition(st, v1.CondProgressing); p != nil && p.Status == "Unknown" {
+		return false // the controller is restarting: its state comes back soon
+	}
+	return st.Verdict == "ok" && !st.Changing && c.Ready >= want && c.Total == c.Desired
+}
+
+// followAfter is when the object is to be reconciled again so that its
+// status follows the controller (0: on the regular resync). changed: the
+// status just built differs from the stored one.
+func (o *Operator) followAfter(n names, st *v1.EgressStatus, changed bool) time.Duration {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if atTarget(st) {
+		s.followFrom = time.Time{}
+		return 0
+	}
+	if changed || s.followFrom.IsZero() {
+		s.followFrom = now
+	}
+	if now.Sub(s.followFrom) > statusFollowFor {
+		return 0
+	}
+	return statusFollow
+}
