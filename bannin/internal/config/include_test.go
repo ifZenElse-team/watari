@@ -327,7 +327,7 @@ func TestClientFile(t *testing.T) {
 // clients[].allowed_sources: the connection filter admits the addresses of
 // every client, a request is accepted only from the addresses of its client.
 func TestClientSources(t *testing.T) {
-	main := "server: {name: vpn1}\ntls: {cert_file: /a, key_file: /b, client_ca_file: /c}\n" +
+	main := "server: {name: vpn1}\ntls: {mode: ca, cert_file: /a, key_file: /b, client_ca_file: /c}\n" +
 		"clients:\n" +
 		"  - {uri: \"spiffe://x/a\", clusters: [a], allowed_sources: [198.51.100.0/24, \"2001:db8::/32\"]}\n" +
 		"  - {uri: \"spiffe://x/b\", clusters: [b], allowed_sources: [192.0.2.7/32]}\n" +
@@ -379,7 +379,7 @@ func TestClientSources(t *testing.T) {
 	if err != nil || len(limited.Unlimited()) != 0 {
 		t.Fatalf("every client limited: %v %v", limited.Unlimited(), err)
 	}
-	single := "server: {name: vpn1}\ntls: {cert_file: /a, key_file: /b, client_ca_file: /c}\nclients: [{uri: \"spiffe://x/a\", clusters: [a]}]\nallowed_sources: [203.0.113.0/24]\n"
+	single := "server: {name: vpn1}\ntls: {mode: ca, cert_file: /a, key_file: /b, client_ca_file: /c}\nclients: [{uri: \"spiffe://x/a\", clusters: [a]}]\nallowed_sources: [203.0.113.0/24]\n"
 	if one, err := Parse([]byte(single)); err != nil || len(one.Unlimited()) != 0 {
 		t.Fatalf("one client: %v", err)
 	}

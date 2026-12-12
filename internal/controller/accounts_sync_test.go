@@ -274,6 +274,7 @@ func TestAccountsAgentCertAppears(t *testing.T) {
 	cert, key, ca := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key"), filepath.Join(dir, "ca.crt")
 	cfg := realTimePoll(staticConfig(1, c.admin())) + fmt.Sprintf(`accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}

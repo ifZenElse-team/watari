@@ -47,8 +47,8 @@ type startEnv struct {
 func newStartEnv(t *testing.T) *startEnv {
 	t.Helper()
 	e := &startEnv{t: t, api: newFakeAPI(t), eng: newFakeEngine(t), now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	e.op = New(e.api.client(t), Options{OperatorNamespace: "egress-system", Image: "example.com/egress:v1.6.0",
-		ControllerRole: "egress-operator-controller", Identity: "op-0",
+	e.op = New(e.api.client(t), Options{OperatorNamespace: "watari-system", Image: "example.com/watari:v1.6.0",
+		ControllerRole: "watari-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return e.eng.srv.URL + "/status" },
 		Now: func() time.Time {
@@ -89,7 +89,7 @@ func (e *startEnv) events() []string {
 		typ, _ := ev["type"].(string)
 		reason, _ := ev["reason"].(string)
 		switch reason {
-		case ReasonSecretCreated, ReasonClientKeyGenerated, ReasonAdoptedObject, ReasonReconciled:
+		case ReasonSecretCreated, ReasonClientKeyGenerated, ReasonReconciled:
 			continue
 		}
 		out = append(out, typ+"/"+reason)

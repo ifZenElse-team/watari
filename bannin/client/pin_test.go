@@ -47,7 +47,7 @@ func TestMatchPin(t *testing.T) {
 func TestGenerateKeyPair(t *testing.T) {
 	for _, alg := range []string{"", AlgEd25519, AlgECDSAP256} {
 		for _, usage := range []string{UsageClient, UsageServer} {
-			o := KeygenOptions{Name: "egress-controller", Algorithm: alg, Usage: usage}
+			o := KeygenOptions{Name: "watari-controller", Algorithm: alg, Usage: usage}
 			if usage == UsageServer {
 				o.Hosts = []string{"vpn1.example.com", "192.0.2.10"}
 			}
@@ -60,7 +60,7 @@ func TestGenerateKeyPair(t *testing.T) {
 				t.Fatal(err)
 			}
 			c, _ := x509.ParseCertificate(pair.Certificate[0])
-			if PinOf(c) != pin || !c.NotAfter.Equal(NoExpiry) || c.IsCA || c.Subject.CommonName != "egress-controller" {
+			if PinOf(c) != pin || !c.NotAfter.Equal(NoExpiry) || c.IsCA || c.Subject.CommonName != "watari-controller" {
 				t.Fatalf("%+v", c)
 			}
 			if err := c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature); err != nil {
@@ -114,7 +114,7 @@ func TestGenerateKeyPair(t *testing.T) {
 func TestWriteKeyPair(t *testing.T) {
 	dir := t.TempDir()
 	cf, kf := filepath.Join(dir, "c.crt"), filepath.Join(dir, "c.key")
-	pin, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "egress-controller"}, false)
+	pin, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "watari-controller"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,10 +127,10 @@ func TestWriteKeyPair(t *testing.T) {
 	if p, err := FingerprintFile(cf); err != nil || p != pin {
 		t.Fatal("file fingerprint", err)
 	}
-	if _, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "egress-controller"}, false); err == nil {
+	if _, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "watari-controller"}, false); err == nil {
 		t.Fatal("existing files must not be overwritten without overwrite")
 	}
-	pin2, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "egress-controller"}, true)
+	pin2, err := WriteKeyPair(cf, kf, KeygenOptions{Name: "watari-controller"}, true)
 	if err != nil || pin2 == pin {
 		t.Fatal("overwrite: new key", err)
 	}

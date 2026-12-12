@@ -3,11 +3,10 @@
 English: [reference.md](reference.md)
 
 > **Имена в этом документе** — имена файловой установки (`deploy/k8s`):
-> namespace `egress`, StatefulSet `egress`, копии `egress-0`…, контроллер
-> `egress-controller`. Под оператором они следуют за объектом Egress: объект
+> namespace `watari`, StatefulSet `watari`, копии `watari-0`…, контроллер
+> `watari-controller`. Под оператором они следуют за объектом Egress: объект
 > `watari` в namespace `watari` (имена из `docs/operator.ru.md` и `examples/`)
-> даёт копии `watari-0`…, контроллер `watari-controller` и адрес прокси
-> `watari.watari.svc:8888`.
+> даёт те же имена и адрес прокси `watari.watari.svc:8888`.
 
 Выход кластера за рубеж: HTTP- и SOCKS5-прокси поверх нескольких туннелей
 AmneziaWG, поднятых **внутри процесса**: без устройства tun, без NET_ADMIN и
@@ -28,7 +27,7 @@ AmneziaWG, поднятых **внутри процесса**: без устро
 
 ```
  клиент ──HTTP CONNECT / GET http://… ─┐
- клиент ──SOCKS5 CONNECT ──────────────┤  egress (один процесс, без привилегий)
+ клиент ──SOCKS5 CONNECT ──────────────┤  watari (один процесс, без привилегий)
                                        ▼
                        ┌──── прокси: допуск клиента, порт CONNECT, предел соединений
                        │
@@ -78,11 +77,11 @@ AmneziaWG или `tunnels.dns`): локальный DNS в России для �
 | `internal/managed` | управляемые выходы копии: ключ X25519, рождённый в процессе, каталог состояния, проверка и приём параметров от контроллера, сборка конфига туннеля |
 | `internal/controller` | контроллер состояния (`watari controller`): обнаружение и опрос экземпляров, сводка `/status`, `/check`, таблица, метрики; управляющий подключениями (`accounts.go`), выбор ведущей копии (`leader.go`), управление числом копий (`scaling*.go`) и минимальный клиент API Kubernetes — list/watch, scale (`kube.go`) |
 | `internal/webui` | веб-интерфейс контроллера (блок `ui`): только просмотр, вход по паролю, сессии на двух копиях, живое обновление по WebSocket; `uiconfig` — схема блока |
-| `internal/peerstest` | подставной агент bannin для тестов (HTTPS, mTLS, контракт peers v0.2.0; ключ агента от центра или самоподписанный, проверка клиента ca / pinned / mixed, поведение агента v0.1.0) |
+| `internal/peerstest` | подставной агент bannin для тестов (HTTPS, mTLS, контракт агента; ключ агента от центра или самоподписанный, проверка клиента ca / pinned / mixed) |
 
 ## Конфигурация
 
-Один файл YAML (`-config`, по умолчанию `/etc/egress/config.yaml`).
+Один файл YAML (`-config`, по умолчанию `/etc/watari/config.yaml`).
 Неизвестный ключ, второй документ, неверное значение — ошибка с перечнем всех
 проблем сразу. Списки, если заданы, заменяют значения по умолчанию целиком.
 
@@ -107,7 +106,7 @@ this version does not know…`, поле `unknown_keys` с путями, нап�
 `deploy/k8s/configmap.yaml` (тест проверяет, что он проходит проверку).
 
 ```yaml
-instance: ""            # имя экземпляра; пусто — $EGRESS_INSTANCE, затем имя хоста
+instance: ""            # имя экземпляра; пусто — $WATARI_INSTANCE, затем имя хоста
 log_level: info         # debug | info | warn | error
 
 listen:
@@ -118,7 +117,7 @@ listen:
 
 tunnels:
   # Шаблон пути к конфигу AmneziaWG: {instance} — имя экземпляра, {upstream} — выхода.
-  config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+  config_file: /etc/watari/tunnels/{instance}.{upstream}.conf
   dns: []               # DNS той стороны; пусто — из строки DNS конфига, иначе 1.1.1.1, 1.0.0.1
   mtu: 0                # 0 — из конфига или 1280
   dns_cache_ttl: 30s    # кеш ответов DNS той стороны на выход; 0s — без кеша
@@ -188,7 +187,7 @@ shutdown:
 notify:
   telegram:
     enabled: false
-    token_file: /etc/egress/telegram/token  # секрет — файлом
+    token_file: /etc/watari/telegram/token  # секрет — файлом
     chat_id: "-100…"
     thread_id: 0          # message_thread_id; 0 — без темы
     silent_recovery: true # восстановления без звука
@@ -212,7 +211,7 @@ notify:
       username: ""
       password_file: ""   # пароль — файлом
       db: 0
-      key_prefix: "egress:"
+      key_prefix: "watari:"
       timeout: 500ms
       tls:                # TLS к Redis и Sentinel; выключен — пароль и тексты идут открыто
         enabled: false
@@ -250,7 +249,7 @@ ConfigMap обновляются подменой симлинка `..data`, и 
   исправным (не дольше rise × (interval + timeout) + timeout + 5 с, от 10 с до
   минуты) — у копии не бывает нуля исправных туннелей из-за перезапуска.
 - Новый файл ключа ошибочен — работает прежний туннель; ошибка в журнале,
-  в `/status` (`problem`) и в метрике `egress_config_reloads_total{source="tunnel",result="error"}`.
+  в `/status` (`problem`) и в метрике `watari_config_reloads_total{source="tunnel",result="error"}`.
 - Файла ключа нет (или он не читается) у **работающего** туннеля — туннель
   работает с прежним ключом ещё `tunnels.missing_key_reloads` перечитываний
   подряд (по умолчанию 3, т. е. ~15 с при `reload.interval: 5s`):
@@ -261,18 +260,18 @@ ConfigMap обновляются подменой симлинка `..data`, и 
   Появился файл — туннель поднимается. Неудачный подъём повторяется с
   отступом 5 с … 1 мин. Чтение файла ключа ошибкой перечитывания не считается.
 - Ошибочная конфигурация не применяется, работает прежняя:
-  `egress_config_reloads_total{source="config",result="error"}`,
-  `egress_config_last_reload_success 0`, `/status.reload.last_error`.
+  `watari_config_reloads_total{source="config",result="error"}`,
+  `watari_config_last_reload_success 0`, `/status.reload.last_error`.
 - Конфигурация с ключами, которых эта версия не знает, применяется без них
   (перечитывание удачное); ключи перечислены в
   `/status.reload.unknown_config_keys` и в одном предупреждении в журнале
   (см. «Конфигурация»).
 - Состояние перечитывания ведётся **отдельно по источникам**: `config` (файл
   конфигурации) и `tunnel` (файлы ключей). Итог (`/status.reload.ok`,
-  `egress_config_last_reload_success`) — «в порядке», только если в порядке
+  `watari_config_last_reload_success`) — «в порядке», только если в порядке
   оба: удачная смена ключа не скрывает ошибочную конфигурацию, и наоборот.
   Разбивка — `/status.reload.sources.{config,tunnel}` и
-  `egress_config_reload_source_success{source}`. Источник возвращается в
+  `watari_config_reload_source_success{source}`. Источник возвращается в
   «в порядке», когда его ошибка устранена: исправленный файл применён, а
   после сбоя чтения файл снова читается (если содержимое прежнее — состояние
   берётся по исходу его разбора: прежняя ошибка разбора остаётся ошибкой).
@@ -296,16 +295,16 @@ ConfigMap обновляются подменой симлинка `..data`, и 
 
 ## Экземпляры и ключи
 
-В кластере — StatefulSet из 2–3 копий (`egress-0`, `egress-1`, `egress-2`). У
+В кластере — StatefulSet из 2–3 копий (`watari-0`, `watari-1`, `watari-2`). У
 каждой копии **свой аккаунт на каждом сервере**: ключ AmneziaWG нельзя
 использовать из двух мест одновременно. Копия узнаёт своё имя из
-`EGRESS_INSTANCE` (в манифесте — `metadata.name`) и берёт файлы по шаблону:
+`WATARI_INSTANCE` (в манифесте — `metadata.name`) и берёт файлы по шаблону:
 
 ```
-/etc/egress/tunnels/
-  egress-0.vpn-1.conf   egress-0.vpn-2.conf
-  egress-1.vpn-1.conf   egress-1.vpn-2.conf
-  egress-2.vpn-1.conf   egress-2.vpn-2.conf
+/etc/watari/tunnels/
+  watari-0.vpn-1.conf   watari-0.vpn-2.conf
+  watari-1.vpn-1.conf   watari-1.vpn-2.conf
+  watari-2.vpn-1.conf   watari-2.vpn-2.conf
 ```
 
 Файл — **сырой экспорт AmneziaVPN** («Поделиться → AmneziaWG»), как есть:
@@ -315,8 +314,8 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
 
 Завести выход `vpn-3` для трёх копий:
 1. На сервере vpn-3 создать **три** клиента (по одному на копию), экспортировать.
-2. Положить в Secret `egress-tunnels` (любым способом: вручную, External Secrets, Vault…) ключи
-   `egress-0.vpn-3.conf`, `egress-1.vpn-3.conf`, `egress-2.vpn-3.conf`.
+2. Положить в Secret `watari-tunnels` (любым способом: вручную, External Secrets, Vault…) ключи
+   `watari-0.vpn-3.conf`, `watari-1.vpn-3.conf`, `watari-2.vpn-3.conf`.
 3. Добавить `- name: vpn-3` в `upstreams` ConfigMap. Перезапуск не нужен.
 
 Если копий больше, чем аккаунтов, копия без файла просто покажет этот выход
@@ -336,12 +335,12 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
 например, `vpn-1` на управляемом ключе, `vpn-2` и `vpn-3` на файлах.
 
 ```
- копия egress-1                         контроллер (ведущая копия)             агент bannin (vpn-1)
+ копия watari-1                         контроллер (ведущая копия)             агент bannin (vpn-1)
  ─────────────                          ─────────────────────────             ───────────────────
  запуск: пара X25519 в памяти
  /status: managed.public_key ───опрос──► видит ключ управляемого выхода
-          state: waiting                 место cluster-a/egress-1 с этим ключом?
-                                         нет → PUT /v1/peers/cluster-a/egress-1 ─► запись в awg0.conf,
+          state: waiting                 место cluster-a/watari-1 с этим ключом?
+                                         нет → PUT /v1/peers/cluster-a/watari-1 ─► запись в awg0.conf,
                                                  {public_key}                       awg set, clientsTable
                                          ◄── адрес 10.8.1.12/32 + параметры сервера (ключ, маскировка, отпечаток)
  PUT /v1/tunnels/vpn-1 ◄──── параметры ── передаёт копии по адресу её пода
@@ -380,7 +379,7 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
   туннель пересобирается. Изменился только отпечаток, а конфиг туннеля вышел
   тем же — перезапуска нет (перезапуск без изменения конфига — только разрыв).
 - **Регистрация.** Место у агента — `<accounts.cluster>/<имя копии>`
-  (`cluster-a/egress-1`), запись на сервере принадлежит месту, а не ключу:
+  (`cluster-a/watari-1`), запись на сервере принадлежит месту, а не ключу:
   новый ключ той же копии заменяется **в той же записи** (адрес и имя в
   приложении Amnezia сохраняются). Сколько бы раз ни пересоздавались поды,
   записей на сервере — по одной на копию.
@@ -470,7 +469,7 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
 
 Ручка `PUT /v1/tunnels/{выход}` на служебном порту копии меняет, куда идёт
 трафик копии. NetworkPolicy пускает на служебный порт только namespace
-`egress`, но этого мало: любой под в namespace (или взломанный контроллер)
+`watari`, но этого мало: любой под в namespace (или взломанный контроллер)
 мог бы попытаться подменить параметры.
 
 **Что выбрано — закрепление ключа сервера в конфигурации копии**, без новых
@@ -541,8 +540,7 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
    служебный порт копии **по адресу пода**);
 3. продление (`POST /v1/renew`) используемых мест раз в `renew_interval` (1 ч),
    но не реже четверти срока аренды агента (`lease_ttl_seconds` из
-   `GET /v1/server`; агент v0.1.0 его не сообщает — тогда `renew_interval`),
-   и при каждой сверке, если какое-то место истекает раньше этого интервала;
+   `GET /v1/server`), и при каждой сверке, если какое-то место истекает раньше этого интервала;
 4. уборка (ниже).
 
 К агентам — **напрямую** (клиент bannin без прокси; порт агента открыт только
@@ -722,7 +720,7 @@ watari controller -check -config controller.yaml      # по каждому се
 **Полностью автономная схема** (без центра вовсе — отдельная площадка,
 центра нет): обе стороны по отпечаткам. Пара контроллера —
 `watari controller keygen` (на машине оператора; бинарник из образа:
-`crane export registry.example.com/infrastructure/watari:<тег> - | tar -x egress`),
+`crane export registry.example.com/infrastructure/watari:<тег> - | tar -x watari`),
 закрытый ключ — в секрет контроллера (любым способом, файлы
 `tls.crt`/`tls.key` по тем же путям); агенты — `tls.mode: pinned`,
 `clients[].public_key_sha256` — отпечаток контроллера; у контроллера `ca_file`
@@ -757,7 +755,7 @@ watari controller -check -config controller.yaml      # по каждому се
 ```json
 {
   "public_key": "<открытый ключ копии, для которого зарегистрировано место>",
-  "slot": "cluster-a/egress-1",
+  "slot": "cluster-a/watari-1",
   "address": "10.8.1.12/32",
   "server": {
     "name": "vpn-1", "endpoint": "vpn-1.example.net", "public_key": "<ключ сервера>",
@@ -781,7 +779,7 @@ watari controller -check -config controller.yaml      # по каждому се
 | 409 | `key_mismatch` | параметры выданы для другого ключа копии (устарели) |
 | 409 | `server_key_mismatch` | ключ сервера не равен `server_public_key` (подмена или пересозданный сервер) |
 
-Заголовок `X-Egress-Controller` (имя копии контроллера) — справочно, в
+Заголовок `X-Watari-Controller` (имя копии контроллера) — справочно, в
 `managed.params_from` и журнал.
 
 ### `/status` копии: новые поля
@@ -793,10 +791,10 @@ watari controller -check -config controller.yaml      # по каждому се
 | `upstreams[].server.source` | у `managed` — `managed` (адрес из параметров агента) или `config` (`upstreams[].endpoint`) |
 | `upstreams[].managed` | только у `managed`: `public_key`, `key_created_at`, `key_restored` (взят из каталога состояния), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (DNS той стороны из применённых параметров, список; туннель использует его, только если не задан `tunnels.dns`), `params_received_at`, `params_confirmed_at` (последняя передача, в т. ч. тех же), `params_from`, `last_rejected_at`, `last_rejected_error` (полный текст; несколько ошибок проверки — через перевод строки, по имени параметра), `state_dir`, `persisted`, `persist_error`. В `state_text`, `problem` выхода и оповещении об ожидании — только первая ошибка отказа и «… и ещё N» |
 
-Метрики копии: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
-`egress_managed_waiting{upstream}` (1 — ждёт параметров). Оповещение:
+Метрики копии: `watari_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
+`watari_managed_waiting{upstream}` (1 — ждёт параметров). Оповещение:
 выход ждёт параметров дольше `managed.alert_after` — ⚠️ «выход vpn-1 на
-управляемом ключе не получил параметры от контроллера: egress-1 — с …» (со
+управляемом ключе не получил параметры от контроллера: watari-1 — с …» (со
 звуком, одно на случай ожидания; через исправные туннели копии). О переводе на
 управляемый ключ и замене ключа сообщений нет (шум).
 
@@ -804,10 +802,10 @@ watari controller -check -config controller.yaml      # по каждому се
 
 Порядок на примере `vpn-1` (остальные выходы не затрагиваются):
 
-0. Выпущена версия egress с управляемыми подключениями (тег, «Выпуск версии»):
+0. Выпущена версия watari с управляемыми подключениями (тег, «Выпуск версии»):
    у копий и контроллера она должна быть до шагов ниже.
 1. На сервере — агент bannin (README bannin (`bannin/README.ru.md`), «Установка»), порт 7443 открыт
-   адресам нод; в его `clients` — `spiffe://example/cluster-a/egress-controller`
+   адресам нод; в его `clients` — `spiffe://example/cluster-a/watari-controller`
    с `clusters: [cluster-a]`.
 2. В кластере — Secret с клиентским сертификатом контроллера (от центра или
    `watari controller keygen`), смонтирован в под контроллера; в конфигурации контроллера —
@@ -817,20 +815,20 @@ watari controller -check -config controller.yaml      # по каждому се
 3. Копиям — том состояния (`emptyDir` в памяти, `deploy/k8s/statefulset.yaml`)
    и `managed.state_dir` в ConfigMap. Это меняет шаблон пода — копии
    перезапускаются по одной (обычная выкатка, PDB).
-4. В ConfigMap egress у `vpn-1`: `key_source: managed` и `server_public_key`
+4. В ConfigMap watari у `vpn-1`: `key_source: managed` и `server_public_key`
    (ключ сервера — из `GET /v1/server` агента или `[Peer] PublicKey` прежнего
-   файла `egress-N.vpn-1.conf`). Применяется на лету, **без перерыва**: каждая
+   файла `watari-N.vpn-1.conf`). Применяется на лету, **без перерыва**: каждая
    копия создаёт ключ, прежний туннель на файле работает, пока не придут
    параметры; после первой сверки контроллера копии одна за другой
    пересобирают туннель на новом ключе (у каждой копии — только этот выход).
 5. Проверка: `GET /status` контроллера — у `tunnels[].account` всех копий для
    `vpn-1` `state: active`, `upstreams[vpn-1].state: healthy`, у агента мест —
    по числу копий (`bannin list` на сервере; в приложении Amnezia — записи
-   «egress · cluster-a · egress-N»); `issues[]` без `account_*`.
-6. Прежние аккаунты копий («Team: egress-N») агенту чужие — он их не
+   «watari · cluster-a · watari-N»); `issues[]` без `account_*`.
+6. Прежние аккаунты копий («Team: watari-N») агенту чужие — он их не
    трогает. Когда все копии сутки работают на управляемых ключах, их удаляют
-   как обычно (приложением или скриптом), ключи `egress-N.vpn-1.conf` — из
-   секрета `egress-tunnels`. До этого они — готовый откат.
+   как обычно (приложением или скриптом), ключи `watari-N.vpn-1.conf` — из
+   секрета `watari-tunnels`. До этого они — готовый откат.
 
 **Откат на файл** (пока прежние аккаунты и файлы не удалены): убрать
 `key_source: managed` у `vpn-1` в ConfigMap — копии сразу перезапускают туннель
@@ -865,7 +863,7 @@ watari controller -check -config controller.yaml      # по каждому се
 | туннель стал неисправным | внеочередное разрешение, затем раз в 30 с, пока неисправен |
 | изменился `upstreams[].endpoint` (или убран) | внеочередное разрешение нового имени, адрес пира меняется на лету |
 | адрес изменился | адрес пира меняется через UAPI `endpoint=` для существующего пира — **без пересоздания туннеля** (ключи, сессия, соединения остаются); запись в журнал, внеочередная проба и определение выхода, оповещение ℹ️ |
-| имя временно не разрешается | туннель работает с последним известным адресом; ошибка — в `/status` (`server.resolve_error`, `last_error_kind: resolve`), метрике `egress_upstream_endpoint_resolve_error`, у контроллера — расхождение `resolve_error`; повтор раз в 30 с |
+| имя временно не разрешается | туннель работает с последним известным адресом; ошибка — в `/status` (`server.resolve_error`, `last_error_kind: resolve`), метрике `watari_upstream_endpoint_resolve_error`, у контроллера — расхождение `resolve_error`; повтор раз в 30 с |
 | сменился файл ключа | туннель поднимается заново (как раньше), имя разрешается заново |
 
 Несколько адресов у имени: сначала IPv4, затем IPv6, внутри семейства — по
@@ -933,9 +931,9 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
   имени не существует (ответил DNS той стороны): такой отказ не повторяется
   через другой туннель, не запрашивает внеплановую пробу, не пишется в
   `last_error` выхода и не входит в `connections_failed` /
-  `egress_upstream_connection_failures_total`. Он считается отдельно:
+  `watari_upstream_connection_failures_total`. Он считается отдельно:
   `destination_refused`, `destination_not_found` в `/status`,
-  `egress_upstream_destination_failures_total{reason=refused|not_found}`.
+  `watari_upstream_destination_failures_total{reason=refused|not_found}`.
   Запрет назначения (403) и недопустимый адрес (400) тоже не повторяются.
   Граница: если сам VPN-сервер отвечает RST на всё (REJECT в его межсетевом
   экране), клиент получит отказ без повтора через другой туннель, но проба
@@ -960,7 +958,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
   (10 мин). Соединения, по которым данные идут, не трогаются: туннель может
   быть «неисправен» по пробам, а конкретное соединение — жить. Проверка — при
   переходе в «неисправен» и на каждой следующей неудачной пробе. Счётчик —
-  `stalled_connections_closed`, `egress_upstream_stalled_connections_closed_total`.
+  `stalled_connections_closed`, `watari_upstream_stalled_connections_closed_total`.
   `close_stalled: false` — прежнее поведение (ждать `idle_timeout`).
 - Туннель закрывается (смена ключа, DNS/MTU, удаление выхода) — сначала
   закрываются его соединения клиентов, затем, после затишья, сам туннель.
@@ -985,7 +983,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
 - Временная ошибка приёма соединения (EMFILE, ENFILE, ECONNABORTED…) не
   останавливает прокси: приём повторяется с отступом 5 мс … 1 с (HTTP — силами
   `net/http`, SOCKS5 — так же), счётчик
-  `egress_proxy_accept_errors_total{proxy}`. Слушатель, остановившийся не по
+  `watari_proxy_accept_errors_total{proxy}`. Слушатель, остановившийся не по
   завершению, — отказ: ошибка в журнале, `/readyz` — 503 с причиной, экземпляр
   выходит из Service.
 - Завершение (SIGTERM): `/readyz` — 503, слушатели закрываются, текущие
@@ -1025,7 +1023,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
 
 ```json
 {
-  "instance": "egress-0",
+  "instance": "watari-0",
   "version": "3d1afb8",
   "ready": false,
   "stopping": false,
@@ -1050,7 +1048,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
   "upstreams": [
     {
       "name": "vpn-1",
-      "config_file": "/etc/egress/tunnels/egress-0.vpn-1.conf",
+      "config_file": "/etc/watari/tunnels/watari-0.vpn-1.conf",
       "state": "unhealthy",
       "healthy": false,
       "since": "2026-12-09T15:11:13.742486Z",
@@ -1117,7 +1115,7 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
 
 | Поле | Тип | Что |
 |---|---|---|
-| `node` | строка | нода кластера (`$EGRESS_NODE`, в манифесте — downward API `spec.nodeName`); `""` — не задана |
+| `node` | строка | нода кластера (`$WATARI_NODE`, в манифесте — downward API `spec.nodeName`); `""` — не задана |
 | `generated_at` | время | когда сформирован ответ |
 | `uptime_seconds` | число, с | с запуска процесса |
 | `exit_detection` | объект | `enabled`, `url` (без параметров запроса), `format`, `interval_seconds` |
@@ -1148,30 +1146,30 @@ ISO 3166-1 (`SE`, `NL`, `FR`), сравнивается с фактическо�
 
 Метрики:
 
-- выходы: `egress_upstream_healthy`, `egress_upstream_up`, `egress_upstream_state{state}`,
-  `egress_upstream_probe_latency_seconds`, `egress_upstream_handshake_age_seconds`,
-  `egress_upstream_tunnel_{rx,tx}_bytes_total`, `egress_upstream_bytes_total{direction}`,
-  `egress_upstream_connections_active`, `egress_upstream_connections_total`,
-  `egress_upstream_connection_failures_total` (только по вине туннеля),
-  `egress_upstream_destination_failures_total{reason=refused|not_found}`, `egress_upstream_probes_total{result}`,
-  `egress_upstream_tunnel_starts_total{result=ok|error|check_error}`,
-  `egress_upstream_stalled_connections_closed_total`,
-  `egress_upstreams_healthy`, `egress_dial_retries_total`;
-- сервер и выход: `egress_upstream_endpoint_resolves_total{result=ok|error}`,
-  `egress_upstream_endpoint_resolve_error` (1 — последнее разрешение не удалось),
-  `egress_upstream_endpoint_changes_total`, `egress_upstream_exit_detections_total{result}`,
-  `egress_upstream_exit_age_seconds`, `egress_upstream_exit_info{exit_ip,country}` (всегда 1),
-  `egress_upstream_exit_country_mismatch`;
-- прокси: `egress_proxy_connections_total{proxy,result}`, `egress_proxy_active_connections{proxy}`,
-  `egress_proxy_connect_duration_seconds{proxy}`, `egress_proxy_bytes_total{proxy,direction}`,
-  `egress_proxy_accept_errors_total{proxy}`;
-- перечитывание: `egress_config_reloads_total{source,result}`, `egress_config_last_reload_success`
-  (оба источника в порядке), `egress_config_reload_source_success{source=config|tunnel}`,
-  `egress_config_last_reload_timestamp_seconds`;
-- оповещения: `egress_notify_messages_total{result=sent|failed|dropped}`, `egress_notify_queue_length`,
-  `egress_notify_events_total{result}`, `egress_notify_store_active{store}`,
-  `egress_notify_foreign_leases_total`;
-- `egress_build_info{version,instance}`, `egress_instance_node_info{instance,node}`, метрики Go и процесса.
+- выходы: `watari_upstream_healthy`, `watari_upstream_up`, `watari_upstream_state{state}`,
+  `watari_upstream_probe_latency_seconds`, `watari_upstream_handshake_age_seconds`,
+  `watari_upstream_tunnel_{rx,tx}_bytes_total`, `watari_upstream_bytes_total{direction}`,
+  `watari_upstream_connections_active`, `watari_upstream_connections_total`,
+  `watari_upstream_connection_failures_total` (только по вине туннеля),
+  `watari_upstream_destination_failures_total{reason=refused|not_found}`, `watari_upstream_probes_total{result}`,
+  `watari_upstream_tunnel_starts_total{result=ok|error|check_error}`,
+  `watari_upstream_stalled_connections_closed_total`,
+  `watari_upstreams_healthy`, `watari_dial_retries_total`;
+- сервер и выход: `watari_upstream_endpoint_resolves_total{result=ok|error}`,
+  `watari_upstream_endpoint_resolve_error` (1 — последнее разрешение не удалось),
+  `watari_upstream_endpoint_changes_total`, `watari_upstream_exit_detections_total{result}`,
+  `watari_upstream_exit_age_seconds`, `watari_upstream_exit_info{exit_ip,country}` (всегда 1),
+  `watari_upstream_exit_country_mismatch`;
+- прокси: `watari_proxy_connections_total{proxy,result}`, `watari_proxy_active_connections{proxy}`,
+  `watari_proxy_connect_duration_seconds{proxy}`, `watari_proxy_bytes_total{proxy,direction}`,
+  `watari_proxy_accept_errors_total{proxy}`;
+- перечитывание: `watari_config_reloads_total{source,result}`, `watari_config_last_reload_success`
+  (оба источника в порядке), `watari_config_reload_source_success{source=config|tunnel}`,
+  `watari_config_last_reload_timestamp_seconds`;
+- оповещения: `watari_notify_messages_total{result=sent|failed|dropped}`, `watari_notify_queue_length`,
+  `watari_notify_events_total{result}`, `watari_notify_store_active{store}`,
+  `watari_notify_foreign_leases_total`;
+- `watari_build_info{version,instance}`, `watari_instance_node_info{instance,node}`, метрики Go и процесса.
 
 ## Журнал
 
@@ -1197,10 +1195,10 @@ warn; детали повторов и неудачных проб — debug. Т
 - старт экземпляра (`notify_start`, по умолчанию выключено);
 - ℹ️ сервер сменил адрес (имя стало разрешаться в другой адрес или адрес
   изменён в конфигурации; перебор адресов при неисправности — не сообщается):
-  «ℹ️ cluster-a: сервер vpn-2 (amnezia-02…) сменил адрес: A → B у egress-0,
-  egress-1.» — без звука;
+  «ℹ️ cluster-a: сервер vpn-2 (amnezia-02…) сменил адрес: A → B у watari-0,
+  watari-1.» — без звука;
 - ℹ️ выход стал выходить в интернет с другого адреса: «ℹ️ cluster-a: выход
-  vpn-2 теперь выходит в интернет с другого адреса: A → B (SE) у egress-0.» —
+  vpn-2 теперь выходит в интернет с другого адреса: A → B (SE) у watari-0.» —
   без звука.
 
 Справочные события подчиняются тем же правилам шума: не чаще одного сообщения
@@ -1235,9 +1233,9 @@ warn; детали повторов и неудачных проб — debug. Т
 - **redis** — общая очередь копий. Копия без туннелей кладёт событие в Redis, и
   его доставляет **любая** копия, у которой туннель есть. Одинаковые события
   разных копий, пришедшие в окно `merge_window`, становятся одним сообщением:
-  «выход vpn-2 неисправен у egress-0, egress-1, egress-2».
+  «выход vpn-2 неисправен у watari-0, watari-1, watari-2».
 
-Схема ключей (`P` — `key_prefix`, по умолчанию `egress:`):
+Схема ключей (`P` — `key_prefix`, по умолчанию `watari:`):
 
 | Ключ | Тип | Что |
 |---|---|---|
@@ -1258,7 +1256,7 @@ warn; детали повторов и неудачных проб — debug. Т
    другая копия группу не возьмёт. Lease без срока или со сроком больше
    своего `lease` не признаётся: срок урезается до `lease`, в журнал — warn
    «группа оповещений занята чужим lease», счётчик
-   `egress_notify_foreign_leases_total` (иначе один такой ключ навсегда
+   `watari_notify_foreign_leases_total` (иначе один такой ключ навсегда
    остановил бы доставку группы).
 3. Доставка: серии подряд идущих событий одного вида — одним сообщением со
    списком копий; события старше `max_age` — одной сводкой «за время
@@ -1281,7 +1279,7 @@ Cluster. Склеиваются события, попавшие в одно о�
 **Redis — необязательная зависимость только оповещений.** Подключение
 ленивое, таймауты короткие (`timeout`, по умолчанию 500 мс); старт, прокси,
 проверки и `/readyz` от него не зависят. Недоступен или ошибается —
-оповещатель прозрачно переходит на память (журнал, `egress_notify_store_active`,
+оповещатель прозрачно переходит на память (журнал, `watari_notify_store_active`,
 `/status.notify.active_store`), раз в 5 с проверяет Redis и, когда тот ожил,
 досылает в него события из памяти.
 
@@ -1305,48 +1303,48 @@ egress (ниже, «Аварийное оповещение»).
 правами), без блока — не обращается.
 
 ```
- egress-0 ─┐                      GET /status   — сводка JSON (контракт ниже)
- egress-1 ─┼── /status ◄── опрос ── controller ── GET /check    — 200/503 для автоматики
- egress-2 ─┘   раз в 5 с,          ▲             GET /          — таблица текстом
+ watari-0 ─┐                      GET /status   — сводка JSON (контракт ниже)
+ watari-1 ─┼── /status ◄── опрос ── controller ── GET /check    — 200/503 для автоматики
+ watari-2 ─┘   раз в 5 с,          ▲             GET /          — таблица текстом
                параллельно         │             GET /metrics, /healthz, /readyz
-   DNS egress-headless (SRV) ──────┘ (все копии, включая неготовые, с именами подов)
+   DNS watari-headless (SRV) ──────┘ (все копии, включая неготовые, с именами подов)
 ```
 
 Одной командой:
 
 ```sh
 # изнутри кластера
-curl http://egress-controller.egress.svc.cluster.local:9090/check
-curl http://egress-controller.egress.svc.cluster.local:9090/          # таблица
-# через API-сервер (нужно право get на services/proxy в namespace egress)
-kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/status
-kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/
-kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/check?level=degraded'
-# одна копия egress — через контроллер (выборка), не напрямую
-kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/status?instance=egress-1'
+curl http://watari-controller.watari.svc.cluster.local:9090/check
+curl http://watari-controller.watari.svc.cluster.local:9090/          # таблица
+# через API-сервер (нужно право get на services/proxy в namespace watari)
+kubectl get --raw /api/v1/namespaces/watari/services/watari-controller:9090/proxy/status
+kubectl get --raw /api/v1/namespaces/watari/services/watari-controller:9090/proxy/
+kubectl get --raw '/api/v1/namespaces/watari/services/watari-controller:9090/proxy/check?level=degraded'
+# одна копия watari — через контроллер (выборка), не напрямую
+kubectl get --raw '/api/v1/namespaces/watari/services/watari-controller:9090/proxy/status?instance=watari-1'
 # конкретная копия контроллера (их две; у ведомой — то же состояние, см. «Две копии контроллера»)
-kubectl get --raw "/api/v1/namespaces/egress/pods/<под контроллера>:9090/proxy/status"
+kubectl get --raw "/api/v1/namespaces/watari/pods/<под контроллера>:9090/proxy/status"
 ```
 
-**Служебный порт копий egress (9090) через API-сервер недоступен.**
-NetworkPolicy пускает на него только поды namespace `egress` (контроллер и
+**Служебный порт копий watari (9090) через API-сервер недоступен.**
+NetworkPolicy пускает на него только поды namespace `watari` (контроллер и
 сами копии), а запрос через прокси API-сервера Kubernetes
-(`…/pods/egress-N:9090/proxy/status`, `…/services/egress-headless:9090/proxy/…`)
+(`…/pods/watari-N:9090/proxy/status`, `…/services/watari-headless:9090/proxy/…`)
 приходит с адреса API-сервера — и не проходит (таймаут или 503). Это
 намеренно: на том же порту — ручка `PUT /v1/tunnels/{выход}`, см. «Модель
 угроз ручки параметров». Состояние копии смотреть через контроллер:
-`/status?instance=egress-1` (полные данные копии — `instances[]`,
-`tunnels[]` с `instance=egress-1`). Через прокси API-сервера доступны только
+`/status?instance=watari-1` (полные данные копии — `instances[]`,
+`tunnels[]` с `instance=watari-1`). Через прокси API-сервера доступны только
 поды и Service **контроллера** (его порт NetworkPolicy открывает шире).
 
 ### Как работает
 
 - **Обнаружение.** `discovery.dns` — имя безголового Service
-  (`egress-headless`, `publishNotReadyAddresses: true`): в DNS все копии,
+  (`watari-headless`, `publishNotReadyAddresses: true`): в DNS все копии,
   включая неготовые. Каждый цикл контроллер запрашивает SRV-записи
   `_<port_name>._tcp.<dns>` (`discovery.port_name`, по умолчанию `admin` —
   имя порта Service): у подов StatefulSet цель записи — постоянное имя пода
-  (`egress-0.egress-headless.egress.svc.cluster.local.`), её адрес — адрес
+  (`watari-0.watari-headless.watari.svc.cluster.local.`), её адрес — адрес
   пода. Поэтому **имя экземпляра известно с первого цикла**, до его ответа:
   строка в `instances[]`, ключ `matrix` и метки метрик не меняются, когда
   экземпляр ответит (`name_source`: `dns` → `status`). SRV не ответил (или
@@ -1475,7 +1473,7 @@ JSON, `Content-Type: application/json`. Соглашения:
   машинно (`issues[]`) и текстами (`problems`, `notes`);
 - счётчики соединений и трафика — с запуска каждого экземпляра (перезапуск
   экземпляра их обнуляет); для графиков — метрики экземпляров;
-- `?format=text` — то же текстом; `?instance=egress-1`, `?upstream=vpn-2` —
+- `?format=text` — то же текстом; `?instance=watari-1`, `?upstream=vpn-2` —
   выборка (ниже).
 
 Пример — настоящий ответ локального прогона (три экземпляра без файлов
@@ -1500,12 +1498,12 @@ JSON, `Content-Type: application/json`. Соглашения:
     {
       "severity": "degraded",
       "kind": "instance_not_ready",
-      "instances": ["egress-0"],
+      "instances": ["watari-0"],
       "upstreams": [],
-      "text": "egress-0 не готов: нет исправных туннелей"
+      "text": "watari-0 не готов: нет исправных туннелей"
     }
   ],
-  "problems": ["нет ни одного исправного туннеля ни у одного экземпляра", "egress-0 не готов: нет исправных туннелей", "egress-1 не готов: нет исправных туннелей", "egress-2 не готов: нет исправных туннелей", "vpn-1 не исправен у всех экземпляров", "vpn-2 не исправен у всех экземпляров", "vpn-3 не исправен у всех экземпляров"],
+  "problems": ["нет ни одного исправного туннеля ни у одного экземпляра", "watari-0 не готов: нет исправных туннелей", "watari-1 не готов: нет исправных туннелей", "watari-2 не готов: нет исправных туннелей", "vpn-1 не исправен у всех экземпляров", "vpn-2 не исправен у всех экземпляров", "vpn-3 не исправен у всех экземпляров"],
   "notes": [],
   "selection": null,
   "generated_at": "2026-12-09T16:44:00.726082Z",
@@ -1515,7 +1513,7 @@ JSON, `Content-Type: application/json`. Соглашения:
   "versions": [
     {
       "version": "dc47a649",
-      "instances": ["egress-0", "egress-1", "egress-2"]
+      "instances": ["watari-0", "watari-1", "watari-2"]
     }
   ],
   "summary": {
@@ -1556,12 +1554,12 @@ JSON, `Content-Type: application/json`. Соглашения:
       "healthy_instances": 0,
       "total_instances": 3,
       "healthy_on": [],
-      "unhealthy_on": ["egress-0", "egress-1", "egress-2"],
+      "unhealthy_on": ["watari-0", "watari-1", "watari-2"],
       "latency_min_ms": null,
       "latency_avg_ms": null,
       "latency_max_ms": null,
       "last_error": "конфигурация: файл ключа не читается: файла нет",
-      "last_error_instance": "egress-2",
+      "last_error_instance": "watari-2",
       "last_error_at": "2026-12-09T16:43:48.722018Z",
       "server": {
         "host": "",
@@ -1591,7 +1589,7 @@ JSON, `Content-Type: application/json`. Соглашения:
   ],
   "instances": [
     {
-      "name": "egress-0",
+      "name": "watari-0",
       "name_source": "status",
       "address": "127.0.0.1:19090",
       "pod_ip": "127.0.0.1",
@@ -1636,8 +1634,8 @@ JSON, `Content-Type: application/json`. Соглашения:
   ],
   "tunnels": [
     {
-      "id": "egress-0/vpn-1",
-      "instance": "egress-0",
+      "id": "watari-0/vpn-1",
+      "instance": "watari-0",
       "instance_address": "127.0.0.1:19090",
       "node": "node-0",
       "upstream": "vpn-1",
@@ -1691,7 +1689,7 @@ JSON, `Content-Type: application/json`. Соглашения:
     }
   ],
   "matrix": {
-    "egress-0": {
+    "watari-0": {
       "vpn-1": {
         "state": "unavailable",
         "healthy": false,
@@ -1810,7 +1808,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `account_cleanup` | note | место штатно остановленной копии снимается с VPN-сервера (обычно — секунды; висит, если агент недоступен) |
 | `scaling_capacity` | **warning** | fixed: запрошено больше копий, чем можно разместить по правилу «одна копия на ноду» — «запрошено 5, размещается 3: подходящих нод 3 (…) — уменьшите scaling.count до 3 или добавьте рабочую ноду. Не в счёт: cp-1 — нода control plane (taint …, шаблон пода не терпит)» (настройка в тексте названа `spec.copies.count`, если контроллером управляет оператор, см. `setting_names`; нод, которые не в счёт, названо не больше пяти, с причиной); daemonset: подходящих нод меньше `scaling.min` |
 | `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` — устарел, будет удалён в следующей версии; перевести на `daemonset` («Переход per-node → daemonset») |
-| `daemonset_node_name` | **warning** | daemonset: нода подходит для копии, но её имя не годится для имени копии (место на VPN-сервере — `[a-z0-9-]{1,63}`, или совпадает с `egress-N`) — копии на ней нет |
+| `daemonset_node_name` | **warning** | daemonset: нода подходит для копии, но её имя не годится для имени копии (место на VPN-сервере — `[a-z0-9-]{1,63}`, или совпадает с `watari-N`) — копии на ней нет |
 | `daemonset_foreign` | degraded при `manage: true`, иначе note | режим daemonset, а DaemonSet с этим именем создан не контроллером (нет аннотации `watari.ifzenelse.space/owner`) — контроллер его не трогает, режим не включается |
 | `mode_switch_stalled` | degraded | переключение режима (fixed ↔ daemonset) не закончилось за `scaling.switch_grace`; в тексте — какие новые копии не исправны и почему (выход работает на старых) |
 | `rollout_waiting` | note | выпуск версии: пробная копия исправна, ждёт подтверждения человеком (`rollout.promote`); вердикт `ok`, без срока |
@@ -1845,11 +1843,11 @@ JSON, `Content-Type: application/json`. Соглашения:
 
 #### `selection` — выборка
 
-`?instance=egress-1`, `?upstream=vpn-2` или оба: тот же ответ, в котором
+`?instance=watari-1`, `?upstream=vpn-2` или оба: тот же ответ, в котором
 `instances`, `upstreams`, `tunnels` и `matrix` сужены до выбранного.
 `verdict`, `reason`, `issues`, `problems`, `notes`, `summary`, `versions`
 остаются **общими**; по выборке — `selection`. Неизвестный экземпляр или
-выход — 404 `{"error": "экземпляр egress-9 не найден"}` (текстом — при
+выход — 404 `{"error": "экземпляр watari-9 не найден"}` (текстом — при
 `format=text`). Выборка работает и для `GET /`.
 
 | Поле | Тип | Что |
@@ -1888,16 +1886,16 @@ JSON, `Content-Type: application/json`. Соглашения:
 
 Расхождения — справочно (`note`); виды из `verdict.degrade_on` — `degraded`.
 Каждое есть в `issues`, `upstreams[].discrepancies` и метрике
-`egress_controller_upstream_discrepancy{kind}`:
+`watari_controller_upstream_discrepancy{kind}`:
 
 | `kind` | Когда | Пример `text` |
 |---|---|---|
-| `country_mismatch` | фактическая страна выхода не равна ожидаемой | vpn-3: страна выхода DE, ожидалась FR (у egress-0, egress-1, egress-2) |
-| `exit_ip_changed` | адрес выхода сменился за последние сутки | vpn-3: адрес выхода сменился с 192.0.2.99 на 198.51.100.3 (у egress-0), последний раз 1 ч 0 мин назад |
-| `exit_ip_split` | экземпляры выходят через один сервер с разных адресов | vpn-3: экземпляры выходят в интернет с разных адресов: 198.51.100.3 (egress-0, egress-1); 203.0.113.30 (egress-2) |
-| `server_address_split` | у экземпляров разный адрес одного сервера | vpn-2: у экземпляров разный адрес сервера: 198.51.100.2:33355 (egress-0, egress-2); 198.51.100.200:33355 (egress-1) |
-| `resolve_error` | имя сервера не разрешается, туннель работает по последнему адресу | vpn-2: имя сервера amnezia-02… не разрешается у egress-1, туннель работает по последнему известному адресу …: … |
-| `exit_stale` | сведения о выходе старше двух интервалов (определение не удаётся) | vpn-2: сведения о выходе устарели у egress-1 (определены 25 мин назад): …: ответ HTTP 502 |
+| `country_mismatch` | фактическая страна выхода не равна ожидаемой | vpn-3: страна выхода DE, ожидалась FR (у watari-0, watari-1, watari-2) |
+| `exit_ip_changed` | адрес выхода сменился за последние сутки | vpn-3: адрес выхода сменился с 192.0.2.99 на 198.51.100.3 (у watari-0), последний раз 1 ч 0 мин назад |
+| `exit_ip_split` | экземпляры выходят через один сервер с разных адресов | vpn-3: экземпляры выходят в интернет с разных адресов: 198.51.100.3 (watari-0, watari-1); 203.0.113.30 (watari-2) |
+| `server_address_split` | у экземпляров разный адрес одного сервера | vpn-2: у экземпляров разный адрес сервера: 198.51.100.2:33355 (watari-0, watari-2); 198.51.100.200:33355 (watari-1) |
+| `resolve_error` | имя сервера не разрешается, туннель работает по последнему адресу | vpn-2: имя сервера amnezia-02… не разрешается у watari-1, туннель работает по последнему известному адресу …: … |
+| `exit_stale` | сведения о выходе старше двух интервалов (определение не удаётся) | vpn-2: сведения о выходе устарели у watari-1 (определены 25 мин назад): …: ответ HTTP 502 |
 
 #### `instances[]`
 
@@ -1907,7 +1905,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `name_source` | строка | `status`, `dns` или `address` |
 | `address` | строка | `ip:port` служебного порта |
 | `pod_ip` | строка | адрес пода (из `address`) |
-| `node` | строка | нода кластера (из `/status` экземпляра; `""` — прежняя версия или не задана `EGRESS_NODE`) |
+| `node` | строка | нода кластера (из `/status` экземпляра; `""` — прежняя версия или не задана `WATARI_NODE`) |
 | `state` | строка | `ready`, `not_ready` (нет исправных туннелей), `stopping` (завершается), `unreachable` (нет свежих данных), `gone` (пропал из обнаружения) |
 | `status_text` | строка | то же словами |
 | `ready` | bool | готов (свежие данные, есть исправный туннель, не завершается) |
@@ -2002,7 +2000,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `key_fingerprint` | строка | ключ, которым агент представился в последнем удачном рукопожатии (`sha256:…`, как печатают `bannin keygen`/`bannin check`) |
 | `rejected_key_fingerprint`, `rejected_at` | строка, время / null | последнее рукопожатие отвергнуто: каким ключом представился агент (сверить с закреплённым); `""` — не отвергнуто |
 | `server_info_at` | время / null | когда прочитаны сведения о сервере (`version`, срок аренды); `version` обновляется после обновления агента (новое соединение) и не реже раза в 5 мин |
-| `lease_ttl_seconds` | число / null | срок аренды мест у агента; `null` — агент не сообщает (v0.1.0) |
+| `lease_ttl_seconds` | число / null | срок аренды мест у агента; `null` — неизвестен (сведения о сервере ещё не прочитаны) |
 | `renew_interval_seconds` | число / null | действующий интервал продления для этого агента |
 | `live_at` | время / null | когда последний раз прочитаны живые данные мест (рукопожатия) списком |
 | `join` | объект / null | регистрация по токену регистрации (`null` — для сервера не задан `join_token_file`): `state` (`""` — агент знает контроллер или попыток не было, `joined` — агент зарегистрировал ключ контроллера по токену, `failed` — агент отказал), `at`, `code` (код ошибки агента: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` у агента без этого вызова, …; `join_token_unreadable` — код самого контроллера: файл токена есть, но не читается), `error` (текст), `source` (`self` / `leader` / `unknown`). Хранится в памяти: после перезапуска контроллера — `""`. Сам токен — никогда |
@@ -2038,12 +2036,12 @@ sha256:…» / «по центру», мест, лишних, аренда до,
 каким ключом представился агент, если рукопожатие отвергнуто) и строки
 ⚠️ для туннелей на управляемом ключе не в состоянии `active`.
 
-Метрики: `egress_controller_accounts_leader`, `egress_controller_accounts_agent_up{upstream}`,
-`egress_controller_accounts_slots{upstream,kind=own|orphan}`,
-`egress_controller_accounts_lease_remaining_seconds{upstream}`,
-`egress_controller_accounts_last_renew_timestamp_seconds{upstream}`,
-`egress_controller_accounts_tunnels{state}`,
-`egress_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
+Метрики: `watari_controller_accounts_leader`, `watari_controller_accounts_agent_up{upstream}`,
+`watari_controller_accounts_slots{upstream,kind=own|orphan}`,
+`watari_controller_accounts_lease_remaining_seconds{upstream}`,
+`watari_controller_accounts_last_renew_timestamp_seconds{upstream}`,
+`watari_controller_accounts_tunnels{state}`,
+`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
 (`get` — чтение одного места ведомой копией).
 
 #### Ячейка `matrix[экземпляр][выход]`
@@ -2083,37 +2081,11 @@ static, `port` — `null` при static, `port_name`, `addresses`, `last_error`,
 текстового вида — строка «ответила копия контроллера … (роль) · конфигурация …»
 с ⚠️ при разной конфигурации или неизвестных сведениях ведущей.
 
-#### Что изменилось по сравнению с v2
-
-Потребителей v2, кроме людей, не было, поэтому несовместимые изменения
-сделаны сразу:
-
-- новое: вердикт `unknown`; `issues[]` (и `selection.issues`);
-  `instances[].name_source`; `controller.unknown_after_seconds`,
-  `last_poll_age_seconds`, `degrade_on`, `discovery.port_name`, `srv_error`;
-- удалено: `upstreams[].country`, `upstreams[].exit_ip` (есть
-  `expected_country`, `exit.ip`/`exit.ips`); в ячейках `matrix` — `hosting`,
-  `city`, `country`, `exit_ip`, `location`, `problem`; расхождение
-  `exit_ip_mismatch` (держалось только на удалённом `exit_ip` в конфигурации
-  контроллера); `instances[].name_known` (→ `name_source`);
-- переименовано: `instances[].healthy_upstreams`/`total_upstreams` →
-  `tunnels_healthy`/`tunnels_total` (как в `summary` и `selection`), и
-  `tunnels_total` теперь учитывает выходы из списка контроллера, которых у
-  экземпляра нет;
-- `upstreams[].location` — только «хостинг / город / страна» (без адреса
-  выхода и без перекрытия); `title`, `hosting`, `city` — только из
-  экземпляров;
-- единообразие: `selection.instance`/`upstream` и
-  `controller.discovery.dns`/`port` присутствуют всегда; неизвестный порт
-  сервера — `null` (было `0`); `tunnels[].server`/`exit` — `null`, когда
-  экземпляр о них не сообщил (было — объект с пустыми полями);
-  `instances[].poll_error_at` — `null` после удачного опроса.
-
 ### `GET /check` — да/нет для автоматики
 
 200 — условие выполнено, 503 — нет (в том числе при `unknown`), 400 —
 неверный параметр, 429 — слишком много одновременных ожиданий. Тело
-(настоящее, локальный прогон, `?instance=egress-0&level=degraded`, из
+(настоящее, локальный прогон, `?instance=watari-0&level=degraded`, из
 `selection.issues` показана первая запись):
 
 ```json
@@ -2123,7 +2095,7 @@ static, `port` — `null` при static, `port_name`, `addresses`, `last_error`,
   "reason": "нет ни одного исправного туннеля ни у одного экземпляра",
   "level": "degraded",
   "selection": {
-    "instance": "egress-0",
+    "instance": "watari-0",
     "upstream": "",
     "verdict": "critical",
     "reason": "не готов: нет исправных туннелей",
@@ -2131,12 +2103,12 @@ static, `port` — `null` при static, `port_name`, `addresses`, `last_error`,
       {
         "severity": "degraded",
         "kind": "instance_not_ready",
-        "instances": ["egress-0"],
+        "instances": ["watari-0"],
         "upstreams": [],
-        "text": "egress-0 не готов: нет исправных туннелей"
+        "text": "watari-0 не готов: нет исправных туннелей"
       }
     ],
-    "problems": ["egress-0 не готов: нет исправных туннелей", "vpn-1 не исправен у всех экземпляров", "vpn-2 не исправен у всех экземпляров", "vpn-3 не исправен у всех экземпляров"],
+    "problems": ["watari-0 не готов: нет исправных туннелей", "vpn-1 не исправен у всех экземпляров", "vpn-2 не исправен у всех экземпляров", "vpn-3 не исправен у всех экземпляров"],
     "notes": [],
     "tunnels_healthy": 0,
     "tunnels_total": 3
@@ -2169,7 +2141,7 @@ static, `port` — `null` при static, `port_name`, `addresses`, `last_error`,
 Выпуск версии (ведёт контроллер, «Выпуск версии»), изнутри кластера:
 
 ```sh
-C=http://egress-controller.egress.svc.cluster.local:9090
+C=http://watari-controller.watari.svc.cluster.local:9090
 # 1. git объявил v1.5.0 (задание deploy) — дождаться, пока пробная копия обновлена и прошла проверку
 curl -fsS "$C/check?rollout=canary&release=v1.5.0&wait=10m"
 # 2. по желанию — что остальные не пострадали: выход в целом работает
@@ -2179,7 +2151,7 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 ```
 
 Прежняя схема (`partition`, StatefulSet RollingUpdate) — по-прежнему
-`instance=egress-2&version=<сборка>` и `version=<сборка>&converged=1`.
+`instance=watari-2&version=<сборка>` и `version=<сборка>&converged=1`.
 
 Через `kubectl get --raw` длинное `wait` упрётся в срок запроса API-сервера
 (обычно 60 с) — для долгого ожидания вызывайте изнутри кластера.
@@ -2196,18 +2168,18 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
   …» под заголовком. Пример (тот же локальный прогон):
 
   ```
-  🔴 egress: CRITICAL — нет ни одного исправного туннеля ни у одного экземпляра
+  🔴 watari: CRITICAL — нет ни одного исправного туннеля ни у одного экземпляра
   2026-12-09 16:44:00 UTC · экземпляров 3/3, готовы 0 · версии: dc47a649×3 · выкатка: нет
 
   экземпляр  готов  версия    данные  vpn-1  vpn-2  vpn-3
-  egress-0   🔴     dc47a649  0 с     🔴     🔴     🔴
-  egress-1   🔴     dc47a649  0 с     🔴     🔴     🔴
-  egress-2   🔴     dc47a649  0 с     🔴     🔴     🔴
+  watari-0   🔴     dc47a649  0 с     🔴     🔴     🔴
+  watari-1   🔴     dc47a649  0 с     🔴     🔴     🔴
+  watari-2   🔴     dc47a649  0 с     🔴     🔴     🔴
 
   выходы:
-    🔴 vpn-1 (VPN-01), HostCo / Amsterdam / NL: не исправен ни у одного экземпляра (0 из 3); ошибка (egress-2): конфигурация: файл ключа не читается: файла нет
-    🔴 vpn-2 (VPN-02), HostCo / Stockholm / SE: не исправен ни у одного экземпляра (0 из 3); ошибка (egress-2): конфигурация: файл ключа не читается: файла нет
-    🔴 vpn-3 (VPN-03), HostCo / Paris / FR: не исправен ни у одного экземпляра (0 из 3); ошибка (egress-2): конфигурация: файл ключа не читается: файла нет
+    🔴 vpn-1 (VPN-01), HostCo / Amsterdam / NL: не исправен ни у одного экземпляра (0 из 3); ошибка (watari-2): конфигурация: файл ключа не читается: файла нет
+    🔴 vpn-2 (VPN-02), HostCo / Stockholm / SE: не исправен ни у одного экземпляра (0 из 3); ошибка (watari-2): конфигурация: файл ключа не читается: файла нет
+    🔴 vpn-3 (VPN-03), HostCo / Paris / FR: не исправен ни у одного экземпляра (0 из 3); ошибка (watari-2): конфигурация: файл ключа не читается: файла нет
 
   серверы:
     vpn-1 (VPN-01): выход не определён; HostCo, Amsterdam, ожидается NL
@@ -2216,9 +2188,9 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 
   проблемы:
     - нет ни одного исправного туннеля ни у одного экземпляра
-    - egress-0 не готов: нет исправных туннелей
-    - egress-1 не готов: нет исправных туннелей
-    - egress-2 не готов: нет исправных туннелей
+    - watari-0 не готов: нет исправных туннелей
+    - watari-1 не готов: нет исправных туннелей
+    - watari-2 не готов: нет исправных туннелей
     - vpn-1 не исправен у всех экземпляров
     - vpn-2 не исправен у всех экземпляров
     - vpn-3 не исправен у всех экземпляров
@@ -2232,42 +2204,42 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 - `GET /metrics` (она же — единственная ручка порта метрик,
   `metrics_listen`: отдельный порт только для чтения, который можно открыть
   Prometheus, не открывая служебный):
-  `egress_controller_verdict` (0 ok, 1 degraded, 2 critical,
-  3 unknown — тревога по `>= 2`), `egress_controller_issues{severity}`,
-  `egress_controller_instances{kind=expected|visible|reachable|ready|missing}`,
-  `egress_controller_upstream_healthy{instance,upstream}`,
-  `egress_controller_upstream_healthy_instances{upstream}`,
-  `egress_controller_upstream_state{upstream,state}`,
-  `egress_controller_instance_reachable|ready|poll_error|data_age_seconds{instance}`,
-  `egress_controller_rollout_in_progress`, `egress_controller_polls_total{result}`,
-  `egress_controller_check_waits_total{result=pass|timeout|cancelled|rejected}`,
-  `egress_controller_config_reloads_total{result}`,
-  `egress_controller_last_poll_timestamp_seconds`, `egress_controller_build_info{version}`,
-  `egress_controller_tunnels{state}` (пары по состоянию),
-  `egress_controller_upstream_discrepancy{upstream,kind}` (1/0 по каждому виду расхождения),
-  `egress_controller_upstream_exit_info{upstream,exit_ip,country}` (значение — у скольких экземпляров),
-  `egress_controller_instance_node_info{instance,node}`. Метка `instance` —
+  `watari_controller_verdict` (0 ok, 1 degraded, 2 critical,
+  3 unknown — тревога по `>= 2`), `watari_controller_issues{severity}`,
+  `watari_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `watari_controller_upstream_healthy{instance,upstream}`,
+  `watari_controller_upstream_healthy_instances{upstream}`,
+  `watari_controller_upstream_state{upstream,state}`,
+  `watari_controller_instance_reachable|ready|poll_error|data_age_seconds{instance}`,
+  `watari_controller_rollout_in_progress`, `watari_controller_polls_total{result}`,
+  `watari_controller_check_waits_total{result=pass|timeout|cancelled|rejected}`,
+  `watari_controller_config_reloads_total{result}`,
+  `watari_controller_last_poll_timestamp_seconds`, `watari_controller_build_info{version}`,
+  `watari_controller_tunnels{state}` (пары по состоянию),
+  `watari_controller_upstream_discrepancy{upstream,kind}` (1/0 по каждому виду расхождения),
+  `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (значение — у скольких экземпляров),
+  `watari_controller_instance_node_info{instance,node}`. Метка `instance` —
   имя пода с первого цикла (SRV).
 
   **Метрики есть, собирать их в кластере пока нечем**: Prometheus в кластере
   нет, алертов нет. Когда сбор появится, один алерт на всё —
-  `egress_controller_verdict >= 2` плюс `absent(egress_controller_verdict)`
+  `watari_controller_verdict >= 2` плюс `absent(watari_controller_verdict)`
   (контроллер недоступен = неизвестно). Задержки, счётчики трафика и
   соединений по туннелям контроллер в метрики не дублирует: они есть у
-  каждого экземпляра (`egress_upstream_*`); контроллер добавляет только то,
+  каждого экземпляра (`watari_upstream_*`); контроллер добавляет только то,
   чего у отдельного экземпляра нет: сводное состояние, сравнение
   экземпляров, расхождения.
 
 ### Конфигурация контроллера
 
-Отдельный файл (`-config`, по умолчанию `/etc/egress-controller/controller.yaml`);
+Отдельный файл (`-config`, по умолчанию `/etc/watari-controller/controller.yaml`);
 для `controller -check` неизвестный ключ — ошибка, все ошибки сразу;
 работающий контроллер неизвестные ключи пропускает с предупреждением
 (`controller.config_unknown_keys`, заметка `config_unknown_keys`; см.
 «Конфигурация»). Перечитывается раз в
 `reload.interval`; ошибочная не применяется (журнал, `controller.config_error`,
 заметка `controller_config_error`,
-`egress_controller_config_reloads_total{result="error"}`); `listen` и
+`watari_controller_config_reloads_total{result="error"}`); `listen` и
 `metrics_listen` — только перезапуском. Пример —
 `deploy/k8s/controller.yaml` (тест проверяет его).
 
@@ -2279,7 +2251,7 @@ expected_instances: 3          # = replicas StatefulSet; при блоке scali
 upstreams:                     # ожидаемые выходы и порядок; только name
   - name: vpn-1
 discovery:
-  dns: egress-headless.egress.svc.cluster.local.   # или static: ["127.0.0.1:9090", …]
+  dns: watari-headless.watari.svc.cluster.local.   # или static: ["127.0.0.1:9090", …]
   port: 9090
   port_name: admin             # имя порта Service для SRV (имена подов); "" — без SRV
 poll:
@@ -2300,11 +2272,11 @@ replicas:                      # копии контроллера: ведуща
   port: 9090
 accounts:                      # управляемые подключения; нет блока — только наблюдение
   cluster: cluster-a          # обязателен: кластер в имени места (разрешён сертификату у агента)
-  instance_prefix: egress      # ожидаемые места egress-0 … egress-(expected_instances-1)
+  instance_prefix: watari      # ожидаемые места watari-0 … watari-(expected_instances-1)
   tls:                         # файлы перечитываются на лету
-    cert_file: /etc/egress-controller/peers-tls/tls.crt   # обязательны: своя пара (от центра или watari controller keygen)
-    key_file: /etc/egress-controller/peers-tls/tls.key
-    ca_file: /etc/egress-controller/peers-tls/ca.crt      # центр агентов; необязателен, если у всех серверов есть отпечатки
+    cert_file: /etc/watari-controller/peers-tls/tls.crt   # обязательны: своя пара (от центра или watari controller keygen)
+    key_file: /etc/watari-controller/peers-tls/tls.key
+    ca_file: /etc/watari-controller/peers-tls/ca.crt      # центр агентов; необязателен, если у всех серверов есть отпечатки
     server_pins_file: ""       # файл «выход: [sha256:…]» — отпечатки ключей агентов, перечитывается на лету
   servers:                     # обязателен хотя бы один
     - upstream: vpn-1          # имя выхода у копий
@@ -2325,8 +2297,8 @@ accounts:                      # управляемые подключения; 
 ui:                            # веб-интерфейс, только просмотр (см. «Веб-интерфейс»); нет блока — выключен
   enabled: false
   listen: ":8080"              # отдельный порт
-  password_file: /etc/egress-controller/ui/password
-  session_secret_file: /etc/egress-controller/ui/session-secret
+  password_file: /etc/watari-controller/ui/password
+  session_secret_file: /etc/watari-controller/ui/session-secret
 scaling:                       # число копий; нет блока — не управляет (см. «Управление копиями»)
   mode: fixed                  # fixed | daemonset (per-node — устарел)
   count: 3
@@ -2389,7 +2361,7 @@ rollout:                       # выпуск версии силами конт
 
 **Как отправляется — перебор путей до первого ответа Telegram.** Порядок:
 
-1. `egress_pod` — HTTP-прокси каждой копии egress по адресу её пода (из
+1. `egress_pod` — HTTP-прокси каждой копии watari по адресу её пода (из
    обнаружения), порт `paths.proxy_port` (8888): вдруг критичность частичная;
 2. `egress_service` — общий адрес прокси (`paths.egress_service`);
 3. `direct_dns` — напрямую из кластера, минуя egress: каждый адрес (A и
@@ -2415,7 +2387,7 @@ Telegram). Отказ самого Bot API (4xx в JSON: неверный ток
 
 **Две копии контроллера.** Общего хранилища нет, выбор отправляющей копии
 API Kubernetes не использует. Копии находят друг друга через DNS своего
-безголового Service (`alert.peers.dns`, `egress-controller-headless`);
+безголового Service (`alert.peers.dns`, `watari-controller-headless`);
 отправляет копия с **наименьшим адресом среди отвечающих на `/healthz`**
 (свой адрес — по интерфейсам пода). Перед каждым кругом копия опрашивает
 `/healthz` копий с меньшим адресом: какая-то ответила 200 — молчит
@@ -2435,9 +2407,9 @@ API Kubernetes не использует. Копии находят друг д�
 `sender`, `sender_note` — отправляет ли эта копия и почему; `pending`
 (`alarm` | `repeat` | `recovery` | `""`), `next_attempt_at`; `last_sent_at`,
 `last_sent_kind`, `last_path` (`kind`, `address` — без токена); `last_error`,
-`last_error_at`. Метрики: `egress_controller_alert_attempts_total{path,result=ok|error|rejected}`,
-`egress_controller_alert_messages_total{kind,result=sent|failed}`,
-`egress_controller_alert_active`.
+`last_error_at`. Метрики: `watari_controller_alert_attempts_total{path,result=ok|error|rejected}`,
+`watari_controller_alert_messages_total{kind,result=sent|failed}`,
+`watari_controller_alert_active`.
 
 **Проверка без аварии:** `watari controller -notify-test -config …` —
 тестовое сообщение тем же перебором; печатает каждую попытку и сработавший
@@ -2469,7 +2441,7 @@ alert:
   token_file: ""                 # обязателен при enabled
   chat_id: ""                    # обязателен при enabled
   thread_id: 0
-  prefix: egress
+  prefix: watari
   hold: 60s
   repeat: 30m                    # 0s — без повторов, иначе не меньше 1m
   attempt_timeout: 5s
@@ -2483,7 +2455,7 @@ alert:
   paths:
     egress_pods: true
     proxy_port: 8888
-    egress_service: "egress.egress.svc.cluster.local.:8888"   # "" — нет
+    egress_service: "watari.watari.svc.cluster.local.:8888"   # "" — нет
     direct_dns: true
     fallback_addresses: ["149.154.166.110", "149.154.167.220", "2001:67c:4e8:f004::9"]   # адрес или адрес:порт
     proxies: []                  # http://host:port
@@ -2515,12 +2487,12 @@ WebSocket. Ничего не меняет: у интерфейса нет ни �
 ui:
   enabled: false
   listen: ":8080"              # отдельный порт; совпадение с listen — ошибка
-  title: cluster-a            # имя кластера в шапке; "" — egress
+  title: cluster-a            # имя кластера в шапке; "" — watari
   # пароль — ровно один способ из трёх:
-  password_file: /etc/egress-controller/ui/password   # из секрета: хеш bcrypt или пароль (первая строка); перечитывается
+  password_file: /etc/watari-controller/ui/password   # из секрета: хеш bcrypt или пароль (первая строка); перечитывается
   password_hash: ""            # хеш bcrypt в конфигурации (требует session_secret_file)
   password: ""                 # открытый пароль в конфигурации — работает, но предупреждение
-  session_secret_file: /etc/egress-controller/ui/session-secret  # общий ключ подписи сессий двух копий, 32+ байт
+  session_secret_file: /etc/watari-controller/ui/session-secret  # общий ключ подписи сессий двух копий, 32+ байт
   session_secret: ""           # то же в конфигурации — предупреждение
   session_ttl: 12h             # абсолютный срок сессии (5m … 168h)
   idle_timeout: 30m            # без открытой страницы и запросов — выход (1m … session_ttl)
@@ -2570,7 +2542,7 @@ watari controller ui-password -cost 13 < файл
 контроллера две за одним Service, и запрос попадает на любую. Токен несёт
 случайный идентификатор, время входа и время последней активности и подписан
 HMAC-SHA256 ключом, который каждая копия выводит сама:
-`HMAC(«egress-webui/session-key/v1» + session_secret, пароль-или-хеш)`.
+`HMAC(«watari-webui/session-key/v1» + session_secret, пароль-или-хеш)`.
 Поэтому вход на одной копии принимает другая без общего хранилища, а смена
 пароля **или** ключа обнуляет все сессии на обеих копиях сразу. Cookie —
 `HttpOnly`, `SameSite=Strict`, `Secure`, если запрос пришёл по HTTPS (или
@@ -2606,7 +2578,7 @@ connect-src 'self' ws(s)://<host>; frame-ancestors 'none'; form-action 'self'`
 
 ```json
 {"v":1,"type":"state","seq":17,"sent_at":"…","generated_at":"…","verdict":"ok","reason":"…",
- "title":"✓ ok · cluster-a · egress","server":{"replica":"<под>","version":"…","role":"leader","role_text":"ведущая","role_note":"…","config_hash":"sha256:…","config_split":"","leader_data":"","leader_unknown":false},
+ "title":"✓ ok · cluster-a · watari","server":{"replica":"<под>","version":"…","role":"leader","role_text":"ведущая","role_note":"…","config_hash":"sha256:…","config_split":"","leader_data":"","leader_unknown":false},
  "sections":{"head":"<html>","summary":"…","issues":"…","matrix":"…","scaling":"…","servers":"…","instances":"…","tunnels":"…","ctl":"…","config":"…"},
  "report":{ …весь /status… }}
 {"v":1,"type":"bye","reason":"session|disabled|shutdown"}
@@ -2709,7 +2681,7 @@ DaemonSet), имя копии (нода), версия.
 Закрытых ключей в `/status` нет вовсе (это проверяют тесты контроллера).
 
 **Как публиковать.** Только **за VPN-шлюзом по HTTPS**, как остальные
-служебные страницы: Service `egress-controller-ui` (порт 8080,
+служебные страницы: Service `watari-controller-ui` (порт 8080,
 `deploy/k8s/controller-ui.yaml`) → шлюз с TLS, доступный только из VPN.
 Не выставлять напрямую (NodePort, LoadBalancer, публичный Ingress). Шлюз
 передаёт `Host` (или `X-Forwarded-Host`), `X-Forwarded-Proto: https`,
@@ -2770,12 +2742,12 @@ Service предел действует на каждую отдельно (вд
 тестов:
 
 ```sh
-EGRESS_WEBUI_DEV=127.0.0.1:8099 EGRESS_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
+WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
 # ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
 # | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
 # | config-wait | planned-pernode | cycle (по кругу раз в 20 с); пароль — testPassword (helpers_test.go)
 # отчёты настоящего контроллера (подставной API Kubernetes, testdata/fleet — пишет
-# EGRESS_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
+# WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
 # fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
 # | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
 ```
@@ -2783,7 +2755,7 @@ EGRESS_WEBUI_DEV=127.0.0.1:8099 EGRESS_WEBUI_SCENARIO=cycle go test -run TestDev
 
 ### Управление копиями
 
-С блоком `scaling` контроллер сам держит **копии egress**: `fixed` — ровно
+С блоком `scaling` контроллер сам держит **копии watari**: `fixed` — ровно
 `count` копий StatefulSet, `daemonset` — по копии на каждую подходящую ноду
 (настоящий DaemonSet, который контроллер выводит из шаблона StatefulSet и
 ведёт сам), и проводит **выпуск версии** («Выпуск версии»). Режим —
@@ -2793,14 +2765,14 @@ Kubernetes не обращается (как раньше). `per-node` (преж
 копии на ноду» через StatefulSet) — устарел, работает как раньше, удаляется в
 следующей версии («Переход per-node → daemonset»).
 
-**Механизм.** Источник истины — шаблон пода StatefulSet `egress` в git
+**Механизм.** Источник истины — шаблон пода StatefulSet `watari` в git
 (образ, конфигурация, тома, пробы, securityContext); остальной манифест ведёт
 Flux. Контроллер меняет только:
 
 - `spec.replicas` StatefulSet — через подресурс `scale` (GET → PUT с
-  `resourceVersion`, имя менеджера полей `egress-controller`); создаёт и
+  `resourceVersion`, имя менеджера полей `watari-controller`); создаёт и
   удаляет поды, как всегда, контроллер StatefulSet Kubernetes;
-- DaemonSet `egress-node` (режим daemonset) — создаёт, обновляет (шаблон,
+- DaemonSet `watari-node` (режим daemonset) — создаёт, обновляет (шаблон,
   исключённые ноды) и удаляет; в git его нет, Flux его не трогает;
 - поды копий при выпуске версии — **выселяет** (Eviction API, соблюдает PDB);
   новый под по актуальному шаблону создаёт сам Kubernetes (у обоих наборов
@@ -2828,8 +2800,8 @@ scaling:
   max: 0               # fixed/per-node: не больше; 0 — без предела (в daemonset не задаётся)
   node_selector: {}    # daemonset/per-node: метки подходящей ноды (вдобавок к шаблону пода; в daemonset — в nodeSelector DaemonSet)
   manage: false        # false — сухой режим: только считает и показывает
-  statefulset: egress  # = accounts.instance_prefix (имена копий <statefulset>-N)
-  daemonset: egress-node # daemonset: имя DaemonSet (по умолчанию <statefulset>-node)
+  statefulset: watari  # = accounts.instance_prefix (имена копий <statefulset>-N)
+  daemonset: watari-node # daemonset: имя DaemonSet (по умолчанию <statefulset>-node)
   switch_grace: 20m    # срок переключения режима; дольше — degraded mode_switch_stalled (1m … 24h)
   change_interval: 2m  # не чаще одного изменения за этот срок
   node_grace: 2m       # per-node: выдержка на изменение пригодности ноды
@@ -2842,14 +2814,14 @@ scaling:
   setting_names: config # как тексты для людей называют эти настройки: config — ключами этого файла (scaling.count); egress — полями объекта Egress (spec.copies.count), ставит оператор
   kubernetes:
     server: ""         # "" — изнутри кластера ($KUBERNETES_SERVICE_HOST/PORT)
-    namespace: ""      # "" — namespace ServiceAccount (иначе egress)
+    namespace: ""      # "" — namespace ServiceAccount (иначе watari)
     token_file: ""     # "" — /var/run/secrets/kubernetes.io/serviceaccount/token
     ca_file: ""        # "" — …/serviceaccount/ca.crt
     request_timeout: 10s
     stale_after: 90s   # данные из API не подтверждались дольше (watch оборван или молчит) — «устарели»; watch переоткрывается каждые stale_after/2 (не реже раза в 60s)
 ```
 
-- **daemonset** — копии DaemonSet `egress-node`, по одной на каждой
+- **daemonset** — копии DaemonSet `watari-node`, по одной на каждой
   подходящей ноде; у StatefulSet — 0 копий (он остаётся в git — источник
   шаблона). Подробно — «Режим daemonset». Желаемое для `scaling.desired` — 0
   (это про StatefulSet); копии DaemonSet — `scaling.daemonset.expected_nodes`.
@@ -2902,12 +2874,12 @@ scaling:
 
 | Что | Почему |
 |---|---|
-| `EGRESS_INSTANCE` из `spec.nodeName` | имя копии = имя ноды: место на VPN-сервере — `<кластер>/<нода>` (`cluster-a/node-c`), запись в приложении Amnezia — «egress · cluster-a · node-c» (шаблон имени у агента — `{cluster}`/`{instance}`, агента менять не нужно) |
+| `WATARI_INSTANCE` из `spec.nodeName` | имя копии = имя ноды: место на VPN-сервере — `<кластер>/<нода>` (`cluster-a/node-c`), запись в приложении Amnezia — «watari · cluster-a · node-c» (шаблон имени у агента — `{cluster}`/`{instance}`, агента менять не нужно) |
 | нет `podAntiAffinity` | по поду на ноду DaemonSet даёт и так |
 | метка `watari.ifzenelse.space/copies: daemonset` | селектор DaemonSet = селектор StatefulSet + эта метка: под копий StatefulSet он не подходит. Общие метки остаются — Service, NetworkPolicy и PDB выбирают копии обоих наборов |
 | `updateStrategy: OnDelete` | поды обновляет контроллер («Выпуск версии») |
 | `nodeSelector` + `scaling.node_selector`; `matchFields metadata.name NotIn [...]` в обязательной `nodeAffinity` | подходящие ноды; исключённые ноды — так набор уменьшается по одной копии при переключении обратно |
-| аннотации `watari.ifzenelse.space/owner: egress-controller`, `source`, `template-hash` (у DaemonSet и его подов — «на какой версии копия»), `spec-hash`, `excluded` | чей объект и в каком он состоянии; состояние живёт в самом объекте — переживает перезапуск и смену ведущей |
+| аннотации `watari.ifzenelse.space/owner: watari-controller`, `source`, `template-hash` (у DaemonSet и его подов — «на какой версии копия»), `spec-hash`, `excluded` | чей объект и в каком он состоянии; состояние живёт в самом объекте — переживает перезапуск и смену ведущей |
 
 nodeSelector, обязательная nodeAffinity и tolerations шаблона сохраняются:
 копии не появляются на нодах control plane с taint `control-plane:NoSchedule`, как и
@@ -2930,7 +2902,7 @@ nodeSelector, обязательная nodeAffinity и tolerations шаблон�
   cordon — не мешают. Нужен список нод (ClusterRole `nodes`); без него —
   по подам DaemonSet, но переключение режима не начнётся.
 - **Имя ноды вне формата места** (`[a-z0-9-]{1,63}`, или совпадает с
-  `egress-N`): такая нода исключается из DaemonSet (копии на ней нет —
+  `watari-N`): такая нода исключается из DaemonSet (копии на ней нет —
   без места на VPN-серверах она была бы бесполезна), предупреждение
   `daemonset_node_name` с именами нод. Переименуйте ноду или исключите её
   меткой (`node_selector`).
@@ -2962,7 +2934,7 @@ nodeSelector, обязательная nodeAffinity и tolerations шаблон�
 ```
 fixed → daemonset                              daemonset → fixed
 1. создать DaemonSet (копии на всех             1. StatefulSet до count (сразу)
-   подходящих нодах, рядом с копиями            2. ждать: все копии egress-0…N-1
+   подходящих нодах, рядом с копиями            2. ждать: все копии watari-0…N-1
    StatefulSet — на ноде их на время две)          исправны
 2. ждать: все копии DaemonSet исправны          3. исключать ноды из DaemonSet по
 3. StatefulSet −1, ждать, change_interval,         одной (последняя по имени), ждать,
@@ -2988,7 +2960,7 @@ fixed → daemonset                              daemonset → fixed
   `mode_switch`); новый набор сразу создаётся по актуальному шаблону.
 - **Anti-affinity шаблона StatefulSet не должна выбирать копии DaemonSet**:
   планировщик проверяет обязательную anti-affinity и у уже работающих подов,
-  поэтому с правилом `app.kubernetes.io/name: egress` без исключения копии двух
+  поэтому с правилом `app.kubernetes.io/name: watari` без исключения копии двух
   наборов не встанут на одну ноду, и переключение застрянет. Контроллер
   проверяет это до начала (`blocked_by: affinity_conflict` с подсказкой) —
   в шаблоне нужно условие `watari.ifzenelse.space/copies DoesNotExist` (как в
@@ -3001,7 +2973,7 @@ fixed → daemonset                              daemonset → fixed
   считайте в него оба набора копий. Если
   место не дали (`slot_limit`), новая копия не станет исправной, старые
   останутся — перерыва нет, через `switch_grace` — `mode_switch_stalled`.
-  Места ушедших копий (`egress-N` после перехода на daemonset, нод — после
+  Места ушедших копий (`watari-N` после перехода на daemonset, нод — после
   обратного) снимаются сразу, как только пода нет.
 
 #### Что и когда делает
@@ -3018,7 +2990,7 @@ fixed → daemonset                              daemonset → fixed
   остающиеся копии готовы дольше `minReadySeconds` (по данным API); вердикт не
   `critical` и не `unknown`; данные о подах (и нодах — `per-node`) свежие.
 - Для обоих: не чаще `change_interval` — время прошлого изменения берётся из
-  `managedFields` StatefulSet (запись менеджера `egress-controller`,
+  `managedFields` StatefulSet (запись менеджера `watari-controller`,
   подресурс `scale`), поэтому интервал общий для обеих копий контроллера и
   переживает перезапуск; не во время выкатки версии; не пока прошлое изменение
   не сошлось (`observedGeneration` < `generation`, `status.replicas` ≠
@@ -3083,7 +3055,7 @@ Pending, пока число не уменьшится. Что делает ко
 ноды в `per-node`), — важно, что копия вне желаемого набора и пода нет. В
 состоянии: `upstreams[].agent.orphan_slots[].planned: true`, причина «убирается:
 копия остановлена штатно», запись `account_cleanup` (не `account_orphan`);
-после удаления — строка в `planned.recent` («подключения egress-2 сняты с
+после удаления — строка в `planned.recent` («подключения watari-2 сняты с
 vpn-1, vpn-2, vpn-3»). Защиты для остальных случаев прежние: место ожидаемой
 копии не удаляется, ошибка обнаружения или устаревшие данные API — не
 удаляется, неизвестные лишние места — через `orphan_after` с проверкой
@@ -3091,15 +3063,15 @@ vpn-1, vpn-2, vpn-3»). Защиты для остальных случаев п
 
 #### Права контроллера
 
-ServiceAccount `egress-controller`, только namespace `egress` (Role) и чтение
+ServiceAccount `watari-controller`, только namespace `watari` (Role) и чтение
 нод (ClusterRole). Каждое право — для одного дела:
 
 | Ресурс | Глаголы | Зачем |
 |---|---|---|
-| `apps/statefulsets`, `resourceNames: [egress]` (Role) | list, watch | шаблон пода (источник DaemonSet и версии), spec.replicas, ревизии и стратегия обновления, managedFields (время прошлого изменения). Список — с `fieldSelector=metadata.name=egress`, поэтому ограничение по имени действует и для list/watch |
-| `apps/statefulsets/scale`, `resourceNames: [egress]` (Role) | get, update | изменить только число копий StatefulSet (в том числе до 0 в режиме daemonset); `get` — `resourceVersion` для оптимистичной блокировки. Через `scale` нельзя поменять образ, шаблон или стратегию |
-| `apps/daemonsets`, `resourceNames: [egress-node]` (Role) | list, watch, update, delete | режим daemonset: видеть свой DaemonSet (список — с `fieldSelector`), обновить его по шаблону и исключать ноды (PUT с `resourceVersion`), удалить после переключения обратно (DELETE с предусловием UID — чужой объект с тем же именем не удалится). `get`/`patch` не нужны |
-| `apps/daemonsets` (Role) | create | создать DaemonSet. **Ограничить по имени нельзя**: при создании имя объекта ещё не известно авторизации (так устроен RBAC Kubernetes). Значит, украденный токен контроллера позволяет создать любой DaemonSet в namespace `egress` — то есть запустить свой под на каждой ноде (в namespace `egress`, без секретов других namespace: у копий их нет). Цена режима daemonset; без него право можно не давать — в fixed оно не используется. Сузить можно админ-политикой (ValidatingAdmissionPolicy: от этого ServiceAccount — только имя `egress-node`) — не делалось |
+| `apps/statefulsets`, `resourceNames: [watari]` (Role) | list, watch | шаблон пода (источник DaemonSet и версии), spec.replicas, ревизии и стратегия обновления, managedFields (время прошлого изменения). Список — с `fieldSelector=metadata.name=egress`, поэтому ограничение по имени действует и для list/watch |
+| `apps/statefulsets/scale`, `resourceNames: [watari]` (Role) | get, update | изменить только число копий StatefulSet (в том числе до 0 в режиме daemonset); `get` — `resourceVersion` для оптимистичной блокировки. Через `scale` нельзя поменять образ, шаблон или стратегию |
+| `apps/daemonsets`, `resourceNames: [watari-node]` (Role) | list, watch, update, delete | режим daemonset: видеть свой DaemonSet (список — с `fieldSelector`), обновить его по шаблону и исключать ноды (PUT с `resourceVersion`), удалить после переключения обратно (DELETE с предусловием UID — чужой объект с тем же именем не удалится). `get`/`patch` не нужны |
+| `apps/daemonsets` (Role) | create | создать DaemonSet. **Ограничить по имени нельзя**: при создании имя объекта ещё не известно авторизации (так устроен RBAC Kubernetes). Значит, украденный токен контроллера позволяет создать любой DaemonSet в namespace `watari` — то есть запустить свой под на каждой ноде (в namespace `watari`, без секретов других namespace: у копий их нет). Цена режима daemonset; без него право можно не давать — в fixed оно не используется. Сузить можно админ-политикой (ValidatingAdmissionPolicy: от этого ServiceAccount — только имя `watari-node`) — не делалось |
 | `pods` (Role) | list, watch | готовность и как долго, нода, Pending/Terminating, версия (ревизия StatefulSet, `template-hash` DaemonSet), почему контейнер не стартует — решения управления и выпуска, «пода больше нет» для уборки мест, `/status`. По селектору StatefulSet (под него попадают и копии DaemonSet) |
 | `pods/eviction` (Role) | create | выпуск версии: пересоздать копию выселением. Eviction, а не DELETE: соблюдает PDB — даже ошибка контроллера не уронит больше копий, чем разрешает бюджет (429 — повтор через 15 с, причина — в `rollout.blocked_by: pdb`). По имени не ограничить (имена подов DaemonSet случайные); выселить можно любой под namespace — в том числе контроллера (худшее — его перезапуск) |
 | `nodes` (ClusterRole) | list, watch | daemonset — где должна быть копия, ноды на обслуживании; fixed — ёмкость (`respect_capacity`) и обслуживание. В `fixed` без ClusterRole всё работает, как раньше |
@@ -3120,7 +3092,7 @@ ServiceAccount `egress-controller`, только namespace `egress` (Role) и ч
 в других namespace; менять ноды (cordon, taint, drain). `controllerrevisions`
 не нужны: версия копии — по метке ревизии пода (StatefulSet) и аннотации
 `template-hash` (DaemonSet). Под контроллера — `serviceAccountName:
-egress-controller`, `automountServiceAccountToken: true` (без блока `scaling`
+watari-controller`, `automountServiceAccountToken: true` (без блока `scaling`
 токен не используется). Образец — `deploy/k8s/controller.yaml` (тест сверяет
 правила с этим перечнем: ничего сверх).
 
@@ -3148,8 +3120,8 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
   "enabled": true,
   "mode": "per-node",
   "manage": true,
-  "statefulset": "egress",
-  "namespace": "egress",
+  "statefulset": "watari",
+  "namespace": "watari",
   "leader": true,
   "leader_note": "копия контроллера одна (replicas.dns не задан)",
   "desired": 2,
@@ -3170,8 +3142,8 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
     "ready": 3,
     "available": 3,
     "updated": 3,
-    "current_revision": "egress-r1",
-    "update_revision": "egress-r1",
+    "current_revision": "watari-r1",
+    "update_revision": "watari-r1",
     "partition": 0,
     "generation": 1,
     "observed_generation": 1,
@@ -3180,7 +3152,7 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
   },
   "pods": [
     {
-      "name": "egress-1",
+      "name": "watari-1",
       "ordinal": 1,
       "node": "node-b",
       "phase": "Running",
@@ -3188,7 +3160,7 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
       "status_text": "готова",
       "ready": true,
       "available": true,
-      "revision": "egress-r1"
+      "revision": "watari-r1"
     }
   ],
   "nodes": [
@@ -3217,7 +3189,7 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
       "ready": true,
       "schedulable": false,
       "instances": [
-        "egress-1"
+        "watari-1"
       ]
     }
   ],
@@ -3233,7 +3205,7 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
     "replacement": false,
     "blocked": true,
     "blocked_by": "no_gain",
-    "blocked_text": "egress-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную egress-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уйдёт с ноды (drain) и будет ждать места",
+    "blocked_text": "watari-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную watari-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уйдёт с ноды (drain) и будет ждать места",
     "next_allowed_at": null,
     "last_change_at": null
   },
@@ -3299,9 +3271,9 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
 `actions[].action` — кроме `scale_up`/`scale_down`: `daemonset_create`,
 `daemonset_update`, `daemonset_exclude`, `daemonset_delete`, `rollout_evict`
 (выпуск версии: копия пересоздана выселением; `from`/`to` — сколько копий
-обновлено). Метрики: `egress_controller_scaling_switch_in_progress`,
-`egress_controller_rollout_phase{phase}`, `egress_controller_rollout_copies{kind=updated|total}`;
-`egress_controller_scaling_api_errors_total{resource}` — ещё `daemonset`, `eviction`.
+обновлено). Метрики: `watari_controller_scaling_switch_in_progress`,
+`watari_controller_rollout_phase{phase}`, `watari_controller_rollout_copies{kind=updated|total}`;
+`watari_controller_scaling_api_errors_total{resource}` — ещё `daemonset`, `eviction`.
 
 Текстовый вид — блок «копии»: режим, роль копии контроллера, желаемое,
 StatefulSet и готовые, выкатка; строка нод (✅/⛔, копии на ноде, причины,
@@ -3310,18 +3282,18 @@ StatefulSet и готовые, выкатка; строка нод (✅/⛔, к�
 
 ```
 копии (per-node, управление включено; эта копия контроллера — ведущая): желаемое 2 (подходящих нод 2: node-a, node-c) · StatefulSet 3, готовы 3 · выкатка: нет
-  ноды: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (шаблон пода не терпит)) · ✅ node-a — egress-0 · ⛔ node-b — egress-1 (cordon (unschedulable)) · ✅ node-c — egress-2
-  сделал бы: уменьшить 3 → 2 (желаемое 2: подходящих нод 2: node-a, node-c); не делает: egress-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную egress-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уй…
+  ноды: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (шаблон пода не терпит)) · ✅ node-a — watari-0 · ⛔ node-b — watari-1 (cordon (unschedulable)) · ✅ node-c — watari-2
+  сделал бы: уменьшить 3 → 2 (желаемое 2: подходящих нод 2: node-a, node-c); не делает: watari-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную watari-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уй…
 ```
 
-Метрики: `egress_controller_scaling_desired`,
-`egress_controller_scaling_replicas{kind=spec|current|ready|available|updated}`,
-`egress_controller_scaling_manage`, `egress_controller_scaling_leader`,
-`egress_controller_scaling_api_up`, `egress_controller_scaling_pending` (желаемое ≠
-spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей причины),
-`egress_controller_scaling_nodes{kind=total|eligible}` (per-node),
-`egress_controller_scaling_actions_total{action,result}`,
-`egress_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
+Метрики: `watari_controller_scaling_desired`,
+`watari_controller_scaling_replicas{kind=spec|current|ready|available|updated}`,
+`watari_controller_scaling_manage`, `watari_controller_scaling_leader`,
+`watari_controller_scaling_api_up`, `watari_controller_scaling_pending` (желаемое ≠
+spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей причины),
+`watari_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`watari_controller_scaling_actions_total{action,result}`,
+`watari_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
 
 ### Плановые операции
 
@@ -3337,15 +3309,15 @@ spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей
 
 | Что | Когда плановое | Срок | Как выглядит |
 |---|---|---|---|
-| копия **останавливается** | номер копии вне желаемого набора `max(spec.replicas, желаемое)` (уменьшение — контроллером, вручную, уход ноды в per-node) | `stop_grace` (по умолчанию `terminationGracePeriodSeconds` + 30 с) | сразу уходит из `instances[]`, `tunnels[]`, `matrix`, счётчиков; `planned.changes[]` `scale_down` «число копий 3 → 2 (настройка scaling.count: 2 …): egress-2 останавливается штатно, 5 с»; ни `instance_stopping`, ни `instances_extra`, ни `instance_gone` |
-| копия **остановлена** | пода нет | — | строка в `planned.recent` «egress-2 остановлена штатно: …» на `recent_keep`; места на VPN-серверах снимаются сразу («Уборка подключений») |
-| новая копия **запускается** | после увеличения `spec.replicas` (контроллером или вручную) | `start_grace` (3 мин) от изменения | строка копии со спокойным «запускается»; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` по ней не выставляются; в сводку выходов не входит; готова и все туннели исправны — переход закончен (`planned.recent` «egress-2 запущена и готова … за 34 с») |
+| копия **останавливается** | номер копии вне желаемого набора `max(spec.replicas, желаемое)` (уменьшение — контроллером, вручную, уход ноды в per-node) | `stop_grace` (по умолчанию `terminationGracePeriodSeconds` + 30 с) | сразу уходит из `instances[]`, `tunnels[]`, `matrix`, счётчиков; `planned.changes[]` `scale_down` «число копий 3 → 2 (настройка scaling.count: 2 …): watari-2 останавливается штатно, 5 с»; ни `instance_stopping`, ни `instances_extra`, ни `instance_gone` |
+| копия **остановлена** | пода нет | — | строка в `planned.recent` «watari-2 остановлена штатно: …» на `recent_keep`; места на VPN-серверах снимаются сразу («Уборка подключений») |
+| новая копия **запускается** | после увеличения `spec.replicas` (контроллером или вручную) | `start_grace` (3 мин) от изменения | строка копии со спокойным «запускается»; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` по ней не выставляются; в сводку выходов не входит; готова и все туннели исправны — переход закончен (`planned.recent` «watari-2 запущена и готова … за 34 с») |
 | **выпуск версии** (ведёт контроллер) | копия выселена контроллером, пересоздаётся и проверяется («Выпуск версии») | `rollout.verify_timeout` (10 мин) от выселения | одна строка `rollout` на весь выпуск — этап словами: «выпуск v1.5.0: пробная копия node-c — исправна 40 с из 2 мин», «… ждёт подтверждения» (**без срока**: ожидание человека — не авария), «продвижение, обновлено 2 из 3»; копия в переходе — «обновляется». Не стала исправной в срок — `overdue`, `rollout_failed` (degraded) |
-| **выпуск версии** (прежняя схема, `partition`) | идёт выкатка (`updateRevision ≠ currentRevision`): копия на старой ревизии завершается, пересоздаётся, запускается на новой | `stop_grace` + `start_grace` | `rollout` «выпуск версии: обновляется egress-1 …» |
+| **выпуск версии** (прежняя схема, `partition`) | идёт выкатка (`updateRevision ≠ currentRevision`): копия на старой ревизии завершается, пересоздаётся, запускается на новой | `stop_grace` + `start_grace` | `rollout` «выпуск версии: обновляется watari-1 …» |
 | **переключение режима** (fixed ↔ daemonset) | идёт переход («Переключение режимов») | `scaling.switch_grace` (20 мин) от начала | одна строка `mode_switch` «переключение на daemonset: поднимаются копии DaemonSet (исправны 2 из 3), затем StatefulSet уменьшается по одной»; новые копии — «⇄ переключение режима», уходящие — сразу из отчёта, как при уменьшении; дольше срока — `mode_switch_stalled` (degraded) |
 | **копия DaemonSet**: новая нода / нода удалена или перестала подходить | нода создана недавно (или стала подходить на памяти контроллера) / пода на ноде вне ожидаемого набора | `start_grace` / `stop_grace` | `scale_up` «новая копия DaemonSet (нода … подходит для копии)»; `scale_down` «копия DaemonSet node-c уходит (нода node-c удалена из кластера)», затем `planned.recent` и снятие мест |
 | нода **на обслуживании и не отвечает** (daemonset) | cordon / taint обслуживания и NotReady | `maintenance_grace` (30 мин) | `maintenance` «нода не отвечает (на обслуживании) — копия вернётся вместе с нодой»; просто на обслуживании (нода жива) — не плановое изменение, а заметка `node_maintenance` «копия работает до выключения ноды» |
-| нода **на обслуживании**, копия выселена и ждёт ноду (fixed) | под Pending, есть нода на обслуживании, свободных подходящих нод нет | `maintenance_grace` (30 мин) | `maintenance` «нода node-c на обслуживании: egress-2 ждёт ноду: node-c на обслуживании, свободных подходящих нод нет, 4 мин из 30 мин» |
+| нода **на обслуживании**, копия выселена и ждёт ноду (fixed) | под Pending, есть нода на обслуживании, свободных подходящих нод нет | `maintenance_grace` (30 мин) | `maintenance` «нода node-c на обслуживании: watari-2 ждёт ноду: node-c на обслуживании, свободных подходящих нод нет, 4 мин из 30 мин» |
 | новая **конфигурация контроллера** доезжает до копий | хеши конфигурации у копий контроллера разные | `config_wait` (2 мин) | `config` «новая конфигурация применяется: ждём вторую копию контроллера»; `controller_config_split` с тем же смыслом |
 
 **Вердикт.** В пределах срока и пока остальные копии исправны — `ok`,
@@ -3357,12 +3329,12 @@ spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей
 только копия, которая сама в переходе.
 
 **Почему признак, а не новый вердикт.** Вердиктов четыре, и на них завязаны
-дашборд, `/check?level=…`, метрика `egress_controller_verdict` (0…3,
+дашборд, `/check?level=…`, метрика `watari_controller_verdict` (0…3,
 тревога по `>= 2`) и аварийное оповещение. Новое значение (`changing`) сломало
 бы всех, кто сравнивает строку или число, а смысл «выход работает, всё
 ожидаемое в порядке» в пределах срока верен. Поэтому вердикт остаётся `ok`, а
 сведения добавлены рядом: `changing`, `planned`, `planned_change`, метрика
-`egress_controller_planned_changes{overdue}`, `/check?settled=1` для
+`watari_controller_planned_changes{overdue}`, `/check?settled=1` для
 автоматики, которой нужно дождаться конца изменений. Контракт — только
 добавление.
 
@@ -3436,8 +3408,8 @@ spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей
 `scaling.plan.cause`, `initiator`, `config_wait`; `scaling.actions[].cause`,
 `initiator`; `upstreams[].agent.orphan_slots[].planned`; в ответе `/check` —
 `changing`. Новые коды `blocked_by`: `config_wait`. Метрика
-`egress_controller_planned_changes{overdue="0|1"}`;
-`egress_controller_issues{severity="warning"}`.
+`watari_controller_planned_changes{overdue="0|1"}`;
+`watari_controller_issues{severity="warning"}`.
 
 **Какие прежние коды больше не выставляются в некоторых случаях** (сами коды
 остаются): `instance_gone`, `instance_stopping`, `instances_extra` — для копии
@@ -3475,7 +3447,7 @@ spec.replicas), `egress_controller_scaling_blocked{reason}` (1 у текущей
 ## Запуск локально и тесты
 
 ```sh
-go build -o /tmp/egress ./cmd/watari
+go build -o /tmp/watari ./cmd/watari
 /tmp/watari -check-config -config config.yaml   # только файл конфигурации: без ключей, имени экземпляра и сети
 /tmp/watari -config config.yaml -check   # проверка конфигурации и ключей этого экземпляра, без подъёма туннелей
 /tmp/watari -config config.yaml
@@ -3490,20 +3462,20 @@ curl -s '127.0.0.1:9190/status?upstream=vpn-2&format=text'   # выборка
 ```
 
 Пример `/status` экземпляра снят так: три экземпляра на `127.0.0.1`
-(служебные порты 19090–19092, `EGRESS_NODE=node-N`), у `egress-0` файлы
+(служебные порты 19090–19092, `WATARI_NODE=node-N`), у `watari-0` файлы
 ключей со сгенерированными ключами (`Endpoint = localhost:40001`, адрес с
 перекрытием `upstreams[].endpoint`, несуществующее имя), у остальных ключей
 нет. Примеры контроллера (контракт v3, `/check`, таблица) — три экземпляра
-на `127.0.0.1` без файлов ключей (`EGRESS_INSTANCE=egress-N`,
-`EGRESS_NODE=node-N`, выходы vpn-1…3 с описанием серверов) и контроллер с
+на `127.0.0.1` без файлов ключей (`WATARI_INSTANCE=watari-N`,
+`WATARI_NODE=node-N`, выходы vpn-1…3 с описанием серверов) и контроллер с
 `discovery.static`, `poll.interval: 2s`, снято через 12 с после запуска.
 
 ```sh
 go test -race ./...                      # модульные тесты; сеть VPN и DNS не нужны (резолвер подставной)
 # интеграционный с настоящим туннелем — только локально:
-EGRESS_IT_CONFIG=/путь/client.conf EGRESS_IT_EXPECT_IP=<выходной адрес> \
+WATARI_IT_CONFIG=/путь/client.conf WATARI_IT_EXPECT_IP=<выходной адрес> \
   go test -race -run Integration -v ./internal/app/
-scripts/bench.sh /tmp/egress config.yaml # замеры
+scripts/bench.sh /tmp/watari config.yaml # замеры
 ```
 
 Управляемые подключения проверяются тестами полного цикла
@@ -3524,8 +3496,7 @@ HTTPS с mTLS, типы тел — из пакета клиента peers) и к
 самоподписанная пара, агент pinned), замена ключа агента через файл
 отпечатков на лету и восстановление после смены ключа раньше закрепления,
 ошибочный файл отпечатков, переподключение после смены ключа без разрыва
-соединений, агент v0.1.0 (без `lease_ttl_seconds` и `?live=0`), интервал
-продления от срока аренды, обновление версии агента без смены отпечатка,
+соединений, интервал продления от срока аренды, обновление версии агента без смены отпечатка,
 живые данные только по необходимости; проверка конфигурации, формата файла
 и строк `-check`; `keygen`/`fingerprint` (`cmd/watari`).
 
@@ -3558,7 +3529,7 @@ cordon, имена нод); fixed → daemonset → fixed с инвариант�
 сухой режим; DaemonSet удалён руками — пересоздан; новая и удалённая нода,
 cordon (заметка, не degraded), cordon и выключенная нода (плановое в пределах
 `maintenance_grace`, потом degraded), NotReady без обслуживания (degraded);
-места на VPN-серверах по именам нод и уборка старых `egress-N` и ушедшей ноды
+места на VPN-серверах по именам нод и уборка старых `watari-N` и ушедшей ноды
 сразу (подставной агент bannin), незнакомое лишнее место — через
 `orphan_after`; выпуск в fixed с ручными воротами (ожидание час — ok,
 подтверждение другой версии не действует, подтверждение через конфигурацию),
@@ -3587,7 +3558,7 @@ apply.
 `peers` (из infrastructure/peers) против контейнера
 `mirror.gcr.io/amneziavpn/amneziawg-go` (интерфейс awg0 с маскировкой, NAT в
 интернет, два клиента «людей», они же файловые аккаунты `vpn-2`), две копии
-egress (`vpn-1` — managed, `vpn-2` — файл) и контроллер с `accounts`.
+watari (`vpn-1` — managed, `vpn-2` — файл) и контроллер с `accounts`.
 Туннели `vpn-1` поднялись по ключам, рождённым в копиях (рукопожатие и трафик
 через сервер, HTTPS через прокси), после перезапусков контейнера (ключ тот же,
 регистрации нет) и трёх пересозданий пода (замена ключа в той же записи, адрес
@@ -3674,7 +3645,7 @@ gVisor (по умолчанию ~1 МБ): 1 МБ / 0,24 с ≈ 35 Мбит/с �
 ставит Maintainer).
 
 **git объявляет версию, выпуск проводит контроллер**, одинаково в режимах
-fixed и daemonset. Источник версии — шаблон пода StatefulSet `egress` в
+fixed и daemonset. Источник версии — шаблон пода StatefulSet `watari` в
 gitops-repo (образ с digest); у StatefulSet `updateStrategy: OnDelete` —
 Kubernetes сам поды не перезапускает. Ни `partition`, ни числа копий в CI
 больше не нужно.
@@ -3693,7 +3664,7 @@ Kubernetes сам поды не перезапускает. Ни `partition`, н
    5. завершён: rollout.phase done, история
 ```
 
-- **Порядок.** fixed — пробная `egress-<наибольший номер>`, затем по
+- **Порядок.** fixed — пробная `watari-<наибольший номер>`, затем по
   убыванию номера; daemonset — пробная — копия на последней по имени ноде,
   затем по убыванию имени. Пробная видна заранее (`rollout.canary`,
   `canary_rule`); другая — `rollout.canary: <копия>`.
@@ -3758,7 +3729,7 @@ Kubernetes сам поды не перезапускает. Ни `partition`, н
   наоборот — переключение режима откладывает выпуск (`rollout.phase: blocked`,
   `blocked_by: mode_switch`). В daemonset DaemonSet сначала обновляется до
   шаблона StatefulSet, потом поды.
-- **Что выпуском не является**: правка ConfigMap egress (`config.yaml`) —
+- **Что выпуском не является**: правка ConfigMap watari (`config.yaml`) —
   копии применяют её на лету, шаблон не меняется; правка конфигурации
   контроллера; изменение числа копий. Любая правка **шаблона** пода — не
   только образ, но и переменные, ресурсы, пробы, anti-affinity — выпуск, тем
@@ -3803,7 +3774,7 @@ Flux/CI, как раньше, — задание `promote` записывает 
 
 ## Языки
 
-egress говорит по-английски и по-русски. **По умолчанию — английский**;
+watari говорит по-английски и по-русски. **По умолчанию — английский**;
 русский выбирается настройкой. Язык касается только текстов для людей:
 тексты `/status` и `/check`, текстовая таблица, веб-интерфейс, оповещения
 копий и аварийное оповещение контроллера, условия, события и
@@ -3829,22 +3800,22 @@ egress говорит по-английски и по-русски. **По ум�
 отличное от `en` и `ru`, — ошибка конфигурации (её показывает `-check`).
 Смена языка в файле конфигурации применяется при перечитывании.
 
-**Командная строка и окружение.** Каждая команда `egress` принимает
-`-lang en|ru`; то же — переменная `EGRESS_LANG`. Порядок:
+**Командная строка и окружение.** Каждая команда `watari` принимает
+`-lang en|ru`; то же — переменная `WATARI_LANG`. Порядок:
 
-- службы (копия `egress`, `watari controller`, `watari operator`): `-lang` →
-  `EGRESS_LANG` → `language` в конфигурации → `en`. Локаль системы службами
+- службы (копия `watari`, `watari controller`, `watari operator`): `-lang` →
+  `WATARI_LANG` → `language` в конфигурации → `en`. Локаль системы службами
   **не** учитывается — окружение контейнера не меняет язык случайно;
 - разовые команды (`-check`, `-check-config`, `controller -check`, `keygen`,
   `fingerprint`, `ui-password`, `-notify-test`, справка): `-lang` →
-  `EGRESS_LANG` → файл конфигурации (если команда его читает) → локаль
+  `WATARI_LANG` → файл конфигурации (если команда его читает) → локаль
   (`LC_ALL`, `LC_MESSAGES`, `LANG`) → `en`.
 
 **HTTP.** `/status`, `/check`, текстовая таблица, веб-интерфейс и `/v1/*`
 выбирают язык по запросу: `?lang=en|ru` → `Accept-Language` → язык сервера
 (язык процесса, см. выше). В ответе — `Content-Language` и
 `Vary: Accept-Language`. Веб-интерфейс, кроме того, запоминает выбор
-переключателя EN / RU в cookie `egress_lang` (после `?lang=`, до
+переключателя EN / RU в cookie `watari_lang` (после `?lang=`, до
 `Accept-Language`); страница входа — по тому же правилу. Меняются только
 тексты: структура JSON, коды и коды HTTP одинаковы на любом языке.
 
@@ -3877,7 +3848,7 @@ egress говорит по-английски и по-русски. **По ум�
 - установка файлами: `language: ru` в конфигурации копии (`config.yaml`;
   оповещения в Telegram — за ней, если не задан `notify.telegram.language`)
   и `language: ru` в конфигурации контроллера (аварийное оповещение — за
-  ней, если не задан `alert.language`); или `EGRESS_LANG=ru` в шаблонах подов
+  ней, если не задан `alert.language`); или `WATARI_LANG=ru` в шаблонах подов
   (изменение шаблона — это выпуск версии);
 - оператор: `spec.language: ru` в объекте `Egress` или значение чарта
   `lang: ru` (язык самого оператора и язык по умолчанию для объектов без

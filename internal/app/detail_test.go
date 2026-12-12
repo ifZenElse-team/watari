@@ -59,7 +59,7 @@ func (m *tgMsgs) list() []string {
 // configuration, the server name is resolved, the exit is detected; a server
 // address change in DNS changes the peer address without re-creating the
 // tunnel and sends an informational ℹ️ notification; the instance /status
-// has the new fields, the node comes from EGRESS_NODE.
+// has the new fields, the node comes from WATARI_NODE.
 func TestInstanceDetailEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	probe := probeServer(t)
@@ -118,7 +118,7 @@ notify:
 	a, err := New(Options{
 		ConfigPath: cfg, LogOutput: io.Discard,
 		Getenv: func(k string) string {
-			return map[string]string{"EGRESS_INSTANCE": "egress-0", "EGRESS_NODE": "node-c"}[k]
+			return map[string]string{"WATARI_INSTANCE": "egress-0", "WATARI_NODE": "node-c"}[k]
 		},
 		Backend: b, Registry: prometheus.NewRegistry(), Resolver: dns,
 	})
@@ -168,7 +168,7 @@ notify:
 	}
 	waitFor(t, "notification ℹ️", func() bool {
 		for _, m := range tg.list() {
-			if strings.HasPrefix(m, "ℹ️ egress: server a (vpn-a.example) changed its address: 198.51.100.1:33355 → 198.51.100.2:33355 on egress-0") {
+			if strings.HasPrefix(m, "ℹ️ watari: server a (vpn-a.example) changed its address: 198.51.100.1:33355 → 198.51.100.2:33355 on egress-0") {
 				return true
 			}
 		}
@@ -176,11 +176,11 @@ notify:
 	})
 	_, metrics := ta.get(t, "/metrics")
 	for _, want := range []string{
-		`egress_upstream_endpoint_changes_total{upstream="a"} 1`,
-		`egress_upstream_endpoint_resolve_error{upstream="a"} 0`,
-		`egress_upstream_exit_info{country="SE",exit_ip="198.51.100.77",upstream="a"} 1`,
-		`egress_upstream_exit_country_mismatch{upstream="a"} 0`,
-		`egress_instance_node_info{instance="egress-0",node="node-c"} 1`,
+		`watari_upstream_endpoint_changes_total{upstream="a"} 1`,
+		`watari_upstream_endpoint_resolve_error{upstream="a"} 0`,
+		`watari_upstream_exit_info{country="SE",exit_ip="198.51.100.77",upstream="a"} 1`,
+		`watari_upstream_exit_country_mismatch{upstream="a"} 0`,
+		`watari_instance_node_info{instance="egress-0",node="node-c"} 1`,
 	} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("no %q in /metrics", want)

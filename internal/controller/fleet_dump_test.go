@@ -15,10 +15,10 @@ import (
 // Every scenario is written in both languages at the same moment: English
 // to <name>.json, Russian to <name>.ru.json.
 //
-//	EGRESS_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/
+//	WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/
 func TestDumpFleetScenarios(t *testing.T) {
-	if os.Getenv("EGRESS_DUMP_FLEET") == "" {
-		t.Skip("EGRESS_DUMP_FLEET=1 writes the reports for the web UI test bench")
+	if os.Getenv("WATARI_DUMP_FLEET") == "" {
+		t.Skip("WATARI_DUMP_FLEET=1 writes the reports for the web UI test bench")
 	}
 	dir := "../webui/testdata/fleet"
 	if err := os.MkdirAll(dir, 0o755); err != nil {

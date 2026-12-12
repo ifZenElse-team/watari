@@ -1,19 +1,18 @@
-{{- include "egress.fillValues" . -}}
-{{- $group := include "egress.apiGroup" . -}}
-{{- $mode := include "egress.watchMode" . -}}
+{{- $group := include "watari.apiGroup" . -}}
+{{- $mode := include "watari.watchMode" . -}}
 {{- $all := eq $mode "all" -}}
-{{- $namespaces := splitList "," (include "egress.watchNamespaces" .) | compact -}}
-{{- $op := include "egress.operator" . -}}
-{{- $ctl := include "egress.controllerRole" . -}}
-{{- $nodes := include "egress.nodesRole" . -}}
+{{- $namespaces := splitList "," (include "watari.watchNamespaces" .) | compact -}}
+{{- $op := include "watari.operator" . -}}
+{{- $ctl := include "watari.controllerRole" . -}}
+{{- $nodes := include "watari.nodesRole" . -}}
 {{- if .Values.serviceAccount.create }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "egress.operatorSA" . }}
+  name: {{ include "watari.operatorSA" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
   {{- with .Values.serviceAccount.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -32,22 +31,21 @@ change or delete a RoleBinding. Object names depend on the Egress names, so
 resourceNames are impossible for the rest (RBAC does not know the name on
 create).
 */}}
-{{- define "egress.operatorRules" }}
+{{- define "watari.operatorRules" }}
   - apiGroups: [{{ .group | quote }}]
     resources: [egresses]
     verbs: [get, list, watch, patch]
   - apiGroups: [{{ .group | quote }}]
     resources: [egresses/status, egresses/finalizers]
     verbs: [update]
-  # update: only when taking over an object of a previous installation (full replacement).
   # delete: the configurations of earlier operator versions, once no pod reads them (own objects only: the owner is checked).
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
 
   - apiGroups: [""]
     resources: [services]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]
@@ -56,13 +54,13 @@ create).
     verbs: [create]
   - apiGroups: [apps]
     resources: [statefulsets, deployments]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
   # The controller of every Egress: its ServiceAccount and a RoleBinding to the controller role.
   - apiGroups: [""]
     resources: [serviceaccounts]
@@ -76,7 +74,7 @@ create).
     resourceNames: [{{ .ctl | quote }}]
 {{- end }}
 {{- /* The node-reader binding: get and update by name, bind only the node-reader role. */}}
-{{- define "egress.nodesRules" }}
+{{- define "watari.nodesRules" }}
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterrolebindings]
     verbs: [get, update]
@@ -97,7 +95,7 @@ false) the operator has no cluster-wide permissions and the default has no
 identifier (docs/operator.md, "The peers cluster"). Not needed with
 clusterName, but granted all the same: the rules do not depend on it.
 */}}
-{{- define "egress.clusterIDRules" }}
+{{- define "watari.clusterIDRules" }}
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
@@ -110,12 +108,12 @@ kind: ClusterRole
 metadata:
   name: {{ $op }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 rules:
-  {{- include "egress.operatorRules" (dict "group" $group "roles" "clusterroles" "ctl" $ctl) }}
-  {{- include "egress.clusterIDRules" . }}
+  {{- include "watari.operatorRules" (dict "group" $group "roles" "clusterroles" "ctl" $ctl) }}
+  {{- include "watari.clusterIDRules" . }}
   {{- if .Values.controllerNodeAccess }}
-  {{- include "egress.nodesRules" (dict "nodes" $nodes) }}
+  {{- include "watari.nodesRules" (dict "nodes" $nodes) }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -123,14 +121,14 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ $op }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $op }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "egress.operatorSA" . }}
+    name: {{ include "watari.operatorSA" . }}
     namespace: {{ .Release.Namespace }}
 {{- else }}
 {{- range $ns := $namespaces }}
@@ -141,9 +139,9 @@ metadata:
   name: {{ $op }}
   namespace: {{ $ns }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 rules:
-  {{- include "egress.operatorRules" (dict "group" $group "roles" "roles" "ctl" $ctl) }}
+  {{- include "watari.operatorRules" (dict "group" $group "roles" "roles" "ctl" $ctl) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -151,14 +149,14 @@ metadata:
   name: {{ $op }}
   namespace: {{ $ns }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $op }}
 subjects:
   - kind: ServiceAccount
-    name: {{ include "egress.operatorSA" $ }}
+    name: {{ include "watari.operatorSA" $ }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
 {{- if .Values.controllerNodeAccess }}
@@ -168,24 +166,24 @@ kind: ClusterRole
 metadata:
   name: {{ $op }}-nodes-binding
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 rules:
-  {{- include "egress.nodesRules" (dict "nodes" $nodes) }}
-  {{- include "egress.clusterIDRules" . }}
+  {{- include "watari.nodesRules" (dict "nodes" $nodes) }}
+  {{- include "watari.clusterIDRules" . }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ $op }}-nodes-binding
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: {{ $op }}-nodes-binding
 subjects:
   - kind: ServiceAccount
-    name: {{ include "egress.operatorSA" . }}
+    name: {{ include "watari.operatorSA" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- end }}
@@ -197,7 +195,7 @@ metadata:
   name: {{ $op }}-lease
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
@@ -213,14 +211,14 @@ metadata:
   name: {{ $op }}-lease
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ $op }}-lease
 subjects:
   - kind: ServiceAccount
-    name: {{ include "egress.operatorSA" . }}
+    name: {{ include "watari.operatorSA" . }}
     namespace: {{ .Release.Namespace }}
 {{- /*
 Controller permissions (docs/operator.md, "Permissions and threat model"): the
@@ -230,7 +228,7 @@ creates no pods. The operator binds the controller of every Egress to this
 role with a RoleBinding in the object's namespace (watch.mode all: a
 ClusterRole; own/list: a Role in each namespace).
 */}}
-{{- define "egress.controllerRules" }}
+{{- define "watari.controllerRules" }}
   - apiGroups: [apps]
     resources: [statefulsets]
     verbs: [list, watch]
@@ -254,9 +252,9 @@ kind: ClusterRole
 metadata:
   name: {{ $ctl }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 rules:
-  {{- include "egress.controllerRules" . }}
+  {{- include "watari.controllerRules" . }}
 {{- else }}
 {{- range $ns := $namespaces }}
 ---
@@ -266,9 +264,9 @@ metadata:
   name: {{ $ctl }}
   namespace: {{ $ns }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 rules:
-  {{- include "egress.controllerRules" $ }}
+  {{- include "watari.controllerRules" $ }}
 {{- end }}
 {{- end }}
 {{- if .Values.controllerNodeAccess }}
@@ -278,14 +276,14 @@ kind: ClusterRole
 metadata:
   name: {{ $nodes }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [list, watch]
 ---
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount egress-controller-<name> in the object's
+# objects it sees (ServiceAccount watari-controller-<name> in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side
@@ -295,7 +293,7 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ $nodes }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole

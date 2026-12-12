@@ -11,8 +11,6 @@
 #     skipped with a warning, CI has it). The Egress CRD and the examples are
 #     checked by the Go tests (hack/gen, internal/operator);
 #   - values that must be rejected (messages of the templates and the schema);
-#   - values of the previous charts render (helm upgrade --reuse-values,
-#     charts/watari/tests/previous);
 #   - the chart as a subchart (global values), NOTES.txt, the package contents.
 #
 # PACKAGE=<chart.tgz> checks a packaged chart instead (the release workflow):
@@ -44,7 +42,7 @@ if [ -n "${PACKAGE:-}" ]; then
   out=$(helm template watari "$PACKAGE" -n watari-system)
   want="image: \"${IMAGE}:${APP_VERSION}\""
   grep -qF -- "$want" <<<"$out" || { echo "package: the operator image is not $want"; grep -n 'image:' <<<"$out" | head -3; fail=1; }
-  grep -qF -- "value: \"${IMAGE}:${APP_VERSION}\"" <<<"$out" || { echo "package: EGRESS_IMAGE is not ${IMAGE}:${APP_VERSION}"; fail=1; }
+  grep -qF -- "value: \"${IMAGE}:${APP_VERSION}\"" <<<"$out" || { echo "package: WATARI_IMAGE is not ${IMAGE}:${APP_VERSION}"; fail=1; }
   meta=$(helm show chart "$PACKAGE")
   grep -qF -- "image: ${IMAGE}:${APP_VERSION}" <<<"$meta" || { echo "package: artifacthub.io/images does not name ${IMAGE}:${APP_VERSION}"; fail=1; }
   if helm show all "$PACKAGE" | grep -n 'registry\.example\.com/watari:' ; then
@@ -86,7 +84,7 @@ for v in "$CH"/ci/*-values.yaml; do
   name=$(basename "$v" -values.yaml)
   helm lint --strict "$CH" -f "$v" >/dev/null
   # Empty lines are removed: helm 3 and 4 place them differently.
-  out=$(helm template egress "$CH" -n egress -f "$v" | grep -v '^[[:space:]]*$')
+  out=$(helm template watari "$CH" -n watari-system -f "$v" | grep -v '^[[:space:]]*$')
   golden "$name" "$out"
   if [ -n "$kc" ]; then
     conform "$out" || { echo "kubeconform $name: failed"; fail=1; }
@@ -101,12 +99,8 @@ for g in "$CH"/tests/golden/*.yaml; do
 done
 
 # The default names of the install instructions: release "watari" in namespace
-# "watari-system" gives objects named "watari-operator..." (no "-egress" in
-# between). The goldens above keep the names of an older installation (release
-# "egress" in namespace "egress"). An upgrade must not rename these objects:
-# the controllers' RoleBindings point at the controller role by name and
-# cannot be changed, and the node-reader binding carries the subjects the
-# operator maintains.
+# "watari-system" gives objects named "watari-operator..." (the release name
+# already names the product, so it is not repeated).
 # Without the CRD: it does not depend on the release name and is in the goldens above.
 out=$(helm template watari "$CH" -n watari-system --set crds.enabled=false | grep -v '^[[:space:]]*$')
 golden release-watari "$out"
@@ -114,45 +108,28 @@ for want in "name: watari-operator" "name: watari-operator-controller" "name: wa
   "name: watari-operator-lease" "namespace: watari-system"; do
   grep -qxE "[[:space:]]*${want}" <<<"$out" || { echo "release watari: no line \"$want\""; fail=1; }
 done
-if grep -qE "watari-egress|^[[:space:]]*name: egress-operator" <<<"$out"; then
-  echo "release watari: unexpected object names"; grep -nE "watari-egress|^[[:space:]]*name: egress-operator" <<<"$out" | head -5; fail=1
+if grep -qiE "watari-watari|egress-operator|egress-controller" <<<"$out"; then
+  echo "release watari: unexpected object names"; grep -niE "watari-watari|egress-operator|egress-controller" <<<"$out" | head -5; fail=1
 fi
-# The same names for the other release names that existed before nameOverride
-# and fullnameOverride: "<release>-egress-operator" for a release that does
-# not name the product.
-for pair in "egress:egress-operator" "my-watari:my-watari-operator" "prod:prod-egress-operator" "egress-operator:egress-operator"; do
-  got=$(helm template "${pair%%:*}" "$CH" -n egress --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+# Other release names: "<release>-watari-operator" for a release that does
+# not name the product (nameOverride replaces "watari" there).
+for pair in "watari:watari-operator" "my-watari:my-watari-operator" "prod:prod-watari-operator" \
+  "watari-operator:watari-operator" "egress:egress-watari-operator"; do
+  got=$(helm template "${pair%%:*}" "$CH" -n watari-system --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
   [ "$got" = "${pair##*:}" ] || { echo "release ${pair%%:*}: the operator is named $got, not ${pair##*:}"; fail=1; }
 done
+got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+[ "$got" = prod-proxy-operator ] || { echo "nameOverride=proxy: the operator is named $got, not prod-proxy-operator"; fail=1; }
 
 # Values that must be rejected with a message (not rendered).
-# reject_chart <chart> <message> <helm args...>; reject: the chart of the tree.
-reject_chart() {
-  local chart=$1 want=$2; shift 2
-  if out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
-    echo "accepted although it must fail: $chart $*"; fail=1
+reject() {
+  local want=$1; shift
+  if out=$(helm template watari "$CH" -n watari-system "$@" 2>&1); then
+    echo "accepted although it must fail: $*"; fail=1
   elif ! grep -qF -- "$want" <<<"$out"; then
-    echo "rejected without the expected message ($want): $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
+    echo "rejected without the expected message ($want): $*"; printf '%s\n' "$out" | tail -3; fail=1
   fi
 }
-reject() { reject_chart "$CH" "$@"; }
-# accept_chart <chart> <helm args...>: renders; the output is in $out.
-accept_chart() {
-  local chart=$1; shift
-  if ! out=$(helm template egress "$chart" -n egress "$@" 2>&1); then
-    echo "rejected although it must render: $chart $*"; printf '%s\n' "$out" | tail -3; fail=1
-  fi
-}
-reject "clusterWide is no longer supported" --set clusterWide=true --set watch.mode=own
-reject "watch.mode: own" --set clusterWide=false
-reject "egress.* is no longer supported" --set egress.create=true
-reject "egress.* is no longer supported" --set egress.spec.copies.count=2
-reject "egress.* is no longer supported" --set egress=yes
-# A leftover that asks for nothing is ignored: clusterWide that agrees with
-# watch.mode, the egress block of the earlier defaults.
-accept_chart "$CH" --set clusterWide=true
-accept_chart "$CH" --set clusterWide=false --set watch.mode=own
-accept_chart "$CH" --set egress.create=false --set egress.name=watari --set egress.namespace= --set-json 'egress.spec={}'
 reject "watch.mode: list requires watch.namespaces" --set watch.mode=list
 reject "serviceAccount.create: false requires serviceAccount.name" --set serviceAccount.create=false
 # The web UI is exposed only with everything named: the object, its namespace, the host, TLS.
@@ -182,52 +159,6 @@ reject "podselector" --set 'networkPolicy.metricsFrom[0].podselector.matchLabels
 reject "anotations" --set serviceAccount.anotations.a=b
 reject "enable" --set pdb.enable=false
 
-# Values of the previous chart render. "helm upgrade --reuse-values" renders
-# the new chart with the values.yaml of the chart the release was installed
-# with (charts/watari/tests/previous/<version>.yaml) in place of its own: the
-# values added since are missing, the removed ones are there with their old
-# defaults. Such an upgrade must render exactly what the current defaults
-# give (only the old placeholder image differs), and fail only where the old
-# values ask for something this chart does not do. The same old values given
-# with -f (a copy of the old values.yaml kept as the values file) render too.
-reuse_chart() {
-  local dir="$tmp/reuse-$1"
-  if [ ! -d "$dir" ]; then
-    mkdir -p "$dir"
-    cp -R "$CH" "$dir/watari"
-    cp "$CH/tests/previous/$1.yaml" "$dir/watari/values.yaml"
-  fi
-  printf '%s\n' "$dir/watari"
-}
-for v in 1.7.0 1.8.0-rc.7; do
-  prev="$CH/tests/previous/$v.yaml"
-  old=$(reuse_chart "$v")
-  repo=$(awk '$1 == "repository:" { print $2; exit }' "$prev")
-  accept_chart "$old" --set clusterName=east
-  got=$out
-  accept_chart "$CH" --set clusterName=east --set image.repository="$repo"
-  if ! diff -u <(printf '%s\n' "$out") <(printf '%s\n' "$got") >/dev/null; then
-    echo "previous chart $v: --reuse-values renders something else than the defaults"
-    diff -u <(printf '%s\n' "$out") <(printf '%s\n' "$got") | head -40 || true
-    fail=1
-  fi
-  accept_chart "$CH" -f "$prev" --set clusterName=east
-  # What the old values ask for and this chart does not do.
-  reject_chart "$old" "egress.* is no longer supported" --set egress.create=true
-  reject_chart "$old" "egress.* is no longer supported" --set egress.spec.copies.count=2
-  reject_chart "$CH" "egress.* is no longer supported" -f "$prev" --set egress.create=true
-  # The web UI of 1.8.0 names the object (egressName defaulted to egress.name).
-  reject_chart "$old" "uiIngress.egressName" --set uiIngress.enabled=true --set 'uiIngress.tls[0].secretName=t'
-  reject_chart "$old" "uiHTTPRoute.egressName" --set uiHTTPRoute.enabled=true --set 'uiHTTPRoute.parentRefs[0].name=gateway'
-done
-# 1.6.0 had clusterWide: false (the operator watched only its own namespace):
-# that is watch.mode: own, and the upgrade says so until it is set.
-old=$(reuse_chart 1.6.0)
-reject_chart "$old" "watch.mode: own"
-reject_chart "$CH" "watch.mode: own" -f "$CH/tests/previous/1.6.0.yaml"
-accept_chart "$old" --set watch.mode=own
-accept_chart "$CH" -f "$CH/tests/previous/1.6.0.yaml" --set watch.mode=own
-
 # As a subchart: the root schema accepts the values a parent shares, and
 # global.imageRegistry and global.imagePullSecrets reach the operator pods.
 mkdir -p "$tmp/parent/charts"
@@ -245,7 +176,7 @@ fi
 # helm 3 needs a cluster for install --dry-run: there the check is skipped.
 notes() {
   local want=$1; shift
-  if out=$(helm install egress "$CH" -n egress --dry-run=client --kubeconfig /dev/null "$@" 2>&1); then
+  if out=$(helm install watari "$CH" -n watari-system --dry-run=client --kubeconfig /dev/null "$@" 2>&1); then
     out=$(sed -n '/^NOTES:/,$p' <<<"$out")
     grep -qF -- "$want" <<<"$out" || { echo "NOTES: no \"$want\" with: $*"; fail=1; }
     if grep -qE '<no value>|%!' <<<"$out"; then echo "NOTES: unrendered value with: $*"; grep -nE '<no value>|%!' <<<"$out"; fail=1; fi
@@ -262,7 +193,7 @@ if notes "examples/minimal.yaml"; then
   notes "deploy/crd/egresses.yaml" --set crds.enabled=false
   notes "watch.namespaces (team-a) is ignored" --set 'watch.namespaces[0]=team-a'
   notes "namespaces: team-a,team-b" -f "$CH/ci/list-values.yaml"
-  notes "https://egress.example.com/" -f "$CH/ci/full-values.yaml"
+  notes "https://watari.example.com/" -f "$CH/ci/full-values.yaml"
   notes "cluster-a-<name>" -f "$CH/ci/full-values.yaml"
 fi
 

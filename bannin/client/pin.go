@@ -235,7 +235,7 @@ func GenerateKeyPair(o KeygenOptions) (certPEM, keyPEM []byte, pin Pin, err erro
 	}
 	tpl := &x509.Certificate{
 		SerialNumber:          sn.Add(sn, big.NewInt(1)),
-		Subject:               pkix.Name{CommonName: o.Name, OrganizationalUnit: []string{"peers pinned"}},
+		Subject:               pkix.Name{CommonName: o.Name, OrganizationalUnit: []string{"bannin pinned"}},
 		NotBefore:             time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
 		NotAfter:              NoExpiry,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
@@ -281,7 +281,7 @@ func GenerateKeyPair(o KeygenOptions) (certPEM, keyPEM []byte, pin Pin, err erro
 // private key with mode 0600, the certificate with 0644; writes are atomic
 // (a temporary file next to the target, then rename). Existing files are not
 // overwritten unless overwrite is set. It returns the pin, which must be
-// handed to the other side. The egress controller's `egress controller
+// handed to the other side. The watari controller's `watari controller
 // keygen` calls this function.
 func WriteKeyPair(certFile, keyFile string, o KeygenOptions, overwrite bool) (Pin, error) {
 	if certFile == "" || keyFile == "" || filepath.Clean(certFile) == filepath.Clean(keyFile) {

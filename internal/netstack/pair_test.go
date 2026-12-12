@@ -51,7 +51,7 @@ func newKey(t testing.TB) (priv, pub string) {
 }
 
 func quietLogger() *device.Logger {
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		return device.NewLogger(device.LogLevelVerbose, "awg: ")
 	}
 	return device.NewLogger(device.LogLevelSilent, "")
@@ -286,7 +286,7 @@ func TestPairCloseUnderLoad(t *testing.T) {
 	if testing.Short() {
 		rounds = 3
 	}
-	if v, err := strconv.Atoi(os.Getenv("EGRESS_NETSTACK_ROUNDS")); err == nil && v > 0 {
+	if v, err := strconv.Atoi(os.Getenv("WATARI_NETSTACK_ROUNDS")); err == nil && v > 0 {
 		rounds = v
 	}
 	for i := range rounds {

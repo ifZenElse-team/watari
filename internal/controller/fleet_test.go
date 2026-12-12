@@ -347,7 +347,7 @@ func TestDeriveDaemonSetFromSampleTemplate(t *testing.T) {
 	raw := sampleTemplate(t, "v1.5.0", fixAntiAffinity)
 	var sts kStatefulSet
 	sts.Metadata.Name = "egress"
-	sts.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "egress"}
+	sts.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "watari"}
 	sts.Spec.MinReadySeconds = 60
 	if err := json.Unmarshal(raw, &sts.Spec.Template); err != nil {
 		t.Fatal(err)
@@ -368,13 +368,13 @@ func TestDeriveDaemonSetFromSampleTemplate(t *testing.T) {
 		t.Fatalf("exclusions in the annotation: %v", got)
 	}
 	tm := ds.Spec.Template
-	if tm.Metadata.Labels[LabelCopies] != CopiesDaemonSet || tm.Metadata.Labels["app.kubernetes.io/name"] != "egress" {
+	if tm.Metadata.Labels[LabelCopies] != CopiesDaemonSet || tm.Metadata.Labels["app.kubernetes.io/name"] != "watari" {
 		t.Fatalf("template labels: %v", tm.Metadata.Labels)
 	}
 	if tm.Metadata.Annotations[AnnTemplateHash] != templateHash(raw) || tm.Metadata.Annotations["prometheus.io/scrape"] != "true" {
 		t.Fatalf("template annotations: %v", tm.Metadata.Annotations)
 	}
-	if ds.Spec.Selector.MatchLabels[LabelCopies] != CopiesDaemonSet || ds.Spec.Selector.MatchLabels["app.kubernetes.io/name"] != "egress" {
+	if ds.Spec.Selector.MatchLabels[LabelCopies] != CopiesDaemonSet || ds.Spec.Selector.MatchLabels["app.kubernetes.io/name"] != "watari" {
 		t.Fatalf("selector: %v", ds.Spec.Selector.MatchLabels)
 	}
 	if a := tm.Spec.Affinity; a == nil || a.PodAntiAffinity != nil || a.NodeAffinity == nil {
@@ -393,7 +393,7 @@ func TestDeriveDaemonSetFromSampleTemplate(t *testing.T) {
 	if tm.Spec.NodeSelector["node-role"] != "edge" {
 		t.Fatalf("node_selector: %v", tm.Spec.NodeSelector)
 	}
-	// EGRESS_INSTANCE is the node name; the rest of the template is as in the StatefulSet.
+	// WATARI_INSTANCE is the node name; the rest of the template is as in the StatefulSet.
 	var full struct {
 		Spec struct {
 			Containers []struct {
@@ -421,7 +421,7 @@ func TestDeriveDaemonSetFromSampleTemplate(t *testing.T) {
 	for _, e := range c.Env {
 		env[e.Name] = e.ValueFrom.FieldRef.FieldPath
 	}
-	if env["EGRESS_INSTANCE"] != "spec.nodeName" || env["EGRESS_NODE"] != "spec.nodeName" || !strings.Contains(c.Image, ":v1.5.0@sha256:") {
+	if env["WATARI_INSTANCE"] != "spec.nodeName" || env["WATARI_NODE"] != "spec.nodeName" || !strings.Contains(c.Image, ":v1.5.0@sha256:") {
 		t.Fatalf("container: %+v", c)
 	}
 	if c.ReadinessProbe == nil || len(full.Spec.Volumes) != 4 || full.Spec.SecurityContext["runAsNonRoot"] != true {
@@ -512,7 +512,7 @@ func TestDaemonSetPlacement(t *testing.T) {
 func TestDeriveDaemonSetInheritsOwners(t *testing.T) {
 	var sts kStatefulSet
 	sts.Metadata.Name = "egress"
-	sts.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "egress"}
+	sts.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "watari"}
 	if err := json.Unmarshal(sampleTemplate(t, "v1.5.0", fixAntiAffinity), &sts.Spec.Template); err != nil {
 		t.Fatal(err)
 	}

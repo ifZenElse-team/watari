@@ -1,5 +1,5 @@
 // Package client contains the API types of the bannin agent and a client for
-// the egress controller.
+// the watari controller.
 //
 // The types in this package are the only definition of request and response
 // bodies: the server (internal/api) uses the same types, so the client and the
@@ -265,7 +265,6 @@ type ServerInfo struct {
 	// LeaseTTLSeconds is the slot lease (the agent's peers.lease_ttl) in
 	// seconds: a slot not renewed for longer is deleted by the agent. The
 	// controller uses it to renew with a margin. Not part of Fingerprint.
-	// Since version 0.2.0 (an agent v0.1.0 reports 0).
 	LeaseTTLSeconds int64 `json:"lease_ttl_seconds"`
 	// Problems lists notes (for example, the live interface key differs from the file).
 	Problems []string `json:"problems,omitempty"`

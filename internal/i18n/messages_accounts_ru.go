@@ -57,7 +57,7 @@ func init() {
 		"accounts.issue.join_failed":       "{upstream}: агент bannin {agent} не принял токен регистрации: {error} (выпустите новый на сервере: bannin token create — и положите его в Secret)",
 		"accounts.join.token_unreadable":   "файл токена регистрации {file} не читается: {error}",
 		"accounts.join.token_too_large":    "файл токена регистрации {file} больше {max} байт: это не токен регистрации",
-		"accounts.join.unsupported":        "агент не поддерживает токены регистрации (HTTP {status} {code}): старая версия без POST /v1/join или tls.mode ca, где клиентов не регистрируют по ключу",
+		"accounts.join.unsupported":        "агент не поддерживает токены регистрации (HTTP {status} {code}): он работает в tls.mode ca, где клиентов не регистрируют по ключу, или по этому адресу не агент bannin",
 		"accounts.join.waiting":            "Токен регистрации задан, но агент не пускает этот контроллер, чтобы его предъявить: токен истёк, уже использован, отозван или выдан для других адресов (на сервере: bannin token list).",
 		"accounts.issue.agent_unreachable": "{upstream}: агент bannin {agent} недоступен: {error}; {retry} (туннели работают; регистрация и продление — после восстановления)",
 		"accounts.retry.in":                "следующая попытка через {in}",

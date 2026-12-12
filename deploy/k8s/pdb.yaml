@@ -13,11 +13,11 @@
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: egress
+  name: watari
   labels:
-    app.kubernetes.io/name: egress
+    app.kubernetes.io/name: watari
 spec:
   minAvailable: 2
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress
+      app.kubernetes.io/name: watari

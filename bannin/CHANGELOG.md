@@ -255,6 +255,55 @@ Fixes after the code and security review:
 
 ### Changed
 
+- **The default name of an entry in the Amnezia app is
+  `watari · {cluster} · {instance}`** (`peers.name_template`; was
+  `egress · …`), after the product. Ownership is decided by the public key
+  in the state file, never by the name, so nothing is orphaned: on an
+  existing server the next reconciliation renames the agent's own entries to
+  the new default. To keep the old names, set
+  `peers.name_template: "egress · {cluster} · {instance}"` explicitly before
+  upgrading.
+- **An agent without any client is a valid configuration.** `clients: []`
+  (or none at all, with an empty `clients.d`) used to fail with
+  `clients: at least one allowed client is required`, so the agent could not
+  be started before a cluster existed to register, the order the quick start
+  needs. Now it starts, serves `/healthz`, reconciles and refuses every API
+  request (no address is admitted); the service log (at start and after a
+  reload) and `bannin check` say `no clients yet: register a cluster with
+  \`bannin client add\` or a join token`. The common `allowed_sources` is
+  needed only as soon as a client without a list of its own exists:
+  `bannin client add -source` alone is enough. `bannin client remove` may
+  remove the last client. Every other config error is refused as before.
+- **The example config starts the quick start way:** `clients: []` and
+  `allowed_sources: []` (the sample client and source are comments),
+  `read_only: true`.
+- **`bannin keygen` of the agent pair, run as root on a server with the
+  `bannin` account, makes the pair `root:bannin` and the key `0640`** and
+  says so (`key: … (secret, root:bannin 0640: readable by the service)`).
+  The README's separate `chown`/`chmod` step is gone. A client pair
+  (`-client`), a run by another user or a server without the account keep
+  the key `0600`.
+- **`bannin check` says what to do about a file the service cannot read.** A
+  config, an included file or a TLS file that the calling user cannot read
+  gets a hint line with `chown root:bannin … && chmod 0640 …`. Run as root,
+  where every file is readable, the command also checks the owner and the
+  mode against the service account: `FAIL the service user bannin cannot
+  read /etc/bannin/config.yaml (owner root:root, mode -rw-r-----): …`.
+- `install.sh`: the hint of a new installation follows the quick start
+  (`bannin keygen`, `install -o root -g bannin -m 0640` of the example,
+  `runuser -u bannin -- bannin check`, `systemctl enable --now bannin`,
+  `bannin client add … -source`); its own check runs `bannin check` with the
+  default config path.
+- **`bannin keygen -client` names the pair `watari-controller` by default**
+  (the CN; was `egress-controller`), like `watari controller keygen`. The
+  name is only for the agent log; pinned keys and CA trust do not depend
+  on it, so existing pairs keep working. Pass `-name` for another CN.
+- The old product name is gone where it was used as a name: the unit's
+  `Description=`, the command help header, an error message, the OpenAPI
+  title, the organisational unit of the certificates `bannin keygen` makes
+  (`bannin pinned`), the temporary file of a conditional write
+  (`<file>.bannin-tmp`), and the Vault role names in the CA example.
+
 - **Default language of human-readable output is now English** (was Russian).
   Set `language: ru` (or `BANNIN_LANG=ru`) to keep Russian. API clients that
   need Russian messages send `Accept-Language: ru`. Machine fields (`code`,

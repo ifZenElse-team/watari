@@ -3,12 +3,11 @@
 Russian version: [reference.ru.md](reference.ru.md)
 
 > **Names in this document** are those of a file-based installation
-> (`deploy/k8s`): namespace `egress`, StatefulSet `egress`, instances
-> `egress-0`…, controller `egress-controller`. Under the operator they follow
+> (`deploy/k8s`): namespace `watari`, StatefulSet `watari`, instances
+> `watari-0`…, controller `watari-controller`. Under the operator they follow
 > the Egress object: an object `watari` in namespace `watari` (the names used
-> in `docs/operator.md` and `examples/`) gives instances `watari-0`…, the
-> controller `watari-controller` and the proxy address
-> `watari.watari.svc:8888`.
+> in `docs/operator.md` and `examples/`) gives the same names and the proxy
+> address `watari.watari.svc:8888`.
 
 A cluster's way out to the internet abroad: an HTTP and SOCKS5 proxy on top of
 multiple AmneziaWG tunnels brought up **inside the process**: no tun device, no
@@ -29,7 +28,7 @@ pod + a separate proxy + an upstream switcher".
 
 ```
  client ──HTTP CONNECT / GET http://… ─┐
- client ──SOCKS5 CONNECT ──────────────┤  egress (one process, no privileges)
+ client ──SOCKS5 CONNECT ──────────────┤  watari (one process, no privileges)
                                        ▼
                        ┌──── proxy: client admission, CONNECT port, connection limit
                        │
@@ -81,11 +80,11 @@ matching a zoned address against denied networks is unreliable.
 | `internal/controller` | the controller (`watari controller`): discovering and polling instances, the `/status` summary, `/check`, the table, metrics; the connection manager (`accounts.go`), leader election (`leader.go`), scaling (`scaling*.go`) and a minimal Kubernetes API client — list/watch, scale (`kube.go`) |
 | `internal/webui` | the controller's web UI (the `ui` block): read-only, password login, sessions across two replicas, live updates over WebSocket; `uiconfig` is the block's schema |
 | `internal/i18n` | message catalogs (English and Russian), language selection, rendering texts in the reader's language, codes for texts passed between processes |
-| `internal/peerstest` | a fake bannin agent for tests (HTTPS, mTLS, peers contract v0.2.0; agent key from a CA or self-signed, client verification ca / pinned / mixed, bannin agent v0.1.0 behaviour) |
+| `internal/peerstest` | a fake bannin agent for tests (HTTPS, mTLS, the agent contract; agent key from a CA or self-signed, client verification ca / pinned / mixed) |
 
 ## Configuration
 
-A single YAML file (`-config`, default `/etc/egress/config.yaml`).
+A single YAML file (`-config`, default `/etc/watari/config.yaml`).
 An unknown key, a second document or an invalid value is an error that lists
 all problems at once. Lists, when set, replace the defaults entirely.
 
@@ -110,10 +109,10 @@ There are no secrets in the file — only paths to files. A full annotated
 example is `deploy/k8s/configmap.yaml` (a test checks that it passes validation).
 
 ```yaml
-instance: ""            # instance name; empty — $EGRESS_INSTANCE, then the host name
+instance: ""            # instance name; empty — $WATARI_INSTANCE, then the host name
 log_level: info         # debug | info | warn | error
 language: en            # en | ru: language of /status texts, notifications and command output
-                        # (logs are always English); -lang and $EGRESS_LANG take precedence
+                        # (logs are always English); -lang and $WATARI_LANG take precedence
 
 listen:
   http: ":8888"         # HTTP proxy (required)
@@ -123,7 +122,7 @@ listen:
 
 tunnels:
   # Path template of the AmneziaWG config: {instance} — instance name, {upstream} — upstream name.
-  config_file: /etc/egress/tunnels/{instance}.{upstream}.conf
+  config_file: /etc/watari/tunnels/{instance}.{upstream}.conf
   dns: []               # far-side DNS; empty — from the config's DNS line, otherwise 1.1.1.1, 1.0.0.1
   mtu: 0                # 0 — from the config or 1280
   dns_cache_ttl: 30s    # cache of far-side DNS answers per upstream; 0s — no cache
@@ -193,7 +192,7 @@ shutdown:
 notify:
   telegram:
     enabled: false
-    token_file: /etc/egress/telegram/token  # the secret is a file
+    token_file: /etc/watari/telegram/token  # the secret is a file
     chat_id: "-100…"
     thread_id: 0          # message_thread_id; 0 — no topic
     silent_recovery: true # recoveries without sound
@@ -218,7 +217,7 @@ notify:
       username: ""
       password_file: ""   # the password is a file
       db: 0
-      key_prefix: "egress:"
+      key_prefix: "watari:"
       timeout: 500ms
       tls:                # TLS to Redis and Sentinel; off: the password and the texts go in the clear
         enabled: false
@@ -231,7 +230,7 @@ notify:
 `/status` texts (unless the request asks for another language, see
 [The GET /status contract](#the-get-status-contract-schema_version-3)), Telegram notifications
 (unless `notify.telegram.language` is set) and the output of one-off commands.
-The order is: the `-lang` flag → `$EGRESS_LANG` → `language` → `en`. Logs and
+The order is: the `-lang` flag → `$WATARI_LANG` → `language` → `en`. Logs and
 metric descriptions are always English; machine values (states, verdicts,
 codes) never depend on the language. To keep an existing Russian installation
 Russian after an upgrade, set `language: ru`.
@@ -267,7 +266,7 @@ symlink, and only re-reading sees that reliably.
   instance never has zero healthy tunnels because of a restart.
 - The new key file is invalid — the previous tunnel keeps working; the error
   goes to the log, to `/status` (`problem`) and to the metric
-  `egress_config_reloads_total{source="tunnel",result="error"}`.
+  `watari_config_reloads_total{source="tunnel",result="error"}`.
 - The key file of a **working** tunnel is missing (or unreadable) — the tunnel
   keeps working with the previous key for `tunnels.missing_key_reloads` more
   reloads in a row (3 by default, i.e. ~15 s with `reload.interval: 5s`):
@@ -279,18 +278,18 @@ symlink, and only re-reading sees that reliably.
   is retried with a backoff of 5 s … 1 min. Reading a key file does not count
   as a reload error.
 - An invalid config is not applied, the previous one keeps working:
-  `egress_config_reloads_total{source="config",result="error"}`,
-  `egress_config_last_reload_success 0`, `/status.reload.last_error`.
+  `watari_config_reloads_total{source="config",result="error"}`,
+  `watari_config_last_reload_success 0`, `/status.reload.last_error`.
 - A config with keys this version does not know is applied without them (a
   successful reload); the keys are listed in
   `/status.reload.unknown_config_keys` and in one warning in the log (see
   "Configuration").
 - The reload state is tracked **separately per source**: `config` (the config
   file) and `tunnel` (key files). The combined result (`/status.reload.ok`,
-  `egress_config_last_reload_success`) is "ok" only if both are ok: a
+  `watari_config_last_reload_success`) is "ok" only if both are ok: a
   successful key change does not hide an invalid config, and vice versa.
   The breakdown is `/status.reload.sources.{config,tunnel}` and
-  `egress_config_reload_source_success{source}`. A source goes back to "ok"
+  `watari_config_reload_source_success{source}`. A source goes back to "ok"
   when its error is fixed: a corrected file is applied, or, after a read
   failure, the file is readable again (if its content is unchanged, the state
   follows the result of parsing it: a previous parse error stays an error).
@@ -316,17 +315,17 @@ symlink, and only re-reading sees that reliably.
 
 ## Instances and keys
 
-In a cluster this is a StatefulSet of 2–3 instances (`egress-0`, `egress-1`,
-`egress-2`). Each instance has **its own account on each server**: an
+In a cluster this is a StatefulSet of 2–3 instances (`watari-0`, `watari-1`,
+`watari-2`). Each instance has **its own account on each server**: an
 AmneziaWG key cannot be used from two places at once. An instance learns its
-name from `EGRESS_INSTANCE` (`metadata.name` in the manifest) and takes the
+name from `WATARI_INSTANCE` (`metadata.name` in the manifest) and takes the
 files by the template:
 
 ```
-/etc/egress/tunnels/
-  egress-0.vpn-1.conf   egress-0.vpn-2.conf
-  egress-1.vpn-1.conf   egress-1.vpn-2.conf
-  egress-2.vpn-1.conf   egress-2.vpn-2.conf
+/etc/watari/tunnels/
+  watari-0.vpn-1.conf   watari-0.vpn-2.conf
+  watari-1.vpn-1.conf   watari-1.vpn-2.conf
+  watari-2.vpn-1.conf   watari-2.vpn-2.conf
 ```
 
 The file is a **raw AmneziaVPN export** ("Share → AmneziaWG"), as is: DNS,
@@ -335,8 +334,8 @@ understood or skipped, there is no need to clean it up.
 
 Adding upstream `vpn-3` for three instances:
 1. On the vpn-3 server create **three** clients (one per instance) and export them.
-2. Put the keys `egress-0.vpn-3.conf`, `egress-1.vpn-3.conf`,
-   `egress-2.vpn-3.conf` into the `egress-tunnels` Secret (any way you like:
+2. Put the keys `watari-0.vpn-3.conf`, `watari-1.vpn-3.conf`,
+   `watari-2.vpn-3.conf` into the `watari-tunnels` Secret (any way you like:
    by hand, External Secrets, Vault…).
 3. Add `- name: vpn-3` to `upstreams` in the ConfigMap. No restart is needed.
 
@@ -358,12 +357,12 @@ VPN server. It is enabled **per upstream**: `upstreams[].key_source: managed`
 normal: for example, `vpn-1` on a managed key, `vpn-2` and `vpn-3` on files.
 
 ```
- instance egress-1                      controller (leader replica)            bannin agent (vpn-1)
+ instance watari-1                      controller (leader replica)            bannin agent (vpn-1)
  ─────────────────                      ───────────────────────────            ───────────────────
  start: an X25519 pair in memory
  /status: managed.public_key ───poll───► sees the key of a managed upstream
-          state: waiting                 slot cluster-a/egress-1 with this key?
-                                         no → PUT /v1/peers/cluster-a/egress-1 ─► entry in awg0.conf,
+          state: waiting                 slot cluster-a/watari-1 with this key?
+                                         no → PUT /v1/peers/cluster-a/watari-1 ─► entry in awg0.conf,
                                                  {public_key}                       awg set, clientsTable
                                          ◄── address 10.8.1.12/32 + server parameters (key, obfuscation, fingerprint)
  PUT /v1/tunnels/vpn-1 ◄─── parameters ── passes them to the instance at its pod address
@@ -406,7 +405,7 @@ normal: for example, `vpn-1` on a managed key, `vpn-2` and `vpn-3` on files.
   out the same, there is no restart (a restart without a config change is just
   a disconnect).
 - **Registration.** The slot at the agent is `<accounts.cluster>/<instance name>`
-  (`cluster-a/egress-1`); the entry on the server belongs to the slot, not to
+  (`cluster-a/watari-1`); the entry on the server belongs to the slot, not to
   the key: a new key of the same instance replaces the old one **in the same
   entry** (the address and the name in the Amnezia app are kept). However many
   times the pods are recreated, there is one entry per instance on the server.
@@ -498,7 +497,7 @@ backoff), but no field for `retry_max`.
 
 The `PUT /v1/tunnels/{upstream}` endpoint on the instance's service port
 changes where the instance's traffic goes. The NetworkPolicy lets only the
-`egress` namespace reach the service port, but that is not enough: any pod in
+`watari` namespace reach the service port, but that is not enough: any pod in
 the namespace (or a compromised controller) could try to substitute the
 parameters.
 
@@ -575,8 +574,7 @@ controller only observes, as before. A reconciliation runs every
    the pod address**);
 3. renewal (`POST /v1/renew`) of the slots in use every `renew_interval` (1 h),
    but at least every quarter of the agent's lease term (`lease_ttl_seconds`
-   from `GET /v1/server`; bannin agent v0.1.0 does not report it — then
-   `renew_interval`), and at every reconciliation if some slot expires sooner
+   from `GET /v1/server`), and at every reconciliation if some slot expires sooner
    than this interval;
 4. cleanup (below).
 
@@ -770,7 +768,7 @@ which leaves only a denial of service for registration.
 **A fully autonomous setup** (no CA at all — a separate site without a CA):
 both sides by fingerprints. The controller's pair comes from
 `watari controller keygen` (on the operator's machine; the binary from the image:
-`crane export registry.example.com/infrastructure/watari:<tag> - | tar -x egress`),
+`crane export registry.example.com/infrastructure/watari:<tag> - | tar -x watari`),
 the private key goes into the controller's Secret (any way you like, files
 `tls.crt`/`tls.key` at the same paths); agents use `tls.mode: pinned`,
 `clients[].public_key_sha256` is the controller's fingerprint; the controller
@@ -807,7 +805,7 @@ On the instance's service port (`listen.admin`). The body is JSON:
 ```json
 {
   "public_key": "<the instance public key the slot is registered for>",
-  "slot": "cluster-a/egress-1",
+  "slot": "cluster-a/watari-1",
   "address": "10.8.1.12/32",
   "server": {
     "name": "vpn-1", "endpoint": "vpn-1.example.net", "public_key": "<server key>",
@@ -832,7 +830,7 @@ the background (at once, without waiting for `reload.interval`). Errors are
 | 409 | `key_mismatch` | the parameters were issued for another key of the instance (stale) |
 | 409 | `server_key_mismatch` | the server key does not equal `server_public_key` (substitution or a recreated server) |
 
-The `X-Egress-Controller` header (the controller replica's name) is for
+The `X-Watari-Controller` header (the controller replica's name) is for
 reference only, it goes to `managed.params_from` and the log.
 
 ### Instance `/status`: new fields
@@ -844,11 +842,11 @@ reference only, it goes to `managed.params_from` and the log.
 | `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
 | `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
 
-Instance metrics: `egress_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
-`egress_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
+Instance metrics: `watari_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
+`watari_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
 an upstream waiting for parameters longer than `managed.alert_after` — ⚠️
 "upstream vpn-1 on a managed key has not received parameters from the
-controller: egress-1 — since …" (with sound, one per wait; through the
+controller: watari-1 — since …" (with sound, one per wait; through the
 instance's healthy tunnels). There are no messages about moving to a managed
 key or about key replacement (noise).
 
@@ -856,12 +854,12 @@ key or about key replacement (noise).
 
 The order, using `vpn-1` as an example (the other upstreams are not affected):
 
-0. An egress version with managed connections has been released (a tag, see
+0. A watari version with managed connections has been released (a tag, see
    [Rollout](#rollout)): the instances and the controller must run it before
    the steps below.
 1. On the server — the bannin agent (bannin README, `bannin/README.md`, "Installation"), port 7443
    open to the node addresses; its `clients` contains
-   `spiffe://example/cluster-a/egress-controller` with `clusters: [cluster-a]`.
+   `spiffe://example/cluster-a/watari-controller` with `clusters: [cluster-a]`.
 2. In the cluster — a Secret with the controller's client certificate (from a
    CA or `watari controller keygen`) mounted into the controller pod; in the
    controller config — the `accounts` block with server `vpn-1`
@@ -872,9 +870,9 @@ The order, using `vpn-1` as an example (the other upstreams are not affected):
    `deploy/k8s/statefulset.yaml`) and `managed.state_dir` in the ConfigMap.
    This changes the pod template — the instances restart one by one (an
    ordinary rolling update, PDB).
-4. In the egress ConfigMap for `vpn-1`: `key_source: managed` and
+4. In the watari ConfigMap for `vpn-1`: `key_source: managed` and
    `server_public_key` (the server key from the agent's `GET /v1/server` or
-   `[Peer] PublicKey` of the previous `egress-N.vpn-1.conf` file). Applied on
+   `[Peer] PublicKey` of the previous `watari-N.vpn-1.conf` file). Applied on
    the fly, **without interruption**: each instance creates a key, the previous
    tunnel on the file keeps working until the parameters arrive; after the
    controller's first reconciliation the instances rebuild the tunnel on the
@@ -882,12 +880,12 @@ The order, using `vpn-1` as an example (the other upstreams are not affected):
 5. Check: the controller's `GET /status` — `tunnels[].account` of all instances
    for `vpn-1` has `state: active`, `upstreams[vpn-1].state: healthy`, the agent
    has as many slots as there are instances (`bannin list` on the server; in the
-   Amnezia app — entries "egress · cluster-a · egress-N"); `issues[]` without
+   Amnezia app — entries "watari · cluster-a · watari-N"); `issues[]` without
    `account_*`.
-6. The instances' previous accounts ("Team: egress-N") are foreign to the
+6. The instances' previous accounts ("Team: watari-N") are foreign to the
    agent — it does not touch them. When all instances have worked on managed
    keys for a day, they are deleted as usual (with the app or a script), and
-   the `egress-N.vpn-1.conf` keys are removed from the `egress-tunnels`
+   the `watari-N.vpn-1.conf` keys are removed from the `watari-tunnels`
    Secret. Until then they are a ready rollback.
 
 **Rollback to a file** (while the previous accounts and files have not been
@@ -925,7 +923,7 @@ Lifecycle:
 | the tunnel became unhealthy | an extra resolution, then every 30 s while unhealthy |
 | `upstreams[].endpoint` changed (or was removed) | an extra resolution of the new name, the peer address changes on the fly |
 | the address changed | the peer address is changed through UAPI `endpoint=` for the existing peer — **without recreating the tunnel** (keys, session and connections stay); a log entry, an extra probe and exit detection, a notification ℹ️ |
-| the name temporarily does not resolve | the tunnel works with the last known address; the error goes to `/status` (`server.resolve_error`, `last_error_kind: resolve`), the metric `egress_upstream_endpoint_resolve_error`, and at the controller — the `resolve_error` discrepancy; retries every 30 s |
+| the name temporarily does not resolve | the tunnel works with the last known address; the error goes to `/status` (`server.resolve_error`, `last_error_kind: resolve`), the metric `watari_upstream_endpoint_resolve_error`, and at the controller — the `resolve_error` discrepancy; retries every 30 s |
 | the key file changed | the tunnel is brought up again (as before), the name is resolved again |
 
 Multiple addresses for a name: IPv4 first, then IPv6, ascending within a family
@@ -998,9 +996,9 @@ were removed, see [Controller configuration](#controller-configuration)).
   answered), such a failure is not retried through another tunnel, does not
   request an unscheduled probe, is not written to the upstream's `last_error`
   and is not counted in `connections_failed` /
-  `egress_upstream_connection_failures_total`. It is counted separately:
+  `watari_upstream_connection_failures_total`. It is counted separately:
   `destination_refused`, `destination_not_found` in `/status`,
-  `egress_upstream_destination_failures_total{reason=refused|not_found}`.
+  `watari_upstream_destination_failures_total{reason=refused|not_found}`.
   A denied destination (403) and an invalid address (400) are not retried
   either. The boundary case: if the VPN server itself answers everything with
   RST (REJECT in its firewall), the client gets a failure without a retry
@@ -1028,7 +1026,7 @@ were removed, see [Controller configuration](#controller-configuration)).
   touched: a tunnel may be "unhealthy" by probes while a particular connection
   is alive. The check runs on the transition to "unhealthy" and on every
   following failed probe. Counter: `stalled_connections_closed`,
-  `egress_upstream_stalled_connections_closed_total`.
+  `watari_upstream_stalled_connections_closed_total`.
   `close_stalled: false` — the previous behaviour (wait for `idle_timeout`).
 - When a tunnel is closed (key change, DNS/MTU, upstream removal), its client
   connections are closed first, then, after quiet, the tunnel itself.
@@ -1054,7 +1052,7 @@ were removed, see [Controller configuration](#controller-configuration)).
 - A temporary error accepting a connection (EMFILE, ENFILE, ECONNABORTED…)
   does not stop the proxy: accepting is retried with a backoff of 5 ms … 1 s
   (HTTP — by `net/http`, SOCKS5 — the same way), counter
-  `egress_proxy_accept_errors_total{proxy}`. A listener that stopped other than
+  `watari_proxy_accept_errors_total{proxy}`. A listener that stopped other than
   by shutdown is a failure: an error in the log, `/readyz` — 503 with the
   reason, the instance leaves the Service.
 - Shutdown (SIGTERM): `/readyz` — 503, the listeners are closed, current
@@ -1099,7 +1097,7 @@ path replaced by the path in the pod; one upstream of three shown):
 
 ```json
 {
-  "instance": "egress-0",
+  "instance": "watari-0",
   "version": "3d1afb8",
   "ready": false,
   "stopping": false,
@@ -1124,7 +1122,7 @@ path replaced by the path in the pod; one upstream of three shown):
   "upstreams": [
     {
       "name": "vpn-1",
-      "config_file": "/etc/egress/tunnels/egress-0.vpn-1.conf",
+      "config_file": "/etc/watari/tunnels/watari-0.vpn-1.conf",
       "state": "unhealthy",
       "healthy": false,
       "since": "2026-12-09T15:11:13.742486Z",
@@ -1191,7 +1189,7 @@ The fields of the previous version are unchanged (`instance`, `version`,
 
 | Field | Type | What |
 |---|---|---|
-| `node` | string | the cluster node (`$EGRESS_NODE`, in the manifest — downward API `spec.nodeName`); `""` — not set |
+| `node` | string | the cluster node (`$WATARI_NODE`, in the manifest — downward API `spec.nodeName`); `""` — not set |
 | `generated_at` | time | when the answer was built |
 | `uptime_seconds` | number, s | since the process started |
 | `exit_detection` | object | `enabled`, `url` (without query parameters), `format`, `interval_seconds` |
@@ -1224,30 +1222,30 @@ stays (a previous field); the controller does not pass it on.
 
 Metrics:
 
-- upstreams: `egress_upstream_healthy`, `egress_upstream_up`, `egress_upstream_state{state}`,
-  `egress_upstream_probe_latency_seconds`, `egress_upstream_handshake_age_seconds`,
-  `egress_upstream_tunnel_{rx,tx}_bytes_total`, `egress_upstream_bytes_total{direction}`,
-  `egress_upstream_connections_active`, `egress_upstream_connections_total`,
-  `egress_upstream_connection_failures_total` (only those caused by the tunnel),
-  `egress_upstream_destination_failures_total{reason=refused|not_found}`, `egress_upstream_probes_total{result}`,
-  `egress_upstream_tunnel_starts_total{result=ok|error|check_error}`,
-  `egress_upstream_stalled_connections_closed_total`,
-  `egress_upstreams_healthy`, `egress_dial_retries_total`;
-- server and exit: `egress_upstream_endpoint_resolves_total{result=ok|error}`,
-  `egress_upstream_endpoint_resolve_error` (1 — the last resolution failed),
-  `egress_upstream_endpoint_changes_total`, `egress_upstream_exit_detections_total{result}`,
-  `egress_upstream_exit_age_seconds`, `egress_upstream_exit_info{exit_ip,country}` (always 1),
-  `egress_upstream_exit_country_mismatch`;
-- proxy: `egress_proxy_connections_total{proxy,result}`, `egress_proxy_active_connections{proxy}`,
-  `egress_proxy_connect_duration_seconds{proxy}`, `egress_proxy_bytes_total{proxy,direction}`,
-  `egress_proxy_accept_errors_total{proxy}`;
-- reload: `egress_config_reloads_total{source,result}`, `egress_config_last_reload_success`
-  (both sources are ok), `egress_config_reload_source_success{source=config|tunnel}`,
-  `egress_config_last_reload_timestamp_seconds`;
-- notifications: `egress_notify_messages_total{result=sent|failed|dropped}`, `egress_notify_queue_length`,
-  `egress_notify_events_total{result}`, `egress_notify_store_active{store}`,
-  `egress_notify_foreign_leases_total`;
-- `egress_build_info{version,instance}`, `egress_instance_node_info{instance,node}`, Go and process metrics.
+- upstreams: `watari_upstream_healthy`, `watari_upstream_up`, `watari_upstream_state{state}`,
+  `watari_upstream_probe_latency_seconds`, `watari_upstream_handshake_age_seconds`,
+  `watari_upstream_tunnel_{rx,tx}_bytes_total`, `watari_upstream_bytes_total{direction}`,
+  `watari_upstream_connections_active`, `watari_upstream_connections_total`,
+  `watari_upstream_connection_failures_total` (only those caused by the tunnel),
+  `watari_upstream_destination_failures_total{reason=refused|not_found}`, `watari_upstream_probes_total{result}`,
+  `watari_upstream_tunnel_starts_total{result=ok|error|check_error}`,
+  `watari_upstream_stalled_connections_closed_total`,
+  `watari_upstreams_healthy`, `watari_dial_retries_total`;
+- server and exit: `watari_upstream_endpoint_resolves_total{result=ok|error}`,
+  `watari_upstream_endpoint_resolve_error` (1 — the last resolution failed),
+  `watari_upstream_endpoint_changes_total`, `watari_upstream_exit_detections_total{result}`,
+  `watari_upstream_exit_age_seconds`, `watari_upstream_exit_info{exit_ip,country}` (always 1),
+  `watari_upstream_exit_country_mismatch`;
+- proxy: `watari_proxy_connections_total{proxy,result}`, `watari_proxy_active_connections{proxy}`,
+  `watari_proxy_connect_duration_seconds{proxy}`, `watari_proxy_bytes_total{proxy,direction}`,
+  `watari_proxy_accept_errors_total{proxy}`;
+- reload: `watari_config_reloads_total{source,result}`, `watari_config_last_reload_success`
+  (both sources are ok), `watari_config_reload_source_success{source=config|tunnel}`,
+  `watari_config_last_reload_timestamp_seconds`;
+- notifications: `watari_notify_messages_total{result=sent|failed|dropped}`, `watari_notify_queue_length`,
+  `watari_notify_events_total{result}`, `watari_notify_store_active{store}`,
+  `watari_notify_foreign_leases_total`;
+- `watari_build_info{version,instance}`, `watari_instance_node_info{instance,node}`, Go and process metrics.
 
 ## Logging
 
@@ -1280,10 +1278,10 @@ language (`language`, see [Configuration](#configuration)). Events:
 - ℹ️ a server changed its address (the name started resolving to another
   address or the address was changed in the config; iterating addresses while
   unhealthy is not reported): "ℹ️ cluster-a: server vpn-2 (amnezia-02…)
-  changed its address: A → B on egress-0, egress-1." — without sound;
+  changed its address: A → B on watari-0, watari-1." — without sound;
 - ℹ️ an upstream started exiting to the internet from another address:
   "ℹ️ cluster-a: upstream vpn-2 now exits to the internet from another
-  address: A → B (SE) on egress-0." — without sound.
+  address: A → B (SE) on watari-0." — without sound.
 
 Informational events follow the same noise rules: at most one message of one
 kind per upstream per `min_interval`; changes within the interval arrive as one
@@ -1320,10 +1318,10 @@ the token.
 - **redis** — a queue shared by the instances. An instance without tunnels puts
   the event into Redis, and **any** instance that has a tunnel delivers it.
   Identical events of different instances that arrive within `merge_window`
-  become one message: "upstream vpn-2 is unhealthy on egress-0, egress-1,
-  egress-2".
+  become one message: "upstream vpn-2 is unhealthy on watari-0, watari-1,
+  watari-2".
 
-Key layout (`P` is `key_prefix`, default `egress:`):
+Key layout (`P` is `key_prefix`, default `watari:`):
 
 | Key | Type | What |
 |---|---|---|
@@ -1346,7 +1344,7 @@ never swapped. The algorithm:
    without an expiry or with an expiry longer than its own `lease` is not
    honoured: the expiry is cut down to `lease`, a warn "notification group held
    by a foreign lease" goes to the log, counter
-   `egress_notify_foreign_leases_total` (otherwise one such key would stop the
+   `watari_notify_foreign_leases_total` (otherwise one such key would stop the
    group's delivery forever).
 3. Delivery: runs of consecutive events of one kind — one message with a list
    of instances; events older than `max_age` — one summary "while
@@ -1370,7 +1368,7 @@ a separate message.
 **Redis is an optional dependency of notifications only.** The connection is
 lazy, the timeouts are short (`timeout`, 500 ms by default); start, proxy,
 probes and `/readyz` do not depend on it. If it is unreachable or fails, the
-notifier transparently switches to memory (log, `egress_notify_store_active`,
+notifier transparently switches to memory (log, `watari_notify_store_active`,
 `/status.notify.active_store`), checks Redis every 5 s and, once it is back,
 pushes the events from memory into it.
 
@@ -1395,50 +1393,50 @@ controller talk to the Kubernetes API (its own ServiceAccount with minimal
 permissions); without the block it does not.
 
 ```
- egress-0 ─┐                      GET /status   — JSON summary (contract below)
- egress-1 ─┼── /status ◄── poll ─── controller ── GET /check    — 200/503 for automation
- egress-2 ─┘   every 5 s,          ▲             GET /          — table as text
+ watari-0 ─┐                      GET /status   — JSON summary (contract below)
+ watari-1 ─┼── /status ◄── poll ─── controller ── GET /check    — 200/503 for automation
+ watari-2 ─┘   every 5 s,          ▲             GET /          — table as text
                in parallel         │             GET /metrics, /healthz, /readyz
-   DNS egress-headless (SRV) ──────┘ (all instances, including not ready ones, with pod names)
+   DNS watari-headless (SRV) ──────┘ (all instances, including not ready ones, with pod names)
 ```
 
 With one command:
 
 ```sh
 # from inside the cluster
-curl http://egress-controller.egress.svc.cluster.local:9090/check
-curl http://egress-controller.egress.svc.cluster.local:9090/          # table
-# through the API server (needs get on services/proxy in the egress namespace)
-kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/status
-kubectl get --raw /api/v1/namespaces/egress/services/egress-controller:9090/proxy/
-kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/check?level=degraded'
-# a single egress instance — through the controller (a selection), not directly
-kubectl get --raw '/api/v1/namespaces/egress/services/egress-controller:9090/proxy/status?instance=egress-1'
+curl http://watari-controller.watari.svc.cluster.local:9090/check
+curl http://watari-controller.watari.svc.cluster.local:9090/          # table
+# through the API server (needs get on services/proxy in the watari namespace)
+kubectl get --raw /api/v1/namespaces/watari/services/watari-controller:9090/proxy/status
+kubectl get --raw /api/v1/namespaces/watari/services/watari-controller:9090/proxy/
+kubectl get --raw '/api/v1/namespaces/watari/services/watari-controller:9090/proxy/check?level=degraded'
+# a single watari instance — through the controller (a selection), not directly
+kubectl get --raw '/api/v1/namespaces/watari/services/watari-controller:9090/proxy/status?instance=watari-1'
 # a particular controller replica (there are two; the follower has the same state, see "Two controller replicas" under "Alert")
-kubectl get --raw "/api/v1/namespaces/egress/pods/<controller pod>:9090/proxy/status"
+kubectl get --raw "/api/v1/namespaces/watari/pods/<controller pod>:9090/proxy/status"
 ```
 
-**The egress instances' service port (9090) is not reachable through the API
-server.** The NetworkPolicy lets only pods of the `egress` namespace reach it
+**The watari instances' service port (9090) is not reachable through the API
+server.** The NetworkPolicy lets only pods of the `watari` namespace reach it
 (the controller and the instances themselves), while a request through the
-Kubernetes API server proxy (`…/pods/egress-N:9090/proxy/status`,
-`…/services/egress-headless:9090/proxy/…`) comes from the API server's address
+Kubernetes API server proxy (`…/pods/watari-N:9090/proxy/status`,
+`…/services/watari-headless:9090/proxy/…`) comes from the API server's address
 — and does not get through (a timeout or 503). This is intentional: the same
 port serves the `PUT /v1/tunnels/{upstream}` endpoint, see
 [Threat model of the parameters endpoint](#threat-model-of-the-parameters-endpoint).
-Look at an instance's state through the controller: `/status?instance=egress-1`
+Look at an instance's state through the controller: `/status?instance=watari-1`
 (the instance's full data — `instances[]`, `tunnels[]` with
-`instance=egress-1`). Only the **controller's** pods and Service are reachable
+`instance=watari-1`). Only the **controller's** pods and Service are reachable
 through the API server proxy (the NetworkPolicy opens its port more widely).
 
 ### How the controller works
 
 - **Discovery.** `discovery.dns` is the name of a headless Service
-  (`egress-headless`, `publishNotReadyAddresses: true`): DNS has all instances,
+  (`watari-headless`, `publishNotReadyAddresses: true`): DNS has all instances,
   including not ready ones. Every cycle the controller queries the SRV records
   `_<port_name>._tcp.<dns>` (`discovery.port_name`, default `admin` — the
   Service port name): for StatefulSet pods the record's target is the pod's
-  stable name (`egress-0.egress-headless.egress.svc.cluster.local.`), and its
+  stable name (`watari-0.watari-headless.watari.svc.cluster.local.`), and its
   address is the pod address. That is why **the instance name is known from
   the first cycle**, before it answers: the row in `instances[]`, the `matrix`
   key and the metric labels do not change when the instance answers
@@ -1579,7 +1577,7 @@ JSON, `Content-Type: application/json`. Conventions:
   depend on the language;
 - connection and traffic counters are since each instance's start (an instance
   restart resets them); for graphs — the instances' metrics;
-- `?format=text` — the same as text; `?instance=egress-1`, `?upstream=vpn-2` —
+- `?format=text` — the same as text; `?instance=watari-1`, `?upstream=vpn-2` —
   a selection (below).
 
 An example — a real answer from a local run (three instances without key
@@ -1604,12 +1602,12 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
     {
       "severity": "degraded",
       "kind": "instance_not_ready",
-      "instances": ["egress-0"],
+      "instances": ["watari-0"],
       "upstreams": [],
-      "text": "egress-0 is not ready: no healthy tunnels"
+      "text": "watari-0 is not ready: no healthy tunnels"
     }
   ],
-  "problems": ["no healthy tunnel on any instance", "egress-0 is not ready: no healthy tunnels", "egress-1 is not ready: no healthy tunnels", "egress-2 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
+  "problems": ["no healthy tunnel on any instance", "watari-0 is not ready: no healthy tunnels", "watari-1 is not ready: no healthy tunnels", "watari-2 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
   "notes": [],
   "selection": null,
   "generated_at": "2026-12-09T16:44:00.726082Z",
@@ -1619,7 +1617,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
   "versions": [
     {
       "version": "dc47a649",
-      "instances": ["egress-0", "egress-1", "egress-2"]
+      "instances": ["watari-0", "watari-1", "watari-2"]
     }
   ],
   "summary": {
@@ -1660,12 +1658,12 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
       "healthy_instances": 0,
       "total_instances": 3,
       "healthy_on": [],
-      "unhealthy_on": ["egress-0", "egress-1", "egress-2"],
+      "unhealthy_on": ["watari-0", "watari-1", "watari-2"],
       "latency_min_ms": null,
       "latency_avg_ms": null,
       "latency_max_ms": null,
       "last_error": "config: key file is unreadable: file not found",
-      "last_error_instance": "egress-2",
+      "last_error_instance": "watari-2",
       "last_error_at": "2026-12-09T16:43:48.722018Z",
       "server": {
         "host": "",
@@ -1695,7 +1693,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
   ],
   "instances": [
     {
-      "name": "egress-0",
+      "name": "watari-0",
       "name_source": "status",
       "address": "127.0.0.1:19090",
       "pod_ip": "127.0.0.1",
@@ -1740,8 +1738,8 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
   ],
   "tunnels": [
     {
-      "id": "egress-0/vpn-1",
-      "instance": "egress-0",
+      "id": "watari-0/vpn-1",
+      "instance": "watari-0",
       "instance_address": "127.0.0.1:19090",
       "node": "node-0",
       "upstream": "vpn-1",
@@ -1795,7 +1793,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
     }
   ],
   "matrix": {
-    "egress-0": {
+    "watari-0": {
       "vpn-1": {
         "state": "unavailable",
         "healthy": false,
@@ -1914,7 +1912,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
 | `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, fits 3: 3 suitable nodes (…); reduce scaling.count to 3 or add a worker node. Not counted: cp-1 — control-plane node (taint …, not tolerated by the pod template)" (the text names the setting as `spec.copies.count` under the operator, see `setting_names`, and up to five nodes that do not count, with the reason); daemonset: fewer suitable nodes than `scaling.min` |
 | `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
-| `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `egress-N`) — there is no instance on it |
+| `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `watari-N`) — there is no instance on it |
 | `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
 | `mode_switch_stalled` | degraded | a mode switch (fixed ↔ daemonset) did not finish within `scaling.switch_grace`; the text says which new instances are unhealthy and why (the upstream works on the old ones) |
 | `rollout_waiting` | note | rollout: the canary is healthy and awaiting promotion by a human (`rollout.promote`); verdict `ok`, no deadline |
@@ -1949,11 +1947,11 @@ transition are not counted in the tunnel counters and `upstreams[]`.
 
 #### `selection`
 
-`?instance=egress-1`, `?upstream=vpn-2` or both: the same answer, in which
+`?instance=watari-1`, `?upstream=vpn-2` or both: the same answer, in which
 `instances`, `upstreams`, `tunnels` and `matrix` are narrowed to the selection.
 `verdict`, `reason`, `issues`, `problems`, `notes`, `summary`, `versions`
 stay **global**; the selection's own data is in `selection`. An unknown
-instance or upstream gives 404 `{"error": "instance egress-9 not found"}` (as
+instance or upstream gives 404 `{"error": "instance watari-9 not found"}` (as
 text with `format=text`). The selection also works for `GET /`.
 
 | Field | Type | What |
@@ -1992,16 +1990,16 @@ text with `format=text`). The selection also works for `GET /`.
 
 Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 `degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
-`egress_controller_upstream_discrepancy{kind}`:
+`watari_controller_upstream_discrepancy{kind}`:
 
 | `kind` | When | Example `text` |
 |---|---|---|
-| `country_mismatch` | the exit country does not equal the expected one | vpn-3: exit country DE, expected FR (on egress-0, egress-1, egress-2) |
-| `exit_ip_changed` | the exit address changed within the last day | vpn-3: exit address changed from 192.0.2.99 to 198.51.100.3 (on egress-0), last time 1h 0m ago |
-| `exit_ip_split` | instances exit through one server from different addresses | vpn-3: instances exit to the internet from different addresses: 198.51.100.3 (egress-0, egress-1); 203.0.113.30 (egress-2) |
-| `server_address_split` | instances have different addresses of one server | vpn-2: instances have different server addresses: 198.51.100.2:33355 (egress-0, egress-2); 198.51.100.200:33355 (egress-1) |
-| `resolve_error` | the server name does not resolve, the tunnel works with the last address | vpn-2: server name amnezia-02… does not resolve on egress-1, the tunnel works with the last known address …: … |
-| `exit_stale` | exit data is older than two intervals (detection fails) | vpn-2: exit data is stale on egress-1 (detected 25m ago): …: HTTP response 502 |
+| `country_mismatch` | the exit country does not equal the expected one | vpn-3: exit country DE, expected FR (on watari-0, watari-1, watari-2) |
+| `exit_ip_changed` | the exit address changed within the last day | vpn-3: exit address changed from 192.0.2.99 to 198.51.100.3 (on watari-0), last time 1h 0m ago |
+| `exit_ip_split` | instances exit through one server from different addresses | vpn-3: instances exit to the internet from different addresses: 198.51.100.3 (watari-0, watari-1); 203.0.113.30 (watari-2) |
+| `server_address_split` | instances have different addresses of one server | vpn-2: instances have different server addresses: 198.51.100.2:33355 (watari-0, watari-2); 198.51.100.200:33355 (watari-1) |
+| `resolve_error` | the server name does not resolve, the tunnel works with the last address | vpn-2: server name amnezia-02… does not resolve on watari-1, the tunnel works with the last known address …: … |
+| `exit_stale` | exit data is older than two intervals (detection fails) | vpn-2: exit data is stale on watari-1 (detected 25m ago): …: HTTP response 502 |
 
 #### `instances[]`
 
@@ -2011,7 +2009,7 @@ Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 | `name_source` | string | `status`, `dns` or `address` |
 | `address` | string | `ip:port` of the service port |
 | `pod_ip` | string | the pod address (from `address`) |
-| `node` | string | the cluster node (from the instance's `/status`; `""` — an older version or `EGRESS_NODE` not set) |
+| `node` | string | the cluster node (from the instance's `/status`; `""` — an older version or `WATARI_NODE` not set) |
 | `state` | string | `ready`, `not_ready` (no healthy tunnels), `stopping` (shutting down), `unreachable` (no fresh data), `gone` (disappeared from discovery) |
 | `status_text` | string | the same in words |
 | `ready` | bool | ready (fresh data, a healthy tunnel, not shutting down) |
@@ -2107,7 +2105,7 @@ registration).
 | `key_fingerprint` | string | the key the agent presented in the last successful handshake (`sha256:…`, as `bannin keygen`/`bannin check` print it) |
 | `rejected_key_fingerprint`, `rejected_at` | string, time / null | the last handshake was rejected: which key the agent presented (compare with the pinned one); `""` — not rejected |
 | `server_info_at` | time / null | when the server information was read (`version`, lease term); `version` is updated after an agent update (a new connection) and at least every 5 min |
-| `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — the agent does not report it (v0.1.0) |
+| `lease_ttl_seconds` | number / null | the agent's slot lease term; `null` — not known (the server information has not been read yet) |
 | `renew_interval_seconds` | number / null | the effective renewal interval for this agent |
 | `live_at` | time / null | when live slot data (handshakes) was last read as a list |
 | `join` | object / null | registration with a join token (`null` — `join_token_file` is not set for the server): `state` (`""` — the agent knows the controller or nothing was attempted, `joined` — the agent registered the controller's key with the token, `failed` — the agent refused it), `at`, `code` (the agent's error code: `invalid_join_token`, `forbidden_cluster`, `join_conflict`, `join_unavailable`, `not_found` for an agent without the endpoint, …; `join_token_unreadable` is the controller's own: the token file exists but cannot be read), `error` (text), `source` (`self` / `leader` / `unknown`). Kept in memory: a restarted controller shows `""`. Never the token |
@@ -2144,12 +2142,12 @@ reconciliation age, one line per agent (✅/🔴, version, how it was verified �
 for an unreachable one — which key the agent presented, if the handshake was
 rejected) and ⚠️ lines for tunnels on a managed key that are not `active`.
 
-Metrics: `egress_controller_accounts_leader`, `egress_controller_accounts_agent_up{upstream}`,
-`egress_controller_accounts_slots{upstream,kind=own|orphan}`,
-`egress_controller_accounts_lease_remaining_seconds{upstream}`,
-`egress_controller_accounts_last_renew_timestamp_seconds{upstream}`,
-`egress_controller_accounts_tunnels{state}`,
-`egress_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
+Metrics: `watari_controller_accounts_leader`, `watari_controller_accounts_agent_up{upstream}`,
+`watari_controller_accounts_slots{upstream,kind=own|orphan}`,
+`watari_controller_accounts_lease_remaining_seconds{upstream}`,
+`watari_controller_accounts_last_renew_timestamp_seconds{upstream}`,
+`watari_controller_accounts_tunnels{state}`,
+`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
 (`get` — a follower replica reading one slot).
 
 #### The `matrix[instance][upstream]` cell
@@ -2191,37 +2189,11 @@ end of the text view there is a line "answered by controller replica …
 (role) · config …" with ⚠️ when the configs differ or the leader's information
 is unknown.
 
-#### What changed compared to v2
-
-There were no v2 consumers other than people, so incompatible changes were
-made at once:
-
-- new: the `unknown` verdict; `issues[]` (and `selection.issues`);
-  `instances[].name_source`; `controller.unknown_after_seconds`,
-  `last_poll_age_seconds`, `degrade_on`, `discovery.port_name`, `srv_error`;
-- removed: `upstreams[].country`, `upstreams[].exit_ip` (there are
-  `expected_country`, `exit.ip`/`exit.ips`); in `matrix` cells — `hosting`,
-  `city`, `country`, `exit_ip`, `location`, `problem`; the `exit_ip_mismatch`
-  discrepancy (it relied only on the removed `exit_ip` in the controller
-  config); `instances[].name_known` (→ `name_source`);
-- renamed: `instances[].healthy_upstreams`/`total_upstreams` →
-  `tunnels_healthy`/`tunnels_total` (as in `summary` and `selection`), and
-  `tunnels_total` now counts upstreams from the controller's list that the
-  instance does not have;
-- `upstreams[].location` is only "hosting / city / country" (without the exit
-  address and without an override); `title`, `hosting`, `city` come only from
-  the instances;
-- uniformity: `selection.instance`/`upstream` and
-  `controller.discovery.dns`/`port` are always present; an unknown server port
-  is `null` (was `0`); `tunnels[].server`/`exit` are `null` when the instance
-  did not report them (was an object with empty fields);
-  `instances[].poll_error_at` is `null` after a successful poll.
-
 ### `GET /check`: yes/no for automation
 
 200: the condition is met; 503: it is not (including `unknown`); 400: an
 invalid parameter; 429: too many concurrent waits. Body (real output, a
-local run, `?instance=egress-0&level=degraded`; only the first entry of
+local run, `?instance=watari-0&level=degraded`; only the first entry of
 `selection.issues` is shown):
 
 ```json
@@ -2231,7 +2203,7 @@ local run, `?instance=egress-0&level=degraded`; only the first entry of
   "reason": "no healthy tunnel on any instance",
   "level": "degraded",
   "selection": {
-    "instance": "egress-0",
+    "instance": "watari-0",
     "upstream": "",
     "verdict": "critical",
     "reason": "not ready: no healthy tunnels",
@@ -2239,12 +2211,12 @@ local run, `?instance=egress-0&level=degraded`; only the first entry of
       {
         "severity": "degraded",
         "kind": "instance_not_ready",
-        "instances": ["egress-0"],
+        "instances": ["watari-0"],
         "upstreams": [],
-        "text": "egress-0 is not ready: no healthy tunnels"
+        "text": "watari-0 is not ready: no healthy tunnels"
       }
     ],
-    "problems": ["egress-0 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
+    "problems": ["watari-0 is not ready: no healthy tunnels", "vpn-1 is unhealthy on all instances", "vpn-2 is unhealthy on all instances", "vpn-3 is unhealthy on all instances"],
     "notes": [],
     "tunnels_healthy": 0,
     "tunnels_total": 3
@@ -2287,7 +2259,7 @@ Rollout (driven by the controller, see [Rollout](#rollout)), from inside the
 cluster:
 
 ```sh
-C=http://egress-controller.egress.svc.cluster.local:9090
+C=http://watari-controller.watari.svc.cluster.local:9090
 # 1. git announced v1.5.0 (deploy job): wait until the canary is updated and verified
 curl -fsS "$C/check?rollout=canary&release=v1.5.0&wait=10m"
 # 2. optionally: the others are not hurt, the egress as a whole works
@@ -2297,7 +2269,7 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 ```
 
 The previous scheme (`partition`, StatefulSet RollingUpdate) still works:
-`instance=egress-2&version=<build>` and `version=<build>&converged=1`.
+`instance=watari-2&version=<build>` and `version=<build>&converged=1`.
 
 Through `kubectl get --raw` a long `wait` runs into the API server request
 timeout (usually 60 s); for long waits, call from inside the cluster.
@@ -2316,18 +2288,18 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   language). Example (the same local run):
 
   ```
-  🔴 egress: CRITICAL — no healthy tunnel on any instance
+  🔴 watari: CRITICAL — no healthy tunnel on any instance
   2026-12-09 16:44:00 UTC · instances 3/3, ready 0 · versions: dc47a649×3 · rolling update: no
 
   instance   ready  version   data    vpn-1  vpn-2  vpn-3
-  egress-0   🔴     dc47a649  0s      🔴     🔴     🔴
-  egress-1   🔴     dc47a649  0s      🔴     🔴     🔴
-  egress-2   🔴     dc47a649  0s      🔴     🔴     🔴
+  watari-0   🔴     dc47a649  0s      🔴     🔴     🔴
+  watari-1   🔴     dc47a649  0s      🔴     🔴     🔴
+  watari-2   🔴     dc47a649  0s      🔴     🔴     🔴
 
   upstreams:
-    🔴 vpn-1 (VPN-01), HostCo / Amsterdam / NL: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
-    🔴 vpn-2 (VPN-02), HostCo / Stockholm / SE: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
-    🔴 vpn-3 (VPN-03), HostCo / Paris / FR: unhealthy on every instance (0 of 3); error (egress-2): config: key file is unreadable: no such file
+    🔴 vpn-1 (VPN-01), HostCo / Amsterdam / NL: unhealthy on every instance (0 of 3); error (watari-2): config: key file is unreadable: no such file
+    🔴 vpn-2 (VPN-02), HostCo / Stockholm / SE: unhealthy on every instance (0 of 3); error (watari-2): config: key file is unreadable: no such file
+    🔴 vpn-3 (VPN-03), HostCo / Paris / FR: unhealthy on every instance (0 of 3); error (watari-2): config: key file is unreadable: no such file
 
   servers:
     vpn-1 (VPN-01): exit unknown; HostCo, Amsterdam, expected NL
@@ -2336,9 +2308,9 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
 
   problems:
     - no healthy tunnel on any instance
-    - egress-0 is not ready: no healthy tunnels
-    - egress-1 is not ready: no healthy tunnels
-    - egress-2 is not ready: no healthy tunnels
+    - watari-0 is not ready: no healthy tunnels
+    - watari-1 is not ready: no healthy tunnels
+    - watari-2 is not ready: no healthy tunnels
     - vpn-1 is unhealthy on all instances
     - vpn-2 is unhealthy on all instances
     - vpn-3 is unhealthy on all instances
@@ -2352,43 +2324,43 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
 - `GET /metrics` (also the only endpoint of the metrics port,
   `metrics_listen`: a separate read-only port that can be opened to
   Prometheus while the service port stays closed):
-  `egress_controller_verdict` (0 ok, 1 degraded, 2 critical,
-  3 unknown; alert on `>= 2`), `egress_controller_issues{severity}`,
-  `egress_controller_instances{kind=expected|visible|reachable|ready|missing}`,
-  `egress_controller_upstream_healthy{instance,upstream}`,
-  `egress_controller_upstream_healthy_instances{upstream}`,
-  `egress_controller_upstream_state{upstream,state}`,
-  `egress_controller_instance_reachable|ready|poll_error|data_age_seconds{instance}`,
-  `egress_controller_rollout_in_progress`, `egress_controller_polls_total{result}`,
-  `egress_controller_check_waits_total{result=pass|timeout|cancelled|rejected}`,
-  `egress_controller_config_reloads_total{result}`,
-  `egress_controller_last_poll_timestamp_seconds`, `egress_controller_build_info{version}`,
-  `egress_controller_tunnels{state}` (pairs by state),
-  `egress_controller_upstream_discrepancy{upstream,kind}` (1/0 for each kind of discrepancy),
-  `egress_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
-  `egress_controller_instance_node_info{instance,node}`. The `instance` label
+  `watari_controller_verdict` (0 ok, 1 degraded, 2 critical,
+  3 unknown; alert on `>= 2`), `watari_controller_issues{severity}`,
+  `watari_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `watari_controller_upstream_healthy{instance,upstream}`,
+  `watari_controller_upstream_healthy_instances{upstream}`,
+  `watari_controller_upstream_state{upstream,state}`,
+  `watari_controller_instance_reachable|ready|poll_error|data_age_seconds{instance}`,
+  `watari_controller_rollout_in_progress`, `watari_controller_polls_total{result}`,
+  `watari_controller_check_waits_total{result=pass|timeout|cancelled|rejected}`,
+  `watari_controller_config_reloads_total{result}`,
+  `watari_controller_last_poll_timestamp_seconds`, `watari_controller_build_info{version}`,
+  `watari_controller_tunnels{state}` (pairs by state),
+  `watari_controller_upstream_discrepancy{upstream,kind}` (1/0 for each kind of discrepancy),
+  `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
+  `watari_controller_instance_node_info{instance,node}`. The `instance` label
   is the pod name from the first cycle on (SRV). Metric names, labels and
   HELP texts are English and do not depend on the language.
 
   **The metrics exist, but nothing collects them in the cluster yet**: there
   is no Prometheus in the cluster and no alerts. Once collection appears, one
-  alert covers everything: `egress_controller_verdict >= 2` plus
-  `absent(egress_controller_verdict)` (controller unreachable = unknown). The
+  alert covers everything: `watari_controller_verdict >= 2` plus
+  `absent(watari_controller_verdict)` (controller unreachable = unknown). The
   controller does not duplicate per-tunnel latencies or traffic and
   connection counters in its metrics: every instance has them
-  (`egress_upstream_*`); the controller adds only what a single instance does
+  (`watari_upstream_*`); the controller adds only what a single instance does
   not have: the combined state, the comparison of instances, discrepancies.
 
 ### Controller configuration
 
-A separate file (`-config`, default `/etc/egress-controller/controller.yaml`);
+A separate file (`-config`, default `/etc/watari-controller/controller.yaml`);
 for `controller -check` an unknown key is an error, and all errors are
 reported at once; the running controller skips unknown keys with a warning
 (`controller.config_unknown_keys`, note `config_unknown_keys`; see
 "Configuration"). It is
 re-read every `reload.interval`; an invalid file is not applied (log,
 `controller.config_error`, note `controller_config_error`,
-`egress_controller_config_reloads_total{result="error"}`); `listen` and
+`watari_controller_config_reloads_total{result="error"}`); `listen` and
 `metrics_listen` change only with a restart. Example:
 `deploy/k8s/controller.yaml` (a test checks it).
 
@@ -2401,7 +2373,7 @@ expected_instances: 3          # = StatefulSet replicas; not set with a scaling 
 upstreams:                     # expected upstreams and their order; name only
   - name: vpn-1
 discovery:
-  dns: egress-headless.egress.svc.cluster.local.   # or static: ["127.0.0.1:9090", …]
+  dns: watari-headless.watari.svc.cluster.local.   # or static: ["127.0.0.1:9090", …]
   port: 9090
   port_name: admin             # Service port name for SRV (pod names); "" = no SRV
 poll:
@@ -2422,11 +2394,11 @@ replicas:                      # controller replicas: the leader sends the alert
   port: 9090
 accounts:                      # managed connections; no block = observation only
   cluster: cluster-a          # required: the cluster in the slot name (allowed for the certificate on the agent)
-  instance_prefix: egress      # expected slots egress-0 … egress-(expected_instances-1)
+  instance_prefix: watari      # expected slots watari-0 … watari-(expected_instances-1)
   tls:                         # files are re-read on the fly
-    cert_file: /etc/egress-controller/peers-tls/tls.crt   # required: our own pair (from the CA or watari controller keygen)
-    key_file: /etc/egress-controller/peers-tls/tls.key
-    ca_file: /etc/egress-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
+    cert_file: /etc/watari-controller/peers-tls/tls.crt   # required: our own pair (from the CA or watari controller keygen)
+    key_file: /etc/watari-controller/peers-tls/tls.key
+    ca_file: /etc/watari-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
     server_pins_file: ""       # file "upstream: [sha256:…]": fingerprints of the agents' keys, re-read on the fly
   servers:                     # at least one is required
     - upstream: vpn-1          # upstream name on the instances
@@ -2447,8 +2419,8 @@ accounts:                      # managed connections; no block = observation onl
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
   listen: ":8080"              # a separate port
-  password_file: /etc/egress-controller/ui/password
-  session_secret_file: /etc/egress-controller/ui/session-secret
+  password_file: /etc/watari-controller/ui/password
+  session_secret_file: /etc/watari-controller/ui/session-secret
 scaling:                       # number of instances; no block = not managed (see "Scaling")
   mode: fixed                  # fixed | daemonset (per-node is deprecated)
   count: 3
@@ -2468,7 +2440,7 @@ rollout:                       # rollout driven by the controller ("Rollout"); n
 
 `language` (`en` or `ru`, empty means `en`) is the controller language:
 the default language of `/status`, `/check`, the text table, the web UI and
-the alert. The `-lang` flag and the `EGRESS_LANG` variable take precedence
+the alert. The `-lang` flag and the `WATARI_LANG` variable take precedence
 over it; an HTTP request can ask for its own language. `alert.language`
 (see [Alert](#alert)) sets the alert language separately. An invalid value
 is a config error. Details: [Languages](#languages).
@@ -2524,7 +2496,7 @@ time". The recovery message is silent.
 
 **How it is sent: paths are tried until Telegram answers.** Order:
 
-1. `egress_pod`: the HTTP proxy of each egress instance at its pod address
+1. `egress_pod`: the HTTP proxy of each watari instance at its pod address
    (from discovery), port `paths.proxy_port` (8888), in case the outage is
    partial;
 2. `egress_service`: the shared proxy address (`paths.egress_service`);
@@ -2554,7 +2526,7 @@ lasts.
 **Two controller replicas.** There is no shared storage, and the sending
 replica is chosen without the Kubernetes API. Replicas find each other
 through the DNS of their headless Service (`alert.peers.dns`,
-`egress-controller-headless`); the replica with the **lowest address among
+`watari-controller-headless`); the replica with the **lowest address among
 those answering `/healthz`** sends (its own address comes from the pod's
 interfaces). Before each round a replica polls `/healthz` of the replicas
 with lower addresses: if one of them answered 200, it stays silent (but
@@ -2577,15 +2549,15 @@ the alerter sees it; `critical_since`: continuous critical (even before
 `pending` (`alarm` | `repeat` | `recovery` | `""`), `next_attempt_at`;
 `last_sent_at`, `last_sent_kind`, `last_path` (`kind`, `address`, without
 the token); `last_error`, `last_error_at`. Metrics:
-`egress_controller_alert_attempts_total{path,result=ok|error|rejected}`,
-`egress_controller_alert_messages_total{kind,result=sent|failed}`,
-`egress_controller_alert_active`.
+`watari_controller_alert_attempts_total{path,result=ok|error|rejected}`,
+`watari_controller_alert_messages_total{kind,result=sent|failed}`,
+`watari_controller_alert_active`.
 
 **Test without an outage:** `watari controller -notify-test -config …`
 sends a test message through the same sequence of paths, in the alert
 language; prints each attempt and the path that worked (the token is not
 printed); exit code 0 means sent, 1 means not sent. Example (locally,
-without egress instances or tunnels, with a deliberately wrong token:
+without watari instances or tunnels, with a deliberately wrong token:
 Telegram answers 401 and the round ends there):
 
 ```
@@ -2614,7 +2586,7 @@ alert:
   token_file: ""                 # required when enabled
   chat_id: ""                    # required when enabled
   thread_id: 0
-  prefix: egress
+  prefix: watari
   hold: 60s
   repeat: 30m                    # 0s = no repeats, otherwise not less than 1m
   attempt_timeout: 5s
@@ -2628,7 +2600,7 @@ alert:
   paths:
     egress_pods: true
     proxy_port: 8888
-    egress_service: "egress.egress.svc.cluster.local.:8888"   # "" = none
+    egress_service: "watari.watari.svc.cluster.local.:8888"   # "" = none
     direct_dns: true
     fallback_addresses: ["149.154.166.110", "149.154.167.220", "2001:67c:4e8:f004::9"]   # address or address:port
     proxies: []                  # http://host:port
@@ -2661,12 +2633,12 @@ stop the controller (log, retry every second).
 ui:
   enabled: false
   listen: ":8080"              # a separate port; the same as listen is an error
-  title: cluster-a            # cluster name in the header; "" = egress
+  title: cluster-a            # cluster name in the header; "" = watari
   # password: exactly one of three ways:
-  password_file: /etc/egress-controller/ui/password   # from a secret: a bcrypt hash or the password (first line); re-read
+  password_file: /etc/watari-controller/ui/password   # from a secret: a bcrypt hash or the password (first line); re-read
   password_hash: ""            # a bcrypt hash in the config (requires session_secret_file)
   password: ""                 # a plaintext password in the config: works, but with a warning
-  session_secret_file: /etc/egress-controller/ui/session-secret  # shared session signing key of the two replicas, 32+ bytes
+  session_secret_file: /etc/watari-controller/ui/session-secret  # shared session signing key of the two replicas, 32+ bytes
   session_secret: ""           # the same in the config: a warning
   session_ttl: 12h             # absolute session lifetime (5m … 168h)
   idle_timeout: 30m            # no open page and no requests: logout (1m … session_ttl)
@@ -2720,7 +2692,7 @@ are two controller replicas behind one Service, and a request can hit
 either. The token carries a random identifier, the login time and the time
 of last activity, and is signed with HMAC-SHA256 using a key each replica
 derives itself:
-`HMAC("egress-webui/session-key/v1" + session_secret, password-or-hash)`.
+`HMAC("watari-webui/session-key/v1" + session_secret, password-or-hash)`.
 So a login on one replica is accepted by the other without shared storage,
 and changing the password **or** the key invalidates all sessions on both
 replicas at once. The cookie is `HttpOnly`, `SameSite=Strict`, and `Secure`
@@ -2751,7 +2723,7 @@ headers up to 16 KB, reading the request up to 10 s, the response up to
 `/login`, `style.css` and `favicon.svg` are available.
 
 **Language.** The UI is in English or Russian. The switch in the header
-(EN / RU) remembers the choice in the `egress_lang` cookie (not a session
+(EN / RU) remembers the choice in the `watari_lang` cookie (not a session
 cookie: it survives logout, lasts a year; `SameSite=Lax`, `Path=/`, no secret in it; choosing a language is a plain link with `?lang=` that sets the cookie and redirects back to the same page — it changes nothing in the system).
 Without the cookie the language comes from `Accept-Language`, then from the
 controller language (`language`); `?lang=en|ru` in the URL overrides
@@ -2771,7 +2743,7 @@ protocol is versioned JSON:
 
 ```json
 {"v":1,"type":"state","seq":17,"sent_at":"…","generated_at":"…","verdict":"ok","reason":"…",
- "title":"✓ ok · cluster-a · egress","server":{"replica":"<pod>","version":"…","role":"leader","role_text":"leader","role_note":"…","config_hash":"sha256:…","config_split":"","leader_data":"","leader_unknown":false},
+ "title":"✓ ok · cluster-a · watari","server":{"replica":"<pod>","version":"…","role":"leader","role_text":"leader","role_note":"…","config_hash":"sha256:…","config_split":"","leader_data":"","leader_unknown":false},
  "sections":{"head":"<html>","summary":"…","issues":"…","matrix":"…","scaling":"…","servers":"…","instances":"…","tunnels":"…","ctl":"…","config":"…"},
  "report":{ …the whole /status… }}
 {"v":1,"type":"bye","reason":"session|disabled|shutdown"}
@@ -2883,7 +2855,7 @@ derived key), or bot token. There are no private keys in `/status` at all
 (the controller tests check this).
 
 **How to publish.** Only **behind a VPN gateway over HTTPS**, like the
-other service pages: Service `egress-controller-ui` (port 8080,
+other service pages: Service `watari-controller-ui` (port 8080,
 `deploy/k8s/controller-ui.yaml`) → a gateway with TLS reachable only from
 the VPN. Do not expose it directly (NodePort, LoadBalancer, a public
 Ingress). The gateway passes `Host` (or `X-Forwarded-Host`),
@@ -2950,12 +2922,12 @@ header or open `?lang=ru` / `?lang=en`; the same scenarios are used for
 screenshots in either language:
 
 ```sh
-EGRESS_WEBUI_DEV=127.0.0.1:8099 EGRESS_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
+WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
 # ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
 # | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
 # | config-wait | planned-pernode | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
 # reports of the real controller (fake Kubernetes API, testdata/fleet, written by
-# EGRESS_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
+# WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
 # fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
 # | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
 ```
@@ -2963,7 +2935,7 @@ EGRESS_WEBUI_DEV=127.0.0.1:8099 EGRESS_WEBUI_SCENARIO=cycle go test -run TestDev
 
 ### Scaling
 
-With a `scaling` block the controller keeps the **egress instances** by
+With a `scaling` block the controller keeps the **watari instances** by
 itself: `fixed` means exactly `count` StatefulSet instances, `daemonset`
 means one instance per suitable node (a real DaemonSet that the controller
 derives from the StatefulSet template and manages itself), and it runs the
@@ -2975,16 +2947,16 @@ before). `per-node` (the former imitation of "one instance per node"
 through a StatefulSet) is deprecated, works as before and will be removed in
 the next version ("Moving from per-node to daemonset").
 
-**Mechanism.** The source of truth is the pod template of the `egress`
+**Mechanism.** The source of truth is the pod template of the `watari`
 StatefulSet in git (image, configuration, volumes, probes,
 securityContext); Flux manages the rest of the manifest. The controller
 changes only:
 
 - `spec.replicas` of the StatefulSet, through the `scale` subresource (GET →
-  PUT with `resourceVersion`, field manager name `egress-controller`); pods
+  PUT with `resourceVersion`, field manager name `watari-controller`); pods
   are created and deleted, as always, by the Kubernetes StatefulSet
   controller;
-- DaemonSet `egress-node` (daemonset mode): creates, updates (template,
+- DaemonSet `watari-node` (daemonset mode): creates, updates (template,
   excluded nodes) and deletes it; it is not in git, and Flux does not touch
   it;
 - instance pods during a rollout: **evicts** them (Eviction API, respects
@@ -3015,8 +2987,8 @@ scaling:
   max: 0               # fixed/per-node: at most; 0 = no limit (not set in daemonset)
   node_selector: {}    # daemonset/per-node: labels of a suitable node (in addition to the pod template; in daemonset, into the DaemonSet's nodeSelector)
   manage: false        # false = dry run: only computes and shows
-  statefulset: egress  # = accounts.instance_prefix (instance names <statefulset>-N)
-  daemonset: egress-node # daemonset: DaemonSet name (default <statefulset>-node)
+  statefulset: watari  # = accounts.instance_prefix (instance names <statefulset>-N)
+  daemonset: watari-node # daemonset: DaemonSet name (default <statefulset>-node)
   switch_grace: 20m    # time limit for a mode switch; longer = degraded mode_switch_stalled (1m … 24h)
   change_interval: 2m  # at most one change in this period
   node_grace: 2m       # per-node: grace period for a change in node suitability
@@ -3029,14 +3001,14 @@ scaling:
   setting_names: config # how texts for people name these settings: config = by the keys of this file (scaling.count); egress = by the fields of the Egress object (spec.copies.count), set by the operator
   kubernetes:
     server: ""         # "" = from inside the cluster ($KUBERNETES_SERVICE_HOST/PORT)
-    namespace: ""      # "" = the ServiceAccount's namespace (otherwise egress)
+    namespace: ""      # "" = the ServiceAccount's namespace (otherwise watari)
     token_file: ""     # "" = /var/run/secrets/kubernetes.io/serviceaccount/token
     ca_file: ""        # "" = …/serviceaccount/ca.crt
     request_timeout: 10s
     stale_after: 90s   # API data not confirmed for longer (watch broken or silent) = "stale"; the watch is reopened every stale_after/2 (at most 60s)
 ```
 
-- **daemonset**: instances of the `egress-node` DaemonSet, one on each
+- **daemonset**: instances of the `watari-node` DaemonSet, one on each
   suitable node; the StatefulSet has 0 replicas (it stays in git as the
   template source). Details in [Daemonset mode](#daemonset-mode). The desired
   value for `scaling.desired` is 0 (it is about the StatefulSet); the
@@ -3092,12 +3064,12 @@ Differences in the derived template:
 
 | What | Why |
 |---|---|
-| `EGRESS_INSTANCE` from `spec.nodeName` | instance name = node name: the slot on the VPN server is `<cluster>/<node>` (`cluster-a/node-c`), the entry in the Amnezia app is "egress · cluster-a · node-c" (the agent's name template is `{cluster}`/`{instance}`; the agent needs no change) |
+| `WATARI_INSTANCE` from `spec.nodeName` | instance name = node name: the slot on the VPN server is `<cluster>/<node>` (`cluster-a/node-c`), the entry in the Amnezia app is "watari · cluster-a · node-c" (the agent's name template is `{cluster}`/`{instance}`; the agent needs no change) |
 | no `podAntiAffinity` | a DaemonSet gives one pod per node anyway |
 | label `watari.ifzenelse.space/copies: daemonset` | DaemonSet selector = StatefulSet selector + this label: StatefulSet instance pods do not match it. Common labels stay, so the Service, NetworkPolicy and PDB select instances of both sets |
 | `updateStrategy: OnDelete` | the controller updates the pods (see [Rollout](#rollout)) |
 | `nodeSelector` + `scaling.node_selector`; `matchFields metadata.name NotIn [...]` in the required `nodeAffinity` | suitable nodes; excluded nodes: this is how the set shrinks one instance at a time when switching back |
-| annotations `watari.ifzenelse.space/owner: egress-controller`, `source`, `template-hash` (on the DaemonSet and its pods: "which version the instance runs"), `spec-hash`, `excluded` | whose object it is and what state it is in; the state lives in the object itself, so it survives a restart and a leader change |
+| annotations `watari.ifzenelse.space/owner: watari-controller`, `source`, `template-hash` (on the DaemonSet and its pods: "which version the instance runs"), `spec-hash`, `excluded` | whose object it is and what state it is in; the state lives in the object itself, so it survives a restart and a leader change |
 
 The template's nodeSelector, required nodeAffinity and tolerations are
 kept: instances do not appear on masters with the
@@ -3123,7 +3095,7 @@ unchanged.
   list is needed (ClusterRole `nodes`); without it, the DaemonSet pods are
   used, but a mode switch will not start.
 - **A node name outside the slot name format** (`[a-z0-9-]{1,63}`, or equal
-  to `egress-N`): such a node is excluded from the DaemonSet (there is no
+  to `watari-N`): such a node is excluded from the DaemonSet (there is no
   instance on it: without a slot on the VPN servers it would be useless),
   with the warning `daemonset_node_name` listing the node names. Rename the
   node or exclude it with a label (`node_selector`).
@@ -3160,7 +3132,7 @@ time**.
 ```
 fixed → daemonset                              daemonset → fixed
 1. create the DaemonSet (instances on all       1. StatefulSet up to count (at once)
-   suitable nodes, next to the StatefulSet      2. wait: all instances egress-0…N-1
+   suitable nodes, next to the StatefulSet      2. wait: all instances watari-0…N-1
    instances: two per node for a while)            are healthy
 2. wait: all DaemonSet instances are healthy    3. exclude nodes from the DaemonSet one
 3. StatefulSet −1, wait, change_interval,          at a time (last by name), wait,
@@ -3189,7 +3161,7 @@ fixed → daemonset                              daemonset → fixed
   current template.
 - **The StatefulSet template's anti-affinity must not select DaemonSet
   instances**: the scheduler checks required anti-affinity of already
-  running pods too, so with a rule `app.kubernetes.io/name: egress` without
+  running pods too, so with a rule `app.kubernetes.io/name: watari` without
   an exception, instances of the two sets cannot share a node, and the
   switch gets stuck. The controller checks this before starting
   (`blocked_by: affinity_conflict` with a hint): the template needs the
@@ -3203,7 +3175,7 @@ fixed → daemonset                              daemonset → fixed
   clusters share the server: count both sets of instances against it. If a slot is refused (`slot_limit`), the new
   instance does not become healthy and the old ones stay, so there is no
   interruption; after `switch_grace`, `mode_switch_stalled`. Slots of
-  departed instances (`egress-N` after switching to daemonset, nodes after
+  departed instances (`watari-N` after switching to daemonset, nodes after
   switching back) are released as soon as the pod is gone.
 
 #### What it does and when
@@ -3222,7 +3194,7 @@ gets one entry per change of reason.
   pods (and nodes, for `per-node`) is fresh.
 - For both: no more often than `change_interval` (the time of the previous
   change is taken from the StatefulSet's `managedFields`, the entry of the
-  `egress-controller` manager, `scale` subresource, so the interval is
+  `watari-controller` manager, `scale` subresource, so the interval is
   shared by both controller replicas and survives a restart); not during a
   rolling update; not while the previous change has not converged
   (`observedGeneration` < `generation`, `status.replicas` ≠
@@ -3298,22 +3270,22 @@ instance is outside the desired set and there is no pod. In the state:
 `upstreams[].agent.orphan_slots[].planned: true`, reason "being removed:
 the instance was stopped normally", an `account_cleanup` entry (not
 `account_orphan`); after deletion, a line in `planned.recent` ("connections
-of egress-2 removed from vpn-1, vpn-2, vpn-3"). The protections for other
+of watari-2 removed from vpn-1, vpn-2, vpn-3"). The protections for other
 cases are unchanged: the slot of an expected instance is not deleted; a
 discovery error or stale API data means no deletion; unknown extra slots
 are deleted after `orphan_after` with a handshake check (`account_orphan`).
 
 #### Controller permissions
 
-ServiceAccount `egress-controller`, only the `egress` namespace (Role) and
+ServiceAccount `watari-controller`, only the `watari` namespace (Role) and
 reading nodes (ClusterRole). Each right serves a single purpose:
 
 | Resource | Verbs | Why |
 |---|---|---|
-| `apps/statefulsets`, `resourceNames: [egress]` (Role) | list, watch | the pod template (source of the DaemonSet and of versions), spec.replicas, revisions and the update strategy, managedFields (time of the previous change). The list uses `fieldSelector=metadata.name=egress`, so the name restriction also applies to list/watch |
-| `apps/statefulsets/scale`, `resourceNames: [egress]` (Role) | get, update | change only the StatefulSet's number of replicas (including down to 0 in daemonset mode); `get` gives the `resourceVersion` for optimistic locking. The image, template or strategy cannot be changed through `scale` |
-| `apps/daemonsets`, `resourceNames: [egress-node]` (Role) | list, watch, update, delete | daemonset mode: see our own DaemonSet (the list uses a `fieldSelector`), update it from the template and exclude nodes (PUT with `resourceVersion`), delete it after switching back (DELETE with a UID precondition, so a foreign object with the same name is not deleted). `get`/`patch` are not needed |
-| `apps/daemonsets` (Role) | create | create the DaemonSet. **It cannot be restricted by name**: at creation the object's name is not yet known to authorization (that is how Kubernetes RBAC works). So a stolen controller token allows creating any DaemonSet in the `egress` namespace, that is, running one's own pod on every node (in the `egress` namespace, without secrets of other namespaces: the instances have none). This is the price of daemonset mode; without it the right need not be granted, as fixed mode does not use it. It can be narrowed by an admission policy (ValidatingAdmissionPolicy: from this ServiceAccount only the name `egress-node`); this has not been done |
+| `apps/statefulsets`, `resourceNames: [watari]` (Role) | list, watch | the pod template (source of the DaemonSet and of versions), spec.replicas, revisions and the update strategy, managedFields (time of the previous change). The list uses `fieldSelector=metadata.name=egress`, so the name restriction also applies to list/watch |
+| `apps/statefulsets/scale`, `resourceNames: [watari]` (Role) | get, update | change only the StatefulSet's number of replicas (including down to 0 in daemonset mode); `get` gives the `resourceVersion` for optimistic locking. The image, template or strategy cannot be changed through `scale` |
+| `apps/daemonsets`, `resourceNames: [watari-node]` (Role) | list, watch, update, delete | daemonset mode: see our own DaemonSet (the list uses a `fieldSelector`), update it from the template and exclude nodes (PUT with `resourceVersion`), delete it after switching back (DELETE with a UID precondition, so a foreign object with the same name is not deleted). `get`/`patch` are not needed |
+| `apps/daemonsets` (Role) | create | create the DaemonSet. **It cannot be restricted by name**: at creation the object's name is not yet known to authorization (that is how Kubernetes RBAC works). So a stolen controller token allows creating any DaemonSet in the `watari` namespace, that is, running one's own pod on every node (in the `watari` namespace, without secrets of other namespaces: the instances have none). This is the price of daemonset mode; without it the right need not be granted, as fixed mode does not use it. It can be narrowed by an admission policy (ValidatingAdmissionPolicy: from this ServiceAccount only the name `watari-node`); this has not been done |
 | `pods` (Role) | list, watch | readiness and for how long, node, Pending/Terminating, version (StatefulSet revision, DaemonSet `template-hash`), why a container does not start: decisions of scaling and rollout, "the pod is gone" for slot cleanup, `/status`. By the StatefulSet selector (DaemonSet instances match it too) |
 | `pods/eviction` (Role) | create | rollout: recreate an instance by eviction. Eviction rather than DELETE: it respects the PDB, so even a controller bug cannot bring down more instances than the budget allows (429 means a retry after 15 s, with the reason in `rollout.blocked_by: pdb`). It cannot be restricted by name (DaemonSet pod names are random); any pod in the namespace can be evicted, including the controller's (the worst case is its restart) |
 | `nodes` (ClusterRole) | list, watch | daemonset: where an instance must be, nodes under maintenance; fixed: capacity (`respect_capacity`) and maintenance. In `fixed` everything works as before without the ClusterRole |
@@ -3335,7 +3307,7 @@ creation, see above), Deployments, Services, NetworkPolicies, PDBs, RBAC;
 anything in other namespaces; change nodes (cordon, taint, drain).
 `controllerrevisions` are not needed: an instance's version comes from the
 pod's revision label (StatefulSet) and the `template-hash` annotation
-(DaemonSet). The controller pod has `serviceAccountName: egress-controller`,
+(DaemonSet). The controller pod has `serviceAccountName: watari-controller`,
 `automountServiceAccountToken: true` (without a `scaling` block the token is
 not used). Reference: `deploy/k8s/controller.yaml` (a test compares the
 rules with this list: nothing beyond it).
@@ -3367,8 +3339,8 @@ the request language; the example is in English:
   "enabled": true,
   "mode": "per-node",
   "manage": true,
-  "statefulset": "egress",
-  "namespace": "egress",
+  "statefulset": "watari",
+  "namespace": "watari",
   "leader": true,
   "leader_note": "single controller replica (replicas.dns is not set)",
   "desired": 2,
@@ -3389,8 +3361,8 @@ the request language; the example is in English:
     "ready": 3,
     "available": 3,
     "updated": 3,
-    "current_revision": "egress-r1",
-    "update_revision": "egress-r1",
+    "current_revision": "watari-r1",
+    "update_revision": "watari-r1",
     "partition": 0,
     "generation": 1,
     "observed_generation": 1,
@@ -3399,7 +3371,7 @@ the request language; the example is in English:
   },
   "pods": [
     {
-      "name": "egress-1",
+      "name": "watari-1",
       "ordinal": 1,
       "node": "node-b",
       "phase": "Running",
@@ -3407,7 +3379,7 @@ the request language; the example is in English:
       "status_text": "ready",
       "ready": true,
       "available": true,
-      "revision": "egress-r1"
+      "revision": "watari-r1"
     }
   ],
   "nodes": [
@@ -3436,7 +3408,7 @@ the request language; the example is in English:
       "ready": true,
       "schedulable": false,
       "instances": [
-        "egress-1"
+        "watari-1"
       ]
     }
   ],
@@ -3452,7 +3424,7 @@ the request language; the example is in English:
     "replacement": false,
     "blocked": true,
     "blocked_by": "no_gain",
-    "blocked_text": "egress-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy egress-2 on a suitable one: a replacement with no benefit. Will scale down when the instance leaves the node (drain) and waits for a place",
+    "blocked_text": "watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance leaves the node (drain) and waits for a place",
     "next_allowed_at": null,
     "last_change_at": null
   },
@@ -3521,9 +3493,9 @@ progress). With `action: none` and `blocked: true`, it cannot be computed
 `actions[].action`, besides `scale_up`/`scale_down`: `daemonset_create`,
 `daemonset_update`, `daemonset_exclude`, `daemonset_delete`, `rollout_evict`
 (rollout: an instance was recreated by eviction; `from`/`to` = how many
-instances are updated). Metrics: `egress_controller_scaling_switch_in_progress`,
-`egress_controller_rollout_phase{phase}`, `egress_controller_rollout_copies{kind=updated|total}`;
-`egress_controller_scaling_api_errors_total{resource}` also has `daemonset`, `eviction`.
+instances are updated). Metrics: `watari_controller_scaling_switch_in_progress`,
+`watari_controller_rollout_phase{phase}`, `watari_controller_rollout_copies{kind=updated|total}`;
+`watari_controller_scaling_api_errors_total{resource}` also has `daemonset`, `eviction`.
 
 Text view: the "instances" block: mode, the controller replica's role,
 desired, StatefulSet and ready, rolling update; a line of nodes (✅/⛔,
@@ -3533,18 +3505,18 @@ run):
 
 ```
 instances (per-node, scaling enabled; this controller replica is the leader): desired 2 (suitable nodes 2: node-a, node-c) · StatefulSet 3, ready 3 · rolling update: no
-  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — egress-0 · ⛔ node-b — egress-1 (cordon (unschedulable)) · ✅ node-c — egress-2
-  would do: scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c); not doing: egress-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy egress-2 on a suitable one: a replacement with no benefit. Will scale down when the instance le…
+  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — watari-0 · ⛔ node-b — watari-1 (cordon (unschedulable)) · ✅ node-c — watari-2
+  would do: scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c); not doing: watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance le…
 ```
 
-Metrics: `egress_controller_scaling_desired`,
-`egress_controller_scaling_replicas{kind=spec|current|ready|available|updated}`,
-`egress_controller_scaling_manage`, `egress_controller_scaling_leader`,
-`egress_controller_scaling_api_up`, `egress_controller_scaling_pending` (desired ≠
-spec.replicas), `egress_controller_scaling_blocked{reason}` (1 for the current reason),
-`egress_controller_scaling_nodes{kind=total|eligible}` (per-node),
-`egress_controller_scaling_actions_total{action,result}`,
-`egress_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
+Metrics: `watari_controller_scaling_desired`,
+`watari_controller_scaling_replicas{kind=spec|current|ready|available|updated}`,
+`watari_controller_scaling_manage`, `watari_controller_scaling_leader`,
+`watari_controller_scaling_api_up`, `watari_controller_scaling_pending` (desired ≠
+spec.replicas), `watari_controller_scaling_blocked{reason}` (1 for the current reason),
+`watari_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`watari_controller_scaling_actions_total{action,result}`,
+`watari_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
 
 ### Planned operations
 
@@ -3560,15 +3532,15 @@ state of the StatefulSet, pods and nodes from the API:
 
 | What | When it is planned | Time limit | How it looks |
 |---|---|---|---|
-| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller, by hand, or a node leaving in per-node) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): egress-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
-| an instance **has stopped** | there is no pod | — | a line in `planned.recent` "egress-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
-| a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "egress-2 started and ready … in 34s") |
+| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller, by hand, or a node leaving in per-node) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): watari-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
+| an instance **has stopped** | there is no pod | — | a line in `planned.recent` "watari-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
+| a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "watari-2 started and ready … in 34s") |
 | **rollout** (driven by the controller) | the instance was evicted by the controller and is being recreated and verified (see [Rollout](#rollout)) | `rollout.verify_timeout` (10 min) from the eviction | one `rollout` line for the whole rollout, the phase in words: "rollout v1.5.0: canary node-c healthy for 40s of 2m", "… awaiting promotion" (**no time limit**: waiting for a human is not an outage), "progressing, 2 of 3 updated"; an instance in transition shows "updating". Not healthy in time: `overdue`, `rollout_failed` (degraded) |
-| **rollout** (the previous scheme, `partition`) | a rolling update is in progress (`updateRevision ≠ currentRevision`): an instance on the old revision terminates, is recreated and starts on the new one | `stop_grace` + `start_grace` | `rollout` "rollout: updating egress-1 …" |
+| **rollout** (the previous scheme, `partition`) | a rolling update is in progress (`updateRevision ≠ currentRevision`): an instance on the old revision terminates, is recreated and starts on the new one | `stop_grace` + `start_grace` | `rollout` "rollout: updating watari-1 …" |
 | **mode switch** (fixed ↔ daemonset) | a switch is in progress (see [Switching modes](#switching-modes)) | `scaling.switch_grace` (20 min) from the start | one `mode_switch` line "switching to daemonset: DaemonSet instances are coming up (2 of 3 healthy), then the StatefulSet shrinks one at a time"; new instances show "⇄ mode switch", departing ones leave the report at once, as when scaling down; beyond the limit, `mode_switch_stalled` (degraded) |
 | **DaemonSet instance**: a new node / a node deleted or no longer suitable | the node was created recently (or became suitable while the controller was watching) / a pod on a node outside the expected set | `start_grace` / `stop_grace` | `scale_up` "new DaemonSet instance (node … is suitable for an instance)"; `scale_down` "DaemonSet instance node-c is leaving (node node-c was removed from the cluster)", then `planned.recent` and slot release |
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
-| a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: egress-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
+| a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
 
 **Verdict.** Within the time limit and while the other instances are
@@ -3582,13 +3554,13 @@ count in the verdict at once: only the instance that is itself in
 transition is covered.
 
 **Why a flag and not a new verdict.** There are four verdicts, and the
-dashboard, `/check?level=…`, the `egress_controller_verdict` metric (0…3,
+dashboard, `/check?level=…`, the `watari_controller_verdict` metric (0…3,
 alert on `>= 2`) and the alert depend on them. A new value (`changing`)
 would break everyone who compares the string or the number, while the
 meaning "the egress works, everything expected is fine" is true within the
 time limit. So the verdict stays `ok`, and the information is added next to
 it: `changing`, `planned`, `planned_change`, the metric
-`egress_controller_planned_changes{overdue}`, `/check?settled=1` for
+`watari_controller_planned_changes{overdue}`, `/check?settled=1` for
 automation that needs to wait for changes to finish. The contract is
 additions only.
 
@@ -3669,8 +3641,8 @@ Added to other blocks: `changing`, `warnings` (top level);
 `scaling.plan.cause`, `initiator`, `config_wait`; `scaling.actions[].cause`,
 `initiator`; `upstreams[].agent.orphan_slots[].planned`; in the `/check`
 response, `changing`. New `blocked_by` codes: `config_wait`. Metric
-`egress_controller_planned_changes{overdue="0|1"}`;
-`egress_controller_issues{severity="warning"}`.
+`watari_controller_planned_changes{overdue="0|1"}`;
+`watari_controller_issues{severity="warning"}`.
 
 **Which former codes are no longer raised in some cases** (the codes
 themselves remain): `instance_gone`, `instance_stopping`, `instances_extra`
@@ -3713,7 +3685,7 @@ instance) and managing the set of upstreams.
 ## Running locally and tests
 
 ```sh
-go build -o /tmp/egress ./cmd/watari
+go build -o /tmp/watari ./cmd/watari
 /tmp/watari -check-config -config config.yaml   # the config file only: no keys, instance name or network
 /tmp/watari -config config.yaml -check   # check the configuration and keys of this instance without bringing tunnels up
 /tmp/watari -config config.yaml
@@ -3729,21 +3701,21 @@ curl -s '127.0.0.1:9190/status?lang=ru'                      # the same report i
 ```
 
 The instance `/status` example was captured like this: three instances on
-`127.0.0.1` (service ports 19090–19092, `EGRESS_NODE=node-N`); `egress-0`
+`127.0.0.1` (service ports 19090–19092, `WATARI_NODE=node-N`); `watari-0`
 has key files with generated keys (`Endpoint = localhost:40001`, an address
 overridden by `upstreams[].endpoint`, a nonexistent name), the others have
 no keys. The controller examples (contract v3, `/check`, the table): three
-instances on `127.0.0.1` without key files (`EGRESS_INSTANCE=egress-N`,
-`EGRESS_NODE=node-N`, upstreams vpn-1…3 with server descriptions) and a
+instances on `127.0.0.1` without key files (`WATARI_INSTANCE=watari-N`,
+`WATARI_NODE=node-N`, upstreams vpn-1…3 with server descriptions) and a
 controller with `discovery.static`, `poll.interval: 2s`, captured 12 s after
 start.
 
 ```sh
 go test -race ./...                      # unit tests; no VPN network or DNS needed (fake resolver)
 # integration test with a real tunnel, local only:
-EGRESS_IT_CONFIG=/path/client.conf EGRESS_IT_EXPECT_IP=<exit address> \
+WATARI_IT_CONFIG=/path/client.conf WATARI_IT_EXPECT_IP=<exit address> \
   go test -race -run Integration -v ./internal/app/
-scripts/bench.sh /tmp/egress config.yaml # benchmarks
+scripts/bench.sh /tmp/watari config.yaml # benchmarks
 ```
 
 Managed connections are covered by full-cycle tests
@@ -3764,8 +3736,7 @@ reconciliation), a wrong fingerprint (also together with a CA), a fully
 standalone scheme (our own self-signed pair, the agent in pinned mode),
 replacing an agent's key through the fingerprint file on the fly and
 recovery after a key change made before pinning, an invalid fingerprint
-file, reconnecting after a key change without dropping connections, agent
-v0.1.0 (without `lease_ttl_seconds` and `?live=0`), the renewal interval
+file, reconnecting after a key change without dropping connections, the renewal interval
 derived from the lease lifetime, updating the agent version without
 changing the fingerprint, live data only when needed; checks of the
 configuration, the file format and the `-check` lines;
@@ -3804,7 +3775,7 @@ installation; a foreign DaemonSet, dry run; a DaemonSet deleted by hand is
 recreated; a new and a deleted node, cordon (a note, not degraded), cordon
 plus a powered-off node (planned within `maintenance_grace`, then
 degraded), NotReady without maintenance (degraded); slots on the VPN
-servers by node names and immediate cleanup of the old `egress-N` and of a
+servers by node names and immediate cleanup of the old `watari-N` and of a
 departed node (fake bannin agent), an unknown extra slot after
 `orphan_after`; a rollout in fixed mode with a manual gate (waiting an
 hour is ok, promoting another version has no effect, promotion through the
@@ -3837,7 +3808,7 @@ A live local run (10.12.2026, a laptop, Docker): a real `peers` binary
 (built from `bannin/`) against a `mirror.gcr.io/amneziavpn/amneziawg-go`
 container (an awg0 interface with obfuscation, NAT to the internet, two
 "human" clients, which are also the file-based accounts of `vpn-2`), two
-egress instances (`vpn-1` managed, `vpn-2` from a file) and a controller
+watari instances (`vpn-1` managed, `vpn-2` from a file) and a controller
 with `accounts`. The `vpn-1` tunnels came up with keys born in the
 instances (handshake and traffic through the server, HTTPS through the
 proxy); after container restarts (same key, no registration) and three pod
@@ -3946,7 +3917,7 @@ tag on a `main` commit (`v*` tags are protected; a Maintainer sets them).
 
 **git declares the version, the controller runs the rollout**, the same way
 in fixed and daemonset modes. The source of the version is the pod template
-of the `egress` StatefulSet in the gitops repository (the image with a
+of the `watari` StatefulSet in the gitops repository (the image with a
 digest); the StatefulSet has `updateStrategy: OnDelete`, so Kubernetes does
 not restart pods by itself. Neither `partition` nor the number of instances
 is needed in CI any more.
@@ -3965,7 +3936,7 @@ is needed in CI any more.
    5. finished: rollout.phase done, history
 ```
 
-- **Order.** fixed: the canary is `egress-<highest ordinal>`, then by
+- **Order.** fixed: the canary is `watari-<highest ordinal>`, then by
   descending ordinal; daemonset: the canary is the instance on the last node
   by name, then by descending name. The canary is visible in advance
   (`rollout.canary`, `canary_rule`); to choose another one,
@@ -4041,12 +4012,12 @@ is needed in CI any more.
   rollout (`rollout.phase: blocked`, `blocked_by: mode_switch`). In
   daemonset mode the DaemonSet is first updated to the StatefulSet
   template, then the pods.
-- **What is not a rollout**: an edit of the egress ConfigMap
+- **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including
   `language`); a change in the number of instances. Any edit of the pod
   **template** (not only the image, but also variables such as
-  `EGRESS_LANG`, resources, probes, anti-affinity) is a rollout, in the
+  `WATARI_LANG`, resources, probes, anti-affinity) is a rollout, in the
   same order.
 - **The previous scheme** (StatefulSet `RollingUpdate` + `partition`): the
   controller only shows it (`rollout.mode: partition`), and Kubernetes
@@ -4097,7 +4068,7 @@ Text view: a "rollout: …" line in the "instances" block; `/check`:
 
 ## Languages
 
-egress speaks English and Russian. **English is the default**; Russian is
+watari speaks English and Russian. **English is the default**; Russian is
 chosen by a setting. The language affects only human-readable texts:
 `/status` and `/check` texts, the text table, the web UI, Telegram
 notifications and the alert, Kubernetes conditions, events and
@@ -4123,23 +4094,23 @@ An empty value means "not set" (the default applies); any value other than
 `en` and `ru` is a config error (`-check` reports it). A language change in
 the config file is applied on reload, like other settings.
 
-**Command line and environment.** Every `egress` command and subcommand
-accepts `-lang en|ru`; the `EGRESS_LANG` variable does the same. The order:
+**Command line and environment.** Every `watari` command and subcommand
+accepts `-lang en|ru`; the `WATARI_LANG` variable does the same. The order:
 
-- services (the instance `egress`, `watari controller`, `watari operator`):
-  `-lang` → `EGRESS_LANG` → `language` in the config file → `en`. The system
+- services (the instance `watari`, `watari controller`, `watari operator`):
+  `-lang` → `WATARI_LANG` → `language` in the config file → `en`. The system
   locale is **not** used by services, so a container's environment does not
   change the language by accident;
 - one-off commands (`-check`, `-check-config`, `controller -check`,
   `keygen`, `fingerprint`, `ui-password`, `-notify-test`, help): `-lang` →
-  `EGRESS_LANG` → the config file (for commands that read one) → the locale
+  `WATARI_LANG` → the config file (for commands that read one) → the locale
   (`LC_ALL`, `LC_MESSAGES`, `LANG`) → `en`.
 
 **HTTP.** `/status`, `/check`, the text table, the web UI and `/v1/*`
 choose the language per request: `?lang=en|ru` → `Accept-Language` → the
 server language (the process language above). Responses carry
 `Content-Language` and `Vary: Accept-Language`. The web UI also remembers
-the choice of its EN / RU switch in the `egress_lang` cookie, which comes
+the choice of its EN / RU switch in the `watari_lang` cookie, which comes
 after `?lang=` and before `Accept-Language`; the login page follows the same
 rule. Only the texts change: the JSON structure, codes and HTTP status
 codes are the same in every language.
@@ -4176,7 +4147,7 @@ keep everything Russian:
   of each instance; Telegram notifications follow it unless
   `notify.telegram.language` is set) and `language: ru` in the controller
   config (the alert follows it unless `alert.language` is set); or
-  `EGRESS_LANG=ru` in the pod templates (a template change is a rollout);
+  `WATARI_LANG=ru` in the pod templates (a template change is a rollout);
 - operator: `spec.language: ru` in the `Egress` object, or chart value
   `lang: ru` (the operator's own language and the default for objects
   without `spec.language`).

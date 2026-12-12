@@ -12,7 +12,7 @@ func init() {
 		"op.invalid_spec":       "spec rejected: {error}",
 		"op.apply_failed":       "{kind} {name} not applied: {error}",
 		"op.owned_by_other":     "{kind} {name} already belongs to another object ({owner}); leaving it alone. Rename the Egress or delete the object",
-		"op.adopt_failed":       "taking over an object of the previous installation",
+		"op.not_owned":          "{kind} {name} already exists and does not belong to this object; leaving it alone. Rename the Egress or delete the object",
 		"op.rbac.role_mismatch": "RoleBinding {name} refers to {have}, not to the controller role {want} (the operator never changes or deletes RoleBindings): delete it, the operator creates it again",
 		"op.peers_conflict":     "peers cluster {cluster} is already used by Egress {other} through the common agent {agent}: the slots of both would be deleted by each other's controller, so nothing of this object is applied. Set another spec.peers.cluster here (and allow it at the agent), or remove the common server",
 
@@ -27,7 +27,6 @@ func init() {
 		"op.spec.language":                "{field}: unsupported language {lang} (supported: en, ru)",
 
 		// Events.
-		"op.adopted":              "{kind} {name} of the previous installation taken over",
 		"op.secret_created":       "created Secret {name}: {what}",
 		"op.secret.ui_session":    "UI session key",
 		"op.agent_joined":         "server {server}: the bannin agent registered this cluster with the join token",
@@ -54,11 +53,11 @@ func init() {
 		"op.slots_release_waiting":   "the controller is receiving the command to release the slots",
 
 		// `watari operator` command line.
-		"op.cli.no_image":                       "-image (EGRESS_IMAGE) is not set: the controller needs the operator image",
-		"op.cli.controller_role_required":       "-controller-role (EGRESS_CONTROLLER_ROLE) is not set: the role the controllers are bound to",
+		"op.cli.no_image":                       "-image (WATARI_IMAGE) is not set: the controller needs the operator image",
+		"op.cli.controller_role_required":       "-controller-role (WATARI_CONTROLLER_ROLE) is not set: the role the controllers are bound to",
 		"op.cli.controller_role_kind":           "-controller-role-kind {kind}: ClusterRole or Role; watching all namespaces requires ClusterRole",
 		"op.cli.kube_api":                       "Kubernetes API",
-		"op.cli.cluster_name":                   "-cluster-name (EGRESS_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
+		"op.cli.cluster_name":                   "-cluster-name (WATARI_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
 		"op.flag.watch_namespace":               "namespaces of the Egress objects, comma-separated; empty: all namespaces",
 		"op.flag.namespace":                     "own namespace (leader Lease)",
 		"op.flag.image":                         "own image: the image of the controller and the default image of the instances (required)",

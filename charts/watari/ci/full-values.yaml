@@ -15,7 +15,7 @@ topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     whenUnsatisfiable: ScheduleAnyway
-    labelSelector: {matchLabels: {app.kubernetes.io/name: egress-operator}}
+    labelSelector: {matchLabels: {app.kubernetes.io/name: watari-operator}}
 strategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1}}
 terminationGracePeriodSeconds: 15
 service: {annotations: {example.com/scrape: "true"}}
@@ -24,6 +24,6 @@ metrics:
   podMonitor: {enabled: true, labels: {release: prometheus}}
   prometheusRule: {enabled: true, labels: {release: prometheus}, for: {promotion: 2h}}
 networkPolicy: {enabled: true, metricsFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]}
-admissionPolicy: {enabled: true, namespaceLabel: egress.example.com/allowed=true}
-uiIngress: {enabled: true, egressName: egress, egressNamespace: team-a, className: nginx, host: egress.example.com, tls: [{secretName: egress-ui-tls, hosts: [egress.example.com]}]}
-uiHTTPRoute: {enabled: true, egressName: egress, egressNamespace: team-a, parentRefs: [{name: gateway, namespace: gateway-system}], hostnames: [egress.example.com]}
+admissionPolicy: {enabled: true, namespaceLabel: watari.example.com/allowed=true}
+uiIngress: {enabled: true, egressName: egress, egressNamespace: team-a, className: nginx, host: watari.example.com, tls: [{secretName: watari-ui-tls, hosts: [watari.example.com]}]}
+uiHTTPRoute: {enabled: true, egressName: egress, egressNamespace: team-a, parentRefs: [{name: gateway, namespace: gateway-system}], hostnames: [watari.example.com]}

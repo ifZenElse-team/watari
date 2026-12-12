@@ -6,12 +6,12 @@
 //	watari [-config …] [-check] [-version]   — the proxy (instance);
 //	watari -check-config -config …           — check only the configuration file (no keys, for CI);
 //	watari controller [-config …] [-check]   — the controller watching all instances;
-//	egress operator …                        — the Kubernetes operator.
+//	watari operator …                        — the Kubernetes operator.
 //
 // Every command and subcommand accepts -lang en|ru (also before the
 // subcommand: watari -lang ru controller -check); the environment variable
-// EGRESS_LANG does the same. Services (the instance, the controller, the
-// operator) take the language from -lang, EGRESS_LANG, "language" in their
+// WATARI_LANG does the same. Services (the instance, the controller, the
+// operator) take the language from -lang, WATARI_LANG, "language" in their
 // configuration, then English. One-off commands (-check, -check-config,
 // controller -check, -notify-test, keygen, fingerprint, ui-password, help)
 // also consult the locale (LC_ALL, LC_MESSAGES, LANG) before falling back
@@ -41,8 +41,8 @@ import (
 
 // Default configuration files.
 const (
-	defaultConfig           = "/etc/egress/config.yaml"
-	defaultControllerConfig = "/etc/egress-controller/controller.yaml"
+	defaultConfig           = "/etc/watari/config.yaml"
+	defaultControllerConfig = "/etc/watari-controller/controller.yaml"
 )
 
 // getenv reads the environment (replaced in tests).
@@ -59,7 +59,7 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	global, rest := splitGlobalLang(args)
 	if len(rest) > 0 && rest[0] == "operator" {
 		if global != "" {
-			// The operator reads its -lang default from EGRESS_LANG.
+			// The operator reads its -lang default from WATARI_LANG.
 			_ = os.Setenv(i18n.EnvVar, global)
 		}
 		return runOperator(rest[1:], stderr)
@@ -133,7 +133,7 @@ func scanFlag(args []string, name string) string {
 	return ""
 }
 
-// commandLang picks the language of a command: -lang, EGRESS_LANG,
+// commandLang picks the language of a command: -lang, WATARI_LANG,
 // "language" in the configuration file (if the command reads one), then —
 // for one-off commands only, never for services — the locale, then English.
 func commandLang(flagValue, configPath string, service bool) i18n.Lang {
@@ -161,7 +161,7 @@ func (c *cli) checkLangFlag(v string) bool {
 }
 
 // useServiceLang makes an explicit -lang the language of a service: it is
-// put into EGRESS_LANG, so that every component resolving the language with
+// put into WATARI_LANG, so that every component resolving the language with
 // i18n.ServiceLang (also after a configuration reload) follows the flag.
 func useServiceLang(v string) i18n.Lang {
 	l, ok := i18n.Parse(v)
@@ -205,7 +205,7 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 	}
 	// Until the flags are parsed this is a one-off command (help, errors).
 	c := &cli{lang: commandLang(langFlag, cfgFlag, false), stdout: stdout, stderr: stderr}
-	fs := c.flags("egress")
+	fs := c.flags("watari")
 	cfgPath := fs.String("config", defaultConfig, i18n.T(c.lang, "flag.config"))
 	check := fs.Bool("check", false, i18n.T(c.lang, "flag.check"))
 	checkConfig := fs.Bool("check-config", false, i18n.T(c.lang, "flag.check_config"))
@@ -230,13 +230,13 @@ func runInstance(args []string, stdout, stderr io.Writer) int {
 		return c.check(*cfgPath)
 	}
 
-	// The service: no locale; -lang reaches every component through EGRESS_LANG.
+	// The service: no locale; -lang reaches every component through WATARI_LANG.
 	useServiceLang(langFlag)
 	c.lang = commandLang(langFlag, *cfgPath, true)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	if err := app.Run(ctx, app.Options{ConfigPath: *cfgPath}); err != nil {
-		_, _ = fmt.Fprintln(stderr, "egress:", c.text(err))
+		_, _ = fmt.Fprintln(stderr, "watari:", c.text(err))
 		return 1
 	}
 	return 0

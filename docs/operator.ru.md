@@ -15,8 +15,6 @@ Telegram — всё это необязательные интеграции.
 ([Подписи и зеркала](#проверка-подписей-установка-без-доступа-в-интернет) · [Обновление](#обновление) ·
 [Удаление](#удаление) · [GitOps](#gitops)) ·
 [Права и модель угроз](#права-и-модель-угроз) · [Эксплуатация](#эксплуатация) ·
-[Переезд оператора в свой namespace](#переезд-оператора-в-свой-namespace) ·
-[Миграция с файловой установки](#миграция-с-файловой-установки) ·
 [Проектные решения](#проектные-решения) · [Языки](#языки) ·
 [Сквозной прогон](#сквозной-прогон-k3d) · [Ограничения](#ограничения)
 
@@ -43,12 +41,12 @@ Telegram — всё это необязательные интеграции.
 ```
 
 - **Оператор** — тонкий: строит объекты из `spec` и применяет их
-  (server-side apply, менеджер полей `egress-operator`), пишет `status`,
+  (server-side apply, менеджер полей `watari-operator`), пишет `status`,
   снимает места при удалении. Секретов не читает. Живёт в своём namespace
   (по умолчанию `watari-system`) и ведёт объекты Egress в любых namespace,
   как CloudNativePG: всё нужное объекту создаётся рядом с ним
   ([Раскладка и режимы наблюдения](#раскладка-и-режимы-наблюдения)).
-- **Контроллер копий** — тот же код, что в файловой установке (`egress
+- **Контроллер копий** — тот же код, что в файловой установке (`watari
   controller`, `docs/reference.ru.md`): опрос копий, число копий и режим
   fixed/daemonset, выпуск версии с пробной копией и воротами, управляемые
   подключения у агентов bannin, вердикт, `/status`, `/check`, веб-интерфейс.
@@ -74,12 +72,12 @@ Telegram — всё это необязательные интеграции.
 | NetworkPolicy копий / контроллера | `X-clients` / `X-controller` | оператор (по умолчанию) |
 | Secret клиентской пары peers | `X-peers-client` | оператор создаёт, если не задан `peers.clientSecretName`; удалённый создаётся заново в течение минуты (новая пара ключей, событие `ClientKeyGenerated`) |
 | Secret ключа сессий интерфейса | `X-controller-ui-session` | оператор создаёт, если не задан `ui.sessionSecretRef`; удалённый создаётся заново в течение минуты |
-| ServiceAccount контроллера и его RoleBinding к роли контроллера | `egress-controller-X` | оператор создаёт один раз (и не меняет) |
+| ServiceAccount контроллера и его RoleBinding к роли контроллера | `watari-controller-X` | оператор создаёт один раз (и не меняет) |
 
 Все они — в namespace объекта Egress, у всех `ownerReferences` на него:
 удалили объект — Kubernetes убирает всё. Единственный след объекта на
 уровне кластера — строка его контроллера в ClusterRoleBinding чтения нод
-из чарта (субъект `<namespace>/egress-controller-X`); оператор добавляет её
+из чарта (субъект `<namespace>/watari-controller-X`); оператор добавляет её
 вместе с объектом и убирает, когда объекта не стало. Объекты с одинаковым
 именем в разных namespace не мешают друг другу. Имя объекта — не длиннее
 40 символов (правило CRD).
@@ -111,14 +109,16 @@ Telegram — всё это необязательные интеграции.
 - **VPN-сервер**, на котором приложение AmneziaVPN развернуло AmneziaWG, с
   установленным агентом bannin
   ([bannin/README.ru.md](../bannin/README.ru.md#быстрый-старт-закреплённые-ключи-без-центра):
-  `install.sh`, `bannin keygen`, конфигурация, `systemctl enable --now bannin`).
+  `install.sh`, `bannin keygen`, конфигурация, `systemctl enable --now bannin`;
+  агент запускается без клиентов, кластер регистрируется на шаге 4).
   Агент живёт в этом же репозитории (`bannin/`) и выпускается вместе с
   оператором.
 
 ```sh
-# 1. На VPN-сервере запишите адрес сервера AmneziaWG (хост:порт), его
-#    открытый ключ (`awg show awg0 public-key` в контейнере AmneziaWG или
-#    [Peer] PublicKey из клиентского конфига) и отпечаток агента
+# 1. На VPN-сервере после быстрого старта агента (шаги 1–6, клиентов ещё нет)
+#    запишите адрес сервера AmneziaWG (хост:порт), его открытый ключ
+#    (`awg show awg0 public-key` в контейнере AmneziaWG или [Peer] PublicKey из
+#    клиентского конфига) и отпечаток агента
 #    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
 
 # 2. Оператор в своём namespace (CRD ставится тем же чартом); он следит
@@ -145,14 +145,18 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerp
 #      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
 #    (или вручную в конфиге агента: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
 
-# 5. Готово, когда вердикт ok:
+# 5. Готово, когда вердикт ok (около двух минут после шага 4: контроллер повторяет
+#    обращения к агенту с нарастающей паузой, затем копия получает место):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
 # watari      watari   ok        1/1     v1.8.0    done      2m
 
 # 6. Пользоваться: из пода того же namespace (другие namespace — spec.proxy.networkPolicy.from)
+#    (повторы: при некоторых CNI, в том числе k3s/k3d с kube-router, первое соединение
+#    нового пода в первую секунду получает отказ, пока контроллер NetworkPolicy не
+#    узнал адрес пода)
 kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-  curl -sS -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+  curl -sS --retry 5 --retry-connrefused --retry-delay 1 -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
 # из своего пода:
 #   curl -x http://watari.watari.svc:8888 https://example.com/
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
@@ -216,7 +220,7 @@ namespace, к ней оператор и привязывает контролл
 namespace оператор узнаёт из пода (`POD_NAMESPACE`, Downward API): там его
 Lease, и NetworkPolicy контроллера каждого объекта пускает поды оператора
 из этого namespace (`namespaceSelector` по `kubernetes.io/metadata.name` и
-`podSelector` `app.kubernetes.io/name: egress-operator`), где бы объект ни
+`podSelector` `app.kubernetes.io/name: watari-operator`), где бы объект ни
 был.
 
 На каждый объект Egress — один оператор: два релиза с пересекающимися
@@ -259,7 +263,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `tunnels.dnsFromServer` | `false` | `true` при пустом `tunnels.dns`: управляемые туннели берут серверы DNS, которые сообщает агент bannin (его `server.dns`). Только при действующей NetworkPolicy объекта: тот, кто дошёл до служебного порта копий, сможет подменить DNS ([модель угроз](#модель-угроз-что-может-тот-кто-украл-токен)) |
 | `tunnels.mtu`, `endpointResolveInterval` | `0` (из параметров сервера или 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret с файлами ключей; обязателен, если есть `keySource: file` |
-| `peers.cluster` | `<имя>-<id>`, например `watari-3fa9c1` | кластер в имени места у агента (`[a-z0-9-]{1,40}`). Значение по умолчанию составляет оператор: имя объекта — `<namespace>-<имя>`, если namespace назван не так, как объект, — и идентификатор этого кластера Kubernetes из 6 знаков; с параметром оператора `clusterName` — `<clusterName>-<имя>`; объект, который уже держит прежнее значение по умолчанию, сохраняет его ([Кластер мест peers](#несколько-объектов), [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). Действующее значение — `status.peers.cluster`. У Egress, работающих с одним агентом, — разное ([Несколько объектов](#несколько-объектов)). Сам `spec.peers` можно не писать: у всех полей есть значения по умолчанию |
+| `peers.cluster` | `<имя>-<id>`, например `watari-3fa9c1` | кластер в имени места у агента (`[a-z0-9-]{1,40}`). Значение по умолчанию составляет оператор: имя объекта — `<namespace>-<имя>`, если namespace назван не так, как объект, — и идентификатор этого кластера Kubernetes из 6 знаков; с параметром оператора `clusterName` — `<clusterName>-<имя>`; работающий объект сохраняет значение, которое держит, когда меняется право читать идентификатор ([Кластер мест peers](#несколько-объектов), [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). Действующее значение — `status.peers.cluster`. У Egress, работающих с одним агентом, — разное ([Несколько объектов](#несколько-объектов)). Сам `spec.peers` можно не писать: у всех полей есть значения по умолчанию |
 | `peers.clientSecretName` | — | Secret `kubernetes.io/tls` с клиентской парой контроллера; пусто — оператор создаст самоподписанную (`X-peers-client`) |
 | `peers.caSecretRef` | — | центр, которым проверяются агенты (вместо или вместе с `pins`) |
 | `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | `interval` — ещё и первый шаг отступа повторов после ошибки агента; для его предела (`retry_max` контроллера, 5 мин) поля здесь нет — см. [Повторы после сбоя агента](reference.ru.md#повторы-после-сбоя-агента) |
@@ -268,7 +272,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `exitDetection.enabled`, `url`, `format`, `jsonFields`, `interval` | `true`, Cloudflare trace, `cloudflare-trace`, —, `5m` | фактический выход каждого туннеля |
 | `proxy.httpPort`, `socks5Port` | `8888`, `1080` | `socks5Port: 0` — SOCKS5 выключен |
 | `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — туннельное соединение без данных и keep-alive соединение прокси между запросами |
-| `proxy.maxConnectionsPerClient` | без предела | по желанию: одновременные соединения с одного адреса клиента на копию (IPv6 — /64); сверх него HTTP 503 / отказ SOCKS5, `result="client_limit"` в `egress_proxy_connections_total`. Рекомендуется около половины `maxConnections` (`512` при значении по умолчанию), чтобы один клиент не занял всю копию. Не задавайте, если клиенты приходят с одного адреса: Service NodePort/LoadBalancer, скрывающий адрес клиента, или один под-клиент, которому по делу нужна большая часть соединений |
+| `proxy.maxConnectionsPerClient` | без предела | по желанию: одновременные соединения с одного адреса клиента на копию (IPv6 — /64); сверх него HTTP 503 / отказ SOCKS5, `result="client_limit"` в `watari_proxy_connections_total`. Рекомендуется около половины `maxConnections` (`512` при значении по умолчанию), чтобы один клиент не занял всю копию. Не задавайте, если клиенты приходят с одного адреса: Service NodePort/LoadBalancer, скрывающий адрес клиента, или один под-клиент, которому по делу нужна большая часть соединений |
 | `proxy.responseHeaderTimeout` | без предела | по желанию: простой HTTP-запрос (не CONNECT) ждёт заголовков ответа назначения столько, затем 504. Запрос к API LLM без потоковой передачи может ждать заголовков минуты, поэтому задавайте значение больше самого долгого такого запроса (например, `10m`) или `60s`, если таких запросов нет |
 | `proxy.allowedClients[]` | частные сети RFC 1918 и `fc00::/7` | второй рубеж после NetworkPolicy |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
@@ -322,8 +326,8 @@ ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые �
 запрошенного числа: при `spec.copies.count: 4` и трёх нодах, способных
 принять копию, там `ok` и `3/4` (выход работает, одной копии негде встать;
 причина — в условии `CapacityLimited`). События (`kubectl describe
-egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, созданные Secret, принятые
-объекты прежней установки, снятие мест при удалении; `reason` — тот же
+egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, созданные Secret,
+снятие мест при удалении; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
 
@@ -332,11 +336,10 @@ namespace объекта (`kubectl -n <ns> …`).
 Объекты независимы (свои копии, контроллер, ServiceAccount, имена) — в
 одном namespace или в разных; два объекта с одним именем в разных
 namespace не мешают друг другу (на уровне кластера — только субъект
-`<namespace>/egress-controller-<имя>` в привязке чтения нод). Ограничения:
-имена производных объектов не должны совпадать с чужими (тогда
-`OwnedByOther`, ничего не трогается); объект, принявший прежнюю установку
-с широким селектором (`app.kubernetes.io/name: egress`), должен быть в
-своём namespace один.
+`<namespace>/watari-controller-<имя>` в привязке чтения нод). Ограничения:
+имена производных объектов не должны совпадать с чужими или ничьими,
+например с объектами файловой установки (тогда `OwnedByOther`, ничего не
+трогается).
 
 **Кластер мест peers.** Контроллер считает своими все места своего
 кластера у агента: незнакомые удаляет (через `peers.orphanAfter`), а при
@@ -401,21 +404,14 @@ namespace не мешают друг другу (на уровне класте�
   появляется хэш; `clusterName` и `<id>` сохраняются всегда
   (`a-very-long-namespace-na-1b2c3d-3fa9c1`).
 
-**Существующая установка сохраняет своё значение.** До 1.8.0 значением по
-умолчанию было `<namespace>-<имя>` (`watari-watari`, `team-a-watari`).
-Объект, у которого в `status.peers.cluster` уже стоит это значение,
-сохраняет его после обновления и после каждого перезапуска оператора — у
-агентов ничего не меняется, делать ничего не нужно. То же — со значением,
-выданным без идентификатора, если право читать его появилось позже, и со
-значением с идентификатором, если это право позже отняли. Новое
-значение по умолчанию получают только объекты, которым кластер выдаётся
-впервые. Значение меняется, когда вы об этом просите: через
-`spec.peers.cluster` или через `clusterName` (тогда каждое значение по
-умолчанию становится `<clusterName>-<основа>`, заодно уходит удвоенное имя:
-`watari-watari` превращается в `east-watari`) — в обоих случаях по порядку
-из «Задать `clusterName` на работающей установке» ниже. Чтобы перевести
-объект с прежнего значения по умолчанию на новое, не называя кластер,
-запишите новое значение в `spec.peers.cluster` по тому же порядку.
+**Работающий объект сохраняет своё значение.** Значение, выданное без
+идентификатора, остаётся, если право читать его появилось позже, а значение
+с идентификатором — если это право позже отняли: значение в
+`status.peers.cluster` не меняется под работающим контроллером. Значение
+меняется, когда вы об этом просите: через `spec.peers.cluster` или через
+`clusterName` (тогда каждое значение по умолчанию становится
+`<clusterName>-<основа>`) — в обоих случаях по порядку из «Задать
+`clusterName` на работающей установке» ниже.
 
 ### Несколько кластеров Kubernetes на одном VPN-сервере
 
@@ -430,13 +426,12 @@ Kubernetes не видит, поэтому различаться должны �
 - если ничего не задано, они уже различаются: значение по умолчанию
   заканчивается идентификатором кластера Kubernetes (`watari-3fa9c1` здесь,
   `watari-0b77e4` там; [Кластер мест peers](#несколько-объектов)). Не так в
-  трёх случаях: объекты, сохранившие значение по умолчанию выпусков до 1.8.0
-  (`watari-watari` и там, и там); оператор, которому нельзя читать
+  двух случаях: оператор, которому нельзя читать
   идентификатор (`watch.mode: own` или `list` с `controllerNodeAccess:
   false`); явные `spec.peers.cluster`, выбранные одинаковыми;
 - чтобы значения читались, дайте каждому оператору имя его кластера
   Kubernetes: значение чарта `clusterName` (флаг `-cluster-name`, переменная
-  `EGRESS_CLUSTER_NAME`; `[a-z0-9-]{1,20}`, с другим значением оператор не
+  `WATARI_CLUSTER_NAME`; `[a-z0-9-]{1,20}`, с другим значением оператор не
   запускается). Значение по умолчанию становится `<clusterName>-<имя>` —
   `east-watari` и `west-watari` (`<clusterName>-<namespace>-<имя>`, если
   namespace назван не так, как объект) — строчные буквы, точки в дефисы,
@@ -521,9 +516,8 @@ clients:
 ```
 
 **Задать `clusterName` на работающей установке** — значит поменять желаемый
-кластер мест каждого объекта без `spec.peers.cluster`, включая те, что
-сохранили значение по умолчанию прежнего выпуска (`watari-watari` становится
-`east-watari`, `watari-3fa9c1` — тоже `east-watari`): для оператора это то
+кластер мест каждого объекта без `spec.peers.cluster` (`watari-3fa9c1`
+становится `east-watari`): для оператора это то
 же, что правка `spec.peers.cluster` каждого из них (та же проверка
 конфликта, контроллер получает новый кластер в конфиге и перезапускается,
 `status.peers.cluster` меняется следом; объект, удаляемый в это время,
@@ -568,29 +562,23 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 веб-интерфейса одного объекта. Объекты `Egress` чарт **не** создаёт.
 `values.schema.json` проверяет значения: опечатка в ключе — ошибка.
 
-Проект переименован в watari, а идентификаторы намеренно сохранили слово
-`egress`: тип `Egress`, метки (`app.kubernetes.io/name: egress-operator`,
-`egress`, `egress-controller`), метрики (`egress_operator_*`,
-`egress_controller_*`) и переменные окружения (`EGRESS_*`).
-
 | Значение | По умолчанию | Что |
 |---|---|---|
 | `global.imageRegistry` | `""` | адрес реестра, который заменяет реестр в `image.repository` (`registry.example.com/watari` → `<imageRegistry>/watari`); важнее реестра, записанного в `image.repository`. Для родительского чарта или зеркала |
 | `global.imagePullSecrets` | `[]` | ставятся перед `imagePullSecrets`, повторы убираются; элементы — `{name: …}` или имена |
 | `image.repository`, `tag`, `digest`, `pullPolicy` | образ выпуска, appVersion | образ оператора (он же — контроллера и копий по умолчанию). В исходниках адрес — заглушка `registry.example.com/watari`; конвейер выпуска записывает в опубликованный чарт образ выпуска, так что у опубликованного чарта значение по умолчанию — `ghcr.io/ifzenelse-team/watari`. При установке из исходников образ называют явно (`--set image.repository=…`) |
 | `imagePullSecrets` | `[]` | секреты для образа подов оператора (поды объекта берут `spec.imagePullSecrets`) |
-| `nameOverride`, `fullnameOverride` | `""` | основа имён объектов: по умолчанию имя релиза, если в нём есть `watari` или `egress`, иначе `<релиз>-egress`; объекты называются `<основа>-operator…`. `nameOverride` заменяет слово `egress` в этом правиле, `fullnameOverride` — основу целиком |
+| `nameOverride`, `fullnameOverride` | `""` | основа имён объектов: по умолчанию имя релиза, если в нём есть `watari`, иначе `<релиз>-watari`; объекты называются `<основа>-operator…`. `nameOverride` заменяет слово `watari` в этом правиле, `fullnameOverride` — основу целиком |
 | `commonLabels` | `{}` | метки на всех объектах чарта (не в селекторах подов) |
 | `replicaCount` | `2` | |
 | `crds.enabled`, `crds.keep` | `true`, `true` | ставить CRD чартом; не удалять при `helm uninstall` |
 | `watch.mode` | `all` | `all` — объекты Egress во всех namespace; `own` — только namespace релиза; `list` — namespace из `watch.namespaces` ([Раскладка и режимы наблюдения](#раскладка-и-режимы-наблюдения)) |
 | `watch.namespaces` | `[]` | для `list`: namespace (должны существовать; namespace релиза сам не добавляется). В остальных режимах не действует: об этом предупреждает текст после установки |
-| `clusterWide` | — | убран в 1.7.0: значение, которое расходится с `watch.mode`, роняет установку с объяснением (`true` → `watch.mode: all`, он по умолчанию; `false` → `watch.mode: own`); совпадающее не учитывается |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<основа>-operator` | `create: false` — взять существующий `serviceAccount.name` (тогда он обязателен); роли чарт привязывает к нему в любом случае |
 | `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
-| `allowUnsafeSecurityContext` | `false` | `true` (`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
-| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`EGRESS_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<имя>` (`<clusterName>-<namespace>-<имя>`, если namespace назван не так, как объект) вместо `<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
+| `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
+| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<имя>` (`<clusterName>-<namespace>-<имя>`, если namespace назван не так, как объект) вместо `<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
 | `lang`, `logLevel` | `en`, `info` | язык оператора (условия, события, `status.message`) и `spec.language` по умолчанию для объектов, где он не задан |
 | `extraArgs`, `extraEnv` | `[]` | дополнительные флаги `watari operator` (например `-resync=30s`) и переменные окружения его контейнера |
 | `resources` | 10m/32Mi, предел 128Mi | `requests` и `limits` с `cpu`, `memory`, `ephemeral-storage` |
@@ -604,7 +592,6 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | три правила: вердикт, выпуск ждёт подтверждения, оператор без ведущей копии |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy подов оператора |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicy для контроллеров копий и оператора ([Политики допуска](#политики-допуска-необязательно)) |
-| `egress.*` | — | убрано в 1.8.0: `egress.create: true` или непустой `egress.spec` роняют установку с объяснением; остальное в блоке (прежние значения по умолчанию, которые переносит `--reuse-values`) не учитывается. Чарт больше не создаёт объект Egress (см. ниже) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | выключен | то же через Gateway API; `egressName`, `egressNamespace` и `parentRefs` обязательны (TLS — у слушателя Gateway) |
 
@@ -616,19 +603,12 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 каскадом, их копии). Кто ведёт CRD сам (GitOps, `kubectl apply -f
 deploy/crd/egresses.yaml`) — `crds.enabled: false`.
 
-**Чарт не создаёт объекты Egress.** До 1.8.0 `egress.create` отдавал объект
-из значений. CRD — шаблон того же релиза, поэтому Helm проверял объект
-раньше, чем появлялся CRD, и первая установка падала с `no matches for kind
-"Egress"`; а `helm uninstall` удалял объект вместе с оператором, который уже
-не мог освободить его места, и финализатор зависал. Применяйте объект
-отдельно: `kubectl apply` или единица GitOps, зависящая от релиза
-([GitOps](#gitops)). Если объект создал ваш релиз, сохраните его при
-обновлении:
-
-```sh
-kubectl -n <ns> annotate egress <имя> helm.sh/resource-policy=keep
-# затем уберите egress.* из значений и обновитесь: Helm оставит объект на месте
-```
+**Чарт не создаёт объекты Egress.** CRD — шаблон того же релиза, поэтому
+Helm проверял бы такой объект раньше, чем появится CRD (первая установка
+падала бы с `no matches for kind "Egress"`), а `helm uninstall` удалял бы
+объект вместе с оператором, который уже не смог бы освободить его места.
+Применяйте объект отдельно: `kubectl apply` или единица GitOps, зависящая от
+релиза ([GitOps](#gitops)).
 
 **Публикация.** На теге `vX.Y.Z` конвейер выпуска упаковывает чарт
 (версия и appVersion — из тега, образ по умолчанию и сведения для Artifact
@@ -710,25 +690,13 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <нов
 ```
 
 **Какие значения.** Передайте свои значения снова (`-f values.yaml`, как
-это делает GitOps) или пусть Helm возьмёт значения выпуска:
-
-- `--reset-then-reuse-values` (Helm ≥ 3.14), **рекомендуется**: значения по
-  умолчанию нового чарта плюс то, что вы задали раньше. Изменённое значение
-  по умолчанию доходит до выпуска.
-- `--reuse-values` тоже работает: тогда Helm отрисовывает новый чарт со
-  значениями чарта, которым выпуск ставили, *вместе с его значениями по
-  умолчанию*. Чарт дополняет значения, которых в том чарте не было, их
-  значениями по умолчанию и не учитывает остатки, которые ничего не просят
-  (блок `egress` из значений по умолчанию до 1.8.0, `clusterWide`, который
-  совпадает с `watch.mode`), так что обновление с 1.7.0 или с кандидата
-  1.8.0 даёт те же объекты. Но изменённое значение по умолчанию остаётся
-  прежним (например, `uiIngress.host`, до 1.8.0 — `egress.example.com`).
-
-В обоих случаях обновление падает с объяснением, когда сохранённое значение
-просит того, чего чарт больше не делает: `egress.create: true` или
-`egress.spec` (см. выше «Чарт не создаёт объекты Egress»), `clusterWide`,
-который расходится с `watch.mode`, `uiIngress` или `uiHTTPRoute` без
-значений, обязательных с 1.8.0.
+это делает GitOps) или пусть Helm возьмёт значения выпуска с
+`--reset-then-reuse-values` (Helm ≥ 3.14): значения по умолчанию нового
+чарта плюс то, что вы задали раньше. Не пользуйтесь `--reuse-values`: тогда
+Helm отрисовывает новый чарт со значениями по умолчанию чарта, которым
+выпуск ставили, так что значения, добавленного в новом чарте, нет, а
+изменённое значение по умолчанию остаётся прежним. Сохранённое значение,
+которого новый чарт не знает, роняет обновление (`values.schema.json`).
 
 Что происходит, по порядку:
 
@@ -775,9 +743,9 @@ kubectl annotate crd egresses.watari.ifzenelse.space --overwrite \
   meta.helm.sh/release-name=<новый релиз> meta.helm.sh/release-namespace=<новый namespace>
 ```
 
-Полный порядок — что остаётся и что проверять — в разделе
-[Переезд оператора в свой namespace](#переезд-оператора-в-свой-namespace).
-Новое имя релиза переименовывает роли уровня кластера
+Затем удалите старый релиз (`helm uninstall` оставляет CRD, объекты Egress
+и всё, что оператор для них создал: их владелец — объект) и поставьте новый
+с теми же значениями. Новое имя релиза переименовывает роли уровня кластера
 ([Имена и несколько релизов](#имена-и-несколько-релизов)): контроллеры
 существующих объектов останутся без прав, пока роль со старым именем не
 появится снова, поэтому при наличии объектов сохраняйте имя (или задайте
@@ -975,12 +943,12 @@ spec:
 |---|---|---|
 | `egresses` | get, list, watch, patch | объекты; финализатор (merge patch) |
 | `egresses/status`, `egresses/finalizers` | update | status; финализатор (нужен для ownerReferences с blockOwnerDeletion) |
-| `configmaps` | get, create, patch, update, delete | конфигурации копий и контроллера. delete — конфигурации прежней версии оператора, когда их не читает ни один под (только свои: проверяется владелец) |
-| `services`, `networkpolicies` | get, create, patch, update, delete | delete — Service интерфейса и NetworkPolicy, когда их выключили (только свои: проверяется владелец) |
-| `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch, update | копии, контроллер, PDB. `update` (PUT) — только при приёме объекта прежней установки (замена целиком); остальное — server-side apply (`patch`). Удалять не может: убирает сборщик мусора |
+| `configmaps` | get, create, patch, delete | конфигурации копий и контроллера. delete — конфигурации прежней версии оператора, когда их не читает ни один под (только свои: проверяется владелец) |
+| `services`, `networkpolicies` | get, create, patch, delete | delete — Service интерфейса и NetworkPolicy, когда их выключили (только свои: проверяется владелец) |
+| `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch | копии, контроллер, PDB, всё через server-side apply (`patch`); `update` нет. Удалять не может: убирает сборщик мусора |
 | `secrets` | **create** | только создать: клиентскую пару peers и ключ сессий интерфейса. Читать секреты оператор не может — отпечаток пары сообщает контроллер |
 | `events` | create | события по объектам |
-| `serviceaccounts` | get, create | ServiceAccount контроллера `egress-controller-<имя>` (владелец — Egress) |
+| `serviceaccounts` | get, create | ServiceAccount контроллера `watari-controller-<имя>` (владелец — Egress) |
 | `rolebindings` | get, create | его RoleBinding к роли контроллера. Ни update, ни delete: существующая привязка не меняется |
 | `clusterroles` (`all`) / `roles` (`own`, `list`) | **bind** по имени | привязывать можно только роль контроллера `<релиз>-operator-controller`: привязку к любой другой роли, прав которой у оператора нет, API-сервер отклонит (проверка повышения прав RBAC) |
 
@@ -1023,7 +991,7 @@ Egress), поэтому `resourceNames` невозможен ни для чег�
 даже не знает); RBAC не смотрит на метки, владельцев и содержимое объектов.
 Права на CRD оператору не нужны — CRD ставит чарт.
 
-### Контроллер копий (ServiceAccount `egress-controller-<имя>`, по одному на Egress)
+### Контроллер копий (ServiceAccount `watari-controller-<имя>`, по одному на Egress)
 
 Его создаёт оператор в namespace объекта вместе с RoleBinding к роли
 контроллера `<релиз>-operator-controller` (ClusterRole в режиме `all`,
@@ -1080,7 +1048,7 @@ namespace — **равносильно администрированию это
 как были). Администратор кластера снимает этот отказ для всего оператора
 значением чарта `allowUnsafeSecurityContext: true` (флаг оператора
 `-allow-unsafe-security-context`, переменная
-`EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT`); тогда право писать Egress — это
+`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`); тогда право писать Egress — это
 доступ уровня ноды. Проверка не смотрит на `runAsUser`, `runAsNonRoot` и на
 контекст, в котором `allowPrivilegeEscalation` просто не указан: это
 обеспечивает **Pod Security Admission** — пометьте namespace с объектами
@@ -1168,7 +1136,7 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   только в namespace с этой меткой (пометьте namespace с объектами Egress —
   тогда украденный токен не дотянется ни до какого другого). Всё, что он
   создаёт, меняет или удаляет, должно нести `app.kubernetes.io/managed-by:
-  egress-operator` и управляющего владельца Egress (объект с
+  watari-operator` и управляющего владельца Egress (объект с
   несуществующим владельцем к тому же за секунды удалит сборщик мусора). Шаблоны
   подов: без `hostNetwork`/`hostPID`/`hostIPC`, без томов `hostPath`, без
   привилегированных и init-контейнеров, без `allowPrivilegeEscalation: true`,
@@ -1176,13 +1144,13 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   профилей seccomp и AppArmor `Unconfined` (поэтому при включённых политиках
   такой `spec.copies.securityContext` отклоняется, даже если оператор
   запущен с `allowUnsafeSecurityContext`); Deployment контроллера — только под
-  своим ServiceAccount `egress-controller-<имя>`; StatefulSet копий — без
+  своим ServiceAccount `watari-controller-<имя>`; StatefulSet копий — без
   токена ServiceAccount. Secret — только `kubernetes.io/tls` и `Opaque` (не
-  токены ServiceAccount). RoleBinding — только `egress-controller-<x>`,
+  токены ServiceAccount). RoleBinding — только `watari-controller-<x>`,
   привязывающий ServiceAccount с тем же именем из того же namespace к роли
   контроллера.
-- **Контроллер копий** (ServiceAccount с именем `egress-controller-*` и
-  `egress-controller` файловой установки): только DaemonSet копий
+- **Контроллер копий** (ServiceAccount с именем `watari-controller-*` и
+  `watari-controller` файловой установки): только DaemonSet копий
   (аннотация владельца, метка набора, имя `*-node`), и шаблон их пода
   подчинён тем же правилам, что шаблоны подов оператора выше, и без токена
   ServiceAccount (`automountServiceAccountToken: false`, без своего
@@ -1197,7 +1165,7 @@ Egress» (`parameterNotFoundAction: Deny`) отклоняла бы запрос�
 namespace (без `namespaceLabel` — в любом, кроме запрещённых) украденный
 токен оператора всё ещё может запустить непривилегированный под (ненадолго,
 пока его не уберёт сборщик мусора, если у него нет настоящего владельца
-Egress) под ServiceAccount с именем `egress-controller-…`, с любым образом и
+Egress) под ServiceAccount с именем `watari-controller-…`, с любым образом и
 любым Secret этого namespace, а также менять и удалять объекты egress там.
 Украденный токен контроллера всё ещё может запустить непривилегированный
 под без токена ServiceAccount на каждой ноде, до которой дотянется его
@@ -1319,9 +1287,16 @@ Egress, потом namespace) (пока оператор работает; бе�
 
 **Что смотреть:** `kubectl get egress`, `kubectl describe egress X`
 (условия и события), `status.controller.pollError`; журнал оператора
-(JSON); метрики оператора `egress_operator_reconciles_total{result}`,
-`egress_operator_egresses`, `egress_operator_leader` и всё, что отдают
+(JSON); метрики оператора `watari_operator_reconciles_total{result}`,
+`watari_operator_egresses`, `watari_operator_leader` и всё, что отдают
 контроллер и копии (ниже).
+Под-клиент может получить отказ в первую секунду своей жизни. Некоторые CNI
+(например, k3s и k3d с kube-router) пропускают новый под через NetworkPolicy
+только после того, как их контроллер политик узнал адрес пода, а это
+занимает около секунды. Разовый клиент, который подключается сразу после
+запуска, получает `connection refused`; хватит повтора
+(`curl --retry-connrefused`) или задержки готовности, а долгоживущий клиент
+этого не замечает.
 Если в кластере есть другой CRD вида `Egress` (во множественном числе
 `egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea,
 `kubectl` может понять `egress` как его: тогда пишите в командах этого
@@ -1363,8 +1338,8 @@ spec:
   `prometheus.io/port: "9090"` оттуда нужно убрать;
 - Prometheus Operator: значение чарта `metrics.podMonitor.enabled: true`
   создаёт один PodMonitor для контроллеров и копий всех объектов (поды с
-  метками `app.kubernetes.io/managed-by: egress-operator`,
-  `app.kubernetes.io/name` `egress` или `egress-controller` и портом с именем
+  метками `app.kubernetes.io/managed-by: watari-operator`,
+  `app.kubernetes.io/name` `watari` или `watari-controller` и портом с именем
   `metrics`; все namespace при `watch.mode: all`, иначе наблюдаемые). Имя
   объекта становится меткой цели `app_kubernetes_io_instance`. Задайте тогда
   в объектах `podAnnotations: false`, чтобы поды не опрашивались дважды, и
@@ -1378,7 +1353,7 @@ spec:
     - job_name: watari                    # контроллеры и копии объектов Egress
       kubernetes_sd_configs: [{role: pod}]
       relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: egress-operator}
+        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: watari-operator}
         - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
         - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
         - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
@@ -1386,20 +1361,18 @@ spec:
     - job_name: watari-operator           # метрики самого оператора (порт 9090 его подов)
       kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
       relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: egress-operator}
+        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: watari-operator}
         - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
         - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
         - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
   ```
 
 Имена метрик — `docs/reference.ru.md` («Служебный порт», «Прочее»).
-Метрики самого оператора (`egress_operator_reconciles_total{result}`,
-`egress_operator_egresses`, `egress_operator_leader`) — другая ручка, порт
+Метрики самого оператора (`watari_operator_reconciles_total{result}`,
+`watari_operator_egresses`, `watari_operator_leader`) — другая ручка, порт
 9090 подов оператора; её настраивает чарт: `metrics.serviceMonitor`
 (ServiceMonitor; `namespace`, `interval`, `scrapeTimeout`, `labels`,
-`relabelings`, `metricRelabelings`) и `networkPolicy.metricsFrom`. Имена
-метрик сохранили слово `egress` после переименования проекта, так что
-панели и правила, написанные под них, продолжают работать.
+`relabelings`, `metricRelabelings`) и `networkPolicy.metricsFrom`.
 
 **Правила Prometheus.** `metrics.prometheusRule.enabled: true` создаёт
 PrometheusRule с минимальным набором правил (те же выражения годятся для обычного
@@ -1408,14 +1381,14 @@ PrometheusRule с минимальным набором правил (те же 
 
 | Правило | Выражение | Срабатывает через |
 |---|---|---|
-| `WatariEgressVerdict` | `max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2` (2 — critical, 3 — unknown) | `for.verdict`, 5 минут |
-| `WatariRolloutWaitingPromotion` | `max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1` | `for.promotion`, 1 час |
-| `WatariOperatorNoLeader` | `(sum(egress_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1` | `for.leader`, 5 минут |
+| `WatariEgressVerdict` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2` (2 — critical, 3 — unknown) | `for.verdict`, 5 минут |
+| `WatariRolloutWaitingPromotion` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1` | `for.promotion`, 1 час |
+| `WatariOperatorNoLeader` | `(sum(watari_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1` | `for.leader`, 5 минут |
 
 Первым двум нужны метрики контроллеров копий (`spec.metrics.enabled` в
 объекте и опрос подов); контроллер, который не опрашивается вовсе, не даёт
 ни рядов, ни срабатывания, поэтому добавьте и
-`absent(egress_controller_verdict)`, если объект должен быть в каждом
+`absent(watari_controller_verdict)`, если объект должен быть в каждом
 кластере. Третьему нужны метрики оператора; без ведущей копии никто не
 приводит объекты к `spec`, а прокси при этом работают.
 
@@ -1455,12 +1428,11 @@ Deployment сообщает, что все копии контроллера н�
 — когда то же сообщает StatefulSet, а контроллер, опрошенный в той же
 сверке, сообщает, что все копии (поды и StatefulSet, и DaemonSet) на текущем
 шаблоне пода и нет ни выпуска, ни планового изменения. Без этих
-подтверждений они остаются. С ConfigMap `X-config` и `X-controller-config`,
-которые писали операторы до 1.8.0, поступают так же; ConfigMap, не
-принадлежащий объекту Egress, не удаляется никогда.
+подтверждений они остаются. ConfigMap, не принадлежащий объекту Egress, не
+удаляется никогда.
 
-**2. Программа не падает от ключа, которого не знает.** С 1.8.0 работающие
-копия и контроллер пропускают ключи конфигурации, которых их версия не
+**2. Программа не падает от ключа, которого не знает.** Работающие копия и
+контроллер пропускают ключи конфигурации, которых их версия не
 знает, и применяют остальное — с предупреждением в журнале и в `/status`
 (замечание `config_unknown_keys`; `docs/reference.ru.md`, «Конфигурация»).
 `-check`, `-check-config` и `controller -check` остаются строгими. Это
@@ -1474,8 +1446,7 @@ Deployment сообщает, что все копии контроллера н�
 |---|---|---|
 | оператор N, контроллер N−1 | выкатка Deployment | старые копии контроллера читают конфигурацию своего поколения |
 | оператор N и контроллер N, копии N−1 | весь выпуск версии, включая ожидание подтверждения | старые копии читают конфигурацию своего поколения; в контракт контроллера с копиями (`/status`, `PUT /v1/tunnels/…`) поля только добавляются |
-| оператор N, копии закреплены через `spec.image` на N−1 ≥ 1.8.0 | неограниченно | копии пропускают незнакомые ключи (`config_unknown_keys` их называет); то, что эти ключи включают, на таких копиях не работает |
-| оператор N, копии закреплены через `spec.image` на версии до 1.8.0 | не поддерживается | эти программы отвергают файл с неизвестным ключом: пробная копия не запускается, выпуск на ней останавливается; остальные копии работают на прежней конфигурации |
+| оператор N, копии закреплены через `spec.image` на более старой версии (1.8.0 или новее) | неограниченно | копии пропускают незнакомые ключи (`config_unknown_keys` их называет); то, что эти ключи включают, на таких копиях не работает |
 | оператор N−1 (`helm rollback`), поды N | пока не закончится выпуск обратно | те же правила зеркально, см. ниже |
 
 **Что делает обновление, по шагам**
@@ -1504,10 +1475,7 @@ Deployment сообщает, что все копии контроллера н�
 приведены к spec (generation N); копии, которые ещё не на целевой версии,
 работают с конфигурацией, написанной для их версии: изменения spec дойдут до
 них, когда выпуск версии их заменит (см. status.rollout)» (и то же про копии
-контроллера, пока выкатывается Deployment). До 1.8.0 такое изменение
-писалось в один общий ConfigMap; старые копии отвергали перечитывание, если
-в нём появлялся незнакомый им ключ, и падали в цикле, если их контейнер
-перезапускался. То, что не входит в файл конфигурации копий, не
+контроллера, пока выкатывается Deployment). То, что не входит в файл конфигурации копий, не
 замораживается: контроллер заменяется за минуту, так что `spec.rollout`,
 `spec.copies`, `spec.controller`, агенты серверов, а также Service, PDB и
 NetworkPolicy следуют за `spec` сразу. Если изменение должно дойти до всех
@@ -1518,153 +1486,13 @@ NetworkPolicy следуют за `spec` сразу. Если изменение
 *своего* поколения (под прежними именами; если они были удалены — заново) и
 применяет свои шаблоны; поды более новой версии держат ConfigMap более
 нового поколения, пока контроллер не вернёт их назад (копии возвращаются тем
-же порядком, без ворот), после чего этот ConfigMap удаляется. Откат на
-оператор старше 1.8.0 для подов проходит так же — он пишет `X-config` и
-`X-controller-config` и направляет на них шаблоны, — но про ConfigMap
-поколений нового оператора он не знает и оставляет их; они малы,
-принадлежат объекту Egress (удалятся вместе с ним) и будут подхвачены
-следующим обновлением. Вернуть только копии (прежний `spec.image.tag` при
+же порядком, без ворот), после чего этот ConfigMap удаляется. Вернуть только копии (прежний `spec.image.tag` при
 том же операторе) — обычный выпуск в пределах одного поколения.
 
-**Что не защищено.** Операторы до 1.8.0-rc.7 включительно пишут один общий
-ConfigMap, а программы до 1.8.0-rc.7 включительно строгие, поэтому всё, что
-происходит *под таким оператором*, осталось как было: обновление 1.7.x → один
-из кандидатов 1.8.0 переписывает конфигурацию работающих подов 1.7.x ключами
-`scaling.setting_names` и `rollout.promote_source` (старый контроллер
-отвергает перечитывание и падает в цикле, если перезапустится раньше, чем
-выкатится его Deployment), а если включить `spec.metrics.enabled`, пока
-копии 1.7.x ждут подтверждения, — ещё и `listen.metrics`. Обновление с любой
-из этих версий до 1.8.0 защищено: обновление проводит уже новый оператор, а
-он не трогает ConfigMap, которые читают старые поды (для версий с прежней
-группой API — после переезда, описанного в разделе
-[Смена группы API и имени проекта](#смена-группы-api-и-имени-проекта):
-перепривязанные ConfigMap и есть «прежние»). Ещё два случая держатся только
-на правиле 2 и потому требуют программ ≥ 1.8.0: тег образа, который
-перезаписали и скачали под тем же именем с той же версией сборки
-(пользуйтесь неизменяемыми тегами или дайджестами), и копии, закреплённые
-на более старом образе.
-
-## Переезд оператора в свой namespace
-
-До 1.7.0 по умолчанию оператор стоял в одном namespace со своим объектом
-Egress (`clusterWide: false`). Перевод такой установки на раскладку по
-умолчанию не пересоздаёт копии и места и не прерывает выход: копии и
-контроллер от оператора не зависят (контроллер сам держит свои места у
-агентов; оператор лишь применяет объекты и пишет status). Проверено
-сквозным прогоном (`hack/e2e/layout.sh`: оператор 1.7.0-rc.1 рядом со своим
-объектом переезжает в `egress-system` и обратно; непрерывные запросы через
-прокси — без отказов; тот же StatefulSet и те же поды копий; те же места).
-
-Порядок — для двух версий с одной группой API. Установке версии с другой
-группой (1.7.0-rc.1 — из таких) нужна ещё и миграция группы ([Смена группы
-API и имени проекта](#смена-группы-api-и-имени-проекта)): её объекты новый
-оператор не читает. Шаг сквозного прогона для такой пары версий
-пропускается.
-
-Обозначения: релиз `R` в namespace `N`, объект Egress `X` в `N`.
-
-0. **Закрепить образ копий**, если `spec.image` пуст, а новый чарт — более
-   новой версии: иначе копии следуют за образом оператора, и установка
-   нового оператора запустит обычный выпуск (пробная копия, затем ожидание
-   подтверждения) — это обновление версии, а не часть переезда. `kubectl -n N
-   patch egress X --type merge -p '{"spec":{"image":{"tag":"<текущий
-   тег>"}}}'` (текущий тег — `status.version`; прежний оператор построит тот
-   же шаблон, ничего не перезапустится). После переезда снять закрепление,
-   когда захотите обновить копии.
-1. **Проверить, что останется.** `helm uninstall` убирает только объекты
-   самого чарта: Deployment оператора, его ServiceAccount, Role и привязки,
-   ServiceAccount контроллера `R…-controller` из чарта и объекты чтения нод.
-   CRD остаётся (`crds.keep: true`, аннотация `helm.sh/resource-policy:
-   keep` на нём), объекты Egress остаются (релиз чарта до 1.8.0, создавший
-   их через `egress.create`, их удалит: сначала поставьте на такой объект
-   аннотацию `helm.sh/resource-policy=keep`), остаётся и всё, что
-   создал оператор (их владелец — Egress, а не релиз). Проверка:
-   `kubectl get crd egresses.<группа> -o jsonpath='{.metadata.annotations}'`
-   (есть `"helm.sh/resource-policy":"keep"`),
-   `helm -n N get manifest R | grep -c 'kind: Egress$'` (0).
-2. **Удалить старый релиз:** `helm -n N uninstall R`. Проверка: `kubectl -n
-   N get egress X` (на месте, вердикт тот же), `kubectl -n N get sts,deploy`
-   (копии и контроллер работают). С этого момента до шага 4 объект никто не
-   сверяет: контроллер работает, но теряет права в Kubernetes (ServiceAccount
-   чарта удалён) — число копий и выпуски ждут; сам выход не страдает.
-3. **Передать CRD новому релизу.** Helm не ставит объект с аннотациями
-   чужого релиза:
-   `kubectl annotate crd egresses.<группа> meta.helm.sh/release-name=R2
-   meta.helm.sh/release-namespace=watari-system --overwrite` (R2 — имя
-   нового релиза, например `watari`; можно оставить `R`).
-4. **Поставить оператор в свой namespace:** `helm install R2 … -n
-   watari-system --create-namespace` с прежними значениями, кроме убранного
-   `clusterWide`; Secret для загрузки образа оператора (`imagePullSecrets`)
-   должен быть в `watari-system`. Проверка в течение минуты: `kubectl -n N
-   get egress X` — `Reconciled=True`, вердикт ok; `status.controller.pollError`
-   пуст (оператор достаёт до контроллера через обновлённую NetworkPolicy);
-   `kubectl -n N get deploy X-controller -o
-   jsonpath='{.spec.template.spec.serviceAccountName}'` — `egress-controller-X`
-   (контроллер один раз перезапускается, по одному поду); uid StatefulSet и
-   поды копий те же, выпуска нет (`status.rollout.phase` остаётся `done`);
-   места у агентов те же; `kubectl get
-   clusterrolebinding R2-…-controller-nodes` содержит `N/egress-controller-X`.
-5. **Откат** (в любой момент): `helm -n watari-system uninstall R2`, вернуть
-   аннотации CRD (`meta.helm.sh/release-namespace=N`, прежнее имя релиза),
-   `helm install R` прежней версии в `N` с прежними значениями. Прежний
-   оператор забирает объект обратно (контроллер возвращается на
-   ServiceAccount чарта); ServiceAccount и RoleBinding `egress-controller-X`
-   остаются без дела до удаления объекта. Проверено тем же шагом прогона.
-
-## Миграция с файловой установки
-
-Файловая установка (StatefulSet копий, ConfigMap, Deployment контроллера с
-конфигурацией из файла, Service, PDB) переводится на оператор **без
-пересоздания** StatefulSet, DaemonSet и мест на VPN-серверах: оператор
-принимает объекты с теми же именами («усыновляет»), сохраняя неизменяемые
-селекторы, а смену шаблона подов проводит обычным выпуском (пробная копия,
-ворота). Проверено сквозным прогоном (`hack/e2e/migrate.sh`): непрерывные
-запросы через прокси во время миграции — без отказов.
-
-Соответствие для `Egress` с именем `X` = имени StatefulSet копий (обычно
-`egress`): StatefulSet `X`, DaemonSet `X-node`, Deployment `X-controller`,
-Service `X`, `X-headless`, `X-controller`, `X-controller-headless`,
-`X-controller-ui`, PDB `X` и `X-controller`, NetworkPolicy `X-clients`.
-ConfigMap **не** принимаются: оператор пишет свои (`X-config-<пок>`,
-`X-controller-config-<пок>`,
-[Обновления и расхождение версий](#обновления-и-расхождение-версий)) и
-направляет на них шаблоны подов, так что поды прежней установки читают свои
-файлы, пока выпуск их не заменит. Прежние ConfigMap остаются нетронутыми;
-удалите их руками после шага 5.
-
-1. **Объекты прежней установки больше не применяет никто другой.** Если их
-   применяет GitOps — сначала запретить удаление (Flux: аннотация
-   `kustomize.toolkit.fluxcd.io/prune: disabled` на объектах или
-   приостановить Kustomization), затем убрать их из репозитория. Иначе
-   GitOps будет возвращать свои значения поверх оператора.
-2. **Оператор:** `helm install` в свой namespace (`watari-system`, следит
-   за всеми namespace) или `watch.mode: own` в namespace установки. Имена
-   объектов чарта (`<релиз>-operator…`) с прежними не совпадают.
-3. **Объект Egress** с тем же смыслом, что прежние ConfigMap: серверы,
-   режим и число копий, `peers.cluster` — прежний `accounts.cluster`,
-   `peers.clientSecretName` — прежний Secret клиентской пары (тот же
-   отпечаток у агентов), `rollout.promote: manual`. Проверка до применения:
-   `kubectl apply --dry-run=server`.
-4. **Применить.** Оператор принимает каждый объект без владельца (событие
-   `AdoptedObject`): заменяет его целиком желаемым (PUT с `resourceVersion`)
-   со сброшенным учётом владения полями — иначе поля прежнего менеджера,
-   которых оператор не задаёт (лишние тома шаблона, `minAvailable` рядом с
-   `maxUnavailable` у PDB), остались бы навсегда. Сохраняются неизменяемое и
-   чужое: селекторы, `spec.replicas` StatefulSet, адреса Service. Дальше —
-   обычный server-side apply. Контроллер копий перезапускается с новой
-   конфигурацией (Deployment, по одному поду). Шаблон подов копий изменился
-   → выпуск: одна пробная копия пересоздаётся, остальные работают.
-   Проверка: `status.rollout.phase: waiting_promotion`, вердикт `ok`, uid
-   StatefulSet и DaemonSet прежние, мест у агентов столько же.
-5. **Подтвердить** (`kubectl annotate … promote=<текущий тег>`) — остальные
-   копии по одной. Проверка: `ROLLOUT done`, `VERDICT ok`, у объектов —
-   `ownerReferences` на Egress.
-
-**Откат** до шага 5: удалить финализатор и объект с `--cascade=orphan`
-(`kubectl patch egress X --type merge -p '{"metadata":{"finalizers":null}}'`,
-`kubectl delete egress X --cascade=orphan`) — объекты остаются, снова
-применить прежние манифесты (вернётся прежний шаблон — контроллер вернёт
-пробную копию). После шага 5 — так же, шаблон вернётся прежним выпуском.
+**Чего не закрывает правило 1.** Два случая держатся только на правиле 2:
+тег образа, который перезаписали и скачали под тем же именем с той же
+версией сборки (пользуйтесь неизменяемыми тегами или дайджестами), и копии,
+закреплённые на более старом образе.
 
 ## Проектные решения
 
@@ -1706,9 +1534,10 @@ egress без оператора — **31 МБ и 169**; с оператором
 Kubernetes недоступен, а все действия ведущей идемпотентны или защищены
 `resourceVersion`.
 
-**Server-side apply с `force`**: оператор владеет полями, которые задаёт, и
-так же «усыновляет» объекты прежней установки; `spec.replicas` StatefulSet
-не применяет (иначе сбрасывал бы число копий, которое ведёт контроллер).
+**Server-side apply с `force`**: оператор владеет полями, которые задаёт;
+объект с тем же именем, не принадлежащий объекту Egress (созданный руками,
+другим инструментом или файловой установкой), он не забирает никогда
+(`OwnedByOther`). `spec.replicas` StatefulSet не применяет (иначе сбрасывал бы число копий, которое ведёт контроллер).
 
 **NetworkPolicy по умолчанию включена**: служебные порты копий и
 контроллера без аутентификации, и вся модель защиты ручки параметров копии
@@ -1730,7 +1559,7 @@ Kubernetes недоступен, а все действия ведущей ид�
 |---|---|---|
 | объект `Egress` | `spec.language` | язык оператора (чарт: `lang`) |
 | оповещения объекта | `spec.notifications.language` | `spec.language` |
-| оператор (условия, события, `status.message`) | чарт: `lang` → `EGRESS_LANG` | `en` |
+| оператор (условия, события, `status.message`) | чарт: `lang` → `WATARI_LANG` | `en` |
 | конфигурация копии | `language`; `notify.telegram.language` | `en`; язык копии |
 | конфигурация контроллера | `language`; `alert.language` | `en`; язык контроллера |
 
@@ -1738,8 +1567,8 @@ Kubernetes недоступен, а все действия ведущей ид�
 контроллера), а `spec.notifications.language` — в `notify.telegram.language`
 копий и `alert.language` контроллера.
 
-**Порядок выбора.** Службы (копия `egress`, `watari controller`, `egress
-operator`): флаг `-lang` → переменная `EGRESS_LANG` → `language` в
+**Порядок выбора.** Службы (копия `watari`, `watari controller`, `watari
+operator`): флаг `-lang` → переменная `WATARI_LANG` → `language` в
 конфигурации → `en`; локаль службы не учитывают. Разовые команды (`-check`,
 `-check-config`, `controller -check`, `keygen`, `fingerprint`,
 `ui-password`, `-notify-test`, справка): флаг → переменная → конфигурация
@@ -1747,7 +1576,7 @@ operator`): флаг `-lang` → переменная `EGRESS_LANG` → `languag
 HTTP (`/status`, `/check`, веб-интерфейс, `/v1/*`): параметр `?lang=en|ru` →
 заголовок `Accept-Language` → язык сервера; в ответе — `Content-Language` и
 `Vary: Accept-Language`. Веб-интерфейс: переключатель языка в шапке
-запоминается в cookie `egress_lang`; без него — `Accept-Language`, затем
+запоминается в cookie `watari_lang`; без него — `Accept-Language`, затем
 язык сервера; страница входа — по тому же правилу.
 
 **Тексты между процессами.** Копия передаёт тексты контроллеру (`/status`),
@@ -1784,45 +1613,9 @@ HTTP (`/status`, `/check`, веб-интерфейс, `/v1/*`): параметр
 generate ./...`, `examples/` (строка `apiVersion`) и эталоны чарта
 (`UPDATE=1 hack/chart-test.sh`). **До первой установки** — больше ничего.
 
-**После** — миграция, автоматической нет: оператор читает объекты только
-своей группы. Это касается установок предварительных версий до 1.8.0-rc.4
-включительно: у них была другая группа. С чем такой переезд имеет дело:
-
-- Объекты Egress старой группы для нового CRD не существуют: каждый объект
-  создаётся заново в новой группе с тем же именем, namespace и spec.
-  `spec.peers.cluster` задайте явно — прежним значением
-  `status.peers.cluster`: у нового объекта status пуст, без этого он получит
-  нынешнее значение по умолчанию, а с другим кластером — другие места.
-  Аннотация `<группа>/promote` переезжает на новый ключ.
-- Всё, что создал старый оператор, принадлежит старому объекту
-  (`ownerReferences` с его UID). Новый оператор такие объекты не трогает
-  (причина `OwnedByOther`), а сборщик мусора Kubernetes удалит их, как
-  только исчезнет старый объект. Поэтому **до** удаления старого объекта
-  `ownerReferences` всего, чем он владеет (StatefulSet, Deployment
-  контроллера, ConfigMap, Service, PDB, NetworkPolicy, ServiceAccount и
-  RoleBinding контроллера, Secret, созданные оператором), переводятся на
-  новый объект (`apiVersion` и `uid`).
-- Финализатор старого объекта освобождает места у агентов. Действует он
-  только руками старого оператора: сначала остановите старый оператор (и
-  поставьте старому объекту `deletion.releaseSlots: false`), затем снимите
-  финализатор вручную и удалите объект.
-- Селектор DaemonSet копий содержит `<группа>/copies` и неизменяем, а свой
-  DaemonSet контроллер узнаёт по аннотации `<группа>/owner`: DaemonSet
-  старой группы перенести нельзя. До переезда переведите объект в режим
-  `fixed` старым оператором, после — обратно в `daemonset` (оба
-  переключения выход не прерывают).
-- В шаблоне пода копий — метка `<группа>/egress` и anti-affinity по
-  `<группа>/copies`: шаблон нового оператора отличается, поэтому переезд
-  заканчивается обычным выпуском (пробная копия, затем подтверждение).
-- Пока существуют оба CRD, `kubectl get egress` неоднозначен (тот же kind,
-  множественное число и короткие имена): пишите `egresses.<группа>`.
-
-Порядок: старый оператор остановлен → новый CRD и оператор → новые объекты
-→ `ownerReferences` переведены → `Reconciled=True`, тот же UID StatefulSet,
-те же места → старые объекты (финализатор снят) и старый CRD удалены. Копии
-и контроллер всё это время работают: от оператора они не зависят. Порядок
-выведен из кода и целиком не прогонялся: сначала пройдите его на тестовой
-установке.
+**После** неё оператор новой группы не видит объектов старой, и миграции
+нет: поставьте новую версию с нуля (объекты старой группы удалите при
+работающем старом операторе, чтобы освободились их места).
 
 Путь модуля Go — `github.com/ifZenElse-team/watari` (адрес репозитория).
 Сменить его — это `go.mod`, импорты (`gofmt -r` или `sed`) и команды
@@ -1835,7 +1628,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 
 `hack/e2e-k3d.sh` — на чистом кластере k3d без внешних сервисов (кроме
 интернета для проб; k3s исполняет NetworkPolicy): собирает образ,
-`helm install` в `egress-system` (следит за всеми namespace, политики
+`helm install` в `watari-system` (следит за всеми namespace, политики
 допуска включены), поднимает VPN-сервер (контейнер
 `amneziavpn/amneziawg-go` в сети кластера, NAT) с настоящим агентом bannin
 внутри (режим pinned), создаёт объекты Egress в других namespace и
@@ -1843,7 +1636,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 
 | Шаг | Что доказано |
 |---|---|
-| `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `egress-system` (status доходит) и больше никого (под `egress-system` без метки оператора и клиентский под — отказ) |
+| `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `watari-system` (status доходит) и больше никого (под `watari-system` без метки оператора и клиентский под — отказ) |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
 | `rollout` | смена `spec.image.tag`: обновлена ровно одна (пробная) копия, `waiting_promotion`, в подсказке `-n e2e-a`; аннотация promote — остальные |
 | `daemonset` | fixed → daemonset: DaemonSet с владельцем Egress, копия на каждой ноде, StatefulSet 0; два объекта в режиме daemonset одновременно сохраняют свои места (`<кластер>/<нода>`, кластеры разные); обратно fixed |
@@ -1851,9 +1644,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 | `security` | `kubectl auth can-i` оператора и контроллера (таблица в [Правах](#права-и-модель-угроз); из namespace оператору можно только get `kube-system`); отказы политик допуска |
 | `delete` | удаление объекта: его места сняты (0), чужие на месте, все его объекты (с ServiceAccount и RoleBinding) убраны, его строка в привязке чтения нод убрана |
 | `nsdelete` | удаление namespace с работающим Egress внутри: namespace уходит (финализатор ждёт только 30 с, `SlotsReleaseAbandoned`), строка в привязке чтения нод убрана; места у агента остаются до истечения его аренды |
-| `migrate` | файловая установка (daemonset, контроллер по ConfigMap) в `e2e-legacy` принята оператором из `egress-system` без пересоздания StatefulSet/DaemonSet и мест; запросы через прокси во время миграции — без отказов |
 | `modes` | после удаления релиза на все namespace (CRD остаётся): `watch.mode: own` и `watch.mode: list` — объект в наблюдаемом namespace работает, вне — не тронут; права следуют режиму (`auth can-i`); идентификатор кластера в кластере мест по умолчанию есть и там (`controllerNodeAccess` включён в обоих) |
-| `layout` | оператор прежней версии (1.7.0-rc.1) рядом со своим объектом (образ копий закреплён, шаг 0) переезжает в `egress-system` и обратно ([Переезд оператора в свой namespace](#переезд-оператора-в-свой-namespace)): тот же StatefulSet и поды копий, те же места, непрерывные запросы без отказов, в том числе 60 с без оператора вовсе. **Пропускается** с объяснением, когда у `E2E_OLD_REF` другая группа API, чем у дерева (у 1.7.0-rc.1 по умолчанию — другая): объекты чужой группы оператор не читает, принимать ему нечего; чтобы шаг выполнился, задайте `E2E_OLD_REF` с нынешней группой |
 
 Нужны docker, k3d, kubectl, helm, git (и go — если не задан готовый
 бинарник агента `E2E_BANNIN_BIN`). Переменные — в начале скрипта;

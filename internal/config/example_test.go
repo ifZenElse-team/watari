@@ -23,7 +23,7 @@ func TestDeployExampleConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("example from deploy/k8s/configmap.yaml: %v", err)
 	}
-	if got := c.TunnelConfigPath(c.Upstreams[1], "egress-2"); got != "/etc/egress/tunnels/egress-2.vpn-2.conf" {
+	if got := c.TunnelConfigPath(c.Upstreams[1], "egress-2"); got != "/etc/watari/tunnels/egress-2.vpn-2.conf" {
 		t.Errorf("key path: %s", got)
 	}
 }

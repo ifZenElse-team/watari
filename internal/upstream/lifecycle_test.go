@@ -380,8 +380,8 @@ func TestTunnelStartsMetric(t *testing.T) {
 	p := newPool(t, b, settings(probeServer(t)), "a")
 	waitFor(t, "healthy", func() bool { return p.HealthyCount() == 1 })
 	// Labels in alphabetical order: result, upstream.
-	if got := metricValue(t, p, "egress_upstream_tunnel_starts_total", "ok", "a"); got != 1 {
-		t.Errorf("egress_upstream_tunnel_starts_total{result=ok} = %v", got)
+	if got := metricValue(t, p, "watari_upstream_tunnel_starts_total", "ok", "a"); got != 1 {
+		t.Errorf("watari_upstream_tunnel_starts_total{result=ok} = %v", got)
 	}
 }
 

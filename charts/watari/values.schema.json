@@ -64,7 +64,7 @@
       }
     },
     "imagePullSecrets": {"type": "array", "items": {"$ref": "#/definitions/pullSecret"}},
-    "nameOverride": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$", "description": "Replaces the word \"egress\" in the base of the object names."},
+    "nameOverride": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?)?$", "description": "Replaces the word \"watari\" in the base of the object names."},
     "fullnameOverride": {"type": "string", "pattern": "^([a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?)?$", "description": "Replaces the base of the object names."},
     "commonLabels": {"$ref": "#/definitions/stringMap", "description": "Labels added to every object of the chart."},
     "replicaCount": {"type": "integer", "minimum": 1, "maximum": 5},
@@ -77,8 +77,6 @@
         "namespaces": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/definitions/namespace"}}
       }
     },
-    "clusterWide": {"description": "Removed in 1.7.0 (use watch.mode); ignored when it agrees with watch.mode (true: all, false: own), otherwise the install fails with an explanation."},
-    "egress": {"description": "Removed in 1.8.0 (the chart does not create Egress objects); ignored (the defaults of an earlier chart under --reuse-values) unless create is true or spec is not empty, which fails the install with an explanation."},
     "serviceAccount": {
       "type": "object", "additionalProperties": false,
       "properties": {

@@ -38,7 +38,7 @@ func TestAccountsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := c.Accounts
-	if a.InstancePrefix != "egress" || a.Interval.D() != 30*time.Second || a.RenewInterval.D() != time.Hour ||
+	if a.InstancePrefix != "watari" || a.Interval.D() != 30*time.Second || a.RenewInterval.D() != time.Hour ||
 		a.OrphanAfter.D() != 30*time.Minute || a.ActiveHandshake.D() != 3*time.Minute || a.PendingGrace.D() != 2*time.Minute {
 		t.Fatalf("defaults: %+v", a)
 	}

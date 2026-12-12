@@ -3,7 +3,7 @@ package app
 // An integration test with a real AmneziaWG tunnel. It runs only locally,
 // when the path to a client config is set:
 //
-//	EGRESS_IT_CONFIG=/path/to/client.conf EGRESS_IT_EXPECT_IP=<exit address> \
+//	WATARI_IT_CONFIG=/path/to/client.conf WATARI_IT_EXPECT_IP=<exit address> \
 //	  go test -run Integration -v ./internal/app/
 //
 // One key cannot be used from two places at once: do not run the test in
@@ -47,11 +47,11 @@ func deadConf(t *testing.T, path string) {
 }
 
 func TestIntegrationRealTunnel(t *testing.T) {
-	real := os.Getenv("EGRESS_IT_CONFIG")
+	real := os.Getenv("WATARI_IT_CONFIG")
 	if real == "" {
-		t.Skip("EGRESS_IT_CONFIG is not set, integration test skipped")
+		t.Skip("WATARI_IT_CONFIG is not set, integration test skipped")
 	}
-	expectIP := os.Getenv("EGRESS_IT_EXPECT_IP") // empty: only checks that the answer is an address
+	expectIP := os.Getenv("WATARI_IT_EXPECT_IP") // empty: only checks that the answer is an address
 	dir := t.TempDir()
 	deadConf(t, filepath.Join(dir, "dead.conf"))
 	deadConf(t, filepath.Join(dir, "dead2.conf"))
@@ -79,7 +79,7 @@ log_level: debug
 
 	logBuf := &syncWriter{}
 	logOut := io.Writer(logBuf)
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		logOut = os.Stderr
 	}
 	a, err := New(Options{ConfigPath: cfgPath, LogOutput: logOut, Registry: prometheus.NewRegistry()})
@@ -159,8 +159,8 @@ log_level: debug
 	}
 
 	_, metrics := ta.get(t, "/metrics")
-	for _, want := range []string{`egress_upstream_healthy{upstream="main"} 1`, `egress_upstream_healthy{upstream="dead"} 0`,
-		`egress_proxy_connections_total{proxy="socks5",result="ok"}`, `egress_config_reloads_total{result="success",source="tunnel"}`} {
+	for _, want := range []string{`watari_upstream_healthy{upstream="main"} 1`, `watari_upstream_healthy{upstream="dead"} 0`,
+		`watari_proxy_connections_total{proxy="socks5",result="ok"}`, `watari_config_reloads_total{result="success",source="tunnel"}`} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("no %q in /metrics", want)
 		}

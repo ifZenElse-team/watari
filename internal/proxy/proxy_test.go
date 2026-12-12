@@ -33,7 +33,7 @@ import (
 )
 
 func quietLog() *slog.Logger {
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -234,7 +234,7 @@ func TestClientDenied(t *testing.T) {
 	if _, err := c.Read(make([]byte, 2)); err == nil {
 		t.Error("expected the connection to be closed")
 	}
-	if v := testutil.ToFloat64(counter(t, e.reg, "egress_proxy_connections_total", "http", "client_denied")); v != 1 {
+	if v := testutil.ToFloat64(counter(t, e.reg, "watari_proxy_connections_total", "http", "client_denied")); v != 1 {
 		t.Errorf("client_denied metric = %v", v)
 	}
 }
@@ -614,8 +614,8 @@ func TestSOCKS5AcceptTemporaryError(t *testing.T) {
 	if f := e.srv.Failure(); f != "" {
 		t.Errorf("a temporary error was taken for a failure: %s", f)
 	}
-	if v := testutil.ToFloat64(counter(t, e.reg, "egress_proxy_accept_errors_total", "socks5")); v != 5 {
-		t.Errorf("egress_proxy_accept_errors_total = %v, want 5", v)
+	if v := testutil.ToFloat64(counter(t, e.reg, "watari_proxy_accept_errors_total", "socks5")); v != 5 {
+		t.Errorf("watari_proxy_accept_errors_total = %v, want 5", v)
 	}
 }
 
@@ -789,7 +789,7 @@ func TestErrorLanguage(t *testing.T) {
 	}
 }
 
-// PolicyFrom takes the instance language from the config, EGRESS_LANG first.
+// PolicyFrom takes the instance language from the config, WATARI_LANG first.
 func TestPolicyFromLanguage(t *testing.T) {
 	t.Setenv(i18n.EnvVar, "")
 	c := &config.Config{Language: "ru"}
@@ -798,6 +798,6 @@ func TestPolicyFromLanguage(t *testing.T) {
 	}
 	t.Setenv(i18n.EnvVar, "en")
 	if l := proxy.PolicyFrom(c).Lang; l != i18n.EN {
-		t.Errorf("EGRESS_LANG=en over config ru: %q", l)
+		t.Errorf("WATARI_LANG=en over config ru: %q", l)
 	}
 }

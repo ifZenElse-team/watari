@@ -176,9 +176,9 @@ func TestManagedParamsHandler(t *testing.T) {
 		t.Fatal("rejected parameters restarted the tunnel")
 	}
 	_, metrics := ta.get(t, "/metrics")
-	for _, want := range []string{`egress_managed_params_total{result="applied",upstream="a"} 1`,
-		`egress_managed_params_total{result="rejected",upstream="a"} 2`, `egress_managed_params_total{result="stale",upstream="a"} 1`,
-		`egress_managed_waiting{upstream="a"} 0`} {
+	for _, want := range []string{`watari_managed_params_total{result="applied",upstream="a"} 1`,
+		`watari_managed_params_total{result="rejected",upstream="a"} 2`, `watari_managed_params_total{result="stale",upstream="a"} 1`,
+		`watari_managed_waiting{upstream="a"} 0`} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("no metric %s", want)
 		}

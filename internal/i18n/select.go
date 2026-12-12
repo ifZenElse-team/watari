@@ -10,7 +10,7 @@ import (
 
 // EnvVar is the environment variable that selects the language (overrides
 // the config file; the -lang flag overrides it).
-const EnvVar = "EGRESS_LANG"
+const EnvVar = "WATARI_LANG"
 
 // QueryParam is the HTTP query parameter that selects the response language
 // (overrides Accept-Language).
@@ -18,12 +18,12 @@ const QueryParam = "lang"
 
 // CookieName is the web UI cookie that remembers the language chosen with
 // the switch in the page header.
-const CookieName = "egress_lang"
+const CookieName = "watari_lang"
 
 // Sources is everything the language can come from, in priority order.
 type Sources struct {
 	Flag   string // -lang flag (highest priority)
-	Env    string // value of EGRESS_LANG
+	Env    string // value of WATARI_LANG
 	Config string // "language" in the config file (or spec.language)
 	// Locale is consulted only for one-off commands, never for services
 	// (instance, controller, operator): LC_ALL, then LC_MESSAGES, then LANG,
@@ -31,7 +31,7 @@ type Sources struct {
 	Locale func(string) string
 }
 
-// Resolve picks the language: flag, EGRESS_LANG, config, locale (if given),
+// Resolve picks the language: flag, WATARI_LANG, config, locale (if given),
 // English. Values that are not a supported language are skipped.
 func Resolve(s Sources) Lang {
 	for _, v := range []string{s.Flag, s.Env, s.Config} {
@@ -152,9 +152,9 @@ func SetHeaders(w http.ResponseWriter, l Lang, cookie bool) {
 }
 
 // ServiceLang is the language of a service (instance, controller, operator)
-// given the "language" value of its config: EGRESS_LANG, then the config,
+// given the "language" value of its config: WATARI_LANG, then the config,
 // then English. The -lang flag reaches it through the environment: the
-// command line sets EGRESS_LANG from -lang before starting the service, so
+// command line sets WATARI_LANG from -lang before starting the service, so
 // every component resolves the same way, also after a config reload. The
 // locale is deliberately not consulted for services.
 func ServiceLang(config string) Lang {

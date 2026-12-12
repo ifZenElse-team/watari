@@ -82,7 +82,7 @@ func (f *fakeInstance) setUpstreams(ups map[string]bool) {
 	healthy := 0
 	for _, n := range slices.Sorted(maps.Keys(ups)) {
 		ok := ups[n]
-		st := upstream.Status{Name: n, ConfigFile: "/etc/egress/tunnels/" + secretMarker + ".conf", Healthy: ok}
+		st := upstream.Status{Name: n, ConfigFile: "/etc/watari/tunnels/" + secretMarker + ".conf", Healthy: ok}
 		lat := 40.0 + float64(len(f.rep.Upstreams))*10
 		switch {
 		case ok:
@@ -220,7 +220,7 @@ func newCtlOpts(t *testing.T, cfgText string, o Options) *testCtl {
 	writeConfig(t, path, cfgText)
 	clk := newClock()
 	logOut := io.Discard
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		logOut = os.Stderr
 	}
 	if o.LogOutput != nil {

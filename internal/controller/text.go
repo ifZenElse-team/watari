@@ -56,7 +56,7 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 		l = lang[0]
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s egress: %s — %s\n", verdictIcon(r.Verdict), strings.ToUpper(r.Verdict), r.Reason)
+	fmt.Fprintf(&b, "%s watari: %s — %s\n", verdictIcon(r.Verdict), strings.ToUpper(r.Verdict), r.Reason)
 	s := r.Summary
 	vers := make([]string, 0, len(r.Versions))
 	for _, v := range r.Versions {

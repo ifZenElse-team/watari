@@ -356,7 +356,7 @@ func (r *replicaSync) fetch(ctx context.Context, addr string) (*ReplicaState, er
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "egress-controller/"+r.c.opt.Version)
+	req.Header.Set("User-Agent", "watari-controller/"+r.c.opt.Version)
 	resp, err := r.c.opt.Client.Do(req)
 	if err != nil {
 		return nil, shortErr(err)

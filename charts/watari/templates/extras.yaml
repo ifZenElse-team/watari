@@ -1,16 +1,15 @@
-{{- include "egress.fillValues" . -}}
 {{- if .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "egress.operator" . }}
+  name: {{ include "watari.operator" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 spec:
   podSelector:
     matchLabels:
-      {{- include "egress.selector" . | nindent 6 }}
+      {{- include "watari.selector" . | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
     - ports:
@@ -22,11 +21,11 @@ spec:
 ---
 {{- end }}
 {{- /*
-egress.vapPodTemplate: the validations of a pod template that both admission
+watari.vapPodTemplate: the validations of a pod template that both admission
 policies share (the operator's StatefulSets and Deployments, the
 controller's DaemonSets). They need the variable t = object.spec.template.spec.
 */ -}}
-{{- define "egress.vapPodTemplate" }}
+{{- define "watari.vapPodTemplate" }}
     - expression: >-
         !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
         !(has(variables.t.hostPID) && variables.t.hostPID) &&
@@ -34,7 +33,7 @@ controller's DaemonSets). They need the variable t = object.spec.template.spec.
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
         variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
     - expression: >-
         variables.t.containers.all(c, !has(c.securityContext) || (
         !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
@@ -42,31 +41,31 @@ controller's DaemonSets). They need the variable t = object.spec.template.spec.
         !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
         !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
-      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
     - expression: >-
         (!has(variables.t.securityContext) || (
         !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
         (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
         k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
-      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+      message: watari pods may not use Unconfined seccomp or AppArmor profiles
 {{- end }}
 {{- if .Values.admissionPolicy.enabled }}
-{{- $group := include "egress.apiGroup" . }}
+{{- $group := include "watari.apiGroup" . }}
 # The controller may create and change only the instances' DaemonSet: with
 # the owner annotation and the set label, and with a pod template held to
 # the same rules as the instances' StatefulSet: no host namespaces, hostPath,
 # privileged or init containers, no privilege escalation, added
 # capabilities, procMount or Unconfined profiles, no ServiceAccount token
 # (docs/operator.md, "Permissions and threat model"). Controllers are
-# recognized by their ServiceAccount name (egress-controller-<Egress>;
-# egress-controller of a file-based installation).
+# recognized by their ServiceAccount name (watari-controller-<Egress>;
+# watari-controller of a file-based installation).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: {{ include "egress.operator" . }}-controller-daemonsets
+  name: {{ include "watari.operator" . }}-controller-daemonsets
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -76,33 +75,33 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [daemonsets]
   matchConditions:
-    - name: from-egress-controller
+    - name: from-watari-controller
       expression: >-
-        request.userInfo.username.matches('^system:serviceaccount:[^:]+:egress-controller(-[^:]+)?$')
+        request.userInfo.username.matches('^system:serviceaccount:[^:]+:watari-controller(-[^:]+)?$')
   variables:
     - name: t
       expression: object.spec.template.spec
   validations:
     - expression: >-
-        has(object.metadata.annotations) && object.metadata.annotations[?'{{ $group }}/owner'].orValue('') == 'egress-controller' &&
+        has(object.metadata.annotations) && object.metadata.annotations[?'{{ $group }}/owner'].orValue('') == 'watari-controller' &&
         object.spec.selector.matchLabels[?'{{ $group }}/copies'].orValue('') == 'daemonset' &&
         object.spec.template.metadata.labels[?'{{ $group }}/copies'].orValue('') == 'daemonset' &&
         object.metadata.name.endsWith('-node')
-      message: the egress copies controller may only manage DaemonSets of egress copies
-    {{- include "egress.vapPodTemplate" . }}
+      message: the watari controller may only manage DaemonSets of watari instances
+    {{- include "watari.vapPodTemplate" . }}
     - expression: >-
         has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
         (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
-      message: egress instances run without a ServiceAccount token
+      message: watari instances run without a ServiceAccount token
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: {{ include "egress.operator" . }}-controller-daemonsets
+  name: {{ include "watari.operator" . }}-controller-daemonsets
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 spec:
-  policyName: {{ include "egress.operator" . }}-controller-daemonsets
+  policyName: {{ include "watari.operator" . }}-controller-daemonsets
   validationActions: [Deny]
 ---
 # The operator (its ServiceAccount only) may create, change and delete only
@@ -119,8 +118,8 @@ spec:
 # the instances without a token; secrets - the tls and Opaque types only (not
 # service-account-token); rolebindings - one controller ServiceAccount of
 # the same name bound to the controller role.
-{{- $op := include "egress.operator" . }}
-{{- $who := printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" .Release.Namespace (include "egress.operatorSA" .) }}
+{{- $op := include "watari.operator" . }}
+{{- $who := printf "request.userInfo.username == 'system:serviceaccount:%s:%s'" .Release.Namespace (include "watari.operatorSA" .) }}
 {{- $policies := list
   (dict "name" "objects" "ops" (list "CREATE" "UPDATE" "DELETE") "rules" (list
       (dict "g" "" "r" (list "configmaps" "services" "secrets" "serviceaccounts"))
@@ -137,7 +136,7 @@ kind: ValidatingAdmissionPolicy
 metadata:
   name: {{ $op }}-operator-{{ $p.name }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -149,7 +148,7 @@ spec:
         resources: [{{ join ", " $r.r }}]
       {{- end }}
   matchConditions:
-    - name: from-egress-operator
+    - name: from-watari-operator
       expression: >-
         {{ $who }}
   {{- if eq $p.name "objects" }}
@@ -163,39 +162,39 @@ spec:
         {{- $kv := splitList "=" . }} &&
         has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?'{{ first $kv }}'].orValue('') == '{{ last $kv }}'
         {{- end }}
-      message: the egress operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
+      message: the watari operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
     - expression: >-
-        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'egress-operator' &&
+        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator' &&
         has(variables.o.metadata.ownerReferences) &&
-        variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == '{{ include "egress.apiGroup" $ }}/v1alpha1' && has(r.controller) && r.controller)
-      message: the egress operator may only manage objects it owns (label app.kubernetes.io/managed-by=egress-operator and an Egress owner)
+        variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == '{{ include "watari.apiGroup" $ }}/v1alpha1' && has(r.controller) && r.controller)
+      message: the watari operator may only manage objects it owns (label app.kubernetes.io/managed-by=watari-operator and an Egress owner)
   {{- else if eq $p.name "pods" }}
   variables:
     - name: t
       expression: object.spec.template.spec
   validations:
-    {{- include "egress.vapPodTemplate" $ }}
+    {{- include "watari.vapPodTemplate" $ }}
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
-        variables.t.serviceAccountName == '{{ include "egress.controllerSAPrefix" $ }}' + object.metadata.labels[?'{{ include "egress.apiGroup" $ }}/egress'].orValue('-'))
-      message: the egress controller Deployment must run as its own ServiceAccount (egress-controller-<Egress>)
+        variables.t.serviceAccountName == '{{ include "watari.controllerSAPrefix" $ }}' + object.metadata.labels[?'{{ include "watari.apiGroup" $ }}/egress'].orValue('-'))
+      message: the egress controller Deployment must run as its own ServiceAccount (watari-controller-<Egress>)
     - expression: >-
         request.resource.resource != 'statefulsets' ||
         (has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
         (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default'))
-      message: egress instances run without a ServiceAccount token
+      message: watari instances run without a ServiceAccount token
   {{- else if eq $p.name "secrets" }}
   validations:
     - expression: object.type in ['kubernetes.io/tls', 'Opaque']
-      message: the egress operator may only create Secrets of the kubernetes.io/tls and Opaque types
+      message: the watari operator may only create Secrets of the kubernetes.io/tls and Opaque types
   {{- else }}
   validations:
     - expression: >-
-        object.roleRef.name == '{{ include "egress.controllerRole" $ }}' && object.metadata.name.startsWith('{{ include "egress.controllerSAPrefix" $ }}') &&
+        object.roleRef.name == '{{ include "watari.controllerRole" $ }}' && object.metadata.name.startsWith('{{ include "watari.controllerSAPrefix" $ }}') &&
         size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
         object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == object.metadata.namespace
-      message: the egress operator may only bind a controller ServiceAccount of the same name to the controller role
+      message: the watari operator may only bind a controller ServiceAccount of the same name to the controller role
   {{- end }}
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -203,7 +202,7 @@ kind: ValidatingAdmissionPolicyBinding
 metadata:
   name: {{ $op }}-operator-{{ $p.name }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 spec:
   policyName: {{ $op }}-operator-{{ $p.name }}
   validationActions: [Deny]

@@ -15,7 +15,7 @@ import (
 // do sends a request as the controller with an optional Accept-Language.
 func (e *apiEnv) do(method, path, body, acceptLanguage string) (*http.Response, []byte) {
 	e.t.Helper()
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	c := l.tls(e.t)
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: e.tlsConfig(&c)}, Timeout: 30 * time.Second}
 	req, _ := http.NewRequest(method, "https://"+e.addr+path, strings.NewReader(body))

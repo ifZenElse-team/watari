@@ -26,7 +26,7 @@ import (
 // template of the egress StatefulSet (one source of truth: image,
 // configuration, volumes, probes, securityContext) and creates, updates and
 // deletes it itself. Differences of the derived template: the instance name
-// is the node name (EGRESS_INSTANCE from spec.nodeName), no podAntiAffinity
+// is the node name (WATARI_INSTANCE from spec.nodeName), no podAntiAffinity
 // (one pod per node anyway), its own set label (the DaemonSet's selector
 // does not overlap the StatefulSet's pods), the OnDelete strategy (the
 // controller drives updates), excluded nodes (matchFields metadata.name
@@ -56,7 +56,7 @@ const (
 	// shrinking the set lives in the object itself: it survives a restart and
 	// a change of leader).
 	AnnExcluded = apigroup.Group + "/excluded"
-	ownerValue  = "egress-controller"
+	ownerValue  = "watari-controller"
 )
 
 // kPodTemplateMeta is the metadata of a pod template.
@@ -158,11 +158,11 @@ func TemplateHash(raw json.RawMessage) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// mainContainer is the instance's container: the one named egress, else the
+// mainContainer is the instance's container: the one named watari, else the
 // first one.
 func mainContainer(cs []kContainerLite) (kContainerLite, bool) {
 	for _, c := range cs {
-		if c.Name == "egress" {
+		if c.Name == "watari" {
 			return c, true
 		}
 	}
@@ -305,7 +305,7 @@ func deriveDaemonSet(name, ns string, sts *kStatefulSet, excluded []string, node
 	}
 	idx := 0
 	for i, c := range cs {
-		if m, ok := c.(map[string]any); ok && m["name"] == "egress" {
+		if m, ok := c.(map[string]any); ok && m["name"] == "watari" {
 			idx = i
 			break
 		}
@@ -428,19 +428,19 @@ func excludeNodes(spec map[string]any, excluded []string) {
 	r["nodeSelectorTerms"] = terms
 }
 
-// setInstanceEnv sets EGRESS_INSTANCE = spec.nodeName (the instance name is
+// setInstanceEnv sets WATARI_INSTANCE = spec.nodeName (the instance name is
 // the node name).
 func setInstanceEnv(c map[string]any) {
 	ref := map[string]any{"fieldRef": map[string]any{"fieldPath": "spec.nodeName"}}
 	env, _ := c["env"].([]any)
 	for i, e := range env {
 		m, _ := e.(map[string]any)
-		if m != nil && m["name"] == "EGRESS_INSTANCE" {
-			env[i] = map[string]any{"name": "EGRESS_INSTANCE", "valueFrom": ref}
+		if m != nil && m["name"] == "WATARI_INSTANCE" {
+			env[i] = map[string]any{"name": "WATARI_INSTANCE", "valueFrom": ref}
 			return
 		}
 	}
-	c["env"] = append([]any{map[string]any{"name": "EGRESS_INSTANCE", "valueFrom": ref}}, env...)
+	c["env"] = append([]any{map[string]any{"name": "WATARI_INSTANCE", "valueFrom": ref}}, env...)
 }
 
 // ---- where the DaemonSet places pods ----

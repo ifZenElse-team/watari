@@ -340,3 +340,37 @@ func TestInstallPrereleaseLikeARelease(t *testing.T) {
 		}
 	})
 }
+
+// The hint of a new installation and the quick start of the README give the
+// same commands: the config installed readable by the service, the check run
+// as the service user with the default config path.
+func TestInstallHintMatchesQuickStart(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile(p) // #nosec G304 -- files of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	script := read("install.sh")
+	for _, doc := range []string{"../README.md", "../README.ru.md"} {
+		readme := read(doc)
+		for _, cmd := range []string{
+			"install -o root -g bannin -m 0640 /etc/bannin/config.example", // .yaml or .ru.yaml
+			"/etc/bannin/config.yaml",
+			"runuser -u bannin -- bannin check",
+			"bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key",
+			"systemctl enable --now bannin",
+		} {
+			if !strings.Contains(script, cmd) || !strings.Contains(readme, cmd) {
+				t.Errorf("%q must be both in install.sh and in %s", cmd, doc)
+			}
+		}
+		if strings.Contains(readme, "cp /etc/bannin/config.example") || strings.Contains(readme, "bannin check -config /etc/bannin/config.yaml") {
+			t.Errorf("%s: the config is copied as root (unreadable for the service) or checked with the default path spelled out", doc)
+		}
+	}
+	if strings.Contains(script, "cp /etc/bannin/config.example") || strings.Contains(script, "check -config") {
+		t.Error("install.sh: cp of the example or check -config")
+	}
+}

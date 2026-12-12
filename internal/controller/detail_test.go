@@ -40,7 +40,7 @@ func richUpstreams(r *app.StatusReport, idx int) {
 		sv := servers[n]
 		lat, last := 40.0+float64(idx), 42.5
 		st := upstream.Status{
-			Name: n, ConfigFile: "/etc/egress/tunnels/" + secretMarker + ".conf",
+			Name: n, ConfigFile: "/etc/watari/tunnels/" + secretMarker + ".conf",
 			State: upstream.StateHealthy, Healthy: true, Since: t0,
 			ProbeLatencyMs: &lat, ProbeLastLatencyMs: &last, LastProbeAt: tp(t0.Add(time.Hour)),
 			LastProbeOKAt: tp(t0.Add(time.Hour)), LastHandshakeAt: tp(t0.Add(59 * time.Minute)),
@@ -364,12 +364,12 @@ func TestOldInstanceStatusAccepted(t *testing.T) {
   "healthy_upstreams": 1, "active_connections": 2, "started_at": "2026-12-09T10:00:00Z",
   "reload": {"ok": true}, "notify": {"enabled": true, "store": "redis", "active_store": "redis", "queued_in_memory": 0},
   "upstreams": [
-    {"name": "vpn-1", "config_file": "/etc/egress/tunnels/egress-0.vpn-1.conf", "state": "healthy", "healthy": true,
+    {"name": "vpn-1", "config_file": "/etc/watari/tunnels/egress-0.vpn-1.conf", "state": "healthy", "healthy": true,
      "since": "2026-12-09T10:00:01Z", "probe_latency_ms": 44.3, "last_probe_at": "2026-12-09T11:59:58Z",
      "last_handshake_at": "2026-12-09T11:59:00Z", "handshake_age_seconds": 60,
      "tunnel_rx_bytes": 10, "tunnel_tx_bytes": 20, "bytes_in": 3, "bytes_out": 4,
      "connections_active": 1, "connections_total": 5, "connections_failed": 0, "probes_ok": 9, "probes_failed": 0},
-    {"name": "vpn-2", "config_file": "/etc/egress/tunnels/egress-0.vpn-2.conf", "state": "unavailable", "healthy": false,
+    {"name": "vpn-2", "config_file": "/etc/watari/tunnels/egress-0.vpn-2.conf", "state": "unavailable", "healthy": false,
      "since": "2026-12-09T10:00:01Z", "problem": "the key file cannot be read: no such file",
      "tunnel_rx_bytes": 0, "tunnel_tx_bytes": 0, "bytes_in": 0, "bytes_out": 0,
      "connections_active": 0, "connections_total": 0, "connections_failed": 0, "probes_ok": 0, "probes_failed": 0}
@@ -410,13 +410,13 @@ func TestDetailMetrics(t *testing.T) {
 	tc.cycleNow(t)
 	_, m := get(t, srv.URL+"/metrics")
 	for _, want := range []string{
-		`egress_controller_tunnels{state="healthy"} 9`,
-		`egress_controller_tunnels{state="unavailable"} 0`,
-		`egress_controller_upstream_discrepancy{kind="country_mismatch",upstream="vpn-3"} 1`,
-		`egress_controller_upstream_discrepancy{kind="country_mismatch",upstream="vpn-1"} 0`,
-		`egress_controller_upstream_exit_info{country="SE",exit_ip="198.51.100.2",upstream="vpn-2"} 3`,
-		`egress_controller_upstream_exit_info{country="DE",exit_ip="198.51.100.3",upstream="vpn-3"} 1`,
-		`egress_controller_instance_node_info{instance="egress-1",node="node-1"} 1`,
+		`watari_controller_tunnels{state="healthy"} 9`,
+		`watari_controller_tunnels{state="unavailable"} 0`,
+		`watari_controller_upstream_discrepancy{kind="country_mismatch",upstream="vpn-3"} 1`,
+		`watari_controller_upstream_discrepancy{kind="country_mismatch",upstream="vpn-1"} 0`,
+		`watari_controller_upstream_exit_info{country="SE",exit_ip="198.51.100.2",upstream="vpn-2"} 3`,
+		`watari_controller_upstream_exit_info{country="DE",exit_ip="198.51.100.3",upstream="vpn-3"} 1`,
+		`watari_controller_instance_node_info{instance="egress-1",node="node-1"} 1`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("missing in /metrics: %s", want)

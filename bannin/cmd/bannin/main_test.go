@@ -72,7 +72,7 @@ func TestKeygenFingerprint(t *testing.T) {
 	}
 	c, _ = tls.LoadX509KeyPair(cert, key)
 	leaf, _ = x509.ParseCertificate(c.Certificate[0])
-	if leaf.Subject.CommonName != "egress-controller" || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || leaf.PublicKeyAlgorithm != x509.ECDSA {
+	if leaf.Subject.CommonName != "watari-controller" || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || leaf.PublicKeyAlgorithm != x509.ECDSA {
 		t.Fatalf("client pair: %+v", leaf)
 	}
 	for _, bad := range [][]string{{"keygen"}, {"keygen", "-cert", cert}, {"fingerprint"}, {"keygen", "-cert", "a", "-key", "b", "-alg", "rsa"}} {

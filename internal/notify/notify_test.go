@@ -179,7 +179,7 @@ func waitMsgs(t *testing.T, h *harness, n int) []sent {
 // the answer and counted it).
 func waitMetric(t *testing.T, h *harness, result string, want float64) {
 	t.Helper()
-	testwait.For(t, "egress_notify_messages_total{result="+result+"} >= "+strconv.FormatFloat(want, 'f', -1, 64), func() bool {
+	testwait.For(t, "watari_notify_messages_total{result="+result+"} >= "+strconv.FormatFloat(want, 'f', -1, 64), func() bool {
 		return testutil.ToFloat64(h.n.mMsgs.WithLabelValues(result)) >= want
 	})
 }
@@ -351,7 +351,7 @@ func TestInstanceNeverReady(t *testing.T) {
 	if len(m) != 2 || !strings.Contains(m[0].Text, "no healthy tunnel") || !strings.Contains(m[1].Text, "a healthy tunnel is back") {
 		t.Fatalf("messages: %+v", m)
 	}
-	if !strings.HasPrefix(m[0].Text, "🚨 egress: no healthy tunnel on egress-1") {
+	if !strings.HasPrefix(m[0].Text, "🚨 watari: no healthy tunnel on egress-1") {
 		t.Errorf("default prefix: %s", m[0].Text)
 	}
 }

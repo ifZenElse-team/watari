@@ -3,12 +3,12 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -16,8 +16,8 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
-      app.kubernetes.io/instance: egress
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
   policyTypes: [Ingress]
   ingress:
     - ports:
@@ -31,12 +31,12 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -45,19 +45,19 @@ spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
-      app.kubernetes.io/instance: egress
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -73,9 +73,9 @@ kind: CustomResourceDefinition
 metadata:
   name: egresses.watari.ifzenelse.space
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1270,11 +1270,11 @@ spec:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: egress-egress-edit
+  name: watari-egress-edit
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1290,11 +1290,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: egress-egress-view
+  name: watari-egress-view
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1309,11 +1309,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: egress-operator
+  name: watari-operator
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1325,14 +1325,13 @@ rules:
   - apiGroups: ["watari.ifzenelse.space"]
     resources: [egresses/status, egresses/finalizers]
     verbs: [update]
-  # update: only when taking over an object of a previous installation (full replacement).
   # delete: the configurations of earlier operator versions, once no pod reads them (own objects only: the owner is checked).
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
   - apiGroups: [""]
     resources: [services]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]
@@ -1341,13 +1340,13 @@ rules:
     verbs: [create]
   - apiGroups: [apps]
     resources: [statefulsets, deployments]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch]
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
-    verbs: [get, create, patch, update]
+    verbs: [get, create, patch]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
-    verbs: [get, create, patch, update, delete]
+    verbs: [get, create, patch, delete]
   # The controller of every Egress: its ServiceAccount and a RoleBinding to the controller role.
   - apiGroups: [""]
     resources: [serviceaccounts]
@@ -1358,7 +1357,7 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
     verbs: [bind]
-    resourceNames: ["egress-operator-controller"]
+    resourceNames: ["watari-operator-controller"]
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
@@ -1366,21 +1365,21 @@ rules:
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterrolebindings]
     verbs: [get, update]
-    resourceNames: ["egress-operator-controller-nodes"]
+    resourceNames: ["watari-operator-controller-nodes"]
   - apiGroups: [rbac.authorization.k8s.io]
     resources: [clusterroles]
     verbs: [bind]
-    resourceNames: ["egress-operator-controller-nodes"]
+    resourceNames: ["watari-operator-controller-nodes"]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: egress-operator-controller
+  name: watari-operator-controller
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1406,11 +1405,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: egress-operator-controller-nodes
+  name: watari-operator-controller-nodes
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1424,11 +1423,11 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: egress-operator
+  name: watari-operator
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1436,15 +1435,15 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: egress-operator
+  name: watari-operator
 subjects:
   - kind: ServiceAccount
-    name: egress-operator
-    namespace: egress
+    name: watari-operator
+    namespace: watari-system
 ---
 # Source: watari/templates/rbac.yaml
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount egress-controller-<name> in the object's
+# objects it sees (ServiceAccount watari-controller-<name> in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side
@@ -1452,11 +1451,11 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: egress-operator-controller-nodes
+  name: watari-operator-controller-nodes
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1464,19 +1463,19 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: egress-operator-controller-nodes
+  name: watari-operator-controller-nodes
 ---
 # Source: watari/templates/rbac.yaml
 # Lease of the operator leader: always in its own namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: egress-operator-lease
-  namespace: egress
+  name: watari-operator-lease
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1488,18 +1487,18 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, update]
-    resourceNames: [egress-operator]
+    resourceNames: [watari-operator]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: egress-operator-lease
-  namespace: egress
+  name: watari-operator-lease
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1507,22 +1506,22 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: egress-operator-lease
+  name: watari-operator-lease
 subjects:
   - kind: ServiceAccount
-    name: egress-operator
-    namespace: egress
+    name: watari-operator
+    namespace: watari-system
 ---
 # Source: watari/templates/deployment.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1531,8 +1530,8 @@ metadata:
     example.com/scrape: "true"
 spec:
   selector:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
   ports:
     - name: metrics
       port: 9090
@@ -1542,12 +1541,12 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1561,15 +1560,15 @@ spec:
     type: RollingUpdate
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
-      app.kubernetes.io/instance: egress
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: egress-operator
-        app.kubernetes.io/instance: egress
+        app.kubernetes.io/name: watari-operator
+        app.kubernetes.io/instance: watari
     spec:
-      serviceAccountName: egress-operator
+      serviceAccountName: watari-operator
       automountServiceAccountToken: true
       enableServiceLinks: false
       terminationGracePeriodSeconds: 15
@@ -1583,7 +1582,7 @@ spec:
       topologySpreadConstraints:
         - labelSelector:
             matchLabels:
-              app.kubernetes.io/name: egress-operator
+              app.kubernetes.io/name: watari-operator
           maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: ScheduleAnyway
@@ -1595,8 +1594,8 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    app.kubernetes.io/name: egress-operator
-                    app.kubernetes.io/instance: egress
+                    app.kubernetes.io/name: watari-operator
+                    app.kubernetes.io/instance: watari
       securityContext:
         runAsGroup: 65534
         runAsNonRoot: true
@@ -1615,26 +1614,26 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: EGRESS_IMAGE
+            - name: WATARI_IMAGE
               value: "mirror.example.com/team/watari:v1.6.0@sha256:0000000000000000000000000000000000000000000000000000000000000000"
             # Empty: all namespaces (watch.mode all).
-            - name: EGRESS_WATCH_NAMESPACE
+            - name: WATARI_WATCH_NAMESPACE
               value: ""
-            - name: EGRESS_CONTROLLER_ROLE
-              value: "egress-operator-controller"
-            - name: EGRESS_CONTROLLER_ROLE_KIND
+            - name: WATARI_CONTROLLER_ROLE
+              value: "watari-operator-controller"
+            - name: WATARI_CONTROLLER_ROLE_KIND
               value: "ClusterRole"
-            - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
-              value: "egress-operator-controller-nodes"
-            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+            - name: WATARI_NODES_CLUSTER_ROLE_BINDING
+              value: "watari-operator-controller-nodes"
+            - name: WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT
               value: "true"
-            - name: EGRESS_CLUSTER_NAME
+            - name: WATARI_CLUSTER_NAME
               value: "cluster-a"
-            - name: EGRESS_LEASE
-              value: egress-operator
-            - name: EGRESS_LANG
+            - name: WATARI_LEASE
+              value: watari-operator
+            - name: WATARI_LANG
               value: "en"
-            - name: EGRESS_LOG_LEVEL
+            - name: WATARI_LOG_LEVEL
               value: "info"
             - name: GOMEMLIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}
@@ -1671,9 +1670,9 @@ metadata:
   name: egress-controller-ui
   namespace: team-a
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1682,10 +1681,10 @@ spec:
   ingressClassName: nginx
   tls:
     - hosts:
-      - egress.example.com
-      secretName: egress-ui-tls
+      - watari.example.com
+      secretName: watari-ui-tls
   rules:
-    - host: "egress.example.com"
+    - host: "watari.example.com"
       http:
         paths:
           - path: /
@@ -1702,9 +1701,9 @@ metadata:
   name: egress-controller-ui
   namespace: team-a
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1714,7 +1713,7 @@ spec:
     - name: gateway
       namespace: gateway-system
   hostnames:
-    - egress.example.com
+    - watari.example.com
   rules:
     - backendRefs:
         - name: egress-controller-ui
@@ -1727,12 +1726,12 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
 metadata:
-  name: egress-operator-egresses
-  namespace: egress
+  name: watari-operator-egresses
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1743,10 +1742,10 @@ spec:
     any: true
   selector:
     matchLabels:
-      app.kubernetes.io/managed-by: egress-operator
-      app.kubernetes.io/part-of: egress
+      app.kubernetes.io/managed-by: watari-operator
+      app.kubernetes.io/part-of: watari
     matchExpressions:
-      - {key: app.kubernetes.io/name, operator: In, values: [egress, egress-controller]}
+      - {key: app.kubernetes.io/name, operator: In, values: [watari, watari-controller]}
   podTargetLabels: [app.kubernetes.io/instance, app.kubernetes.io/name]
   podMetricsEndpoints:
     - port: metrics
@@ -1756,12 +1755,12 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
-  name: egress-operator
-  namespace: egress
+  name: watari-operator
+  namespace: watari-system
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1771,9 +1770,9 @@ spec:
   groups:
     - name: watari
       rules:
-        # egress_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
+        # watari_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
         - alert: WatariEgressVerdict
-          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2
           for: 5m
           labels:
             severity: critical
@@ -1781,7 +1780,7 @@ spec:
             summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the verdict is critical or unknown"
             description: "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than 5m: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}"
         - alert: WatariRolloutWaitingPromotion
-          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1
           for: 2h
           labels:
             severity: warning
@@ -1790,25 +1789,25 @@ spec:
             description: "The canary instance has been verified and the rollout has waited for promotion for more than 2h; the command is in status.rollout.hint of the object"
         # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
         - alert: WatariOperatorNoLeader
-          expr: (sum(egress_operator_leader{namespace="egress", job="egress-operator"}) or vector(0)) < 1
+          expr: (sum(watari_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1
           for: 5m
           labels:
             severity: critical
           annotations:
-            summary: "watari operator egress/egress-operator has no leader"
+            summary: "watari operator watari-system/watari-operator has no leader"
             description: "No operator replica has been the leader for more than 5m: Egress objects are not reconciled (the proxies keep working)"
 ---
 # Source: watari/templates/monitoring.yaml
-# The operator's own metrics (egress_operator_*).
+# The operator's own metrics (watari_operator_*).
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: egress-operator
+  name: watari-operator
   namespace: monitoring
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1816,11 +1815,11 @@ metadata:
     release: prometheus
 spec:
   namespaceSelector:
-    matchNames: [egress]
+    matchNames: [watari-system]
   selector:
     matchLabels:
-      app.kubernetes.io/name: egress-operator
-      app.kubernetes.io/instance: egress
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
   endpoints:
     - port: metrics
       interval: 30s
@@ -1836,16 +1835,16 @@ spec:
 # privileged or init containers, no privilege escalation, added
 # capabilities, procMount or Unconfined profiles, no ServiceAccount token
 # (docs/operator.md, "Permissions and threat model"). Controllers are
-# recognized by their ServiceAccount name (egress-controller-<Egress>;
-# egress-controller of a file-based installation).
+# recognized by their ServiceAccount name (watari-controller-<Egress>;
+# watari-controller of a file-based installation).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: egress-operator-controller-daemonsets
+  name: watari-operator-controller-daemonsets
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1859,19 +1858,19 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [daemonsets]
   matchConditions:
-    - name: from-egress-controller
+    - name: from-watari-controller
       expression: >-
-        request.userInfo.username.matches('^system:serviceaccount:[^:]+:egress-controller(-[^:]+)?$')
+        request.userInfo.username.matches('^system:serviceaccount:[^:]+:watari-controller(-[^:]+)?$')
   variables:
     - name: t
       expression: object.spec.template.spec
   validations:
     - expression: >-
-        has(object.metadata.annotations) && object.metadata.annotations[?'watari.ifzenelse.space/owner'].orValue('') == 'egress-controller' &&
+        has(object.metadata.annotations) && object.metadata.annotations[?'watari.ifzenelse.space/owner'].orValue('') == 'watari-controller' &&
         object.spec.selector.matchLabels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
         object.spec.template.metadata.labels[?'watari.ifzenelse.space/copies'].orValue('') == 'daemonset' &&
         object.metadata.name.endsWith('-node')
-      message: the egress copies controller may only manage DaemonSets of egress copies
+      message: the watari controller may only manage DaemonSets of watari instances
     - expression: >-
         !(has(variables.t.hostNetwork) && variables.t.hostNetwork) &&
         !(has(variables.t.hostPID) && variables.t.hostPID) &&
@@ -1879,7 +1878,7 @@ spec:
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
         variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
     - expression: >-
         variables.t.containers.all(c, !has(c.securityContext) || (
         !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
@@ -1887,18 +1886,18 @@ spec:
         !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
         !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
-      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
     - expression: >-
         (!has(variables.t.securityContext) || (
         !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
         (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
         k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
-      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+      message: watari pods may not use Unconfined seccomp or AppArmor profiles
     - expression: >-
         has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
         (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default')
-      message: egress instances run without a ServiceAccount token
+      message: watari instances run without a ServiceAccount token
 ---
 # Source: watari/templates/extras.yaml
 # The operator (its ServiceAccount only) may create, change and delete only
@@ -1918,11 +1917,11 @@ spec:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: egress-operator-operator-objects
+  name: watari-operator-operator-objects
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1952,32 +1951,32 @@ spec:
         operations: [CREATE, UPDATE, DELETE]
         resources: [rolebindings]
   matchConditions:
-    - name: from-egress-operator
+    - name: from-watari-operator
       expression: >-
-        request.userInfo.username == 'system:serviceaccount:egress:egress-operator'
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
   variables:
     - name: o
       expression: "request.operation == 'DELETE' ? oldObject : object"
   validations:
     - expression: >-
         !(request.namespace in ['kube-system','kube-public','kube-node-lease']) &&
-        has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?'egress.example.com/allowed'].orValue('') == 'true'
-      message: the egress operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
+        has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?'watari.example.com/allowed'].orValue('') == 'true'
+      message: the watari operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
     - expression: >-
-        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'egress-operator' &&
+        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator' &&
         has(variables.o.metadata.ownerReferences) &&
         variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == 'watari.ifzenelse.space/v1alpha1' && has(r.controller) && r.controller)
-      message: the egress operator may only manage objects it owns (label app.kubernetes.io/managed-by=egress-operator and an Egress owner)
+      message: the watari operator may only manage objects it owns (label app.kubernetes.io/managed-by=watari-operator and an Egress owner)
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: egress-operator-operator-pods
+  name: watari-operator-operator-pods
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -1991,9 +1990,9 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [statefulsets, deployments]
   matchConditions:
-    - name: from-egress-operator
+    - name: from-watari-operator
       expression: >-
-        request.userInfo.username == 'system:serviceaccount:egress:egress-operator'
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
   variables:
     - name: t
       expression: object.spec.template.spec
@@ -2005,7 +2004,7 @@ spec:
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
         variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: egress pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
     - expression: >-
         variables.t.containers.all(c, !has(c.securityContext) || (
         !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
@@ -2013,34 +2012,34 @@ spec:
         !(has(c.securityContext.procMount) && c.securityContext.procMount != 'Default') &&
         !(has(c.securityContext.seccompProfile) && c.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(c.securityContext.appArmorProfile) && c.securityContext.appArmorProfile.type == 'Unconfined')))
-      message: egress containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
+      message: watari containers may not allow privilege escalation, add capabilities, change procMount or use Unconfined seccomp or AppArmor profiles
     - expression: >-
         (!has(variables.t.securityContext) || (
         !(has(variables.t.securityContext.seccompProfile) && variables.t.securityContext.seccompProfile.type == 'Unconfined') &&
         !(has(variables.t.securityContext.appArmorProfile) && variables.t.securityContext.appArmorProfile.type == 'Unconfined'))) &&
         (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
         k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
-      message: egress pods may not use Unconfined seccomp or AppArmor profiles
+      message: watari pods may not use Unconfined seccomp or AppArmor profiles
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
-        variables.t.serviceAccountName == 'egress-controller-' + object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-'))
-      message: the egress controller Deployment must run as its own ServiceAccount (egress-controller-<Egress>)
+        variables.t.serviceAccountName == 'watari-controller-' + object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-'))
+      message: the egress controller Deployment must run as its own ServiceAccount (watari-controller-<Egress>)
     - expression: >-
         request.resource.resource != 'statefulsets' ||
         (has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
         (!has(variables.t.serviceAccountName) || variables.t.serviceAccountName == 'default'))
-      message: egress instances run without a ServiceAccount token
+      message: watari instances run without a ServiceAccount token
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: egress-operator-operator-secrets
+  name: watari-operator-operator-secrets
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -2054,22 +2053,22 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [secrets]
   matchConditions:
-    - name: from-egress-operator
+    - name: from-watari-operator
       expression: >-
-        request.userInfo.username == 'system:serviceaccount:egress:egress-operator'
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
   validations:
     - expression: object.type in ['kubernetes.io/tls', 'Opaque']
-      message: the egress operator may only create Secrets of the kubernetes.io/tls and Opaque types
+      message: the watari operator may only create Secrets of the kubernetes.io/tls and Opaque types
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: egress-operator-operator-rolebindings
+  name: watari-operator-operator-rolebindings
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
@@ -2083,97 +2082,97 @@ spec:
         operations: [CREATE, UPDATE]
         resources: [rolebindings]
   matchConditions:
-    - name: from-egress-operator
+    - name: from-watari-operator
       expression: >-
-        request.userInfo.username == 'system:serviceaccount:egress:egress-operator'
+        request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
   validations:
     - expression: >-
-        object.roleRef.name == 'egress-operator-controller' && object.metadata.name.startsWith('egress-controller-') &&
+        object.roleRef.name == 'watari-operator-controller' && object.metadata.name.startsWith('watari-controller-') &&
         size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
         object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == object.metadata.namespace
-      message: the egress operator may only bind a controller ServiceAccount of the same name to the controller role
+      message: the watari operator may only bind a controller ServiceAccount of the same name to the controller role
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: egress-operator-controller-daemonsets
+  name: watari-operator-controller-daemonsets
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
     example.com/team: net
 spec:
-  policyName: egress-operator-controller-daemonsets
+  policyName: watari-operator-controller-daemonsets
   validationActions: [Deny]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: egress-operator-operator-objects
+  name: watari-operator-operator-objects
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
     example.com/team: net
 spec:
-  policyName: egress-operator-operator-objects
+  policyName: watari-operator-operator-objects
   validationActions: [Deny]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: egress-operator-operator-pods
+  name: watari-operator-operator-pods
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
     example.com/team: net
 spec:
-  policyName: egress-operator-operator-pods
+  policyName: watari-operator-operator-pods
   validationActions: [Deny]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: egress-operator-operator-secrets
+  name: watari-operator-operator-secrets
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
     example.com/team: net
 spec:
-  policyName: egress-operator-operator-secrets
+  policyName: watari-operator-operator-secrets
   validationActions: [Deny]
 ---
 # Source: watari/templates/extras.yaml
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: egress-operator-operator-rolebindings
+  name: watari-operator-operator-rolebindings
   labels:
-    app.kubernetes.io/name: egress-operator
-    app.kubernetes.io/instance: egress
-    app.kubernetes.io/part-of: egress
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/version: "dev"
     helm.sh/chart: watari-0.0.0-dev
     example.com/team: net
 spec:
-  policyName: egress-operator-operator-rolebindings
+  policyName: watari-operator-operator-rolebindings
   validationActions: [Deny]

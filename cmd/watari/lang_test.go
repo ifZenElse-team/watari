@@ -11,7 +11,7 @@ import (
 )
 
 // withEnv replaces the environment seen by the command line for one test
-// (EGRESS_LANG in the process environment is cleared as well: services read
+// (WATARI_LANG in the process environment is cleared as well: services read
 // it directly).
 func withEnv(t *testing.T, env map[string]string) {
 	t.Helper()
@@ -30,7 +30,7 @@ func writeNamed(t *testing.T, dir, name, text string) string {
 	return p
 }
 
-// Language selection: -lang, EGRESS_LANG, the configuration, then the locale
+// Language selection: -lang, WATARI_LANG, the configuration, then the locale
 // (one-off commands only), then English.
 func TestCommandLang(t *testing.T) {
 	dir := t.TempDir()
@@ -67,7 +67,7 @@ func TestCommandLang(t *testing.T) {
 	}
 }
 
-// A service puts -lang into EGRESS_LANG, so that i18n.ServiceLang (used by
+// A service puts -lang into WATARI_LANG, so that i18n.ServiceLang (used by
 // every component, also after a reload) follows the flag.
 func TestServiceLangFromFlag(t *testing.T) {
 	t.Setenv(i18n.EnvVar, "")
@@ -120,7 +120,7 @@ func TestHelpAndOutputLocalized(t *testing.T) {
 		{"env over locale", map[string]string{"LANG": "ru_RU.UTF-8", i18n.EnvVar: "en"}, []string{"-h"}, i18n.EN},
 	} {
 		code, _, errOut := run1(c.env, c.args...)
-		if code != 0 || !strings.Contains(errOut, i18n.T(c.want, "cli.flags_usage", "cmd", "egress")) ||
+		if code != 0 || !strings.Contains(errOut, i18n.T(c.want, "cli.flags_usage", "cmd", "watari")) ||
 			!strings.Contains(errOut, i18n.T(c.want, "flag.check_config")) || !strings.Contains(errOut, "-lang") {
 			t.Errorf("%s: %d\n%s", c.name, code, errOut)
 		}

@@ -2,6 +2,123 @@
 
 ## Unreleased
 
+## v1.8.0-rc.11 — 2026-12-12
+
+### Changed
+
+- **The bannin agent starts without any client, and its quick start follows
+  that order.** Install the agent, take its fingerprint, create the Egress
+  object, and only then register the cluster with `bannin client add` or a
+  join token. Until then the agent runs read-only or live, reconciles,
+  serves `/healthz` and refuses every API request, with a warning in its log
+  and in `bannin check`. A client with its own `-source` needs no common
+  `allowed_sources`. `bannin/README.md` (and `.ru.md`) has the steps as one
+  numbered path. The root quick start, step 1, points to it; step 5 says
+  about two minutes (the controller's retry backoff).
+- **Default name of the agent's entries in the Amnezia app:
+  `watari · {cluster} · {instance}`** (was `egress · …`). Ownership is
+  decided by the key, so on an existing server the agent renames its own
+  entries; set `peers.name_template` to the old value to keep them.
+- **`bannin keygen` of the agent pair makes the key `root:bannin 0640`** when
+  run as root on a server with the `bannin` account. The example config is
+  installed with `install -o root -g bannin -m 0640` (a copy by root could
+  not be read by the service), and `bannin check` names an unreadable file
+  and the command that fixes it.
+
+- **Every identifier that carried the old product name is renamed to
+  watari. Existing installations must be reinstalled from scratch**: delete
+  the Egress objects, uninstall the release, remove the CRD
+  (`egresses.watari.ifzenelse.space`; the kind `Egress`, its API group and
+  fields are unchanged), then install this version. An upgrade in place is
+  not supported: selectors and field managers change. If you scripted
+  against the old names:
+  - labels: `app.kubernetes.io/name` `egress` → `watari`,
+    `egress-controller` → `watari-controller`, `egress-operator` →
+    `watari-operator`; `app.kubernetes.io/part-of: watari`;
+    `app.kubernetes.io/managed-by: watari-operator`; the DaemonSet owner
+    annotation `watari.ifzenelse.space/owner: watari-controller`;
+  - environment variables `EGRESS_*` → `WATARI_*` (`WATARI_LANG`,
+    `WATARI_INSTANCE`, `WATARI_NODE`, `WATARI_IMAGE`, `WATARI_LEASE` and the
+    rest of the operator flags);
+  - metrics `egress_*` → `watari_*` (`watari_controller_*`,
+    `watari_operator_*`, `watari_upstream_*`, `watari_proxy_*`,
+    `watari_config_*`, `watari_notify_*`, `watari_managed_*`, …), also in
+    the chart's PrometheusRule;
+  - paths `/etc/egress/…`, `/etc/egress-controller/…`, `/run/egress/…` →
+    `/etc/watari/…`, `/etc/watari-controller/…`, `/run/watari/…` (default
+    config files included);
+  - names: the controller ServiceAccount and RoleBinding
+    `watari-controller-<name>`; the chart objects of the release `watari`
+    are `watari-operator`, `watari-operator-controller`,
+    `watari-operator-controller-nodes`, `watari-operator-lease` (another
+    release: `<release>-watari-operator…`; `nameOverride` defaults to
+    `watari`); the admission policy conditions `from-watari-controller`,
+    `from-watari-operator`; the file-based installation (`deploy/k8s`) is
+    namespace, StatefulSet and Service `watari`, `watari-headless`,
+    `watari-config`, `watari-tunnels`, `watari-controller…`, and the
+    controller defaults follow (`accounts.instance_prefix`,
+    `scaling.statefulset`, `alert.prefix`, `alert.paths.egress_service`);
+  - field managers `watari-operator`, `watari-controller`,
+    `watari-replicas`; the instance container `watari`; the user agents
+    `watari-controller/<version>` and `watari-probe/1`, the header
+    `X-Watari-Controller`;
+  - the web UI cookies `watari_ui_session`, `watari_ui_csrf`, `watari_lang`
+    (everyone signs in again);
+  - the Redis `key_prefix` default `watari:` (set `key_prefix: "egress:"`
+    to keep reading old keys) and the alert and text header `watari`;
+  - `watari controller keygen -name` defaults to `watari-controller`.
+
+### Removed
+
+- **Everything that existed only for versions before 1.8.0.** 1.8.0 is
+  installed from scratch: there is no upgrade path from 1.7 or from the
+  1.8.0 release candidates (delete the Egress objects with the old operator
+  running, uninstall the release, remove the CRD, install this version; on
+  the VPN servers install the agent anew). Gone:
+  - chart: the filling of values that the `values.yaml` of an earlier chart
+    lacked under `helm upgrade --reuse-values` (use
+    `--reset-then-reuse-values`; `--reuse-values` is not supported), and
+    the values `clusterWide` and `egress.*` with their messages: the schema
+    rejects them like any unknown key;
+  - operator: the adoption of a file-based installation (objects of a
+    derived name without an owner are left alone with `OwnedByOther` and
+    the message `op.not_owned`; the event `AdoptedObject` is gone), and with
+    it the `update` verb of the operator role on ConfigMaps, Services,
+    StatefulSets, Deployments, PodDisruptionBudgets and NetworkPolicies
+    (everything is server-side apply);
+  - operator: the peers cluster default of the releases before the cluster
+    identifier (`<namespace>-<name>`) is no longer kept for objects that
+    hold it; the special case of the bare ConfigMap names `<name>-config`;
+  - controller: the bannin agent v0.1.0 case (no `lease_ttl_seconds`, no
+    `?live=0`);
+  - bannin: `tls.mode` is required (a config without it fails with a message
+    naming `pinned` and `ca`; it no longer means `ca`); `install.sh` no
+    longer moves an installation from the agent's previous name `peers`;
+    the frozen v0.1.0 and v0.2.0 client copies and their tests;
+  - end-to-end run: the steps `migrate` (adoption of a file-based
+    installation) and `layout` (moving an operator of `E2E_OLD_REF` to its
+    own namespace) with `E2E_OLD_REF` and `E2E_NETRC`;
+  - documentation: moving to the operator's own namespace, migrating from a
+    file-based installation, the API group change of rc.1–rc.4, the history
+    of earlier versions in "Upgrades and version skew", the bannin sections
+    "Upgrading from v0.1.0 / v0.2.0", the `/status` changes against schema
+    v2.
+
+  The plain manifests in `deploy/k8s` stay: they are the installation
+  without the operator. Still deprecated and kept: `scaling.mode: per-node`
+  and the `partition` rollout scheme of a file-based installation.
+
+### Fixed
+
+- **The proxy test command of the quick start retries.** On k3s and k3d
+  (kube-router) a new pod's first connection, in its first second, is
+  refused until the NetworkPolicy controller has learned the pod's address.
+  The `curl` of step 6 now has
+  `--retry 5 --retry-connrefused --retry-delay 1`, and `docs/operator.md`
+  says why.
+- The bannin unit's `Description=` and the agent's help no longer use the
+  old product name.
+
 ## v1.8.0-rc.10 — 2026-12-12
 
 ### Added

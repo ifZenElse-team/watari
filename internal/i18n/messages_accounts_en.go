@@ -57,7 +57,7 @@ func init() {
 		"accounts.issue.join_failed":       "{upstream}: bannin agent {agent} refused the join token: {error} (issue a new one on the server: bannin token create, and put it into the Secret)",
 		"accounts.join.token_unreadable":   "the join token file {file} cannot be read: {error}",
 		"accounts.join.token_too_large":    "the join token file {file} is larger than {max} bytes: not a join token",
-		"accounts.join.unsupported":        "the agent does not support join tokens (HTTP {status} {code}): an older version without POST /v1/join, or tls.mode ca, where clients are not registered by key",
+		"accounts.join.unsupported":        "the agent does not support join tokens (HTTP {status} {code}): it runs in tls.mode ca, where clients are not registered by key, or the address is not a bannin agent",
 		"accounts.join.waiting":            "A join token is configured, but the agent does not let this controller in to present it: the token has expired, was used or revoked, or was issued for other source addresses (on the server: bannin token list).",
 		"accounts.issue.agent_unreachable": "{upstream}: bannin agent {agent} unreachable: {error}; {retry} (tunnels keep working; registration and renewal resume once it is back)",
 		"accounts.retry.in":                "next attempt in {in}",

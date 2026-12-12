@@ -30,6 +30,7 @@ func TestScalingAccountsCleanup(t *testing.T) {
 	cfgText := func(count int, addrs ...string) string {
 		return realTimePoll(scaleCtlConfig(kube, fmt.Sprintf("  mode: fixed\n  count: %d\n  manage: true\n", count), addrs...) + fmt.Sprintf(`accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}

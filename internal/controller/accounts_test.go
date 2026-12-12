@@ -101,7 +101,7 @@ func startCopy(t *testing.T, name string, probe int, o copyOpts) *copyApp {
 	b := upstreamtest.NewBackend()
 	a, err := app.New(app.Options{
 		ConfigPath: cfg, LogOutput: logs, Backend: b, Registry: reg,
-		Getenv: func(k string) string { return map[string]string{"EGRESS_INSTANCE": name}[k] },
+		Getenv: func(k string) string { return map[string]string{"WATARI_INSTANCE": name}[k] },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +222,7 @@ func (c *copyApp) tunnelKey() string {
 func ctlConfigText(agent *peerstest.Agent, expected int, addrs ...string) string {
 	return realTimePoll(staticConfig(expected, addrs...)) + fmt.Sprintf(`accounts:
   cluster: cluster-a
+  instance_prefix: egress
   tls: {cert_file: %q, key_file: %q, ca_file: %q}
   servers:
     - {upstream: vpn-1, agent: %q}

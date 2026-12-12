@@ -11,13 +11,6 @@ hack/third-party-licenses.sh        # THIRD_PARTY_LICENSES/ from the build modul
 hack/e2e-k3d.sh                     # end-to-end run on a clean k3d cluster (docs/operator.md)
 ```
 
-The `layout` step of the end-to-end run installs the operator of a previous
-version (`E2E_OLD_REF`, 1.7.0-rc.1 by default) and hands its installation
-over to the operator of the tree. The operator reads only objects of its
-own API group, so the step is skipped, with the reason printed, while that
-ref has another group than the tree (`internal/apigroup`). The other steps,
-`migrate` included, use only the tree and run as before.
-
 Image: `docker build -f deploy/Dockerfile .`. The agent for VPN servers lives
 in `bannin/` (same module): `go build ./bannin/cmd/bannin`; its own notes are in
 `bannin/CONTRIBUTING.md`.

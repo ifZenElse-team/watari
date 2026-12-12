@@ -225,7 +225,7 @@ func TestDeployExampleControllerConfig(t *testing.T) {
 		}
 		// The agents' fingerprint file is a key of the same ConfigMap (mounted next to it).
 		pf, ok := doc.Data["peers-pins.yaml"]
-		if !ok || c.Accounts == nil || c.Accounts.TLS.ServerPinsFile != "/etc/egress-controller/peers-pins.yaml" {
+		if !ok || c.Accounts == nil || c.Accounts.TLS.ServerPinsFile != "/etc/watari-controller/peers-pins.yaml" {
 			t.Errorf("example: peers-pins.yaml and accounts.tls.server_pins_file")
 		}
 		if _, err := parsePinsFile([]byte(pf)); err != nil {

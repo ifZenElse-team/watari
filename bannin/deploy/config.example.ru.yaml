@@ -2,7 +2,9 @@
 # Английские комментарии: config.example.yaml (те же значения; тест следит за этим).
 # Неизвестный ключ — ошибка. Секретов здесь нет, только пути к файлам и
 # отпечатки открытых ключей.
-# Проверка: runuser -u bannin -- bannin check -config /etc/bannin/config.yaml
+# Установите его так, чтобы служба могла его читать, и проверьте от её имени:
+#   install -o root -g bannin -m 0640 /etc/bannin/config.example.ru.yaml /etc/bannin/config.yaml
+#   runuser -u bannin -- bannin check
 #
 # Изменения применяются без перезапуска (systemctl reload bannin или сами, по
 # опросу этого файла и подключённых раз в 10 с): всё, кроме listen, state.dir, amnezia,
@@ -33,7 +35,7 @@ peers:
   max_slots: 32                 # предел своих мест
   lease_ttl: 24h                # не подтверждённое дольше — удаляется
   startup_grace: 1h             # после запуска агента места не истекают раньше этого срока
-  name_template: "egress · {cluster} · {instance}"   # имя в таблице клиентов; есть ещё {label}
+  name_template: "watari · {cluster} · {instance}"   # имя в таблице клиентов; есть ещё {label}
   allocation: after_last        # after_last (совместимо с приложением Amnezia) | lowest_free
   exclude: []                   # адреса, которые не выдавать
   reconcile_interval: 1m
@@ -52,20 +54,24 @@ listen:
 # bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key
 # (самоподписанный, без срока); его отпечаток передать контроллеру.
 tls:                            # файлы перечитываются на лету при замене
-  mode: pinned                  # ca (если не задано) | pinned (без центра) | mixed (оба — на время перехода)
+  mode: pinned                  # обязателен: pinned (без центра) | ca | mixed (оба — на время перехода)
   cert_file: /etc/bannin/tls/agent.crt
   key_file: /etc/bannin/tls/agent.key   # секрет: root:bannin 0640
 
 # Разрешённые клиенты и кластеры, местами которых клиент управляет. Клиент не
 # может тронуть места другого кластера (403 forbidden_cluster). Кластер
 # принадлежит одному клиенту: одно значение у двух клиентов — ошибка конфига.
-clients:
-  - name: demo-controller                # метка в журнале: «demo-controller@sha256:…»
-    public_key_sha256:                   # отпечаток ключа контроллера (bannin keygen -client или keygen оператора);
-      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # два — на время замены ключа
-    clusters: [demo]
-    # max_slots: 16                      # предел мест в кластерах этого клиента (нет или 0 — только peers.max_slots)
-    # allowed_sources: [198.51.100.7/32] # откуда подключается этот клиент; если задан, его ключ принимается только оттуда
+# Сначала клиентов нет: агент запускается без них и отказывает в каждом
+# запросе к API (WARN в журнале и в bannin check), пока кластер не
+# зарегистрирован — командой `bannin client add` или токеном регистрации, по
+# файлу на клиента в clients.d (include ниже). Клиента можно записать и здесь:
+clients: []
+#  - name: demo-controller                # метка в журнале: «demo-controller@sha256:…»
+#    public_key_sha256:                   # отпечаток ключа контроллера (из статуса Egress или bannin keygen -client);
+#      - "sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="  # два — на время замены ключа
+#    clusters: [demo]
+#    max_slots: 16                        # предел мест в кластерах этого клиента (нет или 0 — только peers.max_slots)
+#    allowed_sources: [198.51.100.7/32]   # откуда подключается этот клиент; если задан, его ключ принимается только оттуда
 
 # Дополнительные файлы: шаблоны имён, абсолютные или относительно каталога
 # этого файла; файлы читаются в порядке имён. В подключаемом файле допустимы
@@ -101,7 +107,7 @@ include: [clients.d/*.yaml]
 #   key_file: /etc/bannin/tls/server.key
 #   client_ca_file: /etc/bannin/tls/client-ca.crt  # центр, выдающий сертификаты контроллеру (режимы ca и mixed)
 # clients:
-#   - uri: spiffe://example/demo/egress-controller   # точное значение URI SAN (предпочтительно) — или cn: <Common Name>
+#   - uri: spiffe://example/demo/watari-controller   # точное значение URI SAN (предпочтительно) — или cn: <Common Name>
 #     clusters: [demo]
 #
 # Режим mixed — client_ca_file обязателен, в clients можно и uri/cn, и public_key_sha256.
@@ -109,9 +115,11 @@ include: [clients.d/*.yaml]
 # Адреса, с которых принимаются соединения (адреса выхода контроллера в
 # интернет, например публичные адреса нод кластера), — для клиентов без
 # своего allowed_sources. Соединения с адресов, которых нет ни здесь, ни в
-# списке какого-либо клиента, закрываются до TLS.
-allowed_sources:
-  - 203.0.113.0/24
+# списке какого-либо клиента, закрываются до TLS. Не нужен, если у каждого
+# клиента свой список (bannin client add -source, токен регистрации);
+# обязателен, как только добавлен клиент без своего списка.
+allowed_sources: []
+#  - 203.0.113.0/24
 
 limits:
   requests_per_minute: 120      # на клиента
@@ -119,6 +127,6 @@ limits:
   max_body_bytes: 4096
   max_renew_slots: 256
 
-read_only: false                # true — ничего не менять на сервере (первая установка)
+read_only: true                 # первый запуск: ничего не менять на сервере; false — рабочий режим
 log_level: info                 # журнал всегда на английском (стабильные сообщения и поля)
 language: ru                    # язык вывода для людей: en | ru (команды, сообщения API); см. README.ru.md «Языки»

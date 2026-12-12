@@ -369,7 +369,7 @@ func TestJSDict(t *testing.T) {
 // The ui block goes through the controller configuration parser.
 func TestControllerConfigUIBlock(t *testing.T) {
 	base := "discovery: {static: [\"127.0.0.1:19090\"]}\n"
-	ok := base + "ui:\n  enabled: true\n  listen: \":8080\"\n  password_file: /etc/egress-controller/ui/password\n  session_secret_file: /etc/egress-controller/ui/session-secret\n"
+	ok := base + "ui:\n  enabled: true\n  listen: \":8080\"\n  password_file: /etc/watari-controller/ui/password\n  session_secret_file: /etc/watari-controller/ui/session-secret\n"
 	cfg, err := controller.ParseConfig([]byte(ok))
 	if err != nil {
 		t.Fatal(err)

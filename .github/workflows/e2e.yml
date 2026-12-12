@@ -7,11 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        # Without "layout": that step builds an earlier version from the history,
-        # which may need access the runner does not have (E2E_NETRC, E2E_OLD_REF).
         description: Steps to run (E2E_STEPS of hack/e2e-k3d.sh); empty runs all of them
         required: false
-        default: install managed multi rollout daemonset conflict security delete nsdelete migrate modes
+        default: install managed multi rollout daemonset conflict security delete nsdelete modes
 
 permissions:
   contents: read
@@ -34,8 +32,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The "layout" step builds an earlier version from the history.
-          fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}

@@ -73,7 +73,7 @@ func TestPerClientLimit(t *testing.T) {
 		t.Fatalf("SOCKS5 over the per-client limit: code %d, want 1", code)
 	}
 	for _, kind := range []string{"http", "socks5"} {
-		if v := testutil.ToFloat64(counter(t, e.reg, "egress_proxy_connections_total", kind, "client_limit")); v != 1 {
+		if v := testutil.ToFloat64(counter(t, e.reg, "watari_proxy_connections_total", kind, "client_limit")); v != 1 {
 			t.Errorf("client_limit metric of %s = %v", kind, v)
 		}
 	}
@@ -232,7 +232,7 @@ func TestResponseHeaderTimeout(t *testing.T) {
 	case <-time.After(testwait.Budget(testwait.Default)):
 		t.Fatal("504 without the request reaching the destination")
 	}
-	if v := testutil.ToFloat64(counter(t, e.reg, "egress_proxy_connections_total", "http", "timeout")); v != 1 {
+	if v := testutil.ToFloat64(counter(t, e.reg, "watari_proxy_connections_total", "http", "timeout")); v != 1 {
 		t.Errorf("timeout metric = %v", v)
 	}
 

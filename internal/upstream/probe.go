@@ -175,7 +175,7 @@ func tunnelGET(ctx context.Context, t Tunnel, tg config.Target, s Settings, time
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", "egress-probe/1")
+	req.Header.Set("User-Agent", "watari-probe/1")
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
 		return 0, nil, err

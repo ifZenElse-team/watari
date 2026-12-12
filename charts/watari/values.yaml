@@ -1,10 +1,5 @@
 # Values of the watari chart (the operator of Egress objects). Reference:
 # README.md of the chart and docs/operator.md, "Helm chart".
-#
-# The product was renamed to watari; identifiers keep the word "egress" on
-# purpose (the Egress kind, the labels app.kubernetes.io/name: egress-operator,
-# the metrics egress_operator_*, the EGRESS_* environment variables), so that
-# existing installations, selectors and dashboards keep working.
 
 # Values shared with a parent chart (the chart works as a subchart).
 global:
@@ -33,9 +28,9 @@ image:
 imagePullSecrets: []
 
 # Base of the object names. By default the release name when it contains
-# "watari" or "egress", otherwise "<release>-egress"; the operator objects
-# are "<base>-operator...". nameOverride replaces the word "egress" in that
-# rule, fullnameOverride replaces the base as a whole. Changing either on an
+# "watari", otherwise "<release>-watari"; the operator objects are
+# "<base>-operator...". nameOverride replaces the word "watari" in that rule,
+# fullnameOverride replaces the base as a whole. Changing either on an
 # existing release renames its objects (see "Upgrade" in the chart README).
 nameOverride: ""
 fullnameOverride: ""
@@ -65,9 +60,6 @@ watch:
   mode: all
   # Namespaces for mode: list (ignored in the other modes). The release namespace is not added implicitly.
   namespaces: []
-# clusterWide was replaced by watch.mode in 1.7.0: a value that disagrees
-# with watch.mode fails the install with a message (true: watch.mode all;
-# false: watch.mode own); one that agrees is ignored.
 
 serviceAccount:
   # Create the operator ServiceAccount. false: name an existing one in
@@ -105,7 +97,7 @@ controllerNodeAccess: true
 # true lifts that refusal for every object of this operator: such contexts
 # are applied as written, and write access to Egress becomes node-level
 # access. The admission policies (admissionPolicy.enabled) still deny
-# privileged instance pods. Environment EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT.
+# privileged instance pods. Environment WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT.
 # See docs/operator.md, "Who may create and change Egress objects".
 allowUnsafeSecurityContext: false
 
@@ -173,7 +165,7 @@ service:
   annotations: {}
 
 metrics:
-  # The operator's own metrics (egress_operator_*).
+  # The operator's own metrics (watari_operator_*).
   serviceMonitor:
     # Requires the ServiceMonitor CRD (Prometheus Operator).
     enabled: false
@@ -246,13 +238,9 @@ admissionPolicy:
   # except deniedNamespaces.
   namespaceLabel: ""
 
-# The chart does not create Egress objects (egress.create was removed in
-# 1.8.0: egress.create: true or a non-empty egress.spec fails the install
-# with a message; the rest of the old egress block, as the defaults of an
-# earlier chart leave it under helm upgrade --reuse-values, is ignored;
-# docs/operator.md, "Upgrade"). The CRD is part
-# of the same release, so an object in it could not be applied on the first
-# install and was deleted together with the operator on uninstall. Apply your
+# The chart does not create Egress objects: the CRD is part of the same
+# release, so an object in it could not be applied on the first install and
+# would be deleted together with the operator on uninstall. Apply your
 # objects separately (kubectl apply, or a separate GitOps unit that depends
 # on this release); see examples/ and docs/operator.md, "GitOps".
 
@@ -272,8 +260,8 @@ uiIngress:
   egressNamespace: ""   # required: its namespace
   className: ""
   annotations: {}
-  host: ""              # required, for example egress.example.com
-  tls: []               # required: [{secretName: egress-ui-tls, hosts: [egress.example.com]}]
+  host: ""              # required, for example watari.example.com
+  tls: []               # required: [{secretName: watari-ui-tls, hosts: [watari.example.com]}]
 # The same through the Gateway API (TLS is terminated by the Gateway listener).
 uiHTTPRoute:
   enabled: false

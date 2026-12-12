@@ -215,7 +215,7 @@ func TestScalingFixedDryRun(t *testing.T) {
 	if e.kube.count("nodes:get") == 0 {
 		t.Error("fixed does not read the nodes")
 	}
-	if sel := e.kube.podsSel; len(sel) == 0 || sel[0] != "app.kubernetes.io/name=egress" {
+	if sel := e.kube.podsSel; len(sel) == 0 || sel[0] != "app.kubernetes.io/name=watari" {
 		t.Errorf("pod selector: %v", sel)
 	}
 }
@@ -279,8 +279,8 @@ func TestScalingFixedUpDown(t *testing.T) {
 		t.Fatalf("replicas %d", e.kube.replicas())
 	}
 	m := metricsText(t, e2.tc.metrics.reg)
-	for _, want := range []string{"egress_controller_scaling_desired 1", `egress_controller_scaling_replicas{kind="spec"} 1`,
-		"egress_controller_scaling_manage 1", "egress_controller_scaling_api_up 1", `egress_controller_scaling_actions_total{action="scale_down",result="ok"} 1`} {
+	for _, want := range []string{"watari_controller_scaling_desired 1", `watari_controller_scaling_replicas{kind="spec"} 1`,
+		"watari_controller_scaling_manage 1", "watari_controller_scaling_api_up 1", `watari_controller_scaling_actions_total{action="scale_down",result="ok"} 1`} {
 		if !strings.Contains(m, want) {
 			t.Errorf("metrics: no %q", want)
 		}
@@ -847,11 +847,11 @@ func TestDeployRBACMinimal(t *testing.T) {
 		}
 	}
 	want := map[string][]string{
-		"Role apps/statefulsets@egress":       {"list", "watch"},
-		"Role apps/statefulsets/scale@egress": {"get", "update"},
+		"Role apps/statefulsets@watari":       {"list", "watch"},
+		"Role apps/statefulsets/scale@watari": {"get", "update"},
 		"Role /pods@":                         {"list", "watch"},
 		"Role /pods/eviction@":                {"create"},
-		"Role apps/daemonsets@egress-node":    {"list", "watch", "update", "delete"},
+		"Role apps/daemonsets@watari-node":    {"list", "watch", "update", "delete"},
 		"Role apps/daemonsets@":               {"create"},
 		"ClusterRole /nodes@":                 {"list", "watch"},
 	}
@@ -863,7 +863,7 @@ func TestDeployRBACMinimal(t *testing.T) {
 			t.Errorf("%s: %v, want %v", k, got[k], v)
 		}
 	}
-	if sa != "egress-controller" || automount != "true" {
+	if sa != "watari-controller" || automount != "true" {
 		t.Errorf("controller pod: serviceAccountName %q, automountServiceAccountToken %q", sa, automount)
 	}
 	sts, err := os.ReadFile("../../deploy/k8s/statefulset.yaml")

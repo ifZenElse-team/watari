@@ -26,8 +26,8 @@ import (
 const baseConfig = `
 server: {name: vpn-test, endpoint: vpn.example.net}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
-tls: {cert_file: /x, key_file: /x, client_ca_file: /x}
-clients: [{uri: "spiffe://example/demo/egress-controller", clusters: [demo]}]
+tls: {mode: ca, cert_file: /x, key_file: /x, client_ca_file: /x}
+clients: [{uri: "spiffe://example/demo/watari-controller", clusters: [demo]}]
 allowed_sources: [127.0.0.0/8]
 `
 
@@ -125,7 +125,7 @@ func (e *env) assertForeign(before fake.Foreign) {
 	}
 }
 
-var actor = agent.Actor{Identity: "spiffe://example/demo/egress-controller", Remote: "127.0.0.1"}
+var actor = agent.Actor{Identity: "spiffe://example/demo/watari-controller", Remote: "127.0.0.1"}
 
 func slot(s string) client.Slot {
 	v, err := client.ParseSlot(s)
@@ -257,7 +257,7 @@ func TestRegister(t *testing.T) {
 	if r.Peer.Address != "10.8.1.4/32" {
 		t.Fatalf("address %s, want 10.8.1.4/32 (after people at .2 and .3)", r.Peer.Address)
 	}
-	if r.Peer.Name != "egress · demo · egress-1" || !r.Peer.PresharedKey {
+	if r.Peer.Name != "watari · demo · egress-1" || !r.Peer.PresharedKey {
 		t.Fatalf("%+v", r.Peer)
 	}
 	if r.Server.PublicKey != e.fk.PubOf() || r.Server.ListenPort != 33355 || r.Server.Obfuscation["Jc"] != "4" ||
@@ -628,7 +628,7 @@ func TestReconcileDriftKinds(t *testing.T) {
 		}, agent.DriftMissingInTable},
 		{"table entry renamed", func(e *env, k, _ string) {
 			e.fk.Edit(fake.TablePath, func(s string) string {
-				return strings.Replace(s, "egress · demo · egress-0", "whose is this?", 1)
+				return strings.Replace(s, "watari · demo · egress-0", "whose is this?", 1)
 			})
 		}, agent.DriftTableMismatch},
 		{"a person took our address", func(e *env, k, _ string) {

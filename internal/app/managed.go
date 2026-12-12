@@ -26,7 +26,7 @@ const maxParamsBody = 64 << 10
 
 // HeaderController is the header in which the controller names itself
 // (informational: /status → managed.params_from and the log).
-const HeaderController = "X-Egress-Controller"
+const HeaderController = "X-Watari-Controller"
 
 var fromRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,80}$`)
 
@@ -38,11 +38,11 @@ type managedMetrics struct {
 func newManagedMetrics(reg prometheus.Registerer) *managedMetrics {
 	m := &managedMetrics{
 		params: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_managed_params_total",
+			Name: "watari_managed_params_total",
 			Help: "Deliveries of managed upstream parameters from the controller: result=applied|unchanged|rejected|stale.",
 		}, []string{"upstream", "result"}),
 		waiting: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "egress_managed_waiting",
+			Name: "watari_managed_waiting",
 			Help: "The managed upstream is waiting for parameters from the controller (1/0).",
 		}, []string{"upstream"}),
 	}

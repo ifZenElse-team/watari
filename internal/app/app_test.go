@@ -83,7 +83,7 @@ func startAppWith(t *testing.T, extra string, logTo io.Writer) *testApp {
 
 	b := upstreamtest.NewBackend()
 	logOut := io.Discard
-	if os.Getenv("EGRESS_TEST_LOG") != "" {
+	if os.Getenv("WATARI_TEST_LOG") != "" {
 		logOut = os.Stderr
 	}
 	if logTo != nil {
@@ -92,7 +92,7 @@ func startAppWith(t *testing.T, extra string, logTo io.Writer) *testApp {
 	a, err := New(Options{
 		ConfigPath: cfg,
 		LogOutput:  logOut,
-		Getenv:     func(k string) string { return map[string]string{"EGRESS_INSTANCE": "egress-0"}[k] },
+		Getenv:     func(k string) string { return map[string]string{"WATARI_INSTANCE": "egress-0"}[k] },
 		Backend:    b,
 		Registry:   prometheus.NewRegistry(),
 	})
@@ -171,9 +171,9 @@ func TestStartReadyStatusMetrics(t *testing.T) {
 	}
 	_, metrics := ta.get(t, "/metrics")
 	for _, want := range []string{
-		`egress_upstream_healthy{upstream="a"} 1`,
-		`egress_build_info{instance="egress-0"`,
-		`egress_config_last_reload_success 1`,
+		`watari_upstream_healthy{upstream="a"} 1`,
+		`watari_build_info{instance="egress-0"`,
+		`watari_config_last_reload_success 1`,
 	} {
 		if !strings.Contains(metrics, want) {
 			t.Errorf("no %q in /metrics", want)
@@ -201,9 +201,9 @@ func TestReloadKeysAndConfig(t *testing.T) {
 		t.Errorf("the error is not shown: %+v", r.Reload)
 	}
 	_, metrics := ta.get(t, "/metrics")
-	if !strings.Contains(metrics, `egress_config_reloads_total{result="error",source="config"} 1`) ||
-		!strings.Contains(metrics, "egress_config_last_reload_success 0") {
-		t.Errorf("reload error metrics:\n%s", grep(metrics, "egress_config"))
+	if !strings.Contains(metrics, `watari_config_reloads_total{result="error",source="config"} 1`) ||
+		!strings.Contains(metrics, "watari_config_last_reload_success 0") {
+		t.Errorf("reload error metrics:\n%s", grep(metrics, "watari_config"))
 	}
 	if ta.pool.HealthyCount() != 2 || ta.b.Starts("a") != 1 {
 		t.Error("a broken configuration affected the tunnels")
@@ -229,8 +229,8 @@ func TestReloadKeysAndConfig(t *testing.T) {
 		t.Error("a broken key closed a working tunnel")
 	}
 	_, metrics = ta.get(t, "/metrics")
-	if !strings.Contains(metrics, `egress_config_reloads_total{result="error",source="tunnel"} 1`) {
-		t.Errorf("the key error is not in the metric:\n%s", grep(metrics, "egress_config"))
+	if !strings.Contains(metrics, `watari_config_reloads_total{result="error",source="tunnel"} 1`) {
+		t.Errorf("the key error is not in the metric:\n%s", grep(metrics, "watari_config"))
 	}
 
 	// 5. Key a removed: the upstream is unavailable, the service is ready thanks to b.
@@ -391,8 +391,8 @@ func TestMetricsPortServesOnlyMetrics(t *testing.T) {
 		return resp.StatusCode, string(body)
 	}
 	code, body := do(http.MethodGet, "/metrics")
-	if code != 200 || !strings.Contains(body, `egress_build_info{instance="egress-0"`) {
-		t.Errorf("GET /metrics on the metrics port: %d\n%s", code, grep(body, "egress_build_info"))
+	if code != 200 || !strings.Contains(body, `watari_build_info{instance="egress-0"`) {
+		t.Errorf("GET /metrics on the metrics port: %d\n%s", code, grep(body, "watari_build_info"))
 	}
 	for _, c := range []struct {
 		method, path string
@@ -429,7 +429,7 @@ func TestMetricsPortOffByDefault(t *testing.T) {
 	a, err := New(Options{
 		ConfigPath: cfg,
 		LogOutput:  io.Discard,
-		Getenv:     func(k string) string { return map[string]string{"EGRESS_INSTANCE": "egress-0"}[k] },
+		Getenv:     func(k string) string { return map[string]string{"WATARI_INSTANCE": "egress-0"}[k] },
 		Backend:    upstreamtest.NewBackend(),
 		Registry:   prometheus.NewRegistry(),
 	})

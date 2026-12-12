@@ -15,8 +15,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/oneline"
 )
 
-// SchemaVersion is the version of the controller's GET /status contract. 3:
-// the unknown verdict, machine-readable issues[], no deprecated v2 fields
+// SchemaVersion is the version of the controller's GET /status contract
 // (see docs/reference.md, "The GET /status contract").
 const SchemaVersion = 3
 
@@ -598,7 +597,7 @@ func (c *Controller) ReportIn(l i18n.Lang) Report {
 	return rep
 }
 
-// Lang is the controller (server) language: the -lang flag and EGRESS_LANG
+// Lang is the controller (server) language: the -lang flag and WATARI_LANG
 // (Options.Lang), then "language" in the config, then English.
 func (c *Controller) Lang() i18n.Lang {
 	return i18n.Resolve(i18n.Sources{Flag: string(c.opt.Lang), Env: os.Getenv(i18n.EnvVar), Config: c.cfg.Load().Language})

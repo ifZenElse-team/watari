@@ -1,11 +1,10 @@
-{{- include "egress.fillValues" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "egress.operator" . }}
+  name: {{ include "watari.operator" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
   revisionHistoryLimit: 3
@@ -15,11 +14,11 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      {{- include "egress.selector" . | nindent 6 }}
+      {{- include "watari.selector" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "egress.selector" . | nindent 8 }}
+        {{- include "watari.selector" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -28,11 +27,11 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "egress.operatorSA" . }}
+      serviceAccountName: {{ include "watari.operatorSA" . }}
       automountServiceAccountToken: true
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with include "egress.imagePullSecrets" . }}
+      {{- with include "watari.imagePullSecrets" . }}
       imagePullSecrets:
         {{- . | nindent 8 }}
       {{- end }}
@@ -62,7 +61,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    {{- include "egress.selector" . | nindent 20 }}
+                    {{- include "watari.selector" . | nindent 20 }}
         {{- end }}
       {{- with .Values.podSecurityContext }}
       securityContext:
@@ -70,7 +69,7 @@ spec:
       {{- end }}
       containers:
         - name: operator
-          image: {{ include "egress.image" . | quote }}
+          image: {{ include "watari.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - operator
@@ -82,32 +81,32 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-            - name: EGRESS_IMAGE
-              value: {{ include "egress.image" . | quote }}
+            - name: WATARI_IMAGE
+              value: {{ include "watari.image" . | quote }}
             # Empty: all namespaces (watch.mode all).
-            - name: EGRESS_WATCH_NAMESPACE
-              value: {{ include "egress.watchNamespaces" . | quote }}
-            - name: EGRESS_CONTROLLER_ROLE
-              value: {{ include "egress.controllerRole" . | quote }}
-            - name: EGRESS_CONTROLLER_ROLE_KIND
-              value: {{ ternary "ClusterRole" "Role" (eq (include "egress.watchMode" .) "all") | quote }}
+            - name: WATARI_WATCH_NAMESPACE
+              value: {{ include "watari.watchNamespaces" . | quote }}
+            - name: WATARI_CONTROLLER_ROLE
+              value: {{ include "watari.controllerRole" . | quote }}
+            - name: WATARI_CONTROLLER_ROLE_KIND
+              value: {{ ternary "ClusterRole" "Role" (eq (include "watari.watchMode" .) "all") | quote }}
             {{- if .Values.controllerNodeAccess }}
-            - name: EGRESS_NODES_CLUSTER_ROLE_BINDING
-              value: {{ include "egress.nodesRole" . | quote }}
+            - name: WATARI_NODES_CLUSTER_ROLE_BINDING
+              value: {{ include "watari.nodesRole" . | quote }}
             {{- end }}
             {{- if .Values.allowUnsafeSecurityContext }}
-            - name: EGRESS_ALLOW_UNSAFE_SECURITY_CONTEXT
+            - name: WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT
               value: "true"
             {{- end }}
             {{- if .Values.clusterName }}
-            - name: EGRESS_CLUSTER_NAME
+            - name: WATARI_CLUSTER_NAME
               value: {{ .Values.clusterName | quote }}
             {{- end }}
-            - name: EGRESS_LEASE
-              value: {{ include "egress.operator" . }}
-            - name: EGRESS_LANG
+            - name: WATARI_LEASE
+              value: {{ include "watari.operator" . }}
+            - name: WATARI_LANG
               value: {{ .Values.lang | quote }}
-            - name: EGRESS_LOG_LEVEL
+            - name: WATARI_LOG_LEVEL
               value: {{ .Values.logLevel | quote }}
             - name: GOMEMLIMIT
               valueFrom: {resourceFieldRef: {resource: limits.memory, divisor: "1"}}
@@ -135,31 +134,31 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "egress.operator" . }}
+  name: {{ include "watari.operator" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      {{- include "egress.selector" . | nindent 6 }}
+      {{- include "watari.selector" . | nindent 6 }}
 {{- end }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "egress.operator" . }}
+  name: {{ include "watari.operator" . }}
   namespace: {{ .Release.Namespace }}
   labels:
-    {{- include "egress.labels" . | nindent 4 }}
+    {{- include "watari.labels" . | nindent 4 }}
   {{- with .Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
   selector:
-    {{- include "egress.selector" . | nindent 4 }}
+    {{- include "watari.selector" . | nindent 4 }}
   ports:
     - name: metrics
       port: 9090

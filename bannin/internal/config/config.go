@@ -110,8 +110,7 @@ type Listen struct {
 // TLS modes (tls.mode).
 const (
 	// ModeCA — the client certificate is issued by a CA (tls.client_ca_file);
-	// the client is identified by URI SAN or CN. The v0.1.0 behavior; the
-	// default.
+	// the client is identified by URI SAN or CN.
 	ModeCA = "ca"
 	// ModePinned — no CA: the client is identified by its public key
 	// fingerprint (clients[].public_key_sha256); certificate chain and
@@ -124,7 +123,7 @@ const (
 
 // TLS is the mode and the certificate files.
 type TLS struct {
-	// Mode — ca (default) | pinned | mixed.
+	// Mode — pinned | ca | mixed; required.
 	Mode         string `yaml:"mode"`
 	CertFile     string `yaml:"cert_file"`
 	KeyFile      string `yaml:"key_file"`
@@ -222,7 +221,7 @@ func Defaults() *Config {
 			MaxSlots:           32,
 			LeaseTTL:           24 * time.Hour,
 			StartupGrace:       time.Hour,
-			NameTemplate:       "egress · {cluster} · {instance}",
+			NameTemplate:       "watari · {cluster} · {instance}",
 			Allocation:         "after_last",
 			ReconcileInterval:  time.Minute,
 			LeaseCheckInterval: time.Minute,
@@ -445,11 +444,10 @@ func (c *Config) Validate() error {
 		add(i18n.M("config.listen.local_loopback"))
 	}
 
-	if c.TLS.Mode == "" {
-		c.TLS.Mode = ModeCA
-	}
 	switch c.TLS.Mode {
 	case ModeCA, ModePinned, ModeMixed:
+	case "":
+		add(i18n.M("config.tls.mode_required"))
 	default:
 		add(i18n.M("config.one_of", "field", "tls.mode", "values", "ca | pinned | mixed"))
 	}
@@ -469,9 +467,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	if len(c.Clients) == 0 {
-		add(i18n.M("config.clients.none"))
-	}
+	// No clients at all is a valid state: a new agent is installed and runs
+	// read-only before any cluster exists to be registered (the cluster
+	// needs the agent fingerprint first, and only then has the key and the
+	// cluster name that `bannin client add` or a join token register). Such
+	// an agent admits nobody; NoClients lets the service and `bannin check`
+	// say so.
 	seen := map[string]bool{}
 	seenName := map[string]bool{}
 	seenPin := map[client.Pin]int{}
@@ -479,7 +480,7 @@ func (c *Config) Validate() error {
 	// cluster as its own, so two clients of one cluster would delete each
 	// other's slots.
 	seenCluster := map[string]int{}
-	needCommon := len(c.Clients) == 0
+	needCommon := false
 	for n := range c.Clients {
 		cl := &c.Clients[n]
 		// Problems name the entry by its index in its own file; for an
@@ -575,7 +576,7 @@ func (c *Config) Validate() error {
 	}
 
 	// The common list may be empty only when every client has a list of
-	// its own.
+	// its own (or there is no client yet: then nobody is admitted).
 	c.sources = nil
 	if len(c.Sources) == 0 && needCommon {
 		add(i18n.M("config.allowed_sources.none"))
@@ -659,6 +660,11 @@ func contains(list []netip.Prefix, a netip.Addr) bool {
 	}
 	return false
 }
+
+// NoClients reports whether the configuration has no client yet: the agent
+// runs, but every API request is refused until a cluster is registered
+// (`bannin client add` or a join token).
+func (c *Config) NoClients() bool { return len(c.Clients) == 0 }
 
 // Unlimited returns the clients without max_slots when the server has more
 // than one client: each of them can take every slot of peers.max_slots and

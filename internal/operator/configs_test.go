@@ -21,13 +21,13 @@ import (
 // below run two operators, "old" (image v1.6.0) and "new" (v1.7.0), against
 // one fake API server.
 
-const newImage = "example.com/egress:v1.7.0"
+const newImage = "example.com/watari:v1.7.0"
 
 func operatorOf(t *testing.T, api *fakeAPI, eng *fakeEngine, image string) *Operator {
 	t.Helper()
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	op := New(api.client(t), Options{OperatorNamespace: "egress-system", Image: image,
-		ControllerRole: "egress-operator-controller", Identity: "op-0",
+	op := New(api.client(t), Options{OperatorNamespace: "watari-system", Image: image,
+		ControllerRole: "watari-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
@@ -298,18 +298,19 @@ func TestPreviousConfigKeptUntilEveryInstanceIsReplaced(t *testing.T) {
 	}
 }
 
-// The first upgrade from an operator that wrote the bare names
-// (<name>-config): the same rules. Its ConfigMaps stay as they are while its
-// pods run and are deleted afterwards; a ConfigMap that does not belong to
-// the Egress is never deleted.
-func TestUpgradeFromBareNames(t *testing.T) {
+// A ConfigMap listed in the annotation that does not belong to the Egress is
+// kept in the list while the pods of the previous generation run and is
+// never deleted; the previous generation's own ConfigMaps are deleted after
+// the rollout.
+func TestForeignConfigMapNeverRetired(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	eg := sampleEgress()
 	api.setEgress(t, eg)
 	eng.set(engineOK)
-	// What the previous operator left: rendered without a generation.
+	const oldImage = "example.com/watari:v1.8.0"
 	in := sampleInput(eg)
-	in.copiesImage, in.controllerImage = "example.com/egress:v1.5.0", "example.com/egress:v1.5.0"
+	in.copiesImage, in.controllerImage = oldImage, oldImage
+	in.configGen = configGeneration(oldImage, "")
 	objs, err := render(in)
 	if err != nil {
 		t.Fatal(err)
@@ -322,23 +323,21 @@ func TestUpgradeFromBareNames(t *testing.T) {
 	sts := api.objs[path("apps", "statefulsets", "egress")]
 	sts["metadata"].(map[string]any)["annotations"] = map[string]any{AnnPreviousConfigs: "foreign"}
 	api.mu.Unlock()
-	bare := cmData(t, api, "egress-config", "config.yaml")
+	oldCM, oldCtlCM := genName("egress-config", oldImage), genName("egress-controller-config", oldImage)
+	before := cmData(t, api, oldCM, "config.yaml")
 
 	op := operatorOf(t, api, eng, newImage)
 	mustReconcile(t, op)
-	if cmData(t, api, "egress-config", "config.yaml") != bare {
+	if cmData(t, api, oldCM, "config.yaml") != before {
 		t.Fatal("the configuration of the previous operator's pods was rewritten")
 	}
-	if got := mounted(t, api, "apps", "statefulsets", "egress"); got != genName("egress-config", newImage) {
-		t.Fatalf("StatefulSet mounts %q", got)
-	}
-	if got := annotation(api, "apps", "statefulsets", "egress", AnnPreviousConfigs); got != "egress-config,foreign" {
+	if got := annotation(api, "apps", "statefulsets", "egress", AnnPreviousConfigs); got != oldCM+",foreign" {
 		t.Fatalf("annotation: %q", got)
 	}
 	settle(t, api, eng, true)
 	mustReconcile(t, op)
-	if api.get(path("", "configmaps", "egress-config")) != nil || api.get(path("", "configmaps", "egress-controller-config")) != nil {
-		t.Fatal("the bare-name ConfigMaps are kept after the rollout")
+	if api.get(path("", "configmaps", oldCM)) != nil || api.get(path("", "configmaps", oldCtlCM)) != nil {
+		t.Fatal("the previous ConfigMaps are kept after the rollout")
 	}
 	if api.get(path("", "configmaps", "foreign")) == nil {
 		t.Fatal("a ConfigMap that does not belong to the Egress was deleted")

@@ -27,7 +27,7 @@ const minUIPassword = 12
 
 // oneOffLang is the language of a one-off subcommand without a
 // configuration file: -lang (after the subcommand, else before it),
-// EGRESS_LANG, the locale, English.
+// WATARI_LANG, the locale, English.
 func oneOffLang(args []string, global string) (string, i18n.Lang) {
 	v := scanFlag(args, "lang")
 	if v == "" {

@@ -91,7 +91,7 @@ type UpstreamAgent struct {
 	Attempts         int        `json:"attempts,omitempty"`
 	NextTryAt        *time.Time `json:"next_try_at,omitempty"`
 
-	// Agent verification (peers v0.2.0): what it is verified with according
+	// Agent verification: what it is verified with according
 	// to the configuration (ca | pin | ca+pin | none), the pinned
 	// fingerprints, what it was verified by in the last handshake (ca | pin;
 	// "" — no handshakes yet) and which key the agent presented.
@@ -107,8 +107,8 @@ type UpstreamAgent struct {
 	RejectedAt             *time.Time `json:"rejected_at"`
 	// ServerInfoAt — when the server information (version, lease term) was read.
 	ServerInfoAt *time.Time `json:"server_info_at"`
-	// LeaseTTLSeconds — the lease term of slots at the agent; null — the agent
-	// does not report it (v0.1.0).
+	// LeaseTTLSeconds — the lease term of slots at the agent; null — not known
+	// (the server information has not been read).
 	LeaseTTLSeconds *float64 `json:"lease_ttl_seconds"`
 	// RenewIntervalSeconds — the effective renewal interval for this agent.
 	RenewIntervalSeconds *float64 `json:"renew_interval_seconds"`

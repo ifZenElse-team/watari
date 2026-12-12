@@ -173,23 +173,23 @@ func New(nc config.Notify, o Options) *Notifier {
 		infos:  map[string]*infoState{},
 		wake:   make(chan struct{}, 1),
 		mMsgs: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_notify_messages_total",
+			Name: "watari_notify_messages_total",
 			Help: "Telegram messages: sent, failed (not sent after all attempts), dropped (pushed out of an overflowing queue).",
 		}, []string{"result"}),
 		mQueue: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "egress_notify_queue_length",
+			Name: "watari_notify_queue_length",
 			Help: "Messages in the queue (waiting for a healthy tunnel or a retry).",
 		}),
 		mEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "egress_notify_events_total",
+			Name: "watari_notify_events_total",
 			Help: "Events for notifications: accepted, overflow (lost: the event channel was full).",
 		}, []string{"result"}),
 		mForeign: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "egress_notify_foreign_leases_total",
+			Name: "watari_notify_foreign_leases_total",
 			Help: "Queue groups in Redis held by a foreign lease longer than queue.lease (or without expiry); the lease was cut to queue.lease.",
 		}),
 		mStore: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "egress_notify_store_active",
+			Name: "watari_notify_store_active",
 			Help: "Which notification queue store is in use now (1 for the active one): memory or redis.",
 		}, []string{"store"}),
 	}
@@ -617,7 +617,7 @@ func (n *Notifier) head() string {
 	if p := n.conf().Prefix; p != "" {
 		return p
 	}
-	return "egress"
+	return "watari"
 }
 
 // QueueLen is the number of events in this instance's in-memory queue.

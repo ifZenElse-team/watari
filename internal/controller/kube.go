@@ -33,7 +33,7 @@ import (
 // (visible in the StatefulSet's managedFields; the time of this entry is also
 // what the interval between changes is counted from, shared by both
 // controller replicas).
-const fieldManager = "egress-controller"
+const fieldManager = "watari-controller"
 
 // apiError is an API response with an error (Status). Message is
 // Kubernetes' own text and is kept as received.
@@ -166,7 +166,7 @@ func (k *kubeClient) request(ctx context.Context, method, path string, body any)
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "egress-controller")
+	req.Header.Set("User-Agent", "watari-controller")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

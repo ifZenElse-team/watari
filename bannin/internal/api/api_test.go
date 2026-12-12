@@ -120,7 +120,7 @@ type syncBuf struct {
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
-const ctlURI = "spiffe://example/demo/egress-controller"
+const ctlURI = "spiffe://example/demo/watari-controller"
 
 func newAPIEnv(t *testing.T, extra string) *apiEnv {
 	t.Helper()
@@ -140,7 +140,7 @@ server: {name: vpn-test}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
 state: {dir: %s}
 listen: {api: "127.0.0.1:0"}
-tls: {cert_file: %s, key_file: %s, client_ca_file: %s}
+tls: {mode: ca, cert_file: %s, key_file: %s, client_ca_file: %s}
 clients:
   - {uri: %q, clusters: [demo]}
   - {cn: "legacy-controller", clusters: [other]}
@@ -203,14 +203,14 @@ func (e *apiEnv) client(cert *tls.Certificate) *client.Client {
 }
 
 func (e *apiEnv) ctl() *client.Client {
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	c := l.tls(e.t)
 	return e.client(&c)
 }
 
 func (e *apiEnv) raw(method, path string, body string) (*http.Response, []byte) {
 	e.t.Helper()
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	c := l.tls(e.t)
 	hc := &http.Client{Transport: &http.Transport{TLSClientConfig: e.tlsConfig(&c)}, Timeout: 30 * time.Second}
 	req, _ := http.NewRequest(method, "https://"+e.addr+path, strings.NewReader(body))
@@ -325,7 +325,7 @@ func TestMTLSRejections(t *testing.T) {
 	t.Run("no certificate", func(t *testing.T) { handshakeFails(t, e, e.tlsConfig(nil)) })
 	t.Run("unknown CA", func(t *testing.T) {
 		other := newCA(t, "evil-ca")
-		c := other.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+		c := other.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 		handshakeFails(t, e, e.tlsConfig(&c))
 	})
 	t.Run("name not allowed", func(t *testing.T) {
@@ -333,15 +333,15 @@ func TestMTLSRejections(t *testing.T) {
 		handshakeFails(t, e, e.tlsConfig(&c))
 	})
 	t.Run("expired certificate", func(t *testing.T) {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
 		handshakeFails(t, e, e.tlsConfig(&c))
 	})
 	t.Run("server certificate instead of a client one", func(t *testing.T) {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, true, time.Now().Add(time.Hour)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, true, time.Now().Add(time.Hour)).tls(t)
 		handshakeFails(t, e, e.tlsConfig(&c))
 	})
 	t.Run("TLS 1.2", func(t *testing.T) {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 		cfg := e.tlsConfig(&c)
 		cfg.MaxVersion = tls.VersionTLS12
 		handshakeFails(t, e, cfg)
@@ -371,7 +371,7 @@ func TestMTLSRejections(t *testing.T) {
 func TestSourceNotAllowed(t *testing.T) {
 	// only 10.0.0.0/8 is allowed: a connection from localhost is closed before TLS
 	e := newAPIEnvSources(t, "", "[10.0.0.0/8]")
-	c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+	c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 	handshakeFails(t, e, e.tlsConfig(&c))
 	if !strings.Contains(e.logs.String(), "rejected: source address not allowed") {
 		t.Fatal("no log record about the source rejection")
@@ -382,7 +382,7 @@ func TestCertificateReload(t *testing.T) {
 	t.Cleanup(api.SetCertCheckEvery(20 * time.Millisecond))
 	e := newAPIEnv(t, "")
 	get := func() *x509.Certificate {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 		conn, err := tls.Dial("tcp", e.addr, e.tlsConfig(&c))
 		if err != nil {
 			t.Fatal(err)

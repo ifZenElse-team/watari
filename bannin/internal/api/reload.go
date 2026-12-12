@@ -125,8 +125,15 @@ func (r *Reloader) reload(reason string, quietRepeat bool) error {
 	r.M.ConfigReloaded("ok")
 	r.Log.Info("config reloaded and applied", "reason", reason, "changed", strings.Join(changed, ", "),
 		"tls_mode", merged.TLS.Mode, "clients", len(merged.Clients), "read_only", r.Agent.ReadOnly())
+	if merged.NoClients() {
+		r.Log.Warn(NoClientsLog)
+	}
 	return nil
 }
+
+// NoClientsLog is the WARN record of an agent without any client (at start
+// and after a reload): valid, but every API request is refused.
+const NoClientsLog = "no clients yet: register a cluster with `bannin client add` or a join token; every API request is refused until then"
 
 // changedSections lists the config sections that differ.
 func changedSections(a, b *config.Config) []string {

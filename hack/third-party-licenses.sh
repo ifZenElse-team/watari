@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # third-party-licenses.sh: THIRD_PARTY_LICENSES/ gets the license files of
-# every third-party module built into the egress binary (by `go list -deps`),
+# every third-party module built into the watari binary (by `go list -deps`),
 # taken from the module cache. No external tools. CHECK=1 only checks that the
 # directory in the repository is up to date.
 set -eu

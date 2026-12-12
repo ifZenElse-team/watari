@@ -41,7 +41,7 @@ func (e *env) setLangCookie(c *http.Client, l string) {
 }
 
 // The page language: ?lang= (remembered in the cookie), then the cookie, then
-// Accept-Language, then the controller language (EGRESS_LANG, config).
+// Accept-Language, then the controller language (WATARI_LANG, config).
 func TestLanguageSelection(t *testing.T) {
 	t.Setenv(i18n.EnvVar, "")
 	cfg := testConfig()
@@ -116,7 +116,7 @@ func TestLanguageSelection(t *testing.T) {
 		t.Errorf("Russian /api/config: %s", cfgJSON)
 	}
 
-	// The controller language is the last fallback: config "language", then EGRESS_LANG over it.
+	// The controller language is the last fallback: config "language", then WATARI_LANG over it.
 	ruCfg := testConfig()
 	ruCfg.Language = "ru"
 	e2 := newEnv(t, newSource(scenario(t, "ok"), ruCfg))
@@ -128,7 +128,7 @@ func TestLanguageSelection(t *testing.T) {
 	}
 	t.Setenv(i18n.EnvVar, "en")
 	if _, body := e2.get(newClient(t), "/login"); !isEN(body) {
-		t.Error("EGRESS_LANG over the config")
+		t.Error("WATARI_LANG over the config")
 	}
 }
 

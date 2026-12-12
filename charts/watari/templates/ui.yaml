@@ -1,4 +1,3 @@
-{{- include "egress.fillValues" . -}}
 {{- /*
 External access to the controller web UI of one Egress object. The object is
 named explicitly (egressName, egressNamespace): the chart does not create
@@ -9,7 +8,7 @@ listens on plain HTTP, so an Ingress without TLS is refused.
 {{- if .enabled }}
 {{- $ui := printf "%s-controller-ui" (required "uiIngress.enabled requires uiIngress.egressName (the Egress object whose web UI is exposed)" .egressName) }}
 {{- if not .tls }}
-{{- fail "uiIngress.enabled requires uiIngress.tls (the web UI listens on plain HTTP; for example [{secretName: egress-ui-tls, hosts: [egress.example.com]}])" }}
+{{- fail "uiIngress.enabled requires uiIngress.tls (the web UI listens on plain HTTP; for example [{secretName: watari-ui-tls, hosts: [watari.example.com]}])" }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -17,7 +16,7 @@ metadata:
   name: {{ $ui }}
   namespace: {{ required "uiIngress.enabled requires uiIngress.egressNamespace (the namespace of that Egress object)" .egressNamespace }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
   {{- with .annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -53,7 +52,7 @@ metadata:
   name: {{ $ui }}
   namespace: {{ required "uiHTTPRoute.enabled requires uiHTTPRoute.egressNamespace (the namespace of that Egress object)" .egressNamespace }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
 spec:
   parentRefs:
     {{- toYaml .parentRefs | nindent 4 }}

@@ -216,8 +216,8 @@ func makeCritical(rep *controller.Report) {
 }
 
 // TestDevServer is not a test but a stand for checking by eye: the UI over
-// an example at the address EGRESS_WEBUI_DEV (password testPassword). The
-// state is EGRESS_WEBUI_SCENARIO (ok, degraded, critical, unknown, empty,
+// an example at the address WATARI_WEBUI_DEV (password testPassword). The
+// state is WATARI_WEBUI_SCENARIO (ok, degraded, critical, unknown, empty,
 // scaling-dry, scaling-pernode, scaling-rollout, follower, follower-unknown,
 // planned-down, planned-up, capacity, maint-fixed, maint-wait, config-wait,
 // planned-pernode, fleet-<name> (see fleetScenarios), cycle — round robin
@@ -225,13 +225,13 @@ func makeCritical(rep *controller.Report) {
 // served in the page language: English, or Russian (?lang=ru, the switch in
 // the header).
 //
-//	EGRESS_WEBUI_DEV=127.0.0.1:8099 go test -run TestDevServer -timeout 0 ./internal/webui/
+//	WATARI_WEBUI_DEV=127.0.0.1:8099 go test -run TestDevServer -timeout 0 ./internal/webui/
 func TestDevServer(t *testing.T) {
-	addr := os.Getenv("EGRESS_WEBUI_DEV")
+	addr := os.Getenv("WATARI_WEBUI_DEV")
 	if addr == "" {
-		t.Skip("stand: set EGRESS_WEBUI_DEV=address")
+		t.Skip("stand: set WATARI_WEBUI_DEV=address")
 	}
-	sc := os.Getenv("EGRESS_WEBUI_SCENARIO")
+	sc := os.Getenv("WATARI_WEBUI_SCENARIO")
 	if sc == "" {
 		sc = "ok"
 	}

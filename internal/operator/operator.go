@@ -165,9 +165,9 @@ func New(kc *kube.Client, opt Options) *Operator {
 		opt.ControllerRoleKind = "ClusterRole"
 	}
 	m := &metrics{reg: prometheus.NewRegistry(),
-		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "egress_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
-		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "egress_operator_egresses", Help: "Egress objects under management."}),
-		leader:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "egress_operator_leader", Help: "1 if this operator replica is the leader."}),
+		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "watari_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
+		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_egresses", Help: "Egress objects under management."}),
+		leader:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_leader", Help: "1 if this operator replica is the leader."}),
 	}
 	m.reg.MustRegister(m.reconciles, m.objects, m.leader, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	return &Operator{opt: opt, kc: kc, log: opt.Log, now: opt.Now,

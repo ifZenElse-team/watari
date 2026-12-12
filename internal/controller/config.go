@@ -39,7 +39,7 @@ type Duration = config.Duration
 type Config struct {
 	// Language — language of human-readable texts: /status, /check and the
 	// web UI when the request does not ask for one, the alert, command
-	// output. en | ru; "" — en. Overridden by the -lang flag and EGRESS_LANG.
+	// output. en | ru; "" — en. Overridden by the -lang flag and WATARI_LANG.
 	Language string `yaml:"language"`
 	LogLevel string `yaml:"log_level"`
 	// Listen — the address of the controller's service port.
@@ -218,7 +218,7 @@ func (a *Accounts) applyDefaults() {
 		}
 	}
 	if a.InstancePrefix == "" {
-		a.InstancePrefix = "egress"
+		a.InstancePrefix = "watari"
 	}
 	def(&a.Interval, 30*time.Second)
 	def(&a.RenewInterval, time.Hour)
@@ -479,7 +479,7 @@ func DefaultConfig() Config {
 		},
 		Check: Check{MaxWait: Duration(10 * time.Minute), MaxWaiters: 64},
 		Alert: Alert{
-			Prefix:         "egress",
+			Prefix:         "watari",
 			Hold:           Duration(time.Minute),
 			Repeat:         Duration(30 * time.Minute),
 			AttemptTimeout: Duration(5 * time.Second),
@@ -491,7 +491,7 @@ func DefaultConfig() Config {
 			APIHost:        "api.telegram.org",
 			APIPort:        443,
 			Paths: AlertPaths{
-				EgressPods: true, ProxyPort: 8888, EgressService: "egress.egress.svc.cluster.local.:8888",
+				EgressPods: true, ProxyPort: 8888, EgressService: "watari.watari.svc.cluster.local.:8888",
 				DirectDNS: true, FallbackAddresses: slices.Clone(DefaultFallbackAddresses),
 			},
 			Peers: AlertPeers{Port: 9090},

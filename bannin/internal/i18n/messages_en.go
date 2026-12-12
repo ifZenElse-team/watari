@@ -11,7 +11,7 @@ package i18n
 // set of parameters for a key.
 var messagesEN = map[string]string{ // #nosec G101 -- message texts (some about join tokens), no credentials
 	// Command line.
-	"cli.usage": `peers — slot agent on an AmneziaWG server
+	"cli.usage": `bannin — slot agent of watari on an AmneziaWG server
 
   bannin serve     [-config F] [-read-only]   service (mTLS API, reconciliation, leases)
   bannin check     [-config F]                check the config and the environment
@@ -49,7 +49,7 @@ Default config: {config}`,
 	"flag.cert":      "where to write the certificate (PEM, 0644)",
 	"flag.key":       "where to write the private key (PEM PKCS#8, 0600)",
 	"flag.client":    "client (controller) pair: extKeyUsage clientAuth; without the flag — an agent pair (serverAuth)",
-	"flag.name":      "certificate CN (default: the host name, or egress-controller with -client)",
+	"flag.name":      "certificate CN (default: the host name, or watari-controller with -client)",
 	"flag.alg":       "key algorithm: ed25519 | ecdsa-p256",
 	"flag.force":     "overwrite existing files (key rotation — see README)",
 	"flag.host":      "DNS name or address for the agent certificate SAN (repeatable; optional)",
@@ -76,6 +76,9 @@ Default config: {config}`,
 	"check.config_not_included": "{dir} has client files ({n}) but the config does not read them; add the line: {line}",
 	"check.clients_unlimited":   "{n} clients share this server and some have no max_slots ({clients}): one of them can take all {max} slots of peers.max_slots; set clients[].max_slots (bannin client add -max-slots N -update)",
 	"check.read_only":           "read_only: true — the service does not change the server",
+	"check.no_clients":          "no clients yet: register a cluster with `bannin client add` or a join token (`bannin token create`); until then every API request is refused",
+	"check.config_unreadable":   "{path} must be readable by the service user {user}: chown root:{user} {path} && chmod 0640 {path} (a new file: install -o root -g {user} -m 0640 SOURCE {path})",
+	"check.service_cannot_read": "the service user {user} cannot read {path} (owner {owner}, mode {mode}): chown root:{user} {path} && chmod 0640 {path}",
 	"check.tls_mode":            "TLS mode: {mode}",
 	"check.tls_error":           "TLS: {error}",
 	"check.cert_expired":        "server certificate expired ({at})",
@@ -165,10 +168,11 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "cluster {cluster}: {n} slot(s) stay on the server until their lease expires ({ttl} without renewal); delete them now: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files": "-cert and -key are required",
-	"keygen.failed":     "keygen: {error}",
-	"keygen.done":       "key: {key} (secret, 0600), certificate: {cert} (no expiry); hand the fingerprint above to the other side",
-	"fingerprint.usage": "bannin fingerprint FILE … (certificate, public or private PEM key)",
+	"keygen.need_files":   "-cert and -key are required",
+	"keygen.failed":       "keygen: {error}",
+	"keygen.done":         "key: {key} (secret, 0600), certificate: {cert} (no expiry); hand the fingerprint above to the other side",
+	"keygen.done_service": "key: {key} (secret, root:{group} 0640: readable by the service), certificate: {cert} (root:{group}, no expiry); hand the fingerprint above to the other side",
+	"fingerprint.usage":   "bannin fingerprint FILE … (certificate, public or private PEM key)",
 
 	// Configuration errors.
 	"config.error":                       "config: {problems}",
@@ -197,10 +201,10 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"config.peers.name_template":         "peers.name_template: must contain {cluster} and {instance}",
 	"config.peers.exclude":               "peers.exclude: {value} is not an IPv4 address",
 	"config.listen.local_loopback":       "listen.local: loopback address only (127.0.0.1 or ::1) — the port has no authentication",
+	"config.tls.mode_required":           "tls.mode is required: pinned (clients are identified by their key fingerprint, no CA) or ca (client certificates issued by a CA); mixed accepts both while switching",
 	"config.tls.cert_key":                "tls: cert_file and key_file are required",
 	"config.tls.client_ca_required":      "tls.client_ca_file: required in {mode} mode",
 	"config.tls.client_ca_pinned":        "tls.client_ca_file: not used in pinned mode — remove it (or use mixed mode)",
-	"config.clients.none":                "clients: at least one allowed client is required",
 	"config.clients.uri_or_cn":           "clients[{i}]: set exactly one of uri or cn",
 	"config.clients.pins_not_in_ca":      "clients[{i}].public_key_sha256: only in pinned or mixed mode",
 	"config.clients.cert_in_pinned":      "clients[{i}]: uri and cn are not used in pinned mode — public_key_sha256 is required",

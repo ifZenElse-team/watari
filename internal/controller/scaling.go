@@ -160,11 +160,11 @@ func newScaler(c *Controller) *scaler {
 		tracks: map[string]*nodeTrack{}, pl: newPlannedTracker(), ro: newRolloutMemory(),
 		m: scaleMetrics{
 			actions: prometheus.NewCounterVec(prometheus.CounterOpts{
-				Name: "egress_controller_scaling_actions_total",
+				Name: "watari_controller_scaling_actions_total",
 				Help: "Changes of the number of instances: action=scale_up|scale_down, result=ok|error.",
 			}, []string{"action", "result"}),
 			apiErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
-				Name: "egress_controller_scaling_api_errors_total",
+				Name: "watari_controller_scaling_api_errors_total",
 				Help: "Kubernetes API errors by list: resource=statefulset|pods|nodes|scale.",
 			}, []string{"resource"}),
 		}}
@@ -214,7 +214,7 @@ func (s *scaler) poke() {
 }
 
 // namespaceOf is the StatefulSet's namespace: from the settings, else the
-// ServiceAccount's, else egress.
+// ServiceAccount's, else watari.
 func namespaceOf(k KubeAPI) string {
 	if k.Namespace != "" {
 		return k.Namespace
@@ -224,7 +224,7 @@ func namespaceOf(k KubeAPI) string {
 			return ns
 		}
 	}
-	return "egress"
+	return "watari"
 }
 
 func accessKey(sc *Scaling) string {

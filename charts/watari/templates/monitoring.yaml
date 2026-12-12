@@ -1,6 +1,5 @@
-{{- include "egress.fillValues" . -}}
-{{- $op := include "egress.operator" . -}}
-{{- define "egress.scrapeEndpoint" -}}
+{{- $op := include "watari.operator" . -}}
+{{- define "watari.scrapeEndpoint" -}}
 - port: metrics
   interval: {{ .interval }}
   {{- with .scrapeTimeout }}
@@ -17,14 +16,14 @@
 {{- end }}
 {{- with .Values.metrics.serviceMonitor }}
 {{- if .enabled }}
-# The operator's own metrics (egress_operator_*).
+# The operator's own metrics (watari_operator_*).
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
   name: {{ $op }}
   namespace: {{ .namespace | default $.Release.Namespace }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
     {{- with .labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -35,9 +34,9 @@ spec:
   {{- end }}
   selector:
     matchLabels:
-      {{- include "egress.selector" $ | nindent 6 }}
+      {{- include "watari.selector" $ | nindent 6 }}
   endpoints:
-    {{- include "egress.scrapeEndpoint" . | nindent 4 }}
+    {{- include "watari.scrapeEndpoint" . | nindent 4 }}
 ---
 {{- end }}
 {{- end }}
@@ -52,29 +51,29 @@ metadata:
   name: {{ $op }}-egresses
   namespace: {{ .namespace | default $.Release.Namespace }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
     {{- with .labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   namespaceSelector:
-    {{- if eq (include "egress.watchMode" $) "all" }}
+    {{- if eq (include "watari.watchMode" $) "all" }}
     any: true
     {{- else }}
     matchNames:
-      {{- range splitList "," (include "egress.watchNamespaces" $) }}
+      {{- range splitList "," (include "watari.watchNamespaces" $) }}
       - {{ . }}
       {{- end }}
     {{- end }}
   selector:
     matchLabels:
-      app.kubernetes.io/managed-by: egress-operator
-      app.kubernetes.io/part-of: egress
+      app.kubernetes.io/managed-by: watari-operator
+      app.kubernetes.io/part-of: watari
     matchExpressions:
-      - {key: app.kubernetes.io/name, operator: In, values: [egress, egress-controller]}
+      - {key: app.kubernetes.io/name, operator: In, values: [watari, watari-controller]}
   podTargetLabels: [app.kubernetes.io/instance, app.kubernetes.io/name]
   podMetricsEndpoints:
-    {{- include "egress.scrapeEndpoint" . | nindent 4 }}
+    {{- include "watari.scrapeEndpoint" . | nindent 4 }}
 ---
 {{- end }}
 {{- end }}
@@ -86,7 +85,7 @@ metadata:
   name: {{ $op }}
   namespace: {{ .namespace | default $.Release.Namespace }}
   labels:
-    {{- include "egress.labels" $ | nindent 4 }}
+    {{- include "watari.labels" $ | nindent 4 }}
     {{- with .labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
@@ -94,9 +93,9 @@ spec:
   groups:
     - name: watari
       rules:
-        # egress_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
+        # watari_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
         - alert: WatariEgressVerdict
-          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_verdict) >= 2
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2
           for: {{ .for.verdict }}
           labels:
             severity: {{ .severity.verdict }}
@@ -104,7 +103,7 @@ spec:
             summary: {{ "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the verdict is critical or unknown" | quote }}
             description: {{ printf "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than %s: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}" .for.verdict | quote }}
         - alert: WatariRolloutWaitingPromotion
-          expr: max by (namespace, app_kubernetes_io_instance) (egress_controller_rollout_phase{phase="waiting_promotion"}) == 1
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1
           for: {{ .for.promotion }}
           labels:
             severity: {{ .severity.promotion }}
@@ -113,7 +112,7 @@ spec:
             description: {{ printf "The canary instance has been verified and the rollout has waited for promotion for more than %s; the command is in status.rollout.hint of the object" .for.promotion | quote }}
         # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
         - alert: WatariOperatorNoLeader
-          expr: (sum(egress_operator_leader{namespace={{ $.Release.Namespace | quote }}, job={{ $op | quote }}}) or vector(0)) < 1
+          expr: (sum(watari_operator_leader{namespace={{ $.Release.Namespace | quote }}, job={{ $op | quote }}}) or vector(0)) < 1
           for: {{ .for.leader }}
           labels:
             severity: {{ .severity.leader }}

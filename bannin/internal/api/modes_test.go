@@ -1,7 +1,7 @@
 package api_test
 
-// TLS modes (ca, pinned, mixed), live config reload, ?live=0,
-// lease_ttl_seconds and compatibility with the v0.1.0 client.
+// TLS modes (ca, pinned, mixed), live config reload, ?live=0 and
+// lease_ttl_seconds.
 
 import (
 	"context"
@@ -23,7 +23,6 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/api"
-	"github.com/ifZenElse-team/watari/bannin/internal/compat/testdata/clientv010"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
@@ -61,6 +60,13 @@ func (e *modeEnv) path(n string) string { return filepath.Join(e.dir, n) }
 // newModeEnv substitutes tlsYAML and clientsYAML into the config; %[1]s in them is the directory.
 func newModeEnv(t *testing.T, tlsYAML, clientsYAML string) *modeEnv {
 	t.Helper()
+	return newModeEnvSources(t, "allowed_sources: [127.0.0.0/8]\n", tlsYAML, clientsYAML)
+}
+
+// newModeEnvSources is newModeEnv with the common allowed_sources line given
+// (empty: none).
+func newModeEnvSources(t *testing.T, sourcesYAML, tlsYAML, clientsYAML string) *modeEnv {
+	t.Helper()
 	e := &modeEnv{t: t, dir: t.TempDir(), fk: fake.New("alice", "bob"), serverCA: newCA(t, "server-ca"), clientCA: newCA(t, "client-ca"), logs: &syncBuf{}}
 	srv := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(time.Hour))
 	e.write("server.crt", srv.certPEM)
@@ -71,7 +77,7 @@ func newModeEnv(t *testing.T, tlsYAML, clientsYAML string) *modeEnv {
 		t.Fatal(err)
 	}
 	e.ctlPinned = [2]string{e.path("ctl.crt"), e.path("ctl.key")}
-	if e.ctlPin, err = client.WriteKeyPair(e.ctlPinned[0], e.ctlPinned[1], client.KeygenOptions{Name: "egress-controller"}, false); err != nil {
+	if e.ctlPin, err = client.WriteKeyPair(e.ctlPinned[0], e.ctlPinned[1], client.KeygenOptions{Name: "watari-controller"}, false); err != nil {
 		t.Fatal(err)
 	}
 	e.baseYAML = fmt.Sprintf(`
@@ -79,8 +85,7 @@ server: {name: vpn-test}
 amnezia: {docker: docker, container: amnezia-awg2, interface: awg0}
 state: {dir: %[1]s}
 listen: {api: "127.0.0.1:0"}
-allowed_sources: [127.0.0.0/8]
-`, e.dir)
+`, e.dir) + sourcesYAML
 	e.cfgPath = e.path("config.yaml")
 	e.writeConfig(tlsYAML, clientsYAML, "")
 	cfg, err := config.Load(e.cfgPath)
@@ -139,7 +144,7 @@ func (e *modeEnv) reload(tlsYAML, clientsYAML, extra string) error {
 }
 
 const (
-	tlsCA     = `tls: {cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
+	tlsCA     = `tls: {mode: ca, cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
 	tlsPinned = `tls: {mode: pinned, cert_file: %[1]s/pinned.crt, key_file: %[1]s/pinned.key}`
 	// mixed with the agent certificate from the CA (first step of the ca → pinned migration)
 	tlsMixedCA = `tls: {mode: mixed, cert_file: %[1]s/server.crt, key_file: %[1]s/server.key, client_ca_file: %[1]s/client-ca.crt}`
@@ -186,7 +191,7 @@ func (e *modeEnv) pinnedClient(certFile, keyFile string, agentPins ...client.Pin
 // caClient is a controller client in ca mode (certificate from clientCA, agent CA is serverCA).
 func (e *modeEnv) caClient() *client.Client {
 	e.t.Helper()
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	e.write("ca-ctl.crt", l.certPEM)
 	e.write("ca-ctl.key", l.keyPEM)
 	e.write("server-ca.crt", e.serverCA.pem)
@@ -289,18 +294,18 @@ func TestPinnedRejections(t *testing.T) {
 	e := newPinnedEnv(t)
 	t.Run("no certificate", func(t *testing.T) { e.handshakeFails(nil) })
 	t.Run("client key not pinned", func(t *testing.T) {
-		pair, p := selfSignedPair(t, "egress-controller")
+		pair, p := selfSignedPair(t, "watari-controller")
 		e.handshakeFails(&pair)
 		if logs := e.logs.String(); !strings.Contains(logs, p.String()) || !strings.Contains(logs, "rejected: client not allowed") {
 			t.Fatal("no fingerprint of the rejected key in the log")
 		}
 	})
 	t.Run("CA certificate in pinned mode", func(t *testing.T) {
-		c := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
+		c := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour)).tls(t)
 		e.handshakeFails(&c)
 	})
 	t.Run("client with the same name and URI but another key", func(t *testing.T) {
-		pair, _ := selfSignedPair(t, "egress-controller")
+		pair, _ := selfSignedPair(t, "watari-controller")
 		e.handshakeFails(&pair)
 	})
 	t.Run("wrong agent pin at the client", func(t *testing.T) {
@@ -333,7 +338,7 @@ func TestPinnedRejections(t *testing.T) {
 // and validity are not checked, only the key matters).
 func expiredPair(t *testing.T) (certPEM, keyPEM []byte, p client.Pin) {
 	t.Helper()
-	l := newCA(t, "expired").issue(t, "egress-controller", nil, false, time.Now().Add(-24*time.Hour))
+	l := newCA(t, "expired").issue(t, "watari-controller", nil, false, time.Now().Add(-24*time.Hour))
 	pair := l.tls(t)
 	leaf, _ := x509.ParseCertificate(pair.Certificate[0])
 	return l.certPEM, l.keyPEM, client.PinOf(leaf)
@@ -366,7 +371,7 @@ func TestMixedMode(t *testing.T) {
 	fakeCert := forgedURI(t)
 	e.handshakeFails(&fakeCert)
 	// an expired CA certificate in mixed is rejected (as in ca)
-	exp := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
+	exp := e.clientCA.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(-time.Minute)).tls(t)
 	e.handshakeFails(&exp)
 
 	// second step: the agent switches to a self-signed certificate — both clients
@@ -387,7 +392,7 @@ func TestMixedMode(t *testing.T) {
 func forgedURI(t *testing.T) tls.Certificate {
 	t.Helper()
 	self := newCA(t, "forger")
-	l := self.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := self.issue(t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	return l.tls(t)
 }
 
@@ -465,7 +470,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 
 	// --- client key ---
 	// 1. a new pair next to the old one; its pin is added at the agent
-	newCtlPin, err := client.WriteKeyPair(e.path("ctl-new.crt"), e.path("ctl-new.key"), client.KeygenOptions{Name: "egress-controller"}, false)
+	newCtlPin, err := client.WriteKeyPair(e.path("ctl-new.crt"), e.path("ctl-new.key"), client.KeygenOptions{Name: "watari-controller"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,72 +692,11 @@ func TestListWithoutLive(t *testing.T) {
 }
 
 func (e *modeEnv) rawCAConfig() *tls.Config {
-	l := e.clientCA.issue(e.t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
+	l := e.clientCA.issue(e.t, "watari-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
 	c := l.tls(e.t)
 	pool := x509.NewCertPool()
 	pool.AppendCertsFromPEM(e.serverCA.pem)
 	return &tls.Config{RootCAs: pool, ServerName: "vpn1.example.com", MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{c}}
-}
-
-// The v0.1.0 client (a frozen copy of the package) against the new agent in
-// ca mode with a v0.1.0 config — the whole protocol.
-func TestCompatClientV010(t *testing.T) {
-	e := newModeEnv(t, tlsCA, clientsCA)
-	l := e.clientCA.issue(t, "egress-controller", []string{ctlURI}, false, time.Now().Add(time.Hour))
-	e.write("v010.crt", l.certPEM)
-	e.write("v010.key", l.keyPEM)
-	e.write("server-ca.crt", e.serverCA.pem)
-	tc, err := clientv010.TLSConfigFromFiles(e.path("v010.crt"), e.path("v010.key"), e.path("server-ca.crt"), "vpn1.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := clientv010.New("https://"+e.addr, tc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	si, err := c.Server(ctx)
-	if err != nil || si.PublicKey != e.fk.PubOf() || si.Fingerprint == "" || si.Obfuscation["S1"] != "72" {
-		t.Fatalf("%+v %v", si, err)
-	}
-	_, k := fake.GenKey()
-	psk := fake.GenPSK()
-	s, _ := clientv010.MakeSlot("demo", "egress-1")
-	r, err := c.Put(ctx, s, clientv010.PutRequest{PublicKey: k, PresharedKey: psk, Label: "v010"})
-	if err != nil || r.Result != clientv010.ResultCreated || !r.Applied || r.Peer.Address == "" || r.Server.Fingerprint != si.Fingerprint {
-		t.Fatalf("%+v %v", r, err)
-	}
-	ls, err := c.List(ctx)
-	if err != nil || len(ls.Peers) != 1 || ls.Peers[0].Live == nil || ls.ServerFingerprint != si.Fingerprint {
-		t.Fatalf("%+v %v", ls, err)
-	}
-	p, err := c.Get(ctx, s)
-	if err != nil || p.PublicKey != k || !p.PresharedKey {
-		t.Fatalf("%+v %v", p, err)
-	}
-	other, _ := clientv010.MakeSlot("other", "egress-1")
-	rn, err := c.Renew(ctx, s, other)
-	if err != nil || rn.Results[0].Result != clientv010.ResultRenewed || rn.Results[1].Result != clientv010.ResultForbidden {
-		t.Fatalf("%+v %v", rn, err)
-	}
-	if _, err := c.Put(ctx, other, clientv010.PutRequest{PublicKey: k}); !clientv010.IsCode(err, clientv010.CodeForbiddenCluster) {
-		t.Fatalf("foreign cluster: %v", err)
-	}
-	d, err := c.Delete(ctx, s)
-	if err != nil || d.Result != clientv010.ResultDeleted {
-		t.Fatalf("%+v %v", d, err)
-	}
-	if logs := e.logs.String(); !strings.Contains(logs, `"actor":"`+ctlURI+`"`) {
-		t.Fatal("the client name in the log is the URI, as in v0.1.0")
-	}
-	// the v0.1.0 client also works with an agent in mixed mode (agent certificate from the CA)
-	if err := e.reload(tlsMixedCA, clientsMixed(e.ctlPin), ""); err != nil {
-		t.Fatal(err)
-	}
-	c2, _ := clientv010.New("https://"+e.addr, tc)
-	if _, err := c2.List(ctx); err != nil {
-		t.Fatalf("v0.1.0 against an agent in mixed: %v", err)
-	}
 }
 
 // A config that could not be applied for a reason outside the config files
@@ -760,7 +704,7 @@ func TestCompatClientV010(t *testing.T) {
 // poll, without the config files changing, and reported once.
 func TestReloadRetriesAfterFailure(t *testing.T) {
 	e := newModeEnv(t, tlsCA, clientsCA)
-	later := `tls: {cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
+	later := `tls: {mode: ca, cert_file: %[1]s/later.crt, key_file: %[1]s/later.key, client_ca_file: %[1]s/client-ca.crt}`
 	if err := e.reload(later, clientsCA, ""); err == nil {
 		t.Fatal("a config with missing certificate files was applied")
 	}

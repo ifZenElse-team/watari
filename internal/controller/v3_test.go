@@ -70,10 +70,10 @@ func TestUnknownBeforeFirstCycle(t *testing.T) {
 			t.Errorf("/check%s before the first cycle: %d %s", q, code, body)
 		}
 	}
-	if l := metricLine(t, srv.URL, "egress_controller_verdict "); l != "egress_controller_verdict 3" {
+	if l := metricLine(t, srv.URL, "watari_controller_verdict "); l != "watari_controller_verdict 3" {
 		t.Errorf("verdict metric: %q", l)
 	}
-	if l := metricLine(t, srv.URL, `egress_controller_issues{severity="unknown"}`); !strings.HasSuffix(l, " 1") {
+	if l := metricLine(t, srv.URL, `watari_controller_issues{severity="unknown"}`); !strings.HasSuffix(l, " 1") {
 		t.Errorf("issues metric: %q", l)
 	}
 	if code, _ := get(t, srv.URL+"/readyz"); code != http.StatusServiceUnavailable {
@@ -82,7 +82,7 @@ func TestUnknownBeforeFirstCycle(t *testing.T) {
 	if code, _ := get(t, srv.URL+"/healthz"); code != http.StatusOK {
 		t.Errorf("/healthz right after the start: %d", code)
 	}
-	if text := RenderText(r); !strings.HasPrefix(text, "❓ egress: UNKNOWN — the instance poll") {
+	if text := RenderText(r); !strings.HasPrefix(text, "❓ watari: UNKNOWN — the instance poll") {
 		t.Errorf("text:\n%s", text)
 	}
 	// /check in Russian: the reason and unmet in the Russian catalog.
@@ -320,7 +320,7 @@ func TestCheckMaxWaiters(t *testing.T) {
 	if !testwait.Poll(t, testwait.Default, func() bool { return tc.waiters.Load() == 0 }) {
 		t.Errorf("waiters counter after cancellation: %d", tc.waiters.Load())
 	}
-	if l := metricLine(t, srv.URL, `egress_controller_check_waits_total{result="rejected"}`); !strings.HasSuffix(l, " 1") {
+	if l := metricLine(t, srv.URL, `watari_controller_check_waits_total{result="rejected"}`); !strings.HasSuffix(l, " 1") {
 		t.Errorf("metric: %q", l)
 	}
 }
@@ -479,7 +479,7 @@ func TestDiscoverySRVNames(t *testing.T) {
 	if is := findIssue(r, IssueInstanceNeverAnswered); is == nil || !slices.Equal(is.Instances, []string{"egress-1"}) {
 		t.Errorf("issue: %+v", is)
 	}
-	if l := metricLine(t, srv.URL, `egress_controller_instance_reachable{instance="egress-1"}`); l == "" {
+	if l := metricLine(t, srv.URL, `watari_controller_instance_reachable{instance="egress-1"}`); l == "" {
 		t.Errorf("no metric with the name from DNS")
 	}
 

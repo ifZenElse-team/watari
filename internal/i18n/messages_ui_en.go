@@ -74,7 +74,7 @@ func init() {
 
 		// Page frame.
 		"ui.page.skip":         "Skip to content",
-		"ui.page.readonly":     "egress · read-only",
+		"ui.page.readonly":     "watari · read-only",
 		"ui.page.live_initial": "data as of page load",
 		"ui.page.logout":       "Sign out",
 		"ui.page.footer":       "watari controller · replica {replica} · version {version} · protocol v{protocol}",

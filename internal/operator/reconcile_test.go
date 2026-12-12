@@ -93,39 +93,33 @@ func TestReconcileCreatesEverything(t *testing.T) {
 	}
 }
 
-// Objects of a previous installation without an owner are taken over, keeping
-// their selector.
-func TestReconcileAdoptsLegacy(t *testing.T) {
-	api, eng := newFakeAPI(t), newFakeEngine(t)
-	op := newTestOperator(t, api, eng)
-	api.mu.Lock()
-	api.put(path("apps", "statefulsets", "egress"), map[string]any{"metadata": map[string]any{"name": "egress"},
-		"spec": map[string]any{"replicas": 0.0, "selector": map[string]any{"matchLabels": map[string]any{"app.kubernetes.io/name": "egress"}}}})
-	api.mu.Unlock()
-	api.setEgress(t, sampleEgress())
-	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
-		t.Fatal(err)
-	}
-	sts := api.get(path("apps", "statefulsets", "egress"))
-	sel := sts["spec"].(map[string]any)["selector"].(map[string]any)["matchLabels"].(map[string]any)
-	if len(sel) != 1 || sel["app.kubernetes.io/name"] != "egress" {
-		t.Fatalf("selector of the previous installation not kept: %v", sel)
-	}
-	if r := sts["spec"].(map[string]any)["replicas"]; r != 0.0 {
-		t.Fatalf("replicas of the previous installation changed: %v", r)
-	}
-	if m := api.applyBy[path("apps", "statefulsets", "egress")]; slices.Contains(m, replicasOwner) {
-		t.Fatal("replicas handed over again for an existing StatefulSet")
-	}
-	if mf := sts["metadata"].(map[string]any)["managedFields"]; mf == nil {
-		t.Fatal("field ownership (managedFields) not reset on takeover")
-	}
-	refs, _ := sts["metadata"].(map[string]any)["ownerReferences"].([]any)
-	if len(refs) != 1 {
-		t.Fatalf("adopted StatefulSet has no owner: %v", refs)
-	}
-	if !slices.ContainsFunc(api.events, func(e map[string]any) bool { return e["reason"] == "AdoptedObject" }) {
-		t.Fatal("no AdoptedObject event")
+// An object without an owner (created by hand or by another tool) is not
+// taken over: Reconciled=False OwnedByOther, nothing applied.
+func TestReconcileLeavesUnowned(t *testing.T) {
+	for _, it := range []struct{ group, res, name string }{
+		{"apps", "statefulsets", "egress"},
+		{"", "services", "egress-headless"},
+	} {
+		t.Run(it.res, func(t *testing.T) {
+			api, eng := newFakeAPI(t), newFakeEngine(t)
+			op := newTestOperator(t, api, eng)
+			api.mu.Lock()
+			api.put(path(it.group, it.res, it.name), map[string]any{"metadata": map[string]any{"name": it.name},
+				"spec": map[string]any{"selector": map[string]any{"matchLabels": map[string]any{"app": "mine"}}}})
+			api.mu.Unlock()
+			api.setEgress(t, sampleEgress())
+			if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+				t.Fatal(err)
+			}
+			c := condition(api.egress(t, "egress", "egress").Status, v1.CondReconciled)
+			if c == nil || c.Status != "False" || c.Reason != "OwnedByOther" || !strings.Contains(c.Message, "does not belong") {
+				t.Fatalf("Reconciled: %+v", c)
+			}
+			o := api.get(path(it.group, it.res, it.name))
+			if refs := o["metadata"].(map[string]any)["ownerReferences"]; refs != nil {
+				t.Fatalf("the object was taken over: %v", refs)
+			}
+		})
 	}
 }
 

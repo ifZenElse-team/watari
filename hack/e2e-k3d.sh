@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # e2e-k3d.sh: end-to-end run of the operator on a CLEAN k3d cluster, with no
 # external service other than the internet for probes. The layout is the
-# default one: the operator in its own namespace (egress-system), the Egress
+# default one: the operator in its own namespace (watari-system), the Egress
 # objects in other namespaces.
 #
 #   1. a k3d cluster (server + 3 agent nodes; k3s enforces NetworkPolicy); the
-#      egress image is built locally;
-#   2. helm install of the chart into egress-system (with the optional
+#      watari image is built locally;
+#   2. helm install of the chart into watari-system (with the optional
 #      ValidatingAdmissionPolicies, so every step runs under them);
 #   3. the VPN server is an amneziavpn/amneziawg-go container in the cluster
 #      network (awg0 interface with obfuscation, NAT) with a real bannin agent
@@ -32,42 +32,28 @@
 #   delete    - deleting an object: slots released, objects and the
 #               node-reader entry removed;
 #   nsdelete  - deleting a namespace with an Egress inside: no hanging finalizer;
-#   migrate   - a file-based installation adopted by the operator
-#               (hack/e2e/migrate.sh);
 #   modes     - watch.mode own and list (the all-namespaces release removed
 #               first): an object in a watched namespace works, one outside is
-#               untouched; the permissions follow;
-#   layout    - moving an installation where the operator of a previous version
-#               (E2E_OLD_REF, v1.7.0-rc.1) lives next to its object to the
-#               operator in egress-system, without recreating the instances or
-#               interrupting egress; then the rollback (hack/e2e/layout.sh).
-#               Skipped when E2E_OLD_REF has another API group than this tree:
-#               the operator does not read objects of another group, so it
-#               cannot take such an installation over.
+#               untouched; the permissions follow.
 #
 # Requires: docker, k3d, kubectl, helm, go, git. Variables:
-#   E2E_CLUSTER (egress-e2e), E2E_SUBNET (172.28.0.0/16), E2E_K3S_IMAGE,
+#   E2E_CLUSTER (watari-e2e), E2E_SUBNET (172.28.0.0/16), E2E_K3S_IMAGE,
 #   E2E_AWG_IMAGE (mirror.gcr.io/amneziavpn/amneziawg-go:latest),
 #   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
 #   E2E_BANNIN_BIN: a ready bannin agent binary for linux/amd64 (otherwise it is
 #     built from bannin/ of this tree),
-#   E2E_NETRC: netrc file for the private module of the previous version (the
-#     layout step builds E2E_OLD_REF, which still fetched the agent client),
-#   E2E_OLD_REF: git ref of the previous version for the layout step,
 #   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-ROOT=$PWD
-CL=${E2E_CLUSTER:-egress-e2e}
+CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
 K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-OLD_REF=${E2E_OLD_REF:-v1.7.0-rc.1}
-STEPS=${E2E_STEPS:-install managed multi rollout daemonset conflict security delete nsdelete migrate modes layout}
-OPNS=egress-system # the operator
+STEPS=${E2E_STEPS:-install managed multi rollout daemonset conflict security delete nsdelete modes}
+OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
 WORK=$(mktemp -d)
@@ -77,8 +63,8 @@ log() { printf '\n=== %s — %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fail() {
   echo "ERROR: $*" >&2
   K get egress -A -o wide >&2 || true
-  K get pods -A -l app.kubernetes.io/part-of=egress -o wide >&2 || true
-  K -n $OPNS logs -l app.kubernetes.io/name=egress-operator --tail=30 >&2 2>/dev/null || true
+  K get pods -A -l app.kubernetes.io/part-of=watari -o wide >&2 || true
+  K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=30 >&2 2>/dev/null || true
   exit 1
 }
 # wait_for <seconds> <description> <command...>: wait until the command succeeds.
@@ -94,48 +80,21 @@ wait_for() {
 jp() { K -n "$1" get egress "$2" -o jsonpath="$3"; }
 has() { [[ " $STEPS " == *" $1 "* ]]; }
 GROUP=$(awk -F'"' '/^const Group/{print $2}' internal/apigroup/apigroup.go)
-# The API group of the previous version. The operator reads only objects of
-# its own group, so a step that hands an installation of $OLD_REF over to the
-# operator of this tree cannot work across a group change: it is skipped
-# (old_ref_step), with the reason printed. Empty: the ref has no group
-# constant (the step then runs and fails on its own if the ref is unusable).
-OLD_GROUP=$(git show "$OLD_REF:internal/apigroup/apigroup.go" 2>/dev/null | awk -F'"' '/^const Group/{print $2}' || true)
-SKIPPED=""
-# old_ref_step <step>: the step is requested and can run against $OLD_REF.
-old_ref_step() {
-  has "$1" || return 1
-  [ -z "$OLD_GROUP" ] || [ "$OLD_GROUP" = "$GROUP" ] && return 0
-  if [[ " $SKIPPED " != *" $1 "* ]]; then
-    SKIPPED="$SKIPPED $1"
-    log "SKIPPED: $1 - $OLD_REF has the API group $OLD_GROUP, this tree has $GROUP; the operator does not read objects of another group, so it cannot take over an installation of $OLD_REF (set E2E_OLD_REF to a ref with the group $GROUP to run the step)"
-  fi
-  return 1
-}
 cleanup() {
   if [ "${E2E_KEEP:-}" = 1 ]; then echo "cluster kept: KUBECONFIG=$KUBECONFIG"; return; fi
   docker rm -f e2e-awg >/dev/null 2>&1 || true
   k3d cluster delete "$CL" >/dev/null 2>&1 || true
-  git -C "$ROOT" worktree remove --force "$WORK/old" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-log "egress image"
+log "watari image"
 TAG1=e2e-$(git rev-parse --short HEAD 2>/dev/null || echo dev)
-IMG=egress.local/egress
+IMG=watari.local/watari
 sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
-secret=()
-[ -n "${E2E_NETRC:-}" ] && secret=(--secret "id=netrc,src=$E2E_NETRC")
-docker build -q ${secret[@]+"${secret[@]}"} --build-arg VERSION="$TAG1" -f "$WORK/Dockerfile" -t "$IMG:$TAG1" . >/dev/null
+docker build -q --build-arg VERSION="$TAG1" -f "$WORK/Dockerfile" -t "$IMG:$TAG1" . >/dev/null
 docker tag "$IMG:$TAG1" "$IMG:${TAG1}-b" # a "new version" for the rollout: same code, another tag
 IMAGES=("$IMG:$TAG1" "$IMG:${TAG1}-b")
-if old_ref_step layout; then
-  log "previous version $OLD_REF (image and chart) for the layout step"
-  git worktree add -q --detach "$WORK/old" "$OLD_REF"
-  sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" "$WORK/old/deploy/Dockerfile" > "$WORK/Dockerfile.old"
-  docker build -q ${secret[@]+"${secret[@]}"} --build-arg VERSION="$OLD_REF" -f "$WORK/Dockerfile.old" -t "$IMG:old" "$WORK/old" >/dev/null
-  IMAGES+=("$IMG:old")
-fi
 
 log "bannin agent"
 PEERS=${E2E_BANNIN_BIN:-}
@@ -237,17 +196,17 @@ through() {
 reason_is() { [ "$(K -n "$1" get egress "$2" -o jsonpath='{.status.conditions[?(@.type=="Reconciled")].reason}')" = "$3" ]; }
 gone() { ! K "$@" >/dev/null 2>&1; }
 node_readers() { K get clusterrolebinding "$1" -o jsonpath='{range .subjects[*]}{.namespace}/{.name}{" "}{end}'; }
-op_sa=system:serviceaccount:$OPNS:egress-operator
+op_sa=system:serviceaccount:$OPNS:watari-operator
 ALLOW=e2e.example.com/egress=allowed
 helm_new() { helm --kube-context "k3d-$CL" "$@" --set image.repository=$IMG --set image.tag="$TAG1"; }
 
 if has install; then
   log "helm install into $OPNS (watch.mode all, the admission policies on)"
   # The operator may act only in namespaces labelled $ALLOW (admissionPolicy.namespaceLabel).
-  helm_new install egress charts/watari -n $OPNS --create-namespace --set admissionPolicy.enabled=true \
+  helm_new install watari charts/watari -n $OPNS --create-namespace --set admissionPolicy.enabled=true \
     --set-string admissionPolicy.namespaceLabel=$ALLOW --wait --timeout 3m >/dev/null
   K -n $OPNS get deploy,pods
-  for n in $NS $NSB e2e-c e2e-legacy; do K create namespace $n >/dev/null; K label namespace $n $ALLOW >/dev/null; done
+  for n in $NS $NSB e2e-c; do K create namespace $n >/dev/null; K label namespace $n $ALLOW >/dev/null; done
 fi
 
 if has managed; then
@@ -304,17 +263,17 @@ if has multi; then
   K get egress -A
   echo "  slots: $CA $(slots "$CA"), $CB $(slots "$CB"), $CA2 $(slots "$CA2")"
   [ "$(slots "$CB")" = "$NODES" ] || fail "$CB: $(slots "$CB") slots, expected $NODES (named after the nodes)"
-  readers=$(node_readers egress-operator-controller-nodes)
+  readers=$(node_readers watari-operator-controller-nodes)
   echo "  node-reader binding: $readers"
-  for s in $NS/egress-controller-e2e $NSB/egress-controller-e2e $NS/egress-controller-e2e2; do
+  for s in $NS/watari-controller-e2e $NSB/watari-controller-e2e $NS/watari-controller-e2e2; do
     [[ " $readers " == *" $s "* ]] || fail "node-reader binding lacks $s"
   done
   echo "  per-object ServiceAccounts and RoleBindings (owner: their Egress):"
-  K get sa,rolebinding -A -l app.kubernetes.io/managed-by=egress-operator -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
+  K get sa,rolebinding -A -l app.kubernetes.io/managed-by=watari-operator -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
 fi
 
 # copies_images: the images of the e2e instances (one line per pod).
-copies_images() { K -n $NS get pods -l app.kubernetes.io/name=egress,app.kubernetes.io/instance=e2e -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
+copies_images() { K -n $NS get pods -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
 phase_is() { [ "$(jp $NS e2e '{.status.rollout.phase}')" = "$1" ]; }
 rollout_done() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qv -- "${TAG1}-b"; }
 
@@ -374,7 +333,7 @@ if has conflict; then
   [ "$(pc $NS e2e)" = "$CA" ] || fail "$NS/e2e lost its cluster $CA"
   K -n e2e-c get events --field-selector reason=PeersClusterConflict -o custom-columns=REASON:.reason,OBJECT:.involvedObject.name --no-headers | head -2
   sleep 40 # several slot reconciliations of the first object
-  for o in deploy/clash-controller sts/clash sa/egress-controller-clash; do
+  for o in deploy/clash-controller sts/clash sa/watari-controller-clash; do
     gone -n e2e-c get $o || fail "e2e-c: $o created despite the conflict"
   done
   # The ConfigMap names carry the operator's configuration generation: by label.
@@ -427,15 +386,16 @@ if has security; then
   can no get pods -n $NS
   can no delete deployments -n $NS
   can no delete statefulsets -n $NS
+  can no update statefulsets -n $NS # server-side apply (patch) only
   can no update roles -n $NS
   can no create roles -n $NS
   can no update rolebindings -n $NS
   can no delete rolebindings -n $NS
   can no create clusterrolebindings
   can no create clusterroles
-  can yes update clusterrolebindings/egress-operator-controller-nodes
+  can yes update clusterrolebindings/watari-operator-controller-nodes
   can no update clusterrolebindings/cluster-admin
-  can yes bind clusterroles/egress-operator-controller
+  can yes bind clusterroles/watari-operator-controller
   can no bind clusterroles/admin
   can no bind clusterroles/cluster-admin
   can no escalate clusterroles
@@ -448,8 +408,8 @@ if has security; then
   can no update namespaces/kube-system
   can no create namespaces
   can no delete namespaces
-  log "permissions of a controller (egress-controller-e2e in $NS)"
-  AS=system:serviceaccount:$NS:egress-controller-e2e
+  log "permissions of a controller (watari-controller-e2e in $NS)"
+  AS=system:serviceaccount:$NS:watari-controller-e2e
   can yes update daemonsets -n $NS
   can yes update statefulsets --subresource=scale -n $NS
   can no update daemonsets -n $NSB
@@ -461,7 +421,7 @@ if has security; then
   log "admission policies: what the operator's RBAC allows but the policy does not"
   denied "Deployment without the operator label and Egress owner" -n $NS create deployment x --image=busybox
   denied "Secret without the operator label and owner" -n $NS create secret generic x --from-literal=a=b
-  denied "RoleBinding of the default ServiceAccount to the controller role" -n $NS create rolebinding egress-controller-x --clusterrole=egress-operator-controller --serviceaccount=$NS:default
+  denied "RoleBinding of the default ServiceAccount to the controller role" -n $NS create rolebinding watari-controller-x --clusterrole=watari-operator-controller --serviceaccount=$NS:default
   denied "RoleBinding to admin (RBAC escalation check)" -n $NS create rolebinding x --clusterrole=admin --serviceaccount=$NS:default
   denied "deleting kube-dns" -n kube-system delete service kube-dns
   K -n $NS create service clusterip foreign --tcp=80 >/dev/null
@@ -473,22 +433,22 @@ kind: Deployment
 metadata:
   name: priv
   namespace: $NS
-  labels: {app.kubernetes.io/managed-by: egress-operator, $GROUP/egress: e2e}
+  labels: {app.kubernetes.io/managed-by: watari-operator, $GROUP/egress: e2e}
   ownerReferences: [{apiVersion: $GROUP/v1alpha1, kind: Egress, name: e2e, uid: "$uid", controller: true}]
 spec:
   selector: {matchLabels: {app: priv}}
   template:
     metadata: {labels: {app: priv}}
     spec:
-      serviceAccountName: egress-controller-e2e
+      serviceAccountName: watari-controller-e2e
       hostNetwork: true
       containers: [{name: c, image: busybox, securityContext: {privileged: true}}]
 YAML
   denied "Deployment with the label and owner but hostNetwork and a privileged container" create -f "$WORK/priv.yaml"
-  sed -e 's/      hostNetwork: true//' -e 's/, securityContext: {privileged: true}//' -e 's/egress-controller-e2e/default/' "$WORK/priv.yaml" > "$WORK/priv2.yaml"
+  sed -e 's/      hostNetwork: true//' -e 's/, securityContext: {privileged: true}//' -e 's/watari-controller-e2e/default/' "$WORK/priv.yaml" > "$WORK/priv2.yaml"
   denied "Deployment under a ServiceAccount other than its controller's" create -f "$WORK/priv2.yaml"
   # The same Deployment, valid in every other respect: only the namespace rules can refuse it.
-  svc_in() { sed -e "s/      serviceAccountName: default/      serviceAccountName: egress-controller-e2e/" -e "s/  namespace: $NS/  namespace: $1/" "$WORK/priv2.yaml"; }
+  svc_in() { sed -e "s/      serviceAccountName: default/      serviceAccountName: watari-controller-e2e/" -e "s/  namespace: $NS/  namespace: $1/" "$WORK/priv2.yaml"; }
   svc_in kube-system > "$WORK/ks.yaml"; svc_in default > "$WORK/def.yaml"
   denied "otherwise valid Deployment in kube-system (admissionPolicy.deniedNamespaces)" create -f "$WORK/ks.yaml"
   denied "otherwise valid Deployment in an unlabelled namespace (admissionPolicy.namespaceLabel)" create -f "$WORK/def.yaml"
@@ -502,7 +462,7 @@ type: kubernetes.io/service-account-token
 metadata:
   name: token
   namespace: $NS
-  labels: {app.kubernetes.io/managed-by: egress-operator}
+  labels: {app.kubernetes.io/managed-by: watari-operator}
   annotations: {kubernetes.io/service-account.name: default}
   ownerReferences: [{apiVersion: $GROUP/v1alpha1, kind: Egress, name: e2e, uid: "$uid", controller: true}]
 YAML
@@ -521,7 +481,7 @@ if has delete; then
   [ "$(slots "$CA2")" = 0 ] || fail "slots left at the agent"
   echo "  slots of $CA2 after deletion: 0; other clusters: $CA $(slots "$CA"), $CB $(slots "$CB")"
   wait_for 180 "all e2e2 objects removed (with its ServiceAccount and RoleBinding)" sh -c "[ -z \"\$(kubectl --context k3d-$CL -n $NS get sts,ds,deploy,svc,cm,pdb,netpol,secret,sa,rolebinding -l app.kubernetes.io/instance=e2e2 -o name)\" ]"
-  wait_for 30 "node-reader binding without $NS/egress-controller-e2e2" sh -c "! kubectl --context k3d-$CL get clusterrolebinding egress-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw egress-controller-e2e2"
+  wait_for 30 "node-reader binding without $NS/watari-controller-e2e2" sh -c "! kubectl --context k3d-$CL get clusterrolebinding watari-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw watari-controller-e2e2"
   K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=e2e2 -o custom-columns=REASON:.reason,MESSAGE:.message | tail -4
 fi
 
@@ -532,13 +492,8 @@ if has nsdelete; then
   K delete namespace $NSB --wait=false >/dev/null
   wait_for 240 "namespace $NSB deleted" gone get namespace $NSB
   echo "  namespace gone after $((SECONDS - t0))s; slots of $CB at the agent: $(slots "$CB") (released, or left to the agent lease)"
-  K -n $OPNS logs -l app.kubernetes.io/name=egress-operator --tail=400 2>/dev/null | grep "\"egress\":\"$NSB/e2e\"" | grep '"msg":"event"' | sed -E 's/.*"reason":"([A-Za-z]+)".*/    event: \1/' | sort -u
-  wait_for 30 "node-reader binding without $NSB" sh -c "! kubectl --context k3d-$CL get clusterrolebinding egress-operator-controller-nodes -o jsonpath='{.subjects[*].namespace}' | grep -qw $NSB"
-fi
-
-if has migrate; then
-  MNS=e2e-legacy
-  . hack/e2e/migrate.sh
+  K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=400 2>/dev/null | grep "\"egress\":\"$NSB/e2e\"" | grep '"msg":"event"' | sed -E 's/.*"reason":"([A-Za-z]+)".*/    event: \1/' | sort -u
+  wait_for 30 "node-reader binding without $NSB" sh -c "! kubectl --context k3d-$CL get clusterrolebinding watari-operator-controller-nodes -o jsonpath='{.subjects[*].namespace}' | grep -qw $NSB"
 fi
 
 if has modes; then
@@ -547,7 +502,7 @@ if has modes; then
     K -n "${o%/*}" delete egress "${o#*/}" --wait=false
   done
   wait_for 300 "no Egress objects left" sh -c "[ -z \"\$(kubectl --context k3d-$CL get egress -A -o name)\" ]"
-  helm --kube-context "k3d-$CL" uninstall egress -n $OPNS --wait >/dev/null
+  helm --kube-context "k3d-$CL" uninstall watari -n $OPNS --wait >/dev/null
   K get crd "egresses.$GROUP" >/dev/null || fail "the CRD was deleted with the release"
   echo "  release removed, CRD kept (crds.keep)"
   K create namespace e2e-x >/dev/null
@@ -564,12 +519,12 @@ if has modes; then
   through e2e-own e2e
   untouched || fail "e2e-x/e2e handled by an operator that watches only e2e-own"
   echo "  e2e-x/e2e (not watched): no status, no finalizer"
-  AS=system:serviceaccount:e2e-own:eown-egress-operator
+  AS=system:serviceaccount:e2e-own:eown-watari-operator
   can yes create deployments -n e2e-own
   can no create deployments -n e2e-x
   can no list egresses.$GROUP -A
-  can no bind clusterroles/eown-egress-operator-controller
-  can yes update clusterrolebindings/eown-egress-operator-controller-nodes
+  can no bind clusterroles/eown-watari-operator-controller
+  can yes update clusterrolebindings/eown-watari-operator-controller-nodes
   # own mode with controllerNodeAccess (the default): the small ClusterRole
   # also lets the operator read the cluster identifier, so the default is
   # the same kind of value as in watch.mode all
@@ -593,14 +548,14 @@ if has modes; then
   through e2e-l2 e2e
   untouched || fail "e2e-x/e2e handled by an operator that watches e2e-l1,e2e-l2"
   echo "  e2e-x/e2e (not in the list): no status, no finalizer"
-  K -n e2e-l2 get rolebinding egress-controller-e2e -o jsonpath='  controller RoleBinding: {.roleRef.kind}/{.roleRef.name}{"\n"}'
-  AS=system:serviceaccount:$OPNS:elist-egress-operator
+  K -n e2e-l2 get rolebinding watari-controller-e2e -o jsonpath='  controller RoleBinding: {.roleRef.kind}/{.roleRef.name}{"\n"}'
+  AS=system:serviceaccount:$OPNS:elist-watari-operator
   can yes create deployments -n e2e-l1
   can yes create deployments -n e2e-l2
   can no create deployments -n e2e-x
   can no create deployments -n $OPNS
-  can yes bind roles/elist-egress-operator-controller -n e2e-l2
-  can no bind clusterroles/elist-egress-operator-controller
+  can yes bind roles/elist-watari-operator-controller -n e2e-l2
+  can no bind clusterroles/elist-watari-operator-controller
   can yes get namespaces/kube-system
   can no list namespaces
   K -n e2e-l2 delete egress e2e --wait=false
@@ -610,11 +565,4 @@ if has modes; then
   wait_for 60 "e2e-x/e2e (never handled) deleted at once" gone -n e2e-x get egress e2e
 fi
 
-if old_ref_step layout; then
-  . hack/e2e/layout.sh
-fi
-if [ -n "$SKIPPED" ]; then
-  log "done: steps ($STEPS) passed, except the skipped:$SKIPPED"
-else
-  log "done: all steps ($STEPS) passed"
-fi
+log "done: all steps ($STEPS) passed"

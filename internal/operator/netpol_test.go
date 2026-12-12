@@ -15,7 +15,7 @@ func TestRenderProxyNetworkPolicyFrom(t *testing.T) {
 	const (
 		same = `{"podSelector":{}}`
 		apps = `{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"apps"}}}`
-		ctl  = `{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"egress","app.kubernetes.io/name":"egress-controller"}}}`
+		ctl  = `{"podSelector":{"matchLabels":{"app.kubernetes.io/instance":"egress","app.kubernetes.io/name":"watari-controller"}}}`
 	)
 	no, yes := false, true
 	for _, c := range []struct {
