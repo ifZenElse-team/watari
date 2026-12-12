@@ -2067,6 +2067,8 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 |---|---|
 | `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `watari-system` (status доходит) и больше никого (под `watari-system` без метки оператора и клиентский под — отказ) |
 | `limits` | Egress `lim` в `e2e-a` с одной копией, зарегистрированный у агента так, как это сделал бы человек для одной копии (`bannin client add … -max-slots 1`); число копий поднято до 2: за 60 с причина `Ready` — `AgentSlotLimit`, `status.peers.refused` называет сервер, причину, копию и команду `bannin client add -update … -max-slots <n>`, событие Warning; команда, выполненная у агента, → `2/2`; удаление объекта снимает оба места |
+| `ca` | Egress `ca` в `e2e-a` с клиентским сертификатом от одноразового центра (openssl, URI SAN) в `spec.peers.clientSecretName`, агент в режиме mixed с этим центром: до регистрации причина `Ready` — `AwaitingRegistration`, без событий Warning; `status.peers.clientIdentityKind` — `uri`, `registerCommand` опознаёт клиента по `-uri` (не `-key`) и работает как напечатан; сертификат перевыпущен с новым ключом — объект остаётся ok, команда не меняется |
+| `addserver` | второй VPN-сервер (второй контейнер) добавлен в здоровый Egress `add`: пока его агент ждёт регистрации, вердикт остаётся ok, сервер `introducing`; после регистрации он поднимается; одно событие `ServerAdded` и одно `ServerIntroduced`, ни одного Warning |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
 | `rollout` | смена `spec.image.tag`: обновлена ровно одна (пробная) копия, `waiting_promotion`, в подсказке `-n e2e-a`; аннотация promote — остальные |
 | `daemonset` | fixed → daemonset: DaemonSet с владельцем Egress, копия на каждой ноде, StatefulSet 0; два объекта в режиме daemonset одновременно сохраняют свои места (`<кластер>/<нода>`, кластеры разные); обратно fixed |
@@ -2076,7 +2078,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 | `nsdelete` | удаление namespace с работающим Egress внутри: namespace уходит (финализатор ждёт только 30 с, `SlotsReleaseAbandoned`), строка в привязке чтения нод убрана; места у агента остаются до истечения его аренды |
 | `modes` | после удаления релиза на все namespace (CRD остаётся): `watch.mode: own` и `watch.mode: list` — объект в наблюдаемом namespace работает, вне — не тронут; права следуют режиму (`auth can-i`); идентификатор кластера в кластере мест по умолчанию есть и там (`controllerNodeAccess` включён в обоих) |
 
-Нужны docker, k3d, kubectl, helm, git (и go — если не задан готовый
+Нужны docker, k3d, kubectl, helm, git, openssl (и go — если не задан готовый
 бинарник агента `E2E_BANNIN_BIN`). Переменные — в начале скрипта;
 `E2E_STEPS` выбирает шаги. В проверки
 каждого изменения прогон не входит (нужны `/dev/net/tun` и NET_ADMIN для

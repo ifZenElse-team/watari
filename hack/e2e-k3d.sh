@@ -21,6 +21,15 @@
 #               -max-slots 1` (the count), the count raised to 2: within 60 s
 #               the object says AgentSlotLimit with the -update command in
 #               status.peers.refused; the command run at the agent -> 2/2;
+#   ca        - an Egress in e2e-a with a client certificate from a CA (a
+#               throw-away CA made with openssl, URI SAN), the agent in mixed
+#               mode with that CA: before the registration the object says
+#               AwaitingRegistration (no Warning event), registerCommand
+#               identifies it by -uri (not -key) and works as printed; the
+#               certificate reissued with a new key: the object stays ok;
+#   addserver - a second VPN server (a second container) added to a healthy
+#               Egress: awaiting its registration, then registered; no
+#               Warning event, one ServerAdded and one ServerIntroduced;
 #   multi     - a second Egress with the same name in e2e-b (daemonset mode) and
 #               a second one in e2e-a: independent objects, kubectl get egress
 #               -A, the node-reader binding lists every controller;
@@ -41,7 +50,7 @@
 #               first): an object in a watched namespace works, one outside is
 #               untouched; the permissions follow.
 #
-# Requires: docker, k3d, kubectl, helm, go, git. Variables:
+# Requires: docker, k3d, kubectl, helm, go, git, openssl. Variables:
 #   E2E_CLUSTER (watari-e2e), E2E_SUBNET (172.28.0.0/16), E2E_K3S_IMAGE,
 #   E2E_AWG_IMAGE (mirror.gcr.io/amneziavpn/amneziawg-go:latest),
 #   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
@@ -53,11 +62,12 @@ cd "$(dirname "$0")/.."
 CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
+AWG2_IP=${SUBNET%.*.*}.0.201 # the second VPN server (addserver)
 K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-STEPS=${E2E_STEPS:-install managed limits multi rollout daemonset conflict security delete nsdelete modes}
+STEPS=${E2E_STEPS:-install managed limits ca addserver multi rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
@@ -117,7 +127,7 @@ cleanup() {
   if [ "$rc" != 0 ] && [ -n "${CL_UP:-}" ]; then diag; fi
   if [ "${E2E_KEEP:-}" = 1 ]; then echo "cluster kept: KUBECONFIG=$KUBECONFIG"; fi
   if [ "${E2E_KEEP:-}" != 1 ]; then
-    docker rm -f e2e-awg >/dev/null 2>&1
+    docker rm -f e2e-awg e2e-awg2 >/dev/null 2>&1
     k3d cluster delete "$CL" >/dev/null 2>&1
   fi
   if [ -d "$WORK/diag" ]; then
@@ -382,6 +392,97 @@ if has limits; then
   K -n $NS delete egress lim --timeout=120s
   [ "$(slots "$CL_LIM")" = 0 ] || fail "$CL_LIM: slots left after deletion"
   docker exec e2e-awg rm -f /etc/bannin/clients.d/lim.yaml
+fi
+
+# warnings <ns> <name>: the Warning events of an object, "reason count" per line.
+warnings() { K -n "$1" get events --field-selector "involvedObject.name=$2,type=Warning" -o jsonpath='{range .items[*]}{.reason} {.count}{"\n"}{end}'; }
+ready_reason() { K -n "$1" get egress "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'; }
+reason_now() { [ "$(ready_reason "$1" "$2")" = "$3" ]; }
+event_seen() { K -n "$1" get events --field-selector "involvedObject.name=$2,reason=$3" -o name | grep -q .; }
+
+if has ca; then
+  log "client certificate from a CA: $NS/ca registered by -uri, the agent pinned by fingerprint (mixed mode)"
+  CADIR=$WORK/ca
+  CA_URI=spiffe://example.com/ns/$NS/watari-ca
+  mkdir -p "$CADIR"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$CADIR/ca.key" -out "$CADIR/ca.crt" \
+    -days 2 -subj "/CN=e2e throw-away CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null ||
+    fail "openssl: the CA"
+  printf 'subjectAltName=URI:%s\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\n' "$CA_URI" > "$CADIR/ext"
+  # issue_client <n>: a client certificate of the CA with the URI SAN and a new key (as a daily reissue).
+  issue_client() {
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$CADIR/c$1.key" -out "$CADIR/c$1.csr" -subj "/CN=watari-ca" 2>/dev/null &&
+      openssl x509 -req -in "$CADIR/c$1.csr" -CA "$CADIR/ca.crt" -CAkey "$CADIR/ca.key" -CAcreateserial -days 1 \
+        -extfile "$CADIR/ext" -out "$CADIR/c$1.crt" 2>/dev/null || fail "openssl: client certificate $1"
+  }
+  issue_client 1
+  docker cp "$CADIR/ca.crt" e2e-awg:/etc/bannin/tls/client-ca.crt
+  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}" # mixed mode with the client CA
+  K -n $NS create secret tls ca-client --cert="$CADIR/c1.crt" --key="$CADIR/c1.key" >/dev/null
+  egress_yaml $NS ca fixed 1 "clientSecretName: ca-client" | K apply -f -
+  wait_for 240 "$NS/ca: Ready reason AwaitingRegistration" reason_now $NS ca AwaitingRegistration
+  [ "$(jp $NS ca '{.status.peers.clientIdentityKind} {.status.peers.clientIdentity}')" = "uri $CA_URI" ] ||
+    fail "status.peers identity: $(jp $NS ca '{.status.peers}')"
+  CCMD=$(jp $NS ca '{.status.peers.registerCommand}')
+  echo "  registerCommand: $CCMD"
+  [[ "$CCMD" == *" -uri $CA_URI -cluster "* && "$CCMD" != *" -key "* ]] || fail "registerCommand does not identify the client by -uri: $CCMD"
+  [[ "$(jp $NS ca '{.status.message}')" == *"-uri $CA_URI"* ]] || fail "status.message: $(jp $NS ca '{.status.message}')"
+  [ -z "$(warnings $NS ca)" ] || fail "Warning events before the registration: $(warnings $NS ca)"
+  # As printed, on the VPN server; the common allowed_sources admit the
+  # cluster's address here, so -source is left out.
+  docker exec e2e-awg sh -c "${CCMD% -source *} -config /etc/bannin/config.yaml"
+  wait_ok $NS ca 1/1
+  CL_CA=$(pc $NS ca)
+  [ "$(slots "$CL_CA")" = 1 ] || fail "$CL_CA: $(slots "$CL_CA") slots, expected 1"
+  OLD_PIN=$(jp $NS ca '{.status.peers.clientKeyFingerprint}')
+  log "the client certificate reissued with a new key: $NS/ca stays ok, no new registration"
+  issue_client 2
+  K -n $NS create secret tls ca-client --cert="$CADIR/c2.crt" --key="$CADIR/c2.key" --dry-run=client -o yaml | K apply -f - >/dev/null
+  pin_changed() { local p; p=$(jp $NS ca '{.status.peers.clientKeyFingerprint}'); [ -n "$p" ] && [ "$p" != "$OLD_PIN" ]; }
+  wait_for 300 "$NS/ca: the controller presents the reissued certificate" pin_changed
+  sleep 30 # a few reconciliations with the new certificate (peers.interval 10s)
+  verdict_is $NS ca 1/1 || fail "$NS/ca after the reissue: $(jp $NS ca '{.status.verdict} {.status.reason} {.status.message}')"
+  [ -z "$(warnings $NS ca)" ] || fail "Warning events: $(warnings $NS ca)"
+  [ "$(jp $NS ca '{.status.peers.registerCommand}')" = "${CCMD}" ] || fail "registerCommand changed with the key: $(jp $NS ca '{.status.peers.registerCommand}')"
+  K -n $NS delete egress ca --timeout=120s
+  [ "$(slots "$CL_CA")" = 0 ] || fail "$CL_CA: slots left after deletion"
+  K -n $NS delete secret ca-client >/dev/null
+  docker exec e2e-awg rm -f "/etc/bannin/clients.d/$CL_CA.yaml" /etc/bannin/tls/client-ca.crt
+  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}" # back to pinned
+fi
+
+if has addserver; then
+  log "a second VPN server added to a healthy object $NS/add"
+  docker rm -f e2e-awg2 >/dev/null 2>&1 || true
+  docker run -d --name e2e-awg2 --platform linux/amd64 --network "k3d-$CL" --ip "$AWG2_IP" \
+    --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+    --entrypoint sh "$AWG_IMAGE" -c 'tail -f /dev/null' >/dev/null
+  docker cp "$PEERS" e2e-awg2:/usr/local/bin/bannin
+  docker cp hack/e2e/docker-shim.sh e2e-awg2:/usr/local/bin/docker
+  docker cp hack/e2e/awg-server.sh e2e-awg2:/usr/local/bin/awg-server
+  AGENT2_PIN=$(docker exec e2e-awg2 sh -c 'mkdir -p /etc/bannin/tls && bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name e2e-agent-2 -host '"$AWG2_IP"' 2>&1' | grep -o 'sha256:[A-Za-z0-9+/=]*' | head -1)
+  [ -n "$AGENT2_PIN" ] || fail "second agent fingerprint not received"
+  docker exec e2e-awg2 awg-server "$AWG2_IP" "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=@e2e"
+  SERVER2_KEY=$(docker exec e2e-awg2 awg show awg0 public-key)
+  egress_yaml $NS add fixed 2 | K apply -f -
+  register $NS add
+  wait_ok $NS add 2/2
+  CL_ADD=$(pc $NS add)
+  BEFORE=$(warnings $NS add)
+  K -n $NS patch egress add --type json -p '[{"op":"add","path":"/spec/servers/-","value":{"name":"vpn-2","endpoint":"'"$AWG2_IP"':33355","serverPublicKey":"'"$SERVER2_KEY"'","agent":{"url":"https://'"$AWG2_IP"':7443","pins":["'"$AGENT2_PIN"'"]},"title":"e2e-2"}}]'
+  wait_for 60 "$NS/add: ServerAdded event" event_seen $NS add ServerAdded
+  sleep 30 # vpn-2 awaits its registration at the new agent meanwhile
+  verdict_is $NS add 2/2 || fail "$NS/add while vpn-2 awaits its registration: $(jp $NS add '{.status.verdict} {.status.reason} {.status.message}')"
+  [ "$(jp $NS add '{.status.servers[?(@.name=="vpn-2")].introducing}')" = true ] || fail "vpn-2 not introducing: $(jp $NS add '{.status.servers}')"
+  echo "  vpn-2 awaiting the registration: $(jp $NS add '{.status.peers.unregistered}')"
+  docker exec e2e-awg2 awg-server "$AWG2_IP" "$(jp $NS add '{.status.peers.clientKeyFingerprint}')@$CL_ADD"
+  vpn2_healthy() { [ "$(jp $NS add '{.status.servers[?(@.name=="vpn-2")].state}')" = healthy ]; }
+  wait_for 300 "$NS/add: vpn-2 healthy on every instance" vpn2_healthy
+  wait_for 60 "$NS/add: ServerIntroduced event" event_seen $NS add ServerIntroduced
+  verdict_is $NS add 2/2 || fail "$NS/add after vpn-2 came up: $(jp $NS add '{.status.verdict} {.status.reason}')"
+  [ "$(warnings $NS add)" = "$BEFORE" ] || fail "Warning events while vpn-2 was added: $(warnings $NS add)"
+  K -n $NS delete egress add --timeout=120s
+  docker rm -f e2e-awg2 >/dev/null
 fi
 
 if has multi; then
