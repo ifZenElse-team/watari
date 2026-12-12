@@ -299,7 +299,14 @@ Fixes after the code and security review:
   remove the last client. Every other config error is refused as before.
 - **The example config starts the quick start way:** `clients: []` and
   `allowed_sources: []` (the sample client and source are comments),
-  `read_only: true`.
+  `read_only: true`. Its `server.name` and `server.endpoint` lines carry no
+  trailing comment (it is above them), so the quick start's `sed` lines
+  leave `name: <name>` and `endpoint: '<host>'` with nothing shifted.
+- **`bannin keygen` prints the explanation (standard error) before the
+  fingerprint (standard output)**, so on a terminal the fingerprint is the
+  last line and does not mix with the next command. Standard output is
+  unchanged: the fingerprint alone, also when setting the owner fails
+  (exit code 1 as before). The README says which stream carries what.
 - **`bannin keygen` of the agent pair, run as root on a server with the
   `bannin` account, makes the pair `root:bannin` and the key `0640`** and
   says so (`key: … (secret, root:bannin 0640: readable by the service)`).

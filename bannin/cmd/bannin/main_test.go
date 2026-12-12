@@ -46,6 +46,20 @@ func TestKeygenFingerprint(t *testing.T) {
 	if st, _ := os.Stat(key); st.Mode().Perm() != 0o600 {
 		t.Fatalf("key mode %v", st.Mode().Perm())
 	}
+	// stdout holds the fingerprint alone; the explanation is on stderr and
+	// comes first, so in one combined stream the fingerprint is the last line.
+	if !strings.Contains(errb.String(), key) || strings.Contains(errb.String(), "sha256:") {
+		t.Fatalf("stderr: %q", errb.String())
+	}
+	var both bytes.Buffer
+	key2 := filepath.Join(dir, "other.key")
+	if code := run([]string{"keygen", "-cert", filepath.Join(dir, "other.crt"), "-key", key2, "-name", "vpn2"}, &both, &both); code != 0 {
+		t.Fatalf("keygen: %d %s", code, both.String())
+	}
+	lines := strings.Split(strings.TrimSpace(both.String()), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], key2) || !strings.HasPrefix(lines[1], "sha256:") {
+		t.Fatalf("combined output: %q", both.String())
+	}
 	c, _ := tls.LoadX509KeyPair(cert, key)
 	leaf, _ := x509.ParseCertificate(c.Certificate[0])
 	if leaf.Subject.CommonName != "vpn1" || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth || leaf.DNSNames[0] != "vpn1.example.com" {

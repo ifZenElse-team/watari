@@ -69,6 +69,14 @@
   client pod), then tries the controller port five times over about ten
   seconds, and every attempt must fail; a pod that never reaches its
   allowed target fails the run as inconclusive.
+- **Quick start wording from a run on a real server.** The root README
+  says to append the lines of `bannin egress` as they are, without
+  re-indenting them (the example looks indented further only because it is
+  inside a list). The agent's example config has no trailing comment on
+  `server.name` and `server.endpoint`, so after the quick start's `sed`
+  lines nothing is shifted. `bannin keygen` prints its explanation (standard
+  error) before the fingerprint (standard output, unchanged), and the agent
+  README says which stream carries what.
 
 ## v1.8.0-rc.12 — 2026-12-12
 

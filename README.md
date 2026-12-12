@@ -64,8 +64,11 @@ The whole path from nothing to a working proxy. What it assumes:
    ```
 
 3. **The object**, in the namespace where the egress should live: the lines
-   below, followed by the lines `bannin egress` prints on the server (they
-   are the server's entry of `spec.servers`, indented to fit):
+   below, followed by the lines `bannin egress` prints on the server (the
+   server's entry of `spec.servers`). Append those lines as they are and do
+   not re-indent them: they already start with the four spaces the file
+   needs under `servers:` (the example below looks indented further only
+   because it sits inside this list):
 
    ```sh
    kubectl create namespace watari

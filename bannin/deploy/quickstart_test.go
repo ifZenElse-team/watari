@@ -69,7 +69,10 @@ func TestQuickStartSedEditsExample(t *testing.T) {
 				if c.Server.Name != "vpn-7" || c.Server.Endpoint != host || c.ReadOnly {
 					t.Fatalf("%s on %s: name %q endpoint %q read_only %v", doc, example, c.Server.Name, c.Server.Endpoint, c.ReadOnly)
 				}
-				// Exactly three lines differ, each keeps its comment.
+				// Exactly three lines differ: name and endpoint read exactly
+				// "key: value" (no comment of their own, nothing shifted;
+				// the endpoint quoted, an IPv6 address needs it), read_only
+				// keeps its comment.
 				a, b := strings.Split(orig, "\n"), strings.Split(got, "\n")
 				if len(a) != len(b) {
 					t.Fatalf("%s on %s: the number of lines changed", doc, example)
@@ -78,7 +81,11 @@ func TestQuickStartSedEditsExample(t *testing.T) {
 				for i := range a {
 					if a[i] != b[i] {
 						changed = append(changed, strings.Fields(b[i])[0])
-						if !strings.Contains(b[i], "#") {
+						want := map[string]string{"name:": "  name: vpn-7", "endpoint:": "  endpoint: '" + host + "'"}[strings.Fields(b[i])[0]]
+						switch {
+						case want != "" && b[i] != want:
+							t.Errorf("%s on %s: %q, want %q", doc, example, b[i], want)
+						case want == "" && !strings.Contains(b[i], "#"):
 							t.Errorf("%s on %s: the comment is gone: %q", doc, example, b[i])
 						}
 					}

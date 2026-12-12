@@ -902,27 +902,36 @@ func (c *cli) keygen(args []string) int {
 		c.say(c.stderr, "keygen.failed", "error", c.errText(err))
 		return 1
 	}
+	// The explanation (stderr) comes first and the fingerprint (stdout, the
+	// only thing there, for PIN=$(bannin keygen …)) last: in a terminal the
+	// fingerprint is the last line before the next command.
+	code := c.keygenOwner(*keyFile, *certFile, *forClient)
 	fmt.Fprintln(c.stdout, pin.String())
-	// The agent pair made by root on an installed server is read by the
-	// service: root:bannin, the key 0640. Anything else (a client pair, no
-	// service account, not root) keeps the owner of the caller and the key 0600.
-	if !*forClient && geteuid() == 0 {
+	return code
+}
+
+// keygenOwner gives the agent pair made by root on an installed server to
+// the service (root:bannin, the key 0640) and says where the files are.
+// Anything else (a client pair, no service account, not root) keeps the
+// owner of the caller and the key 0600.
+func (c *cli) keygenOwner(keyFile, certFile string, forClient bool) int {
+	if !forClient && geteuid() == 0 {
 		if _, gid, found := lookupService(); found {
-			for _, f := range []string{*keyFile, *certFile} {
+			for _, f := range []string{keyFile, certFile} {
 				if err := chown(f, 0, gid); err != nil {
 					c.say(c.stderr, "keygen.failed", "error", c.errText(err))
 					return 1
 				}
 			}
-			if err := os.Chmod(*keyFile, 0o640); err != nil { // #nosec G302 -- root:bannin 0640: the service account reads its key
+			if err := os.Chmod(keyFile, 0o640); err != nil { // #nosec G302 -- root:bannin 0640: the service account reads its key
 				c.say(c.stderr, "keygen.failed", "error", c.errText(err))
 				return 1
 			}
-			c.say(c.stderr, "keygen.done_service", "key", *keyFile, "cert", *certFile, "group", serviceAccount)
+			c.say(c.stderr, "keygen.done_service", "key", keyFile, "cert", certFile, "group", serviceAccount)
 			return 0
 		}
 	}
-	c.say(c.stderr, "keygen.done", "key", *keyFile, "cert", *certFile)
+	c.say(c.stderr, "keygen.done", "key", keyFile, "cert", certFile)
 	return 0
 }
 
