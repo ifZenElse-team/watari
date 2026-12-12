@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -28,6 +29,20 @@ func TestClientSlotLimitHTTP(t *testing.T) {
 	_, err := c.Put(ctx, slot("demo/egress-1"), client.PutRequest{PublicKey: key()})
 	if !client.IsCode(err, client.CodeSlotLimit) || !strings.Contains(err.Error(), "this client") {
 		t.Fatalf("expected slot_limit of the client: %v", err)
+	}
+	// error.limit names the limit; the list tells the client its own
+	// registration and how much of the limits is in use
+	var ce *client.Error
+	if !errors.As(err, &ce) || ce.Limit == nil || *ce.Limit != (client.SlotLimit{Scope: client.LimitScopeClient, Max: 2, Used: 2}) {
+		t.Fatalf("error.limit: %+v", ce)
+	}
+	list, err := c.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := list.Limits; l == nil || l.Client != ctlURI || strings.Join(l.Clusters, ",") != "demo,demo2" || len(l.Sources) != 0 ||
+		l.MaxSlots != 2 || l.Slots != 2 || l.ServerMaxSlots < 2 || l.ServerSlots != 2 {
+		t.Fatalf("limits: %+v", list.Limits)
 	}
 	if r, err := c.Put(ctx, slot("demo/egress-0"), client.PutRequest{PublicKey: k0}); err != nil || r.Result != client.ResultUnchanged {
 		t.Fatalf("an existing slot at the limit: %v", err)

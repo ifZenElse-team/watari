@@ -199,6 +199,32 @@ type PeerList struct {
 	LiveError         string     `json:"live_error,omitempty"`
 	LastReconcileAt   *time.Time `json:"last_reconcile_at"`
 	ReadOnly          bool       `json:"read_only"`
+	// Limits are the slot limits that apply to the caller and how much of
+	// them is in use; nil from an agent older than 1.8.0-rc.17.
+	Limits *ClientLimits `json:"limits,omitempty"`
+}
+
+// ClientLimits is the caller's own registration at the agent and the slot
+// limits that apply to its new slots (PeerList.Limits): enough for a
+// controller to tell, before a slot is refused, that the limit is near, and
+// to write the exact command that changes the registration.
+type ClientLimits struct {
+	// Client is the caller's clients[].name (its identity when it has no
+	// name: URI SAN or CN).
+	Client string `json:"client"`
+	// Clusters are the clusters whose slots the caller manages.
+	Clusters []string `json:"clusters"`
+	// Sources are the caller's own allowed_sources; empty: the agent's
+	// common allowed_sources apply to it.
+	Sources []string `json:"sources"`
+	// MaxSlots is clients[].max_slots (0: no limit of its own); Slots — the
+	// slots in Clusters now.
+	MaxSlots int `json:"max_slots"`
+	Slots    int `json:"slots"`
+	// ServerMaxSlots is peers.max_slots, the limit of the whole agent;
+	// ServerSlots — the slots of every client now.
+	ServerMaxSlots int `json:"server_max_slots"`
+	ServerSlots    int `json:"server_slots"`
 }
 
 // PutResponse is the response of PUT.
@@ -287,7 +313,26 @@ type ErrorBody struct {
 type ErrorInfo struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Limit tells which limit refused a new slot (slot_limit only; absent
+	// from an agent older than 1.8.0-rc.17).
+	Limit *SlotLimit `json:"limit,omitempty"`
 }
+
+// SlotLimit is the limit a slot_limit error refers to.
+type SlotLimit struct {
+	// Scope is client (clients[].max_slots of the caller) or server
+	// (peers.max_slots, the limit of the whole agent).
+	Scope string `json:"scope"`
+	Max   int    `json:"max"`
+	// Used is the number of slots counted against the limit.
+	Used int `json:"used"`
+}
+
+// Scopes of a SlotLimit.
+const (
+	LimitScopeClient = "client"
+	LimitScopeServer = "server"
+)
 
 // Machine-readable API error codes.
 const (

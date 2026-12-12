@@ -1150,6 +1150,32 @@ spec:
                       type: array
                       items:
                         type: string
+                    refused:
+                      description: 'Servers whose bannin agent lets this cluster in but refuses slots of some instances (the slot limit of this cluster''s client, the agent''s limit for all clients, a cluster not allowed to the key, read-only, no free address…): one entry per server and cause, with the instances it affects and what to run on the server. Empty: no agent refuses a slot.'
+                      type: array
+                      items:
+                        type: object
+                        required:
+                          - server
+                          - reason
+                        properties:
+                          server:
+                            description: Server (spec.servers[].name).
+                            type: string
+                          reason:
+                            description: 'The cause, as the Ready reason it gives: AgentSlotLimit, AgentServerFull, AgentClusterNotAllowed, AgentReadOnly, AgentAddressExhausted, AgentKeyInUse, AgentRequestInvalid, AgentServerError, AgentBusy, AgentRefused, NotRegisteredAtAgent, AgentSourceNotAdmitted.'
+                            type: string
+                          code:
+                            description: The agent's error code (slot_limit, forbidden_cluster, read_only…).
+                            type: string
+                          instances:
+                            description: Instances whose slots it refuses.
+                            type: array
+                            items:
+                              type: string
+                          message:
+                            description: What is wrong and the command for the VPN server, in the operator's language.
+                            type: string
                     slotsHeldAt:
                       description: Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
                       type: array

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -92,7 +93,12 @@ type ReplicaSlot struct {
 	ErrorCode   string         `json:"error_code,omitempty"`
 	ErrorParams map[string]any `json:"error_params,omitempty"`
 	ErrorAt     time.Time      `json:"error_at"`
-	Situation   string         `json:"-"`
+	// AgentCode, AgentLimit — the agent's error code of Error and the limit
+	// of a slot_limit answer: the follower shows the refusal as the leader
+	// does. Absent when the error is not an answer of the agent.
+	AgentCode  string            `json:"agent_code,omitempty"`
+	AgentLimit *client.SlotLimit `json:"agent_limit,omitempty"`
+	Situation  string            `json:"-"`
 }
 
 // ReplicaServer — lease renewal at an agent.
@@ -493,7 +499,8 @@ func (c *Controller) ownReplicaStateIn(l i18n.Lang) ReplicaState {
 		up, inst, _ := cutSlotKey(k)
 		code, params := i18n.EncodeErr(ss.lastErr)
 		st.Accounts.Slots = append(st.Accounts.Slots, ReplicaSlot{Upstream: up, Instance: inst, Op: ss.lastOp,
-			Error: i18n.Text(l, ss.lastErr), ErrorCode: code, ErrorParams: params, ErrorAt: ss.lastErrAt.UTC()})
+			Error: i18n.Text(l, ss.lastErr), ErrorCode: code, ErrorParams: params, ErrorAt: ss.lastErrAt.UTC(),
+			AgentCode: ss.code, AgentLimit: ss.limit})
 	}
 	for _, up := range sortedKeysOf(av.servers) {
 		s := av.servers[up]
@@ -569,6 +576,7 @@ func mergeLeaderAccounts(v accountsView, li leaderInput) accountsView {
 		k := sl.Upstream + "/" + sl.Instance
 		ss := v.slots[k]
 		ss.lastErr, ss.lastErrAt, ss.lastOp = i18n.DecodeErr(sl.ErrorCode, sl.ErrorParams, sl.Error), sl.ErrorAt, sl.Op
+		ss.code, ss.limit = sl.AgentCode, sl.AgentLimit
 		v.slots[k] = ss
 	}
 	for _, sv := range li.state.Accounts.Servers {

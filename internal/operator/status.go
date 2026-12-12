@@ -45,7 +45,15 @@ type engineReport struct {
 			Refused string `json:"refused"`
 			// Slots: this cluster's slots at the agent by the last list.
 			Slots int `json:"slots"`
-			Join  *struct {
+			// SlotRefusals: the agent lets the cluster in but refuses
+			// slots, by cause (the issue kind: agent_slot_limit…).
+			SlotRefusals []struct {
+				Kind      string   `json:"kind"`
+				Code      string   `json:"code"`
+				Instances []string `json:"instances"`
+				Text      string   `json:"text"`
+			} `json:"slot_refusals"`
+			Join *struct {
 				State string `json:"state"`
 				Error string `json:"error"`
 			} `json:"join"`
@@ -300,6 +308,12 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 			if u.Agent != nil && u.Agent.Refused != "" {
 				st.Peers.Unregistered = append(st.Peers.Unregistered, u.Name)
 			}
+			if u.Agent != nil {
+				for _, sr := range u.Agent.SlotRefusals {
+					st.Peers.Refused = append(st.Peers.Refused, v1.PeersRefusal{Server: u.Name, Reason: camel(sr.Kind), Code: sr.Code,
+						Instances: slices.Clone(sr.Instances), Message: sr.Text})
+				}
+			}
 			if u.Agent != nil && u.Agent.Slots > 0 && !slices.Contains(st.Peers.SlotsHeldAt, u.Name) {
 				st.Peers.SlotsHeldAt = append(st.Peers.SlotsHeldAt, u.Name)
 				slices.Sort(st.Peers.SlotsHeldAt)
@@ -448,6 +462,7 @@ func keepPeers(st, prev *v1.PeersStatus) {
 	}
 	st.Servers, st.ServersReachable, st.ClientKeyFingerprint = prev.Servers, prev.ServersReachable, prev.ClientKeyFingerprint
 	st.Unregistered = slices.Clone(prev.Unregistered)
+	st.Refused = slices.Clone(prev.Refused)
 }
 
 // quietReason is the reason and the message for a controller that does not

@@ -991,6 +991,16 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 	if !ps.ok {
 		return
 	}
+	// Instances whose slot an agent refuses are not "starting": waiting does
+	// not help them (the cause is on the server), so their phase says so
+	// and the start grace no longer covers their problems.
+	refused := refusedPhases(rep)
+	if len(refused) > 0 {
+		transit = maps.Clone(transit)
+		for name := range refused {
+			delete(transit, name)
+		}
+	}
 
 	// Stopping normally (the pod still exists).
 	type grp struct {
@@ -1183,7 +1193,10 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 		ch.Upstreams = slices.Compact(ch.Upstreams)
 		insts := strings.Join(ch.Instances, ", ")
 		var elapsed any = ch.ElapsedText
-		if ch.Deadline != nil {
+		allRefused := len(ch.Instances) > 0 && !slices.ContainsFunc(ch.Instances, func(n string) bool { _, ok := refused[n]; return !ok })
+		if ch.Deadline != nil && !allRefused {
+			// (an instance the agent refuses does not count against the
+			// time limit: waiting does not bring its slot)
 			elapsed = i18n.M("planned.elapsed_limit", "elapsed", ch.ElapsedText, "limit", i18n.Age(g.dl.Sub(g.since)))
 		}
 		var text i18n.Message
@@ -1196,13 +1209,13 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 			text = i18n.M("planned.change.scale_down", "from", *ch.From, "to", *ch.To, "cause", g.cause, "instances", insts, "elapsed", ch.ElapsedText)
 		case ch.Kind == PlanKindScaleUp && ch.From != nil:
 			text = i18n.M("planned.change.scale_up", "from", *ch.From, "to", *ch.To, "cause", g.cause, "instances", insts,
-				"phases", phases(ps, ch.Instances, l), "elapsed", elapsed)
+				"phases", phases(ps, ch.Instances, refused, l), "elapsed", elapsed)
 		case ch.Kind == PlanKindScaleUp:
-			text = i18n.M("planned.change.ds_up", "cause", g.cause, "instances", insts, "phases", phases(ps, ch.Instances, l), "elapsed", elapsed)
+			text = i18n.M("planned.change.ds_up", "cause", g.cause, "instances", insts, "phases", phases(ps, ch.Instances, refused, l), "elapsed", elapsed)
 		case ch.Kind == PlanKindRollout:
-			text = i18n.M("planned.change.rollout", "instances", insts, "phases", phases(ps, ch.Instances, l), "elapsed", elapsed)
+			text = i18n.M("planned.change.rollout", "instances", insts, "phases", phases(ps, ch.Instances, refused, l), "elapsed", elapsed)
 		case ch.Kind == PlanKindMaintenance:
-			text = i18n.M("planned.change.maintenance", "cause", g.cause, "instances", insts, "phases", phases(ps, ch.Instances, l), "elapsed", elapsed)
+			text = i18n.M("planned.change.maintenance", "cause", g.cause, "instances", insts, "phases", phases(ps, ch.Instances, refused, l), "elapsed", elapsed)
 		case ch.Kind == PlanKindCleanup:
 			text = i18n.M("planned.change.cleanup", "instances", insts, "upstreams", strings.Join(ch.Upstreams, ", "))
 		}
@@ -1221,16 +1234,49 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 }
 
 // phases are the phases of the instances in words, in language l:
-// "starting", "waiting for a node: …".
-func phases(ps plannedSnap, names []string, l i18n.Lang) string {
+// "starting", "waiting for a node: …"; refused: the phase of an instance
+// whose slot an agent refuses.
+func phases(ps plannedSnap, names []string, refused map[string]i18n.Message, l i18n.Lang) string {
 	var out []string
 	for _, n := range names {
 		ph := ps.transit[n].phaseText().In(l)
+		if m, ok := refused[n]; ok {
+			ph = m.In(l)
+		}
 		if !slices.Contains(out, ph) {
 			out = append(out, ph)
 		}
 	}
 	return strings.Join(out, "; ")
+}
+
+// refusedPhases is the phase of every instance whose slot an agent refuses
+// for a cause that waiting does not remove (not the passing busy): "the
+// agent at vpn-1 refuses its slot: the slot limit … is reached".
+func refusedPhases(rep *Report) map[string]i18n.Message {
+	out := map[string]i18n.Message{}
+	for _, t := range rep.Tunnels {
+		a := t.Account
+		if a == nil || a.Refused == "" || a.Refused == IssueAgentBusy {
+			continue
+		}
+		if _, ok := out[t.Instance]; ok {
+			continue
+		}
+		code := ""
+		for _, u := range rep.Upstreams {
+			if u.Name != t.Upstream || u.Agent == nil {
+				continue
+			}
+			for _, r := range u.Agent.SlotRefusals {
+				if r.Kind == a.Refused {
+					code = r.Code
+				}
+			}
+		}
+		out[t.Instance] = i18n.M("planned.phase.refused", "upstream", t.Upstream, "why", refusalShort(a.Refused, code))
+	}
+	return out
 }
 
 // addConfigWaitIn records that a new configuration is reaching the

@@ -102,6 +102,17 @@ type Agent struct {
 	calls       map[string]int
 	clusters    []string
 	now         func() time.Time
+	// The registration of the controller as the agent tells it (GET
+	// /v1/peers, limits) and the slot limits a new slot is checked against:
+	// clientMax — clients[].max_slots (0: none), serverMax —
+	// peers.max_slots; readOnly — PUT answers 503 read_only; noLimits — an
+	// agent older than 1.8.0-rc.17 (no limits in the list, no error.limit).
+	clientName string
+	sources    []string
+	clientMax  int
+	serverMax  int
+	readOnly   bool
+	noLimits   bool
 	// refuseSource — close every new connection right after accepting it,
 	// before TLS: what an agent does to an address it does not admit.
 	refuseSource atomic.Bool
@@ -112,7 +123,7 @@ type Agent struct {
 func New(t testing.TB) *Agent {
 	t.Helper()
 	a := &Agent{t: t, dir: t.TempDir(), places: map[string]*Place{}, next: 2, lease: 24 * time.Hour,
-		calls: map[string]int{}, clusters: []string{Cluster}, now: time.Now}
+		calls: map[string]int{}, clusters: []string{Cluster}, now: time.Now, clientName: Cluster, sources: []string{}, serverMax: 32}
 	caKey, caCert, caPEM := newCA(t)
 	srvCert := leaf(t, caKey, caCert, false)
 	cliCert, cliKey := leafPEM(t, caKey, caCert)
@@ -396,6 +407,75 @@ func (a *Agent) SetDown(v bool) {
 	a.down = v
 }
 
+// SetClientLimit sets clients[].max_slots of the controller's client (0:
+// none): a new slot beyond it is refused with 409 slot_limit, scope client.
+func (a *Agent) SetClientLimit(n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clientMax = n
+}
+
+// SetServerLimit sets peers.max_slots: a new slot beyond it is refused with
+// 409 slot_limit, scope server. The places of AddPlace count as other
+// clients' when their cluster is not the controller's.
+func (a *Agent) SetServerLimit(n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.serverMax = n
+}
+
+// SetClusters sets the clusters the controller's client may use (others:
+// 403 forbidden_cluster), as `bannin client add -update -cluster …` does.
+func (a *Agent) SetClusters(clusters ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clusters = slices.Clone(clusters)
+}
+
+// SetClient sets the client's name and its own sources, as the list tells
+// them.
+func (a *Agent) SetClient(name string, sources ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clientName, a.sources = name, append([]string{}, sources...)
+}
+
+// SetReadOnly — the agent is read-only: PUT answers 503 read_only.
+func (a *Agent) SetReadOnly(v bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.readOnly = v
+}
+
+// SetNoLimits — an agent older than 1.8.0-rc.17: the list has no limits and
+// slot_limit no error.limit.
+func (a *Agent) SetNoLimits(v bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.noLimits = v
+}
+
+// limitsLocked is what the list tells about the registration and the limits.
+func (a *Agent) limitsLocked() *client.ClientLimits {
+	if a.noLimits {
+		return nil
+	}
+	own := a.ownLocked()
+	return &client.ClientLimits{Client: a.clientName, Clusters: slices.Clone(a.clusters), Sources: slices.Clone(a.sources),
+		MaxSlots: a.clientMax, Slots: own, ServerMaxSlots: a.serverMax, ServerSlots: len(a.places)}
+}
+
+// ownLocked is the number of slots in the clusters of the controller's client.
+func (a *Agent) ownLocked() int {
+	own := 0
+	for _, p := range a.places {
+		if slices.Contains(a.clusters, p.Slot.Cluster) {
+			own++
+		}
+	}
+	return own
+}
+
 // SetPutError — PUT answers with an error with this code ("" — as usual).
 func (a *Agent) SetPutError(code string) {
 	a.mu.Lock()
@@ -557,14 +637,17 @@ func (a *Agent) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a.serverInfoLocked())
 	case r.Method == http.MethodGet && path == "/v1/peers":
 		a.calls["GET /v1/peers"]++
-		list := client.PeerList{Server: a.info.Name, ServerFingerprint: a.info.Fingerprint, Peers: []client.Peer{}}
+		list := client.PeerList{Server: a.info.Name, ServerFingerprint: a.info.Fingerprint, Peers: []client.Peer{},
+			ReadOnly: a.readOnly, Limits: a.limitsLocked()}
 		keys := make([]string, 0, len(a.places))
 		for k := range a.places {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			list.Peers = append(list.Peers, a.peerLocked(a.places[k], live))
+			if slices.Contains(a.clusters, a.places[k].Slot.Cluster) {
+				list.Peers = append(list.Peers, a.peerLocked(a.places[k], live))
+			}
 		}
 		lr := now
 		list.LastReconcileAt = &lr
@@ -625,6 +708,29 @@ func (a *Agent) serve(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			p := a.places[s.String()]
+			if a.readOnly {
+				writeErr(w, http.StatusServiceUnavailable, client.CodeReadOnly, "the agent is in read-only mode")
+				return
+			}
+			if p == nil {
+				var lim *client.SlotLimit
+				switch own := a.ownLocked(); {
+				case len(a.places) >= a.serverMax:
+					lim = &client.SlotLimit{Scope: client.LimitScopeServer, Max: a.serverMax, Used: len(a.places)}
+				case a.clientMax > 0 && own >= a.clientMax:
+					lim = &client.SlotLimit{Scope: client.LimitScopeClient, Max: a.clientMax, Used: own}
+				}
+				if lim != nil {
+					if a.noLimits {
+						lim = nil
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(client.ErrorBody{Error: client.ErrorInfo{Code: client.CodeSlotLimit,
+						Message: "slot limit reached", Limit: lim}})
+					return
+				}
+			}
 			res, status := client.ResultUnchanged, http.StatusOK
 			switch {
 			case p == nil:

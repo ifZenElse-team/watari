@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -135,10 +136,15 @@ type serverState struct {
 	liveAt      time.Time           // last slot list with live data
 	live        map[string]liveSeen // by instance name: last known handshake of the slot
 	places      []client.Peer
-	foreign     int // slots of other clusters in the response (should be none)
-	lastRenew   time.Time
-	renewErr    error
-	orphans     map[string]*orphanState // by instance name
+	// limits — this controller's registration at the agent and the slot
+	// limits with their use, by the last list (nil: an agent older than
+	// 1.8.0-rc.17); readOnly — the agent creates no slots (read_only).
+	limits    *client.ClientLimits
+	readOnly  bool
+	foreign   int // slots of other clusters in the response (should be none)
+	lastRenew time.Time
+	renewErr  error
+	orphans   map[string]*orphanState // by instance name
 	// decomAt — last slot list in decommission mode (accounts.decommission);
 	// decomErr — error of the last deletion; decomTried — the agent has
 	// been asked since decommission was switched on (lastErr then tells
@@ -180,8 +186,13 @@ type slotState struct {
 	lastErr      error
 	lastErrAt    time.Time
 	lastOp       string
-	nextTry      time.Time
-	backoff      time.Duration
+	// code — the agent's error code of lastErr ("" — not an agent answer);
+	// limit — the limit of a slot_limit answer (nil when it does not say).
+	// The report turns them into a refusal (slotRefusalKind).
+	code    string
+	limit   *client.SlotLimit
+	nextTry time.Time
+	backoff time.Duration
 	// errSit — the situation lastErr and the backoff refer to (slotSituation):
 	// slot, public key and pod address of the instance, its version, server
 	// fingerprint, kind of operation. When it changes, the backoff no longer
@@ -200,6 +211,7 @@ func slotSituation(op, slot, pub, addr, version, fingerprint string) string {
 // clearErr clears the slot's error and backoff (under m.mu).
 func (ss *slotState) clearErr() {
 	ss.lastErr, ss.lastErrAt, ss.lastOp, ss.errSit = nil, time.Time{}, "", ""
+	ss.code, ss.limit = "", nil
 	ss.backoff, ss.nextTry = 0, time.Time{}
 }
 
@@ -825,6 +837,18 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	st.downSince, st.attempts, st.downLogAt = time.Time{}, 0, time.Time{}
 	// The agent knows this controller: a refusal of a join token is history.
 	st.join.err, st.join.code, st.join.errAt, st.join.waiting = nil, "", time.Time{}, false
+	if st.listAt.After(time.Time{}) && (st.readOnly != list.ReadOnly || !reflect.DeepEqual(st.limits, list.Limits)) {
+		// The registration or the limits at the agent changed (a client
+		// updated with -update, peers.max_slots raised, read_only cleared,
+		// a slot freed): the slots it refused are asked for again now,
+		// not after their backoff.
+		for k, ss := range m.slots {
+			if strings.HasPrefix(k, srv.Upstream+"/") && ss.code != "" {
+				ss.backoff, ss.nextTry = 0, time.Time{}
+			}
+		}
+	}
+	st.limits, st.readOnly = list.Limits, list.ReadOnly
 	st.fingerprint, st.foreign, st.listAt = list.ServerFingerprint, foreign, now
 	st.held = st.held || len(places) > 0
 	st.gen++
@@ -1182,10 +1206,12 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 		})
 		m.op(srv.Upstream, accOpRegister, err)
 		if err != nil {
+			var ce *client.Error
+			errors.As(err, &ce)
 			if client.IsCode(err, client.CodePublicKeyInUse) {
 				err = i18n.Errorf("accounts.key_in_use", "error", stateErr(err))
 			}
-			m.slotErr(acc, srv.Upstream, inst.name, accOpRegister, sit, err)
+			m.slotErrAgent(acc, srv.Upstream, inst.name, accOpRegister, sit, err, ce)
 			return place, have
 		}
 		place, have = resp.Peer, true
@@ -1242,6 +1268,14 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 }
 
 func (m *accountsManager) slotErr(acc *Accounts, upstream, inst, op, sit string, err error) {
+	var ce *client.Error
+	errors.As(err, &ce)
+	m.slotErrAgent(acc, upstream, inst, op, sit, err, ce)
+}
+
+// slotErrAgent is slotErr with the agent's answer (nil: the error is not
+// one), taken before err was wrapped.
+func (m *accountsManager) slotErrAgent(acc *Accounts, upstream, inst, op, sit string, err error, ce *client.Error) {
 	now := m.c.now()
 	m.mu.Lock()
 	ss := m.slot(upstream, inst)
@@ -1249,6 +1283,10 @@ func (m *accountsManager) slotErr(acc *Accounts, upstream, inst, op, sit string,
 		ss.backoff = 0 // a new situation — backoff from the start
 	}
 	ss.lastErr, ss.lastErrAt, ss.lastOp, ss.errSit = stateErr(err), now, op, sit
+	ss.code, ss.limit = "", nil
+	if ce != nil {
+		ss.code, ss.limit = ce.Code, ce.Limit
+	}
 	ss.backoff = nextBackoff(ss.backoff, acc)
 	ss.nextTry = now.Add(ss.backoff)
 	retry := ss.backoff

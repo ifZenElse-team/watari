@@ -27,6 +27,7 @@ type plannedEnv struct {
 	tc    *testCtl
 	extra string
 	vis   []string
+	acc   string // an accounts block appended to the configuration
 }
 
 const plannedUps = "upstreams: [{name: vpn-1}, {name: vpn-2}]\n"
@@ -61,7 +62,7 @@ func (e *plannedEnv) config() string {
 	for _, n := range e.vis {
 		addrs = append(addrs, e.inst[n].addr())
 	}
-	return strings.Replace(scaleCtlConfig(e.kube, e.extra, addrs...), "upstreams: [{name: vpn-1}]\n", plannedUps, 1)
+	return strings.Replace(scaleCtlConfig(e.kube, e.extra, addrs...), "upstreams: [{name: vpn-1}]\n", plannedUps, 1) + e.acc
 }
 
 // apply writes the configuration (visible instances and the scaling block) and reloads it.

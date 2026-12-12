@@ -69,3 +69,56 @@ func TestNotRegisteredAtAgentStatus(t *testing.T) {
 		t.Fatalf("events: %v", ev)
 	}
 }
+
+// slotRefused is a controller report where the agent knows the cluster but
+// refuses the slot of the second instance (the first one works).
+func slotRefused(kind, code, attempt string) string {
+	text := `vpn-1: the bannin agent https://vpn-1.example.com:7443 refuses a slot for watari-1: ` + attempt +
+		`. On the VPN server, as root, raise it: bannin client add -update -name demo -key sha256:abc -cluster demo -max-slots 4`
+	return `{"verdict":"degraded","reason":"` + text + `",
+ "issues":[{"severity":"degraded","kind":"` + kind + `","text":"` + text + `"}],
+ "summary":{"instances_expected":2,"instances_visible":2,"instances_ready":1},
+ "upstreams":[{"name":"vpn-1","state":"partial","agent":{"reachable":true,"slots":1,
+   "slot_refusals":[{"kind":"` + kind + `","code":"` + code + `","instances":["watari-1"],"text":"` + text + `"}]}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":1,"client_key_fingerprint":"sha256:abc","register_slots":4},
+ "scaling":{"mode":"fixed","requested":2}}`
+}
+
+// TestAgentSlotRefusedStatus — an agent that knows the cluster but refuses
+// a slot is not "ok": the Ready reason is the cause (AgentSlotLimit…),
+// status.message is the controller's text with the command, one Warning
+// event per reason (not per text), and status.peers.refused lists the
+// server, the reason, the code and the instances; status.peers.unregistered
+// stays empty (the cluster is registered). Gone — the list empties.
+func TestAgentSlotRefusedStatus(t *testing.T) {
+	e := newStartEnv(t)
+	e.step(engineOK)
+	var st *v1.EgressStatus
+	for _, attempt := range []string{"attempt 1", "attempt 2"} {
+		st = e.step(slotRefused("agent_slot_limit", "slot_limit", attempt))
+		if st.Reason != "AgentSlotLimit" || !strings.Contains(st.Message, "-update") {
+			t.Fatalf("status: %s %q", st.Reason, st.Message)
+		}
+	}
+	if c := condition(st, v1.CondReady); c == nil || c.Status != "False" || c.Reason != "AgentSlotLimit" || c.Message != st.Message {
+		t.Fatalf("Ready: %+v", c)
+	}
+	want := []v1.PeersRefusal{{Server: "vpn-1", Reason: "AgentSlotLimit", Code: "slot_limit", Instances: []string{"watari-1"}, Message: st.Message}}
+	if st.Peers == nil || len(st.Peers.Unregistered) != 0 || len(st.Peers.Refused) != 1 || st.Peers.Refused[0].Server != want[0].Server ||
+		st.Peers.Refused[0].Reason != want[0].Reason || st.Peers.Refused[0].Code != want[0].Code ||
+		!slices.Equal(st.Peers.Refused[0].Instances, want[0].Instances) || st.Peers.Refused[0].Message != want[0].Message {
+		t.Fatalf("status.peers: %+v", st.Peers)
+	}
+	ev := e.events()
+	if n := slices.Index(ev, "Warning/AgentSlotLimit"); n < 0 || slices.Contains(ev[n+1:], "Warning/AgentSlotLimit") {
+		t.Fatalf("events: %v, want one Warning/AgentSlotLimit", ev)
+	}
+	st = e.step(slotRefused("agent_cluster_not_allowed", "forbidden_cluster", "attempt 3"))
+	if ev := e.events(); ev[len(ev)-1] != "Warning/AgentClusterNotAllowed" || st.Peers.Refused[0].Reason != "AgentClusterNotAllowed" {
+		t.Fatalf("events: %v, refused %+v", ev, st.Peers.Refused)
+	}
+	st = e.step(engineOK)
+	if st.Reason != ReasonAllHealthy || len(st.Peers.Refused) != 0 {
+		t.Fatalf("after the fix: %s %+v", st.Reason, st.Peers)
+	}
+}

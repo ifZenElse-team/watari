@@ -169,6 +169,7 @@ func init() {
 		"planned.phase.checking":         "started, checking tunnels",
 		"planned.phase.starting":         "starting",
 		"planned.phase.starting_updated": "starting after the update",
+		"planned.phase.refused":          "the agent at {upstream} refuses the slot: {why}",
 		"planned.phase.node_down":        "node not responding (under maintenance) — the instance will come back with the node",
 
 		// Kind of a planned change in words (instances[].planned_text).

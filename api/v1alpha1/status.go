@@ -114,12 +114,28 @@ type PeersStatus struct {
 	RegisterCommand string `json:"registerCommand,omitempty"`
 	// Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.
 	Unregistered []string `json:"unregistered,omitempty"`
+	// Servers whose bannin agent lets this cluster in but refuses slots of some instances (the slot limit of this cluster's client, the agent's limit for all clients, a cluster not allowed to the key, read-only, no free address…): one entry per server and cause, with the instances it affects and what to run on the server. Empty: no agent refuses a slot.
+	Refused []PeersRefusal `json:"refused,omitempty"`
 	// Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
 	SlotsHeldAt []string `json:"slotsHeldAt,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.
 	Servers int32 `json:"servers"`
+}
+
+// PeersRefusal is a bannin agent that refuses slots of this cluster for one cause.
+type PeersRefusal struct {
+	// Server (spec.servers[].name).
+	Server string `json:"server" egress:"required"`
+	// The cause, as the Ready reason it gives: AgentSlotLimit, AgentServerFull, AgentClusterNotAllowed, AgentReadOnly, AgentAddressExhausted, AgentKeyInUse, AgentRequestInvalid, AgentServerError, AgentBusy, AgentRefused, NotRegisteredAtAgent, AgentSourceNotAdmitted.
+	Reason string `json:"reason" egress:"required"`
+	// The agent's error code (slot_limit, forbidden_cluster, read_only…).
+	Code string `json:"code,omitempty"`
+	// Instances whose slots it refuses.
+	Instances []string `json:"instances,omitempty"`
+	// What is wrong and the command for the VPN server, in the operator's language.
+	Message string `json:"message,omitempty"`
 }
 
 // ControllerStatus describes the controller.

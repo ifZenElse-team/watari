@@ -4,12 +4,15 @@ import (
 	"errors"
 	"io"
 	"net"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/oneline"
 )
 
 // Why an agent that answers does not let this controller in. A bannin agent
@@ -122,3 +125,244 @@ func refusalIssue(l i18n.Lang, refusal, upstream, agent, pin, cluster string, ma
 	}
 	return IssueSourceNotAdmitted, i18n.T(l, "accounts.issue.source_not_admitted", "upstream", upstream, "agent", agent, "command", cmd)
 }
+
+// Issue kinds of an agent that knows this controller but refuses a slot
+// (docs/reference.md, table of codes): the request-level causes, next to
+// the connection-level ones above. Every error code the agent may answer to
+// a slot request has one (slotRefusalKind; a test enumerates the codes of
+// package client). Each is degraded while other tunnels work (note for the
+// passing ones: busy), critical while no tunnel is healthy and the
+// upstream's instances wait for their slots — as the connection-level
+// causes.
+const (
+	IssueAgentSlotLimit         = "agent_slot_limit"          // slot_limit of this cluster's client (clients[].max_slots)
+	IssueAgentServerFull        = "agent_server_full"         // slot_limit of the whole agent (peers.max_slots)
+	IssueAgentClusterNotAllowed = "agent_cluster_not_allowed" // forbidden_cluster: the key is registered for other clusters
+	IssueAgentAddressExhausted  = "agent_address_exhausted"   // address_pool_exhausted: no free address in the subnet
+	IssueAgentReadOnly          = "agent_read_only"           // read_only: the agent is in its first-check mode
+	IssueAgentKeyInUse          = "agent_key_in_use"          // public_key_in_use: the instance's key is another entry's
+	IssueAgentRequestInvalid    = "agent_request_invalid"     // the agent rejects the request itself (versions differ)
+	IssueAgentServerError       = "agent_server_error"        // the agent cannot change the VPN server
+	IssueAgentBusy              = "agent_busy"                // busy, rate_limited: try again later
+	IssueAgentRefused           = "agent_refused"             // a code this controller does not know (a newer agent)
+)
+
+// notSlotCodes are the error codes the agent never answers to a slot
+// request: those of POST /v1/join (the join token), which the controller
+// shows as agent_join_failed.
+var notSlotCodes = []string{client.CodeInvalidJoinToken, client.CodeAlreadyRegistered, client.CodeJoinConflict, client.CodeJoinUnavailable}
+
+// slotRefusalKind is the issue kind of an agent's answer to a slot request
+// (code: client.Error.Code, limit: its slot_limit details); "" — no answer
+// of the agent (a network error) or a code of another request.
+func slotRefusalKind(code string, limit *client.SlotLimit) string {
+	switch code {
+	case "", client.CodeInvalidJoinToken, client.CodeAlreadyRegistered, client.CodeJoinConflict, client.CodeJoinUnavailable:
+		return ""
+	case client.CodeUnauthenticated:
+		return IssueNotRegisteredAtAgent
+	case client.CodeForbiddenSource:
+		return IssueSourceNotAdmitted
+	case client.CodeForbiddenCluster:
+		return IssueAgentClusterNotAllowed
+	case client.CodeSlotLimit:
+		if limit != nil && limit.Scope == client.LimitScopeServer {
+			return IssueAgentServerFull
+		}
+		return IssueAgentSlotLimit
+	case client.CodeAddressExhausted:
+		return IssueAgentAddressExhausted
+	case client.CodeReadOnly:
+		return IssueAgentReadOnly
+	case client.CodePublicKeyInUse:
+		return IssueAgentKeyInUse
+	case client.CodeBadRequest, client.CodeInvalidSlot, client.CodeInvalidPublicKey, client.CodeInvalidPSK,
+		client.CodeInvalidLabel, client.CodeBodyTooLarge, client.CodeNotFound, client.CodeMethodNotAllowed:
+		return IssueAgentRequestInvalid
+	case client.CodeServerUnavailable, client.CodeServerState, client.CodeInternal:
+		return IssueAgentServerError
+	case client.CodeBusy, client.CodeRateLimited:
+		return IssueAgentBusy
+	}
+	return IssueAgentRefused
+}
+
+// refusalSeverity is the severity of a slot refusal while other tunnels
+// work: a passing one (busy) is a note, the rest degrade the egress — the
+// instance does not get its slot until something is done on the server.
+func refusalSeverity(kind string) string {
+	if kind == IssueAgentBusy {
+		return SeverityNote
+	}
+	return SeverityDegraded
+}
+
+// refusalShort is a refusal in a few words (tunnel status, planned change).
+func refusalShort(kind, code string) i18n.Message {
+	switch kind {
+	case IssueNotRegisteredAtAgent:
+		return i18n.M("accounts.refusal.short.not_registered")
+	case IssueSourceNotAdmitted:
+		return i18n.M("accounts.refusal.short.source_not_admitted")
+	case IssueAgentSlotLimit:
+		return i18n.M("accounts.refusal.short.slot_limit")
+	case IssueAgentServerFull:
+		return i18n.M("accounts.refusal.short.server_full")
+	case IssueAgentClusterNotAllowed:
+		return i18n.M("accounts.refusal.short.cluster_not_allowed")
+	case IssueAgentAddressExhausted:
+		return i18n.M("accounts.refusal.short.address_exhausted")
+	case IssueAgentReadOnly:
+		return i18n.M("accounts.refusal.short.read_only")
+	case IssueAgentKeyInUse:
+		return i18n.M("accounts.refusal.short.key_in_use")
+	case IssueAgentRequestInvalid:
+		return i18n.M("accounts.refusal.short.request_invalid", "code", code)
+	case IssueAgentServerError:
+		return i18n.M("accounts.refusal.short.server_error", "code", code)
+	case IssueAgentBusy:
+		return i18n.M("accounts.refusal.short.busy", "code", code)
+	}
+	return i18n.M("accounts.refusal.short.other", "code", code)
+}
+
+// refusalIn is what the text of a slot refusal at one agent is made of.
+type refusalIn struct {
+	kind, code      string
+	upstream, agent string
+	insts           []string
+	pin, cluster    string
+	need            int                  // the slot limit this egress may need (RegisterSlots)
+	limit           *client.SlotLimit    // of the last slot_limit answer
+	limits          *client.ClientLimits // from the agent's list
+	info            *client.ServerInfo
+	err             error // the last error, for the codes whose cause is in the agent's message
+}
+
+// slotRefusalText is the issue text of a slot refusal: what is wrong and,
+// where one exists, the exact command for the VPN server.
+func slotRefusalText(l i18n.Lang, r refusalIn) string {
+	insts := strings.Join(r.insts, ", ")
+	errText := ""
+	if r.err != nil {
+		errText = oneline.SummaryIn(l, i18n.Text(l, r.err))
+	}
+	switch r.kind {
+	case IssueNotRegisteredAtAgent, IssueSourceNotAdmitted:
+		refusal := refusalSource
+		if r.kind == IssueNotRegisteredAtAgent {
+			refusal = refusalKey
+		}
+		_, text := refusalIssue(l, refusal, r.upstream, r.agent, r.pin, r.cluster, r.need)
+		return text
+	case IssueAgentSlotLimit:
+		want := max(r.need, usedOf(r.limit, r.limits)+len(r.insts))
+		lim := i18n.M("accounts.refusal.limit_reached")
+		if mx, used, ok := clientLimitOf(r.limit, r.limits); ok {
+			lim = i18n.M("accounts.refusal.limit_known", "max", mx, "used", used)
+		}
+		return i18n.T(l, "accounts.refusal.slot_limit", "upstream", r.upstream, "agent", r.agent, "instances", insts,
+			"limit", lim, "need", want, "command", UpdateCommand(r.pin, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
+	case IssueAgentServerFull:
+		lim := i18n.M("accounts.refusal.limit_reached")
+		if r.limit != nil {
+			lim = i18n.M("accounts.refusal.limit_known", "max", r.limit.Max, "used", r.limit.Used)
+		} else if r.limits != nil && r.limits.ServerMaxSlots > 0 {
+			lim = i18n.M("accounts.refusal.limit_known", "max", r.limits.ServerMaxSlots, "used", r.limits.ServerSlots)
+		}
+		return i18n.T(l, "accounts.refusal.server_full", "upstream", r.upstream, "agent", r.agent, "instances", insts, "limit", lim)
+	case IssueAgentClusterNotAllowed:
+		allowed := i18n.M("accounts.refusal.allowed_unknown")
+		if r.limits != nil && len(r.limits.Clusters) > 0 {
+			allowed = i18n.M("accounts.refusal.allowed", "client", r.limits.Client, "clusters", strings.Join(r.limits.Clusters, ", "))
+		}
+		want := r.need
+		if r.limits != nil {
+			want = max(want, r.limits.MaxSlots)
+		}
+		return i18n.T(l, "accounts.refusal.cluster_not_allowed", "upstream", r.upstream, "agent", r.agent, "instances", insts,
+			"allowed", allowed, "cluster", r.cluster, "command", UpdateCommand(r.pin, r.cluster, want, r.limits)) + placeholderNote(l, r.limits)
+	case IssueAgentAddressExhausted:
+		subnet := "?"
+		if r.info != nil && r.info.Subnet != "" {
+			subnet = r.info.Subnet
+		}
+		return i18n.T(l, "accounts.refusal.address_exhausted", "upstream", r.upstream, "agent", r.agent, "instances", insts, "subnet", subnet)
+	case IssueAgentReadOnly:
+		return i18n.T(l, "accounts.refusal.read_only", "upstream", r.upstream, "agent", r.agent, "instances", insts)
+	case IssueAgentKeyInUse:
+		return i18n.T(l, "accounts.refusal.key_in_use", "upstream", r.upstream, "agent", r.agent, "instances", insts, "error", errText)
+	case IssueAgentRequestInvalid:
+		return i18n.T(l, "accounts.refusal.request_invalid", "upstream", r.upstream, "agent", r.agent, "instances", insts, "code", r.code, "error", errText)
+	case IssueAgentServerError:
+		return i18n.T(l, "accounts.refusal.server_error", "upstream", r.upstream, "agent", r.agent, "instances", insts, "code", r.code, "error", errText)
+	case IssueAgentBusy:
+		return i18n.T(l, "accounts.refusal.busy", "upstream", r.upstream, "agent", r.agent, "instances", insts, "code", r.code)
+	}
+	return i18n.T(l, "accounts.refusal.other", "upstream", r.upstream, "agent", r.agent, "instances", insts, "code", r.code, "error", errText)
+}
+
+// placeholderNote explains the <address> of a command when the agent did
+// not tell the client's own sources (an agent older than 1.8.0-rc.17).
+func placeholderNote(l i18n.Lang, lim *client.ClientLimits) string {
+	if lim != nil {
+		return ""
+	}
+	return " " + i18n.T(l, "accounts.refusal.address_note")
+}
+
+// clientLimitOf is the limit of this controller's client at the agent and
+// its use: from the refusal itself, else from the list.
+func clientLimitOf(limit *client.SlotLimit, lim *client.ClientLimits) (int, int, bool) {
+	if limit != nil && limit.Scope == client.LimitScopeClient {
+		return limit.Max, limit.Used, true
+	}
+	if lim != nil && lim.MaxSlots > 0 {
+		return lim.MaxSlots, lim.Slots, true
+	}
+	return 0, 0, false
+}
+
+// usedOf is how many slots this controller's client holds at the agent (0
+// when it does not say).
+func usedOf(limit *client.SlotLimit, lim *client.ClientLimits) int {
+	_, used, _ := clientLimitOf(limit, lim)
+	return used
+}
+
+// UpdateCommand changes the registration of this cluster at a bannin agent
+// (on the VPN server, as root): the same client, now with this cluster
+// among its clusters and the slot limit maxSlots. -update replaces the
+// client's file, so the command repeats everything the file holds: the
+// client name, its other clusters and its own sources as the agent told
+// them (lim: GET /v1/peers, limits); without them (an older agent) it is
+// the register command with -update and the <address> placeholder.
+func UpdateCommand(pin, cluster string, maxSlots int, lim *client.ClientLimits) string {
+	if pin == "" {
+		pin = registerFingerprintMissing
+	}
+	name, clusters, sources := cluster, []string{cluster}, []string{registerSourcePlaceholder}
+	if lim != nil {
+		if clientNameRe.MatchString(lim.Client) {
+			name = lim.Client
+		}
+		clusters = append(slices.DeleteFunc(slices.Clone(lim.Clusters), func(c string) bool { return c == cluster }), cluster)
+		sources = lim.Sources
+	}
+	var b strings.Builder
+	b.WriteString("bannin client add -update -name " + name + " -key " + pin)
+	for _, c := range clusters {
+		b.WriteString(" -cluster " + c)
+	}
+	if maxSlots > 0 {
+		b.WriteString(" -max-slots " + strconv.Itoa(maxSlots))
+	}
+	for _, s := range sources {
+		b.WriteString(" -source " + s)
+	}
+	return b.String()
+}
+
+// clientNameRe is the format of a client name at the agent (bannin
+// config.ClientNameRe).
+var clientNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)

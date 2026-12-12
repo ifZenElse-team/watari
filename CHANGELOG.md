@@ -18,6 +18,54 @@
   installation therefore applies to new objects only; to move a running
   object, set its `spec.peers.cluster` (docs/operator.md, "Moving a running
   object to another cluster").
+- **An agent that refuses a slot is no longer invisible.** The controller
+  knew three connection-level causes (`NotRegisteredAtAgent`,
+  `AgentSourceNotAdmitted`, `AgentUnreachable`); an agent that let the
+  cluster in but refused a slot was a note (`account_error`) only, and the
+  object said `VERDICT ok`, `Ready=AllHealthy`, "1 of 2 instances ready".
+  Now every error code the agent may answer to a slot request has a cause of
+  its own: `agent_slot_limit` (the slot limit of this cluster's client,
+  `clients[].max_slots`), `agent_server_full` (the agent's limit for all
+  clients, `peers.max_slots`), `agent_cluster_not_allowed`
+  (`forbidden_cluster`: the key is registered for other clusters),
+  `agent_read_only`, `agent_address_exhausted`, `agent_key_in_use`,
+  `agent_request_invalid` (the agent rejects the request itself: versions
+  differ), `agent_server_error`, `agent_busy` (passing: a note) and
+  `agent_refused` (a code this controller does not know). Each has its own
+  text in English and Russian saying what is wrong and, where one exists,
+  the exact command for the VPN server — `bannin client add -update -name
+  <client> -key … -cluster … -max-slots <n> [-source …]` with the client's
+  name, clusters and sources as the agent tells them, for the first and the
+  third; the config key for the agent's limit; step 6 of the agent's quick
+  start for read-only. It is shown where the connection-level causes are:
+  the controller issue (degraded while other tunnels work, critical and the
+  verdict's reason while none is healthy), the object's `status.message`
+  and `Ready` reason (`AgentSlotLimit`, `AgentClusterNotAllowed`, …), one
+  Warning event per reason, the web UI (the agent card) and the planned
+  change: a scale-up instance the agent refuses is not "starting" — its
+  phase says the agent refuses its slot and why, and the start grace no
+  longer covers it. A follower controller replica shows the leader's
+  refusals. When the agent's list shows that the registration or the limits
+  changed (`-update`, `peers.max_slots`, `read_only`, a freed slot), the
+  refused slots are asked for again at once instead of after their backoff.
+
+### Added
+
+- `status.peers.refused[]` of the Egress object (`server`, `reason`, `code`,
+  `instances`, `message`): the servers whose agent lets the cluster in but
+  refuses slots, next to `status.peers.unregistered`.
+- Controller `/status`: `upstreams[].agent.slot_refusals[]` (`kind`, `code`,
+  `instances`, `text`), `upstreams[].agent.limits` (the registration and the
+  slot limits with their use, as the agent tells them),
+  `tunnels[].account.refused`; `/v1/replica` relays the agent's code of a
+  slot error (`agent_code`, `agent_limit`).
+- Agent API (OpenAPI 1.3, fields only added): `GET /v1/peers` answers
+  `limits` — the caller's client name, clusters, own sources,
+  `max_slots`/`slots` and `server_max_slots`/`server_slots`; a `slot_limit`
+  error carries `error.limit` (`scope` client or server, `max`, `used`).
+- e2e step `limits`: a client registered with `-max-slots` equal to the
+  count, the count raised: `AgentSlotLimit` within 60 s with the command;
+  the command run at the agent: ready.
 
 ### Fixed
 

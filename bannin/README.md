@@ -870,7 +870,7 @@ description: [`api/openapi.yaml`](api/openapi.yaml) (linted in CI).
 | Method and path | What it does |
 |---|---|
 | `GET /v1/server` | what a replica needs for its tunnel config: server public key, port, obfuscation parameters (Jc, Jmin, Jmax, S1–S4, H1–H4, I1–I5 etc. as strings), subnet, default DNS/AllowedIPs/MTU/keepalive, server endpoint (from the config), agent version, server name, `fingerprint`, `lease_ttl_seconds` (lease duration; not part of `fingerprint`). No secrets |
-| `GET /v1/peers` | own slots (only of the client's clusters): slot, key, whether a PSK is set, address, name, created, confirmed, expires, latest handshake, traffic counters, replica endpoint, unfixed drift. `?live=0` — without live interface data (`live: null`, the agent does not call `awg show`) |
+| `GET /v1/peers` | own slots (only of the client's clusters): slot, key, whether a PSK is set, address, name, created, confirmed, expires, latest handshake, traffic counters, replica endpoint, unfixed drift. `?live=0` — without live interface data (`live: null`, the agent does not call `awg show`). `limits`: the caller's own registration and the slot limits with their use — `client`, `clusters`, `sources` (its own `allowed_sources`), `max_slots` and `slots` (`clients[].max_slots` and the slots of its clusters), `server_max_slots` and `server_slots` (`peers.max_slots` and all slots): the controller warns before a limit is hit and writes the exact `-update` command |
 | `GET /v1/peers/{cluster}/{instance}` | one slot (404 if absent); `?live=0` as above |
 | `PUT /v1/peers/{cluster}/{instance}` | register or replace the key, idempotent. Body `{"public_key": "…", "preshared_key": "…"?, "label": "…"?}`. Response `201 created` / `200 replaced\|updated\|unchanged`: the slot with its address, `applied`, `problem`, server info |
 | `POST /v1/renew` | confirm a list of slots `{"slots": ["demo/egress-0", …]}`; per-slot result `renewed`/`not_found`/`forbidden`; plus `server_fingerprint` |
@@ -911,6 +911,12 @@ Errors use one JSON shape `{"error": {"code": "...", "message": "..."}}`;
 | 502 | `server_state_invalid` — the interface config cannot be parsed, the agent does not write to it |
 | 503 | `server_unavailable` (Docker or the container unavailable), `busy`, `read_only`; join: `join_unavailable` (the service cannot write `clients.d`) |
 | 500 | `internal` |
+
+`slot_limit` also says which limit it is, as a machine value:
+`"limit": {"scope": "client" | "server", "max": N, "used": M}` —
+`clients[].max_slots` of the caller or `peers.max_slots` of the agent. The
+watari controller shows every code it may get for a slot as a cause of its
+own, with the command for this server (docs/reference.md, table of codes).
 
 ### Authentication
 

@@ -128,7 +128,7 @@ func TestReplicasAccountsFromLeader(t *testing.T) {
 		!slices.Contains(ls.Fields, "tunnels[].account.last_error") || ra.Controller.LeaderState.Source != SourceSelf {
 		t.Fatalf("leader_state: %+v / %+v", ls, ra.Controller.LeaderState)
 	}
-	if fmt.Sprint(issuesView(ra)) != fmt.Sprint(issuesView(rb)) || hasIssue(rb, IssueAccountError) == nil {
+	if fmt.Sprint(issuesView(ra)) != fmt.Sprint(issuesView(rb)) || hasIssue(rb, IssueAgentSlotLimit) == nil {
 		t.Fatalf("issues[] differ:\n%v\n%v", issuesView(ra), issuesView(rb))
 	}
 	// Registration succeeded, the leader renewed the lease — the follower shows the same.
