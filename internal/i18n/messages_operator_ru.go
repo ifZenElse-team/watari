@@ -29,6 +29,8 @@ func init() {
 		"op.secret_created":       "создан Secret {name}: {what}",
 		"op.secret.ui_session":    "ui session",
 		"op.agent_joined":         "сервер {server}: агент bannin зарегистрировал этот кластер по токену регистрации",
+		"op.server_added":         "сервер {server} добавлен: он вводится в работу (регистрация у агента, туннели на всех копиях); его неполадки считаются, когда он побывает здоров на всех копиях или выйдет время на запуск",
+		"op.server_introduced":    "сервер {server} здоров на всех копиях",
 		"op.agent_join_failed":    "сервер {server}: агент bannin не принял токен регистрации: {error}",
 		"op.client_key_generated": "создана клиентская пара для агентов bannin (Secret {name}); отпечаток {pin}, кластер {cluster}: зарегистрируйте их у каждого агента, на VPN-сервере от root (команда — в status.peers.registerCommand)",
 

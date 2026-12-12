@@ -9,6 +9,48 @@ version.
 
 ## [Unreleased]
 
+### Changed
+
+- **`bannin egress` decides by the agent certificate, not by `tls.mode`**
+  (#30): a self-signed certificate (`bannin keygen`) is always printed with
+  `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a
+  client certificate from a CA (`tls.mode: ca`) with the agent's own key
+  pinned by the cluster. A certificate issued by a CA gets no pins outside
+  `pinned` mode and the hint about `spec.peers.caSecretRef`.
+
+### Added
+
+- **The list tells a client how it is identified** (#30): `limits` of
+  `GET /v1/peers` gets `uri`, `cn` and `public_key_sha256` of the caller's
+  own entry, as registered, so that a controller writes an `-update`
+  command that keeps the identification the administrator chose (a client
+  registered by its URI SAN stays one). Fields only added; a controller of
+  1.8.0 ignores them.
+- **`bannin check` in `ca` and `mixed` modes says how a controller verifies
+  the agent** (#30): whether the server certificate is self-signed (pinned
+  by its fingerprint, `servers[].agent.pins`) or issued by a CA (verified
+  through it, `spec.peers.caSecretRef`).
+- **`bannin rejected`: the source addresses refused recently** (#33). The
+  service remembers the last 32 distinct addresses it refused (closed before
+  TLS, or a registered key from an address outside its client's own
+  `allowed_sources`) with the first and last time and the number of
+  connections, in memory and in `<state dir>/rejected.json` (0600, written
+  in the background: on a new address at most every 10 s and at the end of
+  each minute of refusals). `bannin rejected [-json]` lists them, marking
+  those the config admits by now; `bannin client add` without `-source`
+  prints them with the exact command to run with `-source`. Nothing is ever
+  admitted by itself. The log line `rejected: source address not allowed`
+  stays.
+- **A quick start for the recommended setup** (#31): "Quick start: client
+  certificate from a CA" in the README (controller certificate from your
+  CA, the agent's own key pinned by the cluster, registration with `-uri`),
+  with the cluster side in docs/operator.md. `bannin keygen … -client-ca
+  FILE` (or `-client-ca FILE` alone) checks that FILE holds CA certificates
+  only and installs it as `client-ca.crt` next to the agent pair (0644,
+  root:bannin), printing the config lines; the example configs carry the
+  `client_ca_file` line ready, commented out, and one `sed` line switches
+  them to `tls.mode: ca`. The hint of `install.sh` names the choice of mode.
+
 ## [1.8.0] — 2026-12-12
 
 **Renamed to bannin and moved into the watari repository** (`bannin/`); the

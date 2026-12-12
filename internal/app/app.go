@@ -537,6 +537,14 @@ func (a *App) reloadOnce(ctx context.Context) {
 		} else {
 			a.setUnknownKeys(unknown)
 			a.warnRestartOnly(cur, next)
+			// A server added to a running instance is being introduced: its
+			// loss is not reported until it has been healthy once or the
+			// start grace has passed (notify.DefaultIntroGrace).
+			for _, u := range next.Upstreams {
+				if !slices.ContainsFunc(cur.Upstreams, func(o config.Upstream) bool { return o.Name == u.Name }) {
+					a.notifier.Added(u.Name)
+				}
+			}
 			cur = next
 			cfgChanged = true
 			a.cfg.Store(next)

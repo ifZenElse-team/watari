@@ -346,7 +346,17 @@ English: [README.md](README.md)
    # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Выполните её, заменив `<address>` адресом, с которого приходит кластер
-   (контроллер узнать его не может):
+   (контроллер узнать его не может). Кластер уже пытается подключиться, и
+   агент помнит адреса, которые отклонил:
+   ```sh
+   bannin rejected
+   # АДРЕС         ПОСЛЕДНЕЕ                ПЕРВОЕ                   ПОДКЛЮЧЕНИЙ  ПОЧЕМУ
+   # 198.51.100.7  2026-12-13 10:04:31 UTC  2026-12-13 10:01:02 UTC  7            нет ни в одном allowed_sources
+   ```
+   (те же адреса есть в журнале: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
+   Незнакомый адрес — сканер публичного порта: его не разрешайте.
+   `bannin client add` без `-source` выводит эти адреса и команду с
+   `-source`; сам он ни один адрес не разрешает.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
@@ -376,9 +386,69 @@ English: [README.md](README.md)
 `rejected: client not allowed` с `public_key_sha256` пришедшего ключа:
 сравните его с зарегистрированным. Соединение с недопущенного адреса
 закрывается до TLS; смотрите `allowed_sources` клиента
-(`bannin client list`).
+(`bannin client list`) и недавно отклонённые адреса (`bannin rejected`).
+
+### Быстрый старт: клиентский сертификат от центра
+
+Рекомендуемая схема для кластеров, которые уже выпускают сертификаты
+(cert-manager, Vault PKI): контроллер предъявляет короткоживущий
+клиентский сертификат от вашего центра, перевыпускаемый сколь угодно часто
+(ежедневно), и агент проверяет его центром (`tls.mode: ca`); у агента
+остаётся свой самоподписанный ключ от `bannin keygen`, который кластер
+закрепляет отпечатком (docs/reference.ru.md, «Рекомендуемая схема»).
+VPN-серверу не нужен серверный сертификат от центра и нечего обновлять.
+Клиент регистрируется по URI SAN своего сертификата, поэтому
+перевыпущенный сертификат (новый ключ) не требует новой регистрации.
+
+Всё как в [быстром старте](#быстрый-старт-закреплённые-ключи-без-центра)
+выше, с тремя отличиями. Нужен сертификат центра, который выпускает
+сертификаты контроллеров (открытый; здесь `/root/client-ca.crt`), и URI
+SAN, который несёт сертификат контроллера (здесь
+`spiffe://example.com/watari/east`).
+
+1. **Установка** — шаг 1 выше.
+2. **Ключ агента и центр клиентских сертификатов:**
+   ```sh
+   bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
+     -name vpn1 -host vpn1.example.com -client-ca /root/client-ca.crt
+   # центр клиентских сертификатов: /etc/bannin/tls/client-ca.crt (сертификатов: 1; открытый, 0644; …)   (стандартный поток ошибок)
+   # sha256:…                                                                                              (стандартный вывод: отпечаток агента)
+   ```
+   `-client-ca` проверяет, что в файле только сертификаты центра (ключ
+   отвергается), и ставит его рядом с парой агента как `client-ca.crt` с
+   правами, при которых его читает служба. Один `bannin keygen -client-ca
+   ФАЙЛ` ставит только центр (центр добавлен позже или заменён — с `-force`).
+3. **Конфигурация** — шаг 3 выше, затем переключить пример на
+   `tls.mode: ca` (строка `client_ca_file` в нём уже есть, закомментирована):
+   ```sh
+   sed -i -e 's/^  mode: pinned  /  mode: ca      /' -e 's|^  # client_ca_file: |  client_ca_file: |' /etc/bannin/config.yaml
+   grep -E '^  (mode|client_ca_file):' /etc/bannin/config.yaml   # mode: ca, client_ca_file: /etc/bannin/tls/client-ca.crt
+   ```
+4. **Элемент для кластера** — шаг 4 выше: `bannin egress` выводит
+   `agent.pins`, потому что сертификат агента самоподписанный.
+5. **Первый запуск, только чтение** — шаг 5 выше. `bannin check` также
+   говорит «серверный сертификат самоподписанный (bannin keygen): …
+   контроллер проверяет агента по отпечатку ключа» и `центр клиентских
+   сертификатов /etc/bannin/tls/client-ca.crt`.
+6. **Боевой режим** — шаг 6 выше.
+7. **Регистрация кластера по URI SAN.** Объект Egress кластера пользуется
+   клиентским сертификатом от центра (`spec.peers.clientSecretName`,
+   [docs/operator.ru.md](../docs/operator.ru.md#клиентский-сертификат-от-центра),
+   «Клиентский сертификат от центра»), и его `status.peers.registerCommand`
+   тогда содержит `-uri` вместо `-key`:
+   ```sh
+   bannin rejected                                    # адрес, с которого подключается кластер
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   Регистрируйте с `-uri` (или `-cn` для сертификата без URI SAN), а не с
+   `-key`: отпечаток сегодняшнего сертификата перестанет работать при
+   следующем перевыпуске.
 
 ### Вариант: режим с центром сертификации (ca)
+
+Схема выше оставляет агенту свой ключ; в этой и серверный сертификат
+агента выпускает центр (кластер доверяет ему через `spec.peers.caSecretRef`,
+без pins) — ценой его обновления на каждом VPN-сервере.
 
 `tls.mode: ca` — когда PKI уже есть и обслуживается. Агент доверяет любому
 клиентскому сертификату от `tls.client_ca_file` с разрешённым URI SAN
@@ -1173,11 +1243,16 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
                 токен — единственная строка в stdout, показывается один раз
 bannin token list    [-config F] [-json] [-lang L]        токены регистрации: действующие, использованные, истёкшие (без самих токенов)
 bannin token revoke  [-config F] [-lang L] ID             удалить токен по идентификатору
-bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
+bannin rejected  [-config F] [-json] [-lang L]            адреса, которые служба недавно отклонила (последние
+                32, со временем и числом подключений, <каталог состояния>/rejected.json): откуда
+                подключается ещё не зарегистрированный кластер; сам ни один не разрешается
+bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 пара для режима pinned: закрытый ключ и самоподписанный сертификат
                 без срока; печатает отпечаток. Пару агента, созданную root на сервере с
                 учётной записью bannin, получает root:bannin, ключ 0640; иначе ключ 0600. Без -client — пара агента (serverAuth),
-                с -client — пара клиента (clientAuth). Существующие файлы — только с -force
+                с -client — пара клиента (clientAuth). Существующие файлы — только с -force.
+                -client-ca F также ставит центр сертификатов контроллеров как client-ca.crt
+                рядом с -cert (tls.mode ca; один bannin keygen -client-ca F — только его, в /etc/bannin/tls)
 bannin fingerprint ФАЙЛ …   отпечаток открытого ключа: сертификат, открытый или закрытый ключ PEM
 bannin version
 ```

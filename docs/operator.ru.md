@@ -160,7 +160,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
 #      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
-#    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
+#    до этого объект говорит AwaitingRegistration (Ready False, не Degraded, событие Normal)
+#    с этой командой; `bannin rejected` на сервере покажет отклонённый адрес
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
 #    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем
@@ -335,15 +336,16 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | изменение числа копий, которое принято, но ждёт: шаг (`to`; уменьшение идёт по одной копии), код причины от контроллера (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.ru.md`, `plan.blocked_by`), самое раннее время, если оно известно заранее, и словами: «число копий 2 → 3: ждёт, не раньше 14:02:10 UTC — между изменениями не меньше 2 мин (spec.copies.changeInterval)». Нет поля — ничего не ждёт. При вердикте `ok` его называет и `message`; `Progressing` — True с причиной `ScalingPostponed` (кроме `dry_run`: при `spec.copies.manage: false` ждать нечего) |
 | `version` | версия копий из шаблона |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | выпуск; `hint` — команда подтверждения. Пока только что запущенный контроллер (его заменяет, например, обновление оператора) не прочитал StatefulSet, остаётся последняя известная фаза; у объекта без неё — `unknown`, но не `off` («выпуск не ведётся») |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | выходы по всем копиям; `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен) |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing` | выходы по всем копиям; `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен); `introducing` — сервер, добавленный в работающий объект и ещё не побывавший здоровым на всех копиях: его неполадки пока не считаются (вердикт остаётся `ok`, `Progressing` `ChangeInProgress`), одно событие Normal `ServerAdded`, когда он появляется, и одно `ServerIntroduced`, когда он здоров везде |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | связь с агентами: кластер, выданный контроллеру (появляется после применения; не меняется, пока объект заблокирован), и отпечаток — оба прописать агенту |
-| `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -max-slots <n> -source <address>`. `-max-slots` — предел мест, который предлагает этот объект (`max(2 × count, count + подходящие ноды)`, не меньше 4, с округлением вверх до кратного 4, не больше 250; пока объект живёт, только растёт; «Предел, который предлагает статус» в [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). `<address>` в этом поле так и остаётся заглушкой: замените его адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер). Команды `bannin client add -update …` в отказах (`peers.refused[]`) и предупреждениях о пределах (`peers.limitWarnings[]`) вместо неё несут настоящие имя клиента, его кластеры и адреса, как их сообщает агент (агент старше 1.8.0-rc.17 их не сообщает — тогда и там `<address>`). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
+| `peers.clientIdentityKind`, `peers.clientIdentity` | как агенты должны узнавать кластер; решает сертификат контроллера: `key` (по `clientKeyFingerprint`: самоподписанный сертификат — пара, которую создаёт оператор, или закреплённая пара в `spec.peers.clientSecretName`) или `uri` / `cn` (по `clientIdentity`, URI SAN или Common Name сертификата, выпущенного центром: он переживает перевыпуск, отпечаток — нет). У контроллера старше 1.9.0 пусто |
+| `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -max-slots <n> -source <address>` (с сертификатом от центра — `-uri <URI SAN>` или `-cn <CN>` вместо `-key`, как говорит `clientIdentityKind`; агент доверяет этому центру). `-max-slots` — предел мест, который предлагает этот объект (`max(2 × count, count + подходящие ноды)`, не меньше 4, с округлением вверх до кратного 4, не больше 250; пока объект живёт, только растёт; «Предел, который предлагает статус» в [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). `<address>` в этом поле так и остаётся заглушкой: замените его адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер; `bannin rejected` на сервере покажет адреса, которые его агент только что отклонил). Команды `bannin client add -update …` в отказах (`peers.refused[]`) и предупреждениях о пределах (`peers.limitWarnings[]`) вместо неё несут настоящие имя клиента, его кластеры и адреса, как их сообщает агент (агент старше 1.8.0-rc.17 их не сообщает — тогда и там `<address>`). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
 | `peers.unregistered` | серверы, чей агент отвечает, но пока не пускает кластер (ключ там не зарегистрирован или адрес не допущен): на них выполнить `registerCommand`. Пусто — регистрировать нечего |
 | `peers.refused[]` | серверы, чей агент пускает кластер, но отказывает в местах некоторым копиям, по записи на сервер и причину: `server`, `reason` (как причина `Ready`: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (код ошибки агента), `instances`, `message` (что не так и команда для сервера, например `bannin client add -update … -max-slots 8`). Пусто — ни один агент не отказывает |
 | `peers.limitWarnings[]` | до того, как в предел упрутся: серверы, где предел мест клиента этого кластера ниже `-max-slots` из `registerCommand` (`reason` `AgentSlotLimitLow`) или запас под пределом агента для всех клиентов слишком мал (`AgentServerSlotsLow`): `server`, `reason`, `message` (числа и команда с `-update` или ключ конфига; одно событие Warning, когда появляется). Ни в чём ещё не отказано. Пусто — пределов хватает |
 | `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
-| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента — мест у него там ещё не было, — `AwaitingRegistration` с командой в сообщении: Ready False, Degraded False, вердикт unknown, пока нет здоровых туннелей, событие Normal; агент, который перестал пускать кластер, у которого там уже были места, говорит почему — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
 ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые копии из
@@ -359,8 +361,8 @@ egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, �
 `NoAnswerYet`, `AgentNotAskedYet`, `NoHealthyTunnels` и подобные, пока
 поднимаются копии и их туннели (в том числе сразу после регистрации у
 агента), — пишет событие, только если держится 3 минуты. Поэтому первая
-установка показывает состояние регистрации (`NotRegisteredAtAgent`,
-`AgentSourceNotAdmitted`, `AgentUnreachable`), а затем `AllHealthy`; статус
+установка показывает состояние регистрации (`AwaitingRegistration`,
+событие Normal, или `AgentUnreachable`), а затем `AllHealthy`; статус
 и условия по-прежнему говорят о каждом шаге; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
@@ -545,6 +547,59 @@ namespace не мешают друг другу (на уровне класте�
 по вашей просьбе — через `spec.peers.cluster`, по порядку из «Перевести
 работающий объект на другой кластер» ниже. Если затем убрать
 `spec.peers.cluster`, остаётся выданное им значение.
+
+### Клиентский сертификат от центра
+
+Рекомендуемая схема для боевой установки ([справочник](reference.ru.md#рекомендуемая-схема)):
+контроллер предъявляет короткоживущий клиентский сертификат от вашего центра
+(перевыпускается ежедневно, например cert-manager или Vault), агент
+проверяет его центром (`tls.mode: ca`) и оставляет свой самоподписанный ключ,
+который объект закрепляет отпечатком. Сторона агента по шагам: README
+bannin, «Быстрый старт: клиентский сертификат от центра» (`bannin/README.ru.md`).
+
+1. Клиентский сертификат — в Secret `kubernetes.io/tls` в пространстве имён
+   объекта, с URI SAN (или только CN) и `clientAuth`; например, с
+   cert-manager и выпускающим `bannin-client-ca`, сертификат центра которого —
+   `client-ca.crt` агентов:
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: watari-peers-client, namespace: watari}
+   spec:
+     secretName: watari-peers-client
+     duration: 24h
+     renewBefore: 8h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     usages: [client auth, digital signature]
+     uris: ["spiffe://example.com/watari/east"]
+     issuerRef: {name: bannin-client-ca, kind: ClusterIssuer}
+   ```
+2. Объект называет этот Secret вместо того, чтобы оператор создал пару, и
+   закрепляет каждого агента отпечатком, который выводит `bannin egress`
+   (`agent.pins`: сертификат агента самоподписанный, поэтому
+   `peers.caSecretRef` не нужен):
+   ```yaml
+   spec:
+     peers:
+       clientSecretName: watari-peers-client
+     servers:
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
+         serverPublicKey: "…"
+         agent:
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:…"]                  # из bannin egress на этом сервере
+   ```
+3. Зарегистрируйте кластер на каждом агенте по удостоверению сертификата, а не
+   по его ключу: `status.peers.registerCommand` содержит `-uri` (или `-cn`),
+   когда сертификат контроллера выпущен центром. На VPN-сервере от root, с
+   адресом из `bannin rejected`:
+   ```sh
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   Контроллер сам подхватывает каждый перевыпущенный сертификат; агенты
+   принимают новый ключ без новой регистрации. Регистрация с `-key`
+   перестала бы работать при следующем перевыпуске.
 
 ### Несколько кластеров Kubernetes на одном VPN-сервере
 
@@ -2012,6 +2067,8 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 |---|---|
 | `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `watari-system` (status доходит) и больше никого (под `watari-system` без метки оператора и клиентский под — отказ) |
 | `limits` | Egress `lim` в `e2e-a` с одной копией, зарегистрированный у агента так, как это сделал бы человек для одной копии (`bannin client add … -max-slots 1`); число копий поднято до 2: за 60 с причина `Ready` — `AgentSlotLimit`, `status.peers.refused` называет сервер, причину, копию и команду `bannin client add -update … -max-slots <n>`, событие Warning; команда, выполненная у агента, → `2/2`; удаление объекта снимает оба места |
+| `ca` | Egress `ca` в `e2e-a` с клиентским сертификатом от одноразового центра (openssl, URI SAN) в `spec.peers.clientSecretName`, агент в режиме mixed с этим центром: до регистрации причина `Ready` — `AwaitingRegistration`, без событий Warning; `status.peers.clientIdentityKind` — `uri`, `registerCommand` опознаёт клиента по `-uri` (не `-key`) и работает как напечатан; сертификат перевыпущен с новым ключом — объект остаётся ok, команда не меняется |
+| `addserver` | второй VPN-сервер (второй контейнер) добавлен в здоровый Egress `add`: пока его агент ждёт регистрации, вердикт остаётся ok, сервер `introducing`; после регистрации он поднимается; одно событие `ServerAdded` и одно `ServerIntroduced`, ни одного Warning |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
 | `rollout` | смена `spec.image.tag`: обновлена ровно одна (пробная) копия, `waiting_promotion`, в подсказке `-n e2e-a`; аннотация promote — остальные |
 | `daemonset` | fixed → daemonset: DaemonSet с владельцем Egress, копия на каждой ноде, StatefulSet 0; два объекта в режиме daemonset одновременно сохраняют свои места (`<кластер>/<нода>`, кластеры разные); обратно fixed |
@@ -2021,7 +2078,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 | `nsdelete` | удаление namespace с работающим Egress внутри: namespace уходит (финализатор ждёт только 30 с, `SlotsReleaseAbandoned`), строка в привязке чтения нод убрана; места у агента остаются до истечения его аренды |
 | `modes` | после удаления релиза на все namespace (CRD остаётся): `watch.mode: own` и `watch.mode: list` — объект в наблюдаемом namespace работает, вне — не тронут; права следуют режиму (`auth can-i`); идентификатор кластера в кластере мест по умолчанию есть и там (`controllerNodeAccess` включён в обоих) |
 
-Нужны docker, k3d, kubectl, helm, git (и go — если не задан готовый
+Нужны docker, k3d, kubectl, helm, git, openssl (и go — если не задан готовый
 бинарник агента `E2E_BANNIN_BIN`). Переменные — в начале скрипта;
 `E2E_STEPS` выбирает шаги. В проверки
 каждого изменения прогон не входит (нужны `/dev/net/tun` и NET_ADMIN для

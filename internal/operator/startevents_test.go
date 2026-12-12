@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/controller"
 )
 
 // refused is a controller report while the agent does not admit the
@@ -112,5 +113,52 @@ func TestStartEventsHeldNotForever(t *testing.T) {
 	e.step(healthy)
 	if got := e.events(); !slices.Equal(got, []string{"Warning/NoHealthyTunnels", "Warning/NoInstancesReachable", "Normal/AllHealthy"}) {
 		t.Fatalf("after the start: %v", got)
+	}
+}
+
+// awaiting is a 1.9.0 controller's report while an agent at which the
+// cluster has never held a slot does not admit it: awaiting_registration,
+// unknown while no tunnel is healthy (not critical).
+const awaiting = `{"verdict":"unknown","reason":"vpn-1: waiting for this cluster to be registered at the bannin agent",
+ "issues":[{"severity":"unknown","kind":"awaiting_registration","text":"vpn-1: waiting for this cluster to be registered at the bannin agent"},
+           {"severity":"critical","kind":"no_healthy_tunnels","text":"no healthy tunnel on any instance"}],
+ "summary":{"instances_expected":1,"instances_visible":1,"instances_ready":0},
+ "upstreams":[{"name":"vpn-1","state":"down","agent":{"reachable":false,"refused":"source"}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":0,"client_key_fingerprint":"sha256:abc"},
+ "scaling":{"mode":"fixed","requested":1}}`
+
+// A new object waiting for its registration at the agent (#32): Ready
+// False with the reason AwaitingRegistration, not Degraded, a Normal event
+// that tells it (with the command), however long it lasts — no Warning;
+// then AllHealthy. A refusal after the object has been ready comes from the
+// controller as agent_source_not_admitted (the cluster held slots there):
+// a Warning, as before.
+func TestAwaitingRegistrationIsNotAFailure(t *testing.T) {
+	if ReasonAwaitingRegistration != camel(controller.IssueAwaitingRegistration) {
+		t.Fatalf("reason %q differs from the controller's kind %q", ReasonAwaitingRegistration, controller.IssueAwaitingRegistration)
+	}
+	e := newStartEnv(t)
+	e.add(10 * time.Second)
+	st := e.step(awaiting)
+	r, d := condition(st, v1.CondReady), condition(st, v1.CondDegraded)
+	if r == nil || r.Status != "False" || r.Reason != ReasonAwaitingRegistration || d == nil || d.Status != "False" || d.Reason != ReasonAwaitingRegistration ||
+		st.Verdict != "unknown" || !slices.Equal(st.Peers.Unregistered, []string{"vpn-1"}) || !strings.Contains(st.Message, "waiting for this cluster to be registered") {
+		t.Fatalf("status: verdict %s, Ready %+v, Degraded %+v, unregistered %v", st.Verdict, r, d, st.Peers.Unregistered)
+	}
+	for range 3 { // an hour of waiting: nothing more
+		e.add(20 * time.Minute)
+		e.step(awaiting)
+	}
+	e.add(10 * time.Second)
+	e.step(registered)
+	e.add(10 * time.Second)
+	e.step(healthy)
+	if got, want := e.events(), []string{"Normal/AwaitingRegistration", "Normal/AllHealthy"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	e.add(10 * time.Second)
+	e.step(refused)
+	if ev := e.events(); ev[len(ev)-1] != "Warning/AgentSourceNotAdmitted" {
+		t.Fatalf("a lost registration: %v", ev)
 	}
 }

@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+### Changed
+
+- **A client certificate from a CA is registered by its identity, not its
+  key** (#30). The controller decides by its own certificate: a
+  self-signed one (the pair the operator creates, a pinned pair in
+  `spec.peers.clientSecretName`) by the fingerprint, as before; one issued
+  by a CA by its URI SAN (else its Common Name), which survives the daily
+  reissue. `status.peers.registerCommand`, the refusal and `-update`
+  commands, `status.message`, the events and the web UI print `bannin
+  client add … -uri <URI SAN>` (or `-cn`) instead of `-key sha256:<today's
+  key>`; the `-update` commands repeat the identification the agent tells
+  (an agent of 1.9.0), else the controller's own. New status fields
+  `status.peers.clientIdentityKind` (`key`, `uri`, `cn`) and
+  `clientIdentity`; in `/status` `accounts.client_identity_kind` and
+  `client_identity`. With a controller of 1.8.0 the operator prints the
+  `-key` command as before.
+- **Waiting for the registration is not a failure** (#32). An agent at
+  which the cluster has never held a slot and that does not let it in yet
+  (a new object, a server just added) is the issue
+  `awaiting_registration`: a note while other tunnels work, `unknown`
+  (not `critical`, no alert) while none does; the object shows `Ready`
+  False with the reason `AwaitingRegistration`, `Degraded` False and only
+  Normal events. Once the cluster has held a slot there, a refusal is
+  `NotRegisteredAtAgent` / `AgentSourceNotAdmitted` as before. The operator
+  now writes `servers[].held` into the controller configuration for a
+  working object too (it did only on deletion).
+- **Adding a server to a working object raises no warnings** (#34). A
+  server that has never been healthy on all its instances is being
+  introduced (added while the controller runs, or a managed server at
+  whose agent the cluster has never held a slot) while its agent awaits
+  the registration or within the start grace (`scaling.start_grace`, 3
+  min): its `upstream_not_configured`, `upstream_down`, `upstream_partial`
+  and `account_pending` are not raised, a `planned_change` note and the
+  planned change `server_added` say what is going on, the verdict stays
+  `ok`. `upstreams[].introducing` in `/status`,
+  `status.servers[].introducing`, one Normal event `ServerAdded` and one
+  `ServerIntroduced`. The instances report the loss of an upstream added
+  to their configuration only after it has been healthy once or 3 minutes
+  have passed.
+- **`account_pending` counts from when the agent lets the controller in**
+  (#35): the time a person had not yet registered the cluster, and the
+  time the agent refused a slot, are not counted; no warning in the
+  reconciliation in which the registration succeeds.
+- **`bannin egress` prints `agent.pins` whenever the agent certificate is
+  self-signed** (#30), also in `ca` and `mixed` modes; the
+  `spec.peers.caSecretRef` hint only for a CA-issued one. `bannin check`
+  says how a controller verifies the agent.
+
+### Added
+
+- **The agent tells a client how it is identified** (#30): `limits` of
+  `GET /v1/peers` gets `uri`, `cn`, `public_key_sha256` of the caller's own
+  entry (fields only added; a controller of 1.8.0 ignores them).
+- **`bannin rejected`: the source addresses the agent refused recently**
+  (#33): the last 32 distinct addresses with times and counts
+  (`<state dir>/rejected.json`); `bannin client add` without `-source`
+  shows them with the command to run. Nothing is admitted by itself. The
+  messages with the register command say where `<address>` is found:
+  `bannin rejected` on the VPN server, or the agent log line `rejected:
+  source address not allowed`.
+- **A quick start for the recommended setup** (#31): a client certificate
+  from a CA, the agent's own key pinned by the cluster — "Quick start:
+  client certificate from a CA" in `bannin/README.md`, the cluster side in
+  `docs/operator.md` ("Client certificate from a CA") and step by step in
+  `docs/reference.md`. `bannin keygen … -client-ca FILE` installs the
+  client CA with the right owner and mode and prints the config lines; the
+  example config has the block ready; the `install.sh` hint names the
+  choice of mode.
+
 ### Removed
 
 - **`scaling.mode: per-node`** (#28), deprecated in 1.8.0. It is reachable

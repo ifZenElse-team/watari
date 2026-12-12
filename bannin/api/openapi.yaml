@@ -476,6 +476,16 @@ components:
         slots: {type: integer, minimum: 0, description: "Slots in the caller's clusters now."}
         server_max_slots: {type: integer, minimum: 0, description: "`peers.max_slots`, the limit of the whole agent."}
         server_slots: {type: integer, minimum: 0, description: "Slots of every client now."}
+        uri: {type: string, description: "`clients[].uri` of the caller's entry, as registered (absent when not set). Since agent 1.9.0."}
+        cn: {type: string, description: "`clients[].cn` of the caller's entry, as registered (absent when not set). Since agent 1.9.0."}
+        public_key_sha256:
+          type: array
+          items: {type: string, examples: ["sha256:6rEhD8kG0QfBC1bTFkX7m1cVvT2mR3G9wJ4xNqLzYpU="]}
+          description: |
+            `clients[].public_key_sha256` of the caller's entry, as registered
+            (absent when none). With `uri` and `cn`, how the caller is
+            identified: a controller repeats exactly these in an `-update`
+            command. Since agent 1.9.0; an older agent sends none of the three.
     ServerInfo:
       type: object
       required: [name, agent_version, public_key, listen_port, subnet, obfuscation, client, fingerprint]
