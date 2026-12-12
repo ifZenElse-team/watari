@@ -155,39 +155,28 @@ var clusterNameRe = regexp.MustCompile(`^[a-z0-9-]{1,20}$`)
 func ValidClusterName(v string) bool { return v == "" || clusterNameRe.MatchString(v) }
 
 // peersCluster is the cluster an object asks for: spec.peers.cluster (taken
-// as is, never prefixed or suffixed) or the default.
+// as is, never prefixed or suffixed), else the cluster it already holds,
+// else the default.
 //
-// The default of a running object does not move by itself: an object that
-// already holds (status) the default without the identifier, or with an
-// identifier the operator can no longer read, keeps it for as long as the
-// operator has no cluster name. Otherwise a permission to read the identifier
-// given (or taken away) later would change the cluster under a working
-// controller, and its slots at the agents with it. Naming the cluster
-// (Options.ClusterName) is an explicit act and gives the new value.
+// The cluster of a running object does not move by itself. The status is
+// the memory: whatever value status.peers.cluster holds stays until the
+// object is recreated, whatever the default formula gives now. The formula
+// changes (an operator upgrade: "<name>-<id>" became "<namespace>-<name>-
+// <id>"), its inputs change (the permission to read the identifier given or
+// taken away, clusterName set later), and each of these used to move the
+// cluster under a working controller: its slots stayed at the agents under
+// the old name, no new slot could be had under the new one (the agent
+// client is registered for the old name), and deletion released only the
+// new one. Only an explicit spec.peers.cluster changes the cluster of a
+// running object.
 func (o *Operator) peersCluster(eg *v1.Egress) string {
 	if eg.Spec.Peers != nil && eg.Spec.Peers.Cluster != "" {
 		return eg.Spec.Peers.Cluster
 	}
-	ns, name := eg.Metadata.Namespace, eg.Metadata.Name
-	id := o.kubeID()
-	if held := heldCluster(eg); held != "" && o.opt.ClusterName == "" &&
-		(held == defaultPeersCluster("", "", ns, name) || (id == "" && heldDefaultWithID(held, ns, name))) {
+	if held := heldCluster(eg); held != "" {
 		return held
 	}
-	return defaultPeersCluster(o.opt.ClusterName, id, ns, name)
-}
-
-// heldDefaultWithID reports whether held is the default of this object with
-// some cluster identifier ("<base>-<6 hex>"). An operator that can no longer
-// read the identifier (the permission was taken away) keeps such a value:
-// it was the default when it could, and the cluster must not move under a
-// working controller.
-func heldDefaultWithID(held, ns, name string) bool {
-	if len(held) <= kubeIDLen || held[len(held)-kubeIDLen-1] != '-' {
-		return false
-	}
-	id := held[len(held)-kubeIDLen:]
-	return strings.Trim(id, "0123456789abcdef") == "" && held == defaultPeersCluster("", id, ns, name)
+	return defaultPeersCluster(o.opt.ClusterName, o.kubeID(), eg.Metadata.Namespace, eg.Metadata.Name)
 }
 
 // heldCluster is the cluster the object's controller was given (status), ""

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Changed
+
+- **A running object keeps its peers cluster, whatever the default formula
+  gives now.** The operator held a default once given only in the forms
+  the current formula produces (`<base>`, `<base>-<id>`): an object upgraded
+  in place from a release candidate with another form (`watari-3fa9c1` →
+  `watari-watari-3fa9c1`) had its cluster moved under a working controller.
+  Its slots stayed at the agent under the old name, no new slot could be had
+  under the new one (the agent client was registered for the old name), and
+  deletion released only the new name, leaving the old slots behind. Now any
+  value in `status.peers.cluster` stays until the object is recreated; only
+  an explicit `spec.peers.cluster` changes it (removing it again keeps the
+  value it gave). Setting the operator's `clusterName` on a running
+  installation therefore applies to new objects only; to move a running
+  object, set its `spec.peers.cluster` (docs/operator.md, "Moving a running
+  object to another cluster").
+
 ### Fixed
 
 - **Agent quick start, step 1** (`bannin/README.md`): the `-p` a release

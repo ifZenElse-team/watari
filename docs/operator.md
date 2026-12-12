@@ -529,14 +529,18 @@ is always taken as is):
   together may have 32 characters (`team-payments-prod` + `egress-europe`
   fits); with `clusterName` 39 minus its length.
 
-**A running object keeps its value.** A default given without the
-identifier stays when the permission to read it appears later, and a
-default given with the identifier stays when the permission is taken away
-later: the value in `status.peers.cluster` does not move under a working
-controller. The value moves when you ask for it: `spec.peers.cluster`, or
-`clusterName` (then every default becomes `<clusterName>-<base>`) — in both
-cases by the procedure in "Setting `clusterName` on a running installation"
-below.
+**A running object keeps its value.** `status.peers.cluster` is the
+memory: once an object has a cluster, it keeps it until the object is
+recreated, whatever the default would give now — the permission to read the
+identifier appearing or being taken away, `clusterName` set later, an
+operator upgrade with another default form (upgrading a release candidate
+in place turned `watari-3fa9c1` into `watari-watari-3fa9c1`). A cluster that
+moved under a working controller would leave its slots at the agents under
+the old name, get no new ones under the new name (the agent client is
+registered for the old one) and release only the new name on deletion. The
+value moves only when you ask for it with `spec.peers.cluster`, by the
+procedure in "Moving a running object to another cluster" below. Removing
+`spec.peers.cluster` again keeps the value it gave.
 
 ### Several Kubernetes clusters on one VPN server
 
@@ -646,14 +650,15 @@ clients:
     max_slots: 12
 ```
 
-**Setting `clusterName` on a running installation** changes the wanted
-peers cluster of every object without `spec.peers.cluster`
-(`watari-watari-3fa9c1` becomes `east-watari-watari`) — for the
-operator this is the same as editing `spec.peers.cluster` of each of them
-(the same conflict check, the controller gets the new cluster in its config
-and is rolled, `status.peers.cluster` follows; an object deleted in the
-meantime still releases the cluster it holds). Objects with an explicit
-`spec.peers.cluster` are not affected. Order:
+**Setting `clusterName` on a running installation** gives the named form
+to new objects only: a running object keeps the cluster in its
+`status.peers.cluster` (see "A running object keeps its value").
+
+**Moving a running object to another cluster** (`watari-watari-3fa9c1` →
+`east-watari-watari`) is an edit of its `spec.peers.cluster`: the conflict
+check runs, the controller gets the new cluster in its config and is
+rolled, `status.peers.cluster` follows; an object deleted in the meantime
+still releases the cluster it holds. Order:
 
 1. at every agent add the new value next to the old one in the `clusters`
    of the same client (`clusters: [watari-watari-3fa9c1, east-watari-watari]`, where
@@ -661,7 +666,7 @@ meantime still releases the cluster it holds). Objects with an explicit
    a client registered with the command: `bannin client add -update -name
    east -key sha256:… -cluster watari-watari-3fa9c1 -cluster east-watari-watari`) —
    before the change, otherwise the controller gets `forbidden_cluster`;
-2. set `clusterName` (`helm upgrade`); check `status.peers.cluster`;
+2. set `spec.peers.cluster: east-watari-watari`; check `status.peers.cluster`;
 3. the slots are created anew under the new names, and the old ones have to
    go first: the instances keep their keys, and the agent refuses a key that
    still sits in another slot (`public_key_in_use` in `issues[]`). Nobody
@@ -796,7 +801,7 @@ validates the values: a mistyped key is an error.
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
 | `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
-| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<namespace>-<name>` instead of `<namespace>-<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
+| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<namespace>-<name>` instead of `<namespace>-<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it applies to new objects only, a running object keeps its `status.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
 | `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
 | `resources` | 10m/32Mi, limit 128Mi | `requests` and `limits` with `cpu`, `memory`, `ephemeral-storage` |
