@@ -52,6 +52,12 @@
   `upgrade_modes` and `old_agent`, and runs every step when `steps` is
   empty (its default now).
 
+### Fixed
+
+- Documentation: the agent is updated with `sh install.sh -S -v <new
+  version>` (the signature checked) everywhere; `docs/operator.md` and the
+  closing note of `bannin/README.md` gave it without `-S`.
+
 ## v1.8.0 — 2026-12-12
 
 **Upgrading.** 1.8.0 is installed from scratch: there is no upgrade path

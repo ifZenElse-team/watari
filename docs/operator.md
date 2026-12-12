@@ -1817,7 +1817,8 @@ reconciled, while the proxies keep working.
 
 **From 1.8.0 on, a version is upgraded in place**: `helm upgrade` to a
 newer chart ([Upgrade](#upgrade)) by the rules below, and the agent on a VPN
-server by `install.sh -v <new version>` (`bannin/README.md`, "Operations").
+server by `sh install.sh -S -v <new version>` (`bannin/README.md`,
+"Everyday operations": `-S` also checks the signature of the release).
 **1.8.0 itself is installed from scratch.** There is no upgrade path to it
 from 1.7 or earlier (another API group and other names: install 1.8.0
 beside the old version, as [Upgrade](#upgrade) describes for another API
