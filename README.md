@@ -179,7 +179,7 @@ Details: [docs/operator.md](docs/operator.md); the chart and its values:
 
 | Document | Contents |
 |---|---|
-| [docs/operator.md](docs/operator.md) | the operator: architecture, quick start, layout and watch modes, `Egress` reference, Helm chart (upgrade, uninstall, GitOps, signatures), permissions and threat model, operations, moving to the operator's own namespace, migrating from a file-based installation, design decisions, languages |
+| [docs/operator.md](docs/operator.md) | the operator: architecture, quick start, layout and watch modes, `Egress` reference, Helm chart (upgrade, uninstall, GitOps, signatures), permissions and threat model, operations, upgrades and version skew, design decisions, languages |
 | [docs/reference.md](docs/reference.md) | instances and the controller: configuration, managed connections, tunnel selection, `/status` and `/check`, notifications, scaling, rollout, web UI; installation without the operator (file-based) |
 | [docs/glossary.md](docs/glossary.md) | glossary: one word per concept in both languages |
 | [charts/watari/](charts/watari/README.md) | the operator chart: prerequisites, install, verifying signatures, air-gapped install, upgrade, uninstall, values |

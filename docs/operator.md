@@ -15,8 +15,6 @@ Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
 ([Signatures and mirrors](#verifying-signatures-air-gapped-install) · [Upgrade](#upgrade) ·
 [Uninstall](#uninstall) · [GitOps](#gitops)) ·
 [Permissions and threat model](#permissions-and-threat-model) · [Operations](#operations) ·
-[Moving to the operator's own namespace](#moving-to-the-operators-own-namespace) ·
-[Migrating from a file-based installation](#migrating-from-a-file-based-installation) ·
 [Design decisions](#design-decisions) · [Languages](#languages) ·
 [End-to-end run](#end-to-end-run-k3d) · [Limitations](#limitations)
 
@@ -264,7 +262,7 @@ API server (CRD schema) and by the operator, identically.
 | `tunnels.dnsFromServer` | `false` | `true` with `tunnels.dns` empty: managed tunnels use the DNS servers the bannin agent reports (`server.dns` of the agent). Only with the NetworkPolicy of the object in force: whoever reaches the instances' service port can then replace the DNS ([threat model](#threat-model-what-a-stolen-token-allows)) |
 | `tunnels.mtu`, `endpointResolveInterval` | `0` (from server parameters, or 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret with key files; required if any `keySource: file` |
-| `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; an object that already holds an earlier default keeps it ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
+| `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; a running object keeps the default it holds when the permission to read the identifier changes ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
 | `peers.clientSecretName` | — | `kubernetes.io/tls` Secret with the controller's client key pair; empty — the operator creates a self-signed one (`X-peers-client`) |
 | `peers.caSecretRef` | — | CA used to verify agents (instead of or together with `pins`) |
 | `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | `interval` is also the first step of the retry backoff after an agent error; its limit (`retry_max` of the controller, 5 min) has no field here — see [Retries after an agent failure](reference.md#retries-after-an-agent-failure) |
@@ -330,7 +328,7 @@ out of the requested number: with `spec.copies.count: 4` and three nodes
 that can take an instance it shows `ok` and `3/4` (the egress works, one
 instance has no node; the reason is in the `CapacityLimited` condition). Events (`kubectl describe
 egress`): changes of the `Ready`/`Reconciled`/`CapacityLimited` reason, created Secrets,
-adopted objects of a previous installation, slot release on deletion;
+slot release on deletion;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 
@@ -341,9 +339,8 @@ names), in one namespace or in different ones; two objects with the same
 name in different namespaces do not clash (the only cluster-wide entry is
 the subject `<namespace>/watari-controller-<name>` in the node-reader
 binding). Restrictions: names of derived objects must not clash with
-someone else's (then `OwnedByOther`, nothing is touched); an object that
-adopted a previous installation with a broad selector
-(`app.kubernetes.io/name: watari`) must be the only one in its namespace.
+someone else's or with objects that belong to nothing, such as a
+file-based installation (then `OwnedByOther`, nothing is touched).
 
 **The peers cluster.** A controller treats every slot of its cluster at an
 agent as its own: it deletes slots it does not recognize (after
@@ -409,20 +406,14 @@ is always taken as is):
   gets a hash at its end; `clusterName` and `<id>` always survive
   (`a-very-long-namespace-na-1b2c3d-3fa9c1`).
 
-**An existing installation keeps its value.** Before 1.8.0 the default was
-`<namespace>-<name>` (`watari-watari`, `team-a-watari`). An object whose
-`status.peers.cluster` already holds that value keeps it after the upgrade
-and after every operator restart — nothing changes at the agents, nothing to
-do. The same goes for a default given without the identifier when the
-permission to read it appears later, and for a default given with the
-identifier when the permission is taken away later. Only objects that get their cluster for
-the first time use the new default. The value moves when you ask for it:
-`spec.peers.cluster`, or `clusterName` (then every default becomes
-`<clusterName>-<base>`, which also drops the doubled name: `watari-watari`
-becomes `east-watari`) — in both cases by the procedure in "Setting
-`clusterName` on a running installation" below. To move an object from the
-earlier default to the new one without naming the cluster, write the new
-value into `spec.peers.cluster` by the same procedure.
+**A running object keeps its value.** A default given without the
+identifier stays when the permission to read it appears later, and a
+default given with the identifier stays when the permission is taken away
+later: the value in `status.peers.cluster` does not move under a working
+controller. The value moves when you ask for it: `spec.peers.cluster`, or
+`clusterName` (then every default becomes `<clusterName>-<base>`) — in both
+cases by the procedure in "Setting `clusterName` on a running installation"
+below.
 
 ### Several Kubernetes clusters on one VPN server
 
@@ -435,11 +426,10 @@ the other Kubernetes cluster, so the values themselves must differ:
 
 - with nothing set they already do: the default ends with the identifier of
   the Kubernetes cluster (`watari-3fa9c1` here, `watari-0b77e4` there; [The
-  peers cluster](#multiple-objects)). Not so in three cases: objects that
-  keep the default of a release before 1.8.0 (`watari-watari` here and
-  there), an operator that may not read the identifier (`watch.mode: own` or
-  `list` with `controllerNodeAccess: false`), and explicit
-  `spec.peers.cluster` values chosen the same;
+  peers cluster](#multiple-objects)). Not so in two cases: an operator that
+  may not read the identifier (`watch.mode: own` or `list` with
+  `controllerNodeAccess: false`), and explicit `spec.peers.cluster` values
+  chosen the same;
 - for readable values give every operator the name of its Kubernetes
   cluster: chart value `clusterName` (flag `-cluster-name`, variable
   `WATARI_CLUSTER_NAME`; `[a-z0-9-]{1,20}`, the operator does not start with
@@ -526,9 +516,8 @@ clients:
 ```
 
 **Setting `clusterName` on a running installation** changes the wanted
-peers cluster of every object without `spec.peers.cluster`, including those
-that kept the default of an earlier release (`watari-watari` becomes
-`east-watari`, `watari-3fa9c1` becomes `east-watari`) — for the
+peers cluster of every object without `spec.peers.cluster`
+(`watari-3fa9c1` becomes `east-watari`) — for the
 operator this is the same as editing `spec.peers.cluster` of each of them
 (the same conflict check, the controller gets the new cluster in its config
 and is rolled, `status.peers.cluster` follows; an object deleted in the
@@ -587,7 +576,6 @@ validates the values: a mistyped key is an error.
 | `crds.enabled`, `crds.keep` | `true`, `true` | install the CRD with the chart; do not delete it on `helm uninstall` |
 | `watch.mode` | `all` | `all` — Egress objects in every namespace; `own` — only the release namespace; `list` — the namespaces in `watch.namespaces` ([Layout and watch modes](#layout-and-watch-modes)) |
 | `watch.namespaces` | `[]` | for `list`: the namespaces (they must exist; the release namespace is not added implicitly). Ignored in the other modes: the install notes warn |
-| `clusterWide` | — | removed in 1.7.0: a value that disagrees with `watch.mode` fails the install with a message (`true` → `watch.mode: all`, the default; `false` → `watch.mode: own`); one that agrees is ignored |
 | `serviceAccount.create`, `name`, `annotations` | `true`, `<base>-operator` | `create: false` uses the existing `serviceAccount.name` (required then); the chart binds its roles to it either way |
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
@@ -606,7 +594,6 @@ validates the values: a mistyped key is an error.
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
-| `egress.*` | — | removed in 1.8.0: `egress.create: true` or a non-empty `egress.spec` fails the install with a message; the rest of the block (the earlier defaults, which `--reuse-values` carries over) is ignored. The chart no longer creates an Egress object (see below) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
@@ -619,19 +606,12 @@ would delete all Egress objects and, by cascade, their instances). If you
 manage the CRD yourself (GitOps, `kubectl apply -f
 deploy/crd/egresses.yaml`), set `crds.enabled: false`.
 
-**The chart does not create Egress objects.** Before 1.8.0 `egress.create`
-rendered an object from values. Because the CRD is a template of the same
-release, Helm validated the object before the CRD existed, so a first
-install failed with `no matches for kind "Egress"`; and `helm uninstall`
-deleted the object together with the operator, which then could not release
-its slots, so the finalizer hung. Apply the object separately: `kubectl
-apply`, or a GitOps unit that depends on the release ([GitOps](#gitops)). If
-a release of yours did create the object, keep it across the upgrade:
-
-```sh
-kubectl -n <ns> annotate egress <name> helm.sh/resource-policy=keep
-# then remove egress.* from the values and upgrade: Helm leaves the object in place
-```
+**The chart does not create Egress objects.** The CRD is a template of the
+same release, so Helm would validate such an object before the CRD exists
+(a first install would fail with `no matches for kind "Egress"`), and
+`helm uninstall` would delete the object together with the operator, which
+then could not release its slots. Apply the object separately: `kubectl
+apply`, or a GitOps unit that depends on the release ([GitOps](#gitops)).
 
 **Publishing.** On a `vX.Y.Z` tag the release workflow packages the
 chart (version and appVersion from the tag, the default image and the
@@ -714,25 +694,13 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
 ```
 
 **Which values.** Give your values again (`-f values.yaml`, as a GitOps
-tool does) or let Helm reuse those of the release:
-
-- `--reset-then-reuse-values` (Helm ≥ 3.14), **recommended**: the defaults
-  of the new chart plus the values you set before. A changed default
-  reaches the release.
-- `--reuse-values` works too: Helm then renders the new chart with the
-  values of the chart the release was installed with, *its defaults
-  included*. The chart fills in the values that chart did not have with
-  their defaults and ignores leftovers that ask for nothing (the `egress`
-  block of the defaults before 1.8.0, a `clusterWide` that agrees with
-  `watch.mode`), so an upgrade from 1.7.0 or a 1.8.0 release candidate
-  renders the same objects. A default that changed stays at its old value,
-  though (for example `uiIngress.host`, `egress.example.com` before 1.8.0).
-
-Either way the upgrade fails with a message when a kept value asks for
-something the chart no longer does: `egress.create: true` or an
-`egress.spec` (see "The chart does not create Egress objects" above), a
-`clusterWide` that disagrees with `watch.mode`, a `uiIngress` or
-`uiHTTPRoute` without the values 1.8.0 requires.
+tool does) or let Helm reuse those of the release with
+`--reset-then-reuse-values` (Helm ≥ 3.14): the defaults of the new chart
+plus the values you set before. Do not use `--reuse-values`: Helm then
+renders the new chart with the defaults of the chart the release was
+installed with, so a value added in the new chart is missing and a changed
+default keeps its old value. A kept value that the new chart does not know
+fails the upgrade (`values.schema.json`).
 
 What happens, in order:
 
@@ -781,9 +749,9 @@ kubectl annotate crd egresses.watari.ifzenelse.space --overwrite \
   meta.helm.sh/release-name=<new release> meta.helm.sh/release-namespace=<new namespace>
 ```
 
-The full procedure, with what stays and what is checked, is
-[Moving to the operator's own namespace](#moving-to-the-operators-own-namespace).
-A new release name renames the cluster-wide roles
+Then uninstall the old release (`helm uninstall` leaves the CRD, the Egress
+objects and everything the operator created for them: their owner is the
+object) and install the new one with the same values. A new release name renames the cluster-wide roles
 ([Names and several releases](#names-and-several-releases)): the controllers
 of existing objects lose their permissions until the old-named role exists
 again, so keep the name (or set `fullnameOverride` to the old base) when
@@ -984,9 +952,9 @@ policies add.
 |---|---|---|
 | `egresses` | get, list, watch, patch | objects; the finalizer (merge patch) |
 | `egresses/status`, `egresses/finalizers` | update | status; the finalizer (needed for ownerReferences with blockOwnerDeletion) |
-| `configmaps` | get, create, patch, update, delete | instance and controller configurations. delete — the configurations of an earlier operator version once no pod reads them (own objects only: the owner is checked) |
-| `services`, `networkpolicies` | get, create, patch, update, delete | delete — the web UI Service and the NetworkPolicies when they are disabled (own objects only: the owner is checked) |
-| `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch, update | instances, controller, PDB. `update` (PUT) is used only when adopting an object of a previous installation (full replacement); everything else is server-side apply (`patch`). No delete: the garbage collector removes them |
+| `configmaps` | get, create, patch, delete | instance and controller configurations. delete — the configurations of an earlier operator version once no pod reads them (own objects only: the owner is checked) |
+| `services`, `networkpolicies` | get, create, patch, delete | delete — the web UI Service and the NetworkPolicies when they are disabled (own objects only: the owner is checked) |
+| `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch | instances, controller, PDB, all by server-side apply (`patch`); no `update`. No delete: the garbage collector removes them |
 | `secrets` | **create** | create only: the peers client key pair and the web UI session key. The operator cannot read Secrets — the key pair fingerprint is reported by the controller |
 | `events` | create | events on objects |
 | `serviceaccounts` | get, create | the controller's ServiceAccount `watari-controller-<name>` (owned by the Egress) |
@@ -1478,13 +1446,11 @@ controller, when the Deployment reports every replica on its current
 template; for the instances, when the StatefulSet does and the controller,
 asked in the same reconciliation, reports every instance (StatefulSet and
 DaemonSet pods alike) on the current pod template with no rollout or
-planned change in progress. Without that evidence they stay. The
-ConfigMaps `X-config` and `X-controller-config` written by operators before
-1.8.0 are treated the same way; a ConfigMap that does not belong to the
-Egress is never deleted.
+planned change in progress. Without that evidence they stay. A ConfigMap
+that does not belong to the Egress is never deleted.
 
-**2. A binary does not die of a key it does not know.** From 1.8.0 the
-running instance and controller skip configuration keys their version does
+**2. A binary does not die of a key it does not know.** The running
+instance and controller skip configuration keys their version does
 not know and apply the rest, with a warning in the log and in `/status`
 (the note `config_unknown_keys`; `docs/reference.md`, "Configuration").
 `-check`, `-check-config` and `controller -check` stay strict. This covers
@@ -1498,8 +1464,7 @@ upgraded by hand.
 |---|---|---|
 | operator N, controller N−1 | the Deployment rolling update | the old replicas read the configuration of their generation |
 | operator N and controller N, instances N−1 | the whole rollout, including the wait for promotion | the old instances read the configuration of their generation; the controller's contract with the instances (`/status`, `PUT /v1/tunnels/…`) only gains fields |
-| operator N, instances pinned by `spec.image` to N−1 ≥ 1.8.0 | indefinitely | the instances skip the keys they do not know (`config_unknown_keys` names them); what those keys turn on does not work on them |
-| operator N, instances pinned by `spec.image` to a version before 1.8.0 | not supported | those binaries refuse a file with an unknown key: the canary does not start and the rollout stops at it; the other instances keep working on their previous configuration |
+| operator N, instances pinned by `spec.image` to an older version (1.8.0 or later) | indefinitely | the instances skip the keys they do not know (`config_unknown_keys` names them); what those keys turn on does not work on them |
 | operator N−1 (`helm rollback`), pods N | until the rollout back finishes | the same rules mirrored, see below |
 
 **What an upgrade does, step by step**
@@ -1530,10 +1495,7 @@ object says so for as long as it is true: the `Reconciled` condition stays
 (generation N); the instances that are not on the target version yet keep
 the configuration written for their version, so spec changes reach them
 when the rollout replaces them (see status.rollout)" (and the same about
-the controller replicas while the Deployment is rolling). Before 1.8.0 such
-a change was written into the one shared ConfigMap; old instances then
-refused the reload if it brought a key they did not know, and crash-looped
-if their container restarted. What is not part of the instance
+the controller replicas while the Deployment is rolling). What is not part of the instance
 configuration file is not frozen: the controller is replaced within a
 minute, so `spec.rollout`, `spec.copies`, `spec.controller`, the servers'
 agents and the Services, PDBs and NetworkPolicies follow `spec` at once.
@@ -1546,165 +1508,14 @@ configurations of *its* generation (under the names it used before, written
 again if they were deleted) and applies its templates; the pods of the
 newer version keep the ConfigMap of the newer generation until the
 controller rolls them back (instances return in the same order, without
-gates), and then that ConfigMap is deleted. Rolling back to an operator
-older than 1.8.0 works the same way for the pods — it writes `X-config` and
-`X-controller-config` and points the templates at them — but it does not
-know about the generation ConfigMaps of the newer operator and leaves them
-behind; they are small, owned by the Egress (deleted with it), and are
-picked up again by the next upgrade. Returning only the instances
+gates), and then that ConfigMap is deleted. Returning only the instances
 (`spec.image.tag` set back, the operator unchanged) is an ordinary rollout
 within one generation.
 
-**What is not protected.** The operators up to 1.8.0-rc.7 write one shared
-ConfigMap, and the binaries up to 1.8.0-rc.7 are strict, so everything that
-happens *under such an operator* is as before: upgrading 1.7.x → one of the
-1.8.0 release candidates rewrites the configuration of running 1.7.x pods
-with the keys `scaling.setting_names` and `rollout.promote_source` (the old
-controller refuses the reload and crash-loops if it restarts before its
-Deployment has rolled) and, when `spec.metrics.enabled` is turned on while
-1.7.x instances await promotion, with `listen.metrics`. Upgrading from any
-of them to 1.8.0 is protected, because the operator that carries out the
-upgrade is the new one: it does not touch the ConfigMaps the old pods read
-(for the versions with the previous API group, after the move described in
-[Changing the API group and project name](#changing-the-api-group-and-project-name):
-the re-pointed ConfigMaps are the "previous" ones). Two more cases rely on rule 2 alone and therefore need
-binaries ≥ 1.8.0: an image tag that is re-pushed and pulled under the same
-name with the same build version (use immutable tags or digests), and
-instances pinned to an older image.
-
-## Moving to the operator's own namespace
-
-Before 1.7.0 the default was the operator in the same namespace as its
-Egress object (`clusterWide: false`). Moving such an installation to the
-default layout does not recreate the instances or the slots and does not
-interrupt egress: the instances and the controller do not depend on the
-operator (the controller keeps its slots at the agents; the operator only
-applies objects and writes status). Verified by the end-to-end run
-(`hack/e2e/layout.sh`: an operator of 1.7.0-rc.1 next to its object, moved
-to `watari-system` and back; continuous requests through the proxy — no
-failures; the same StatefulSet and instance pods; the same slots).
-
-The procedure is for two versions with the same API group. An installation
-of a version that had another group (1.7.0-rc.1 is one) needs the group
-migration as well ([Changing the API group and project
-name](#changing-the-api-group-and-project-name)): the new operator does not
-read its objects. The end-to-end step is skipped for such a pair of
-versions.
-
-Mapping: release `R` in namespace `N` with the Egress `X` in `N`.
-
-0. **Pin the instance image** if `spec.image` is empty and the new chart is
-   a newer version: otherwise the instances follow the operator image, and
-   installing the new operator starts a normal rollout (a canary, then
-   waiting for promotion) — a version upgrade, not part of the move. `kubectl
-   -n N patch egress X --type merge -p '{"spec":{"image":{"tag":"<current
-   tag>"}}}'` (the current tag is `status.version`; the old operator renders
-   the same template, nothing restarts). After the move, remove the pin
-   when you want to upgrade the instances.
-1. **Check what will stay.** `helm uninstall` removes only the chart's own
-   objects: the operator Deployment, its ServiceAccount, Roles and bindings,
-   the controller ServiceAccount `R…-controller` of the chart and the
-   node-reader objects. The CRD stays (`crds.keep: true`, the annotation
-   `helm.sh/resource-policy: keep` on it), the Egress objects stay
-   (a release of a chart before 1.8.0 that created them with `egress.create`
-   deletes them: annotate such an object with
-   `helm.sh/resource-policy=keep` first), and so does everything the operator created (their
-   owner is the Egress, not the release). Check:
-   `kubectl get crd egresses.<group> -o jsonpath='{.metadata.annotations}'`
-   (contains `"helm.sh/resource-policy":"keep"`),
-   `helm -n N get manifest R | grep -c 'kind: Egress$'` (0).
-2. **Uninstall the old release:** `helm -n N uninstall R`. Check: `kubectl -n
-   N get egress X` (still there, verdict unchanged), `kubectl -n N get sts,deploy`
-   (the instances and the controller are running). From now until step 4
-   nobody reconciles the object: the controller keeps working, but loses
-   its Kubernetes permissions (the chart's ServiceAccount is gone) — the
-   instance count and rollouts wait; egress itself is not affected.
-3. **Give the CRD to the new release.** Helm refuses to install an object
-   that carries another release's annotations:
-   `kubectl annotate crd egresses.<group> meta.helm.sh/release-name=R2
-   meta.helm.sh/release-namespace=watari-system --overwrite` (R2 is the new
-   release name, for example `watari`; it may stay `R`).
-4. **Install the operator into its own namespace:** `helm install R2 … -n
-   watari-system --create-namespace` with the same values as before except
-   the removed `clusterWide`; the image pull Secret of the operator image
-   (`imagePullSecrets`) must exist in `watari-system`. Check within a minute:
-   `kubectl -n N get egress X` — `Reconciled=True`, verdict ok;
-   `status.controller.pollError` empty (the operator reaches the controller
-   through the updated NetworkPolicy); `kubectl -n N get deploy X-controller
-   -o jsonpath='{.spec.template.spec.serviceAccountName}'` —
-   `watari-controller-X` (the controller restarts once, one pod at a time);
-   the StatefulSet uid and the instance pods unchanged, no rollout
-   (`status.rollout.phase` stays `done`); the slots at the agents unchanged; `kubectl get clusterrolebinding R2-…-controller-nodes`
-   lists `N/watari-controller-X`.
-5. **Rollback** (any time): `helm -n watari-system uninstall R2`, annotate
-   the CRD back (`meta.helm.sh/release-namespace=N`, the old release name),
-   `helm install R` of the previous version into `N` with the previous
-   values. The previous operator takes the object back (the controller
-   returns to the chart's ServiceAccount); the ServiceAccount and the
-   RoleBinding `watari-controller-X` stay unused until the object is deleted.
-   Verified by the same end-to-end step.
-
-## Migrating from a file-based installation
-
-A file-based installation (instance StatefulSet, ConfigMap, controller
-Deployment with a file configuration, Service, PDB) is moved to the operator
-**without recreating** the StatefulSet, the DaemonSet or the slots on VPN
-servers: the operator takes over objects with the same names ("adopts"
-them), keeping the immutable selectors, and carries out the pod template
-change as a normal rollout (canary, gates). Verified by an end-to-end run
-(`hack/e2e/migrate.sh`): continuous requests through the proxy during the
-migration — no failures.
-
-Mapping for an `Egress` named `X` = the name of the instance StatefulSet
-(usually `watari`): StatefulSet `X`, DaemonSet `X-node`, Deployment
-`X-controller`, Services `X`, `X-headless`, `X-controller`,
-`X-controller-headless`, `X-controller-ui`, PDBs `X` and `X-controller`,
-NetworkPolicy `X-clients`. The ConfigMaps are **not** taken over: the
-operator writes its own (`X-config-<gen>`, `X-controller-config-<gen>`,
-[Upgrades and version skew](#upgrades-and-version-skew)) and points the pod
-templates at them, so the pods of the previous installation keep reading
-their own files until the rollout replaces them. The previous ConfigMaps
-stay untouched; delete them by hand after step 5.
-
-1. **Nobody else applies the objects of the previous installation any
-   more.** If GitOps applies them, first disable pruning (Flux: the
-   annotation `kustomize.toolkit.fluxcd.io/prune: disabled` on the objects,
-   or suspend the Kustomization), then remove them from the repository.
-   Otherwise GitOps will keep putting its values back over the operator's.
-2. **Operator:** `helm install` into its own namespace (`watari-system`,
-   watching all namespaces), or `watch.mode: own` into the installation's
-   namespace. The chart object names (`<release>-operator…`) do not clash
-   with the previous ones.
-3. **Egress object** with the same meaning as the previous ConfigMaps:
-   servers, mode and instance count, `peers.cluster` = the previous
-   `accounts.cluster`, `peers.clientSecretName` = the previous Secret with
-   the client key pair (the same fingerprint at the agents),
-   `rollout.promote: manual`. Check before applying: `kubectl apply
-   --dry-run=server`.
-4. **Apply.** The operator adopts every object that has no owner (event
-   `AdoptedObject`): it replaces it entirely with the desired object (PUT
-   with `resourceVersion`) with field ownership reset — otherwise the fields
-   of the previous manager that the operator does not set (extra template
-   volumes, `minAvailable` next to `maxUnavailable` in a PDB) would stay
-   forever. Immutable and foreign fields are kept: selectors, the
-   StatefulSet's `spec.replicas`, Service addresses. After that — normal
-   server-side apply. The controller restarts with the new configuration
-   (Deployment, one pod at a time). The instance pod template has changed →
-   rollout: one canary instance is recreated, the rest keep working.
-   Check: `status.rollout.phase: waiting_promotion`, verdict `ok`, the
-   StatefulSet and DaemonSet uids unchanged, the same number of slots at the
-   agents.
-5. **Promote** (`kubectl annotate … promote=<current tag>`) — the remaining
-   instances, one by one. Check: `ROLLOUT done`, `VERDICT ok`, the objects
-   have `ownerReferences` to the Egress.
-
-**Rollback** before step 5: remove the finalizer and delete the object with
-`--cascade=orphan` (`kubectl patch egress X --type merge -p
-'{"metadata":{"finalizers":null}}'`, `kubectl delete egress X
---cascade=orphan`) — the objects stay; apply the previous manifests again
-(the previous template comes back — the controller rolls the canary back).
-After step 5 — the same; the template returns to the previous one through a
-rollout.
+**What rule 1 does not cover.** Two cases rely on rule 2 alone: an image
+tag that is re-pushed and pulled under the same name with the same build
+version (use immutable tags or digests), and instances pinned to an older
+image.
 
 ## Design decisions
 
@@ -1748,9 +1559,10 @@ replicas): its alert and agent communication must work when the Kubernetes
 API is unavailable, and all leader actions are idempotent or protected by
 `resourceVersion`.
 
-**Server-side apply with `force`**: the operator owns the fields it sets and
-"adopts" objects of a previous installation the same way; it does not apply
-the StatefulSet's `spec.replicas` (otherwise it would reset the instance
+**Server-side apply with `force`**: the operator owns the fields it sets; an
+object of the same name that does not belong to the Egress (created by hand,
+by another tool or by a file-based installation) is never taken over
+(`OwnedByOther`). It does not apply the StatefulSet's `spec.replicas` (otherwise it would reset the instance
 count the controller manages).
 
 **NetworkPolicy is enabled by default**: the service ports of instances and
@@ -1832,48 +1644,10 @@ edit the constant, run `go generate ./...`, update `examples/` (the
 hack/chart-test.sh`). **Before the first installation** nothing else is
 needed.
 
-**After** it, a migration is required, and there is no automatic one: the
-operator reads only objects of its own group. This concerns installations
-of the pre-release versions up to 1.8.0-rc.4, which had another group. What
-such a move has to deal with:
-
-- Egress objects of the old group do not exist for the new CRD: every
-  object is created again in the new group with the same name, namespace
-  and spec. Set `spec.peers.cluster` explicitly to the old
-  `status.peers.cluster`: a new object has no status, so without it it gets
-  today's default and, with another cluster, other slots. The
-  `<group>/promote` annotation moves to its new key.
-- Everything the old operator created is owned by the old object
-  (`ownerReferences` with its UID). The new operator leaves such objects
-  alone (reason `OwnedByOther`), and the Kubernetes garbage collector
-  deletes them once the old object is gone. So **before** the old object is
-  deleted, the `ownerReferences` of everything it owns (the StatefulSet,
-  the controller Deployment, ConfigMaps, Services, PDBs, NetworkPolicies,
-  the controller ServiceAccount and RoleBinding, the Secrets the operator
-  generated) are re-pointed to the new object (`apiVersion` and `uid`).
-- The old object's finalizer releases the slots at the agents. It acts only
-  through the old operator: stop the old operator first (and set
-  `deletion.releaseSlots: false` on the old object), then remove the
-  finalizer by hand and delete the object.
-- The selector of the instance DaemonSet contains `<group>/copies` and is
-  immutable, and the controller recognizes its DaemonSet by the
-  `<group>/owner` annotation: a DaemonSet of the old group cannot be carried
-  over. Switch the object to `fixed` mode with the old operator before the
-  move and back to `daemonset` after it (both switches keep egress
-  running).
-- The instance pod template carries the `<group>/egress` label and the
-  anti-affinity on `<group>/copies`: the new operator's template differs, so
-  the move ends with a regular rollout (a canary, then promotion).
-- While both CRDs exist, `kubectl get egress` is ambiguous (the same kind,
-  plural and short names): use `egresses.<group>`.
-
-The order: the old operator stopped → the new CRD and operator → the new
-objects → `ownerReferences` re-pointed → `Reconciled=True`, the same
-StatefulSet UID, the same slots → the old objects (finalizer removed) and
-the old CRD deleted. The instances and the controller keep running
-throughout: they do not depend on the operator. The procedure follows from
-the code and has not been run end to end: try it on a test installation
-first.
+**After** it, the operator of the new group does not see the objects of the
+old one, and there is no migration: install the new version from scratch
+(delete the objects of the old group with the old operator running, so that
+their slots are released).
 
 The Go module path is `github.com/ifZenElse-team/watari` (the repository
 address). Changing it means `go.mod`, the imports (`gofmt -r` or `sed`) and
@@ -1902,9 +1676,7 @@ namespaces and checks:
 | `security` | `kubectl auth can-i` of the operator and a controller (the table in [Permissions](#permissions-and-threat-model); of namespaces the operator may only get `kube-system`); the admission policy denials |
 | `delete` | deleting an object: its slots released (0), the others intact, all its objects (with the ServiceAccount and RoleBinding) removed, its node-reader entry removed |
 | `nsdelete` | deleting a namespace with a working Egress inside: the namespace goes away (the finalizer waits only the 30 s grace, `SlotsReleaseAbandoned`), the node-reader entry is removed; the slots stay at the agent until its lease expires |
-| `migrate` | a file-based installation (daemonset, controller configured by a ConfigMap) in `e2e-legacy` adopted by the operator from `watari-system` without recreating the StatefulSet/DaemonSet or the slots; requests through the proxy during the migration — no failures |
 | `modes` | after the all-namespaces release is removed (the CRD stays): `watch.mode: own` and `watch.mode: list` — an object in a watched namespace works, one outside is untouched; the permissions follow the mode (`auth can-i`); the default peers cluster has the cluster identifier there too (`controllerNodeAccess` is on in both) |
-| `layout` | an operator of the previous version (1.7.0-rc.1) next to its object (instance image pinned, step 0) is moved to `watari-system` and back ([Moving to the operator's own namespace](#moving-to-the-operators-own-namespace)): the same StatefulSet and instance pods, the same slots, continuous requests without failures, also for 60 s without any operator. **Skipped**, with the reason printed, when `E2E_OLD_REF` has another API group than the tree (the default 1.7.0-rc.1 does): the operator does not read objects of another group, so there is nothing it could take over; set `E2E_OLD_REF` to a ref with the current group to run it |
 
 Requires docker, k3d, kubectl, helm, git (and go, unless a prebuilt agent
 binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
