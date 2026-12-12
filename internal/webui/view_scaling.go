@@ -69,10 +69,6 @@ func blockedLabel(l i18n.Lang, code string) string {
 		key = "ui.blocked.forbidden"
 	case controller.BlockNoStatefulSet:
 		key = "ui.blocked.no_statefulset"
-	case controller.BlockNodesUnknown:
-		key = "ui.blocked.nodes_unknown"
-	case controller.BlockNodesStale:
-		key = "ui.blocked.nodes_stale"
 	case controller.BlockRollout:
 		key = "ui.blocked.rollout"
 	case controller.BlockConverging:
@@ -83,8 +79,6 @@ func blockedLabel(l i18n.Lang, code string) string {
 		key = "ui.blocked.verdict"
 	case controller.BlockNotReady:
 		key = "ui.blocked.not_ready"
-	case controller.BlockNoGain:
-		key = "ui.blocked.no_gain"
 	case controller.BlockConfigWait:
 		key = "ui.blocked.config_wait"
 	case controller.BlockSwitchWait:
@@ -99,16 +93,18 @@ func blockedLabel(l i18n.Lang, code string) string {
 		key = "ui.blocked.affinity"
 	case controller.BlockPDB:
 		key = "ui.blocked.pdb"
+	case controller.BlockUpdateStrategy:
+		key = "ui.blocked.update_strategy"
 	case "":
 		return ""
 	default:
 		return code
 	}
 	// i18n:keys ui.blocked.dry_run ui.blocked.follower ui.blocked.leader_unknown ui.blocked.api ui.blocked.forbidden
-	// i18n:keys ui.blocked.no_statefulset ui.blocked.nodes_unknown ui.blocked.nodes_stale ui.blocked.rollout
-	// i18n:keys ui.blocked.converging ui.blocked.interval ui.blocked.verdict ui.blocked.not_ready ui.blocked.no_gain
+	// i18n:keys ui.blocked.no_statefulset ui.blocked.rollout
+	// i18n:keys ui.blocked.converging ui.blocked.interval ui.blocked.verdict ui.blocked.not_ready
 	// i18n:keys ui.blocked.config_wait ui.blocked.switch_wait ui.blocked.ds_foreign ui.blocked.mode_switch
-	// i18n:keys ui.blocked.ds_error ui.blocked.affinity ui.blocked.pdb
+	// i18n:keys ui.blocked.ds_error ui.blocked.affinity ui.blocked.pdb ui.blocked.update_strategy
 	return i18n.T(l, key) // i18n:dynamic
 }
 
@@ -169,8 +165,6 @@ func buildScaleView(l i18n.Lang, rep *controller.Report) scaleView {
 	switch s.Mode {
 	case controller.ScaleFixed:
 		v.ModeText = i18n.T(l, "ui.mode.fixed")
-	case controller.ScalePerNode:
-		v.ModeText = i18n.T(l, "ui.mode.per_node")
 	case controller.ScaleDaemonSet:
 		name := s.StatefulSet + "-node"
 		if s.DaemonSet != nil {

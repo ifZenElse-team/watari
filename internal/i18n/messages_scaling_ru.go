@@ -9,12 +9,13 @@ func init() {
 		"scaling.config.count_required":       "scaling.count: обязателен в режиме fixed, не меньше 1",
 		"scaling.config.count_below_min":      "scaling.count: {count} меньше min {min}",
 		"scaling.config.count_above_max":      "scaling.count: {count} больше max {max}",
-		"scaling.config.node_selector_mode":   "scaling.node_selector: только для режимов daemonset и per-node",
+		"scaling.config.node_selector_mode":   "scaling.node_selector: только для режима daemonset",
 		"scaling.config.expected_vs_count":    "expected_instances: {expected} противоречит scaling.count {count} — при блоке scaling ожидаемое число выводится из него; уберите expected_instances",
 		"scaling.config.count_mode":           "scaling.count: только для режима fixed (в {mode} число — по подходящим нодам)",
 		"scaling.config.expected_vs_mode":     "expected_instances: {expected} противоречит scaling.mode {mode} — число копий выводится из подходящих нод; уберите expected_instances",
 		"scaling.config.max_daemonset":        "scaling.max: в режиме daemonset не задаётся — копия на каждой подходящей ноде (ограничьте ноды node_selector)",
-		"scaling.config.mode":                 "scaling.mode: {mode} — допустимы fixed и daemonset (per-node — устаревший)",
+		"scaling.config.mode":                 "scaling.mode: {mode} — допустимы fixed и daemonset",
+		"scaling.config.per_node_removed":     "scaling.mode: per-node удалён в 1.9.0 — задайте scaling.mode: daemonset (копия на каждой подходящей ноде, настоящий DaemonSet под управлением контроллера); как перейти — CHANGELOG.md, 1.9.0, «Removed»",
 		"scaling.config.min":                  "scaling.min: не меньше 1 (ноль копий — это не выход)",
 		"scaling.config.setting_names":        "scaling.setting_names: {value}: допустимы config и egress",
 		"scaling.config.max":                  "scaling.max: 0 (без предела) или не меньше min",
@@ -81,20 +82,14 @@ func init() {
 		"scaling.err_suffix": ": {error}",
 
 		// Desired number of instances and its limits.
-		"scaling.desired.count":      "{setting} {count}",
-		"scaling.desired.daemonset":  "режим daemonset: копии — DaemonSet {daemonset}, у StatefulSet — 0",
-		"scaling.desired.nodes":      "подходящих нод {eligible}",
-		"scaling.desired.nodes_list": "подходящих нод {eligible}: {nodes}",
-		"scaling.clamped.min":        "подходящих нод {eligible} — меньше min {min}: желаемое {desired} (лишние копии будут ждать ноду)",
-		"scaling.clamped.max":        "подходящих нод {eligible} — больше max {max}: желаемое {desired}",
+		"scaling.desired.count":     "{setting} {count}",
+		"scaling.desired.daemonset": "режим daemonset: копии — DaemonSet {daemonset}, у StatefulSet — 0",
 
 		// What the plan would do (scaling.plan.reason).
-		"scaling.reason.desired_unknown":  "желаемое число неизвестно",
 		"scaling.reason.current_unknown":  "фактическое число неизвестно",
 		"scaling.reason.matches":          "число копий совпадает с желаемым ({n})",
 		"scaling.reason.up":               "увеличить {from} → {to}: {desired}",
 		"scaling.reason.down":             "уменьшить {from} → {to} (желаемое {desired}: {desired_text})",
-		"scaling.reason.with_clamped":     "{reason}; {clamped}",
 		"scaling.reason.with_replacement": "{reason}; перестановка: {removed} освободит ноду {node} для ждущей {waiting}",
 
 		// Why the plan is not carried out (scaling.plan.blocked_text).
@@ -104,7 +99,6 @@ func init() {
 		"scaling.block.sts_not_read":        "StatefulSet ещё не прочитан из API{err}",
 		"scaling.block.sts_not_found":       "StatefulSet {name} не найден",
 		"scaling.block.sts_stale":           "данные StatefulSet устарели (watch оборван){err}",
-		"scaling.block.nodes_unknown":       "список нод ещё не получен{err}",
 		"scaling.block.dry_run":             "сухой режим ({setting}: false): только показываю",
 		"scaling.block.rollout":             "идёт выкатка версии: {rollout} — число копий не меняю до её окончания",
 		"scaling.block.generation":          "контроллер StatefulSet ещё не обработал изменение (generation {generation}, observedGeneration {observed})",
@@ -113,17 +107,13 @@ func init() {
 		"scaling.block.interval":            "прошлое изменение {ago} назад, следующее — не раньше чем через {next} (change_interval {interval})",
 		"scaling.block.verdict_down":        "вердикт {verdict} — уменьшать не буду",
 		"scaling.block.pods_stale_down":     "состояние подов из API неизвестно или устарело — уменьшать не буду{err}",
-		"scaling.block.nodes_stale_down":    "данные о нодах устарели (watch оборван) — уменьшать не буду{err}",
 		"scaling.block.not_ready":           "остающиеся копии не готовы: {list}",
 		"scaling.block.none_ready_left":     "после уменьшения не останется ни одной готовой копии",
-		"scaling.block.no_gain":             "{misplaced} ещё работает на неподходящей ноде; уменьшение убрало бы исправную {removed} на подходящей — перестановка без пользы. Уменьшу, когда копия уйдёт с ноды (drain) и будет ждать места",
 		"scaling.remaining.missing":         "{name} ещё не создана",
 		"scaling.remaining.status":          "{name}: {status}",
-		"scaling.remaining.misplaced":       "{name} (нода {node})",
 
 		// Rolling update of the StatefulSet (scaling.rollout.text).
 		"scaling.rollout.updated": "обновлено {updated} из {total}",
-		"scaling.rollout.canary":  "пробная копия (partition {partition}), обновлено {updated} из {total}",
 
 		// Node states (scaling.nodes[].status_text).
 		"scaling.node.state.maintenance": "на обслуживании",
@@ -165,12 +155,10 @@ func init() {
 		"scaling.config_wait.expired": "вторая копия контроллера ({peer}) не получила новую конфигурацию за {wait} — число копий меняется по конфигурации ведущей",
 
 		// issues[] of the scaling area.
-		"scaling.issue.prefixed":    "управление копиями: {text}",
-		"scaling.issue.forbidden":   "управление копиями: нет прав в API Kubernetes — число копий не меняется: {error}",
-		"scaling.issue.sts_stale":   "данные StatefulSet устарели",
-		"scaling.issue.api":         "управление копиями: API Kubernetes недоступен — число копий не меняется: {error}",
-		"scaling.issue.nodes_stale": "управление копиями: данные о нодах устарели — уменьшение не делается",
-		"scaling.issue.pending":     "управление копиями: {reason} — не делается: {why}",
+		"scaling.issue.forbidden": "управление копиями: нет прав в API Kubernetes — число копий не меняется: {error}",
+		"scaling.issue.sts_stale": "данные StatefulSet устарели",
+		"scaling.issue.api":       "управление копиями: API Kubernetes недоступен — число копий не меняется: {error}",
+		"scaling.issue.pending":   "управление копиями: {reason} — не делается: {why}",
 		// Почему изменение числа копий ждёт — для людей
 		// (scaling.plan.waiting): по фразе на каждый код blocked_by.
 		"scaling.waiting.interval":              "между изменениями не меньше {interval} ({setting})",
@@ -179,18 +167,16 @@ func init() {
 		"scaling.waiting.converging":            "прошлое изменение ещё выполняется (копия ещё запускается или удаляется)",
 		"scaling.waiting.verdict":               "выход сейчас неисправен (вердикт critical или unknown); копии убираются только у исправного выхода",
 		"scaling.waiting.not_ready":             "не все остающиеся копии готовы; копия убирается, только когда готовы остальные",
-		"scaling.waiting.no_gain":               "копия ещё работает на неподходящей ноде; убрать сейчас исправную — лишь перетасовать копии",
 		"scaling.waiting.dry_run":               "{setting} выключен: контроллер только показывает, что сделал бы",
 		"scaling.waiting.follower":              "эта копия контроллера не ведущая и не получила ответа от ведущей; решает ведущая",
 		"scaling.waiting.leader_unknown":        "копии контроллера не найдены в DNS, поэтому число копий не меняет ни одна",
 		"scaling.waiting.api_unavailable":       "Kubernetes API недоступен или его данные устарели",
 		"scaling.waiting.forbidden":             "у контроллера нет на это прав в Kubernetes API",
 		"scaling.waiting.statefulset_not_found": "StatefulSet {name} не существует",
-		"scaling.waiting.nodes_unknown":         "список нод ещё не получен",
-		"scaling.waiting.nodes_stale":           "данные о нодах устарели; по устаревшим данным копии не убираются",
 		"scaling.waiting.affinity_conflict":     "anti-affinity шаблона пода не даёт двум наборам копий стоять на одной ноде",
 		"scaling.waiting.switch_wait":           "переключение режима ждёт, пока новые копии станут исправны",
 		"scaling.waiting.mode_switch":           "идёт переключение режима",
+		"scaling.waiting.update_strategy":       "updateStrategy у StatefulSet не OnDelete — исправьте манифест",
 		"scaling.waiting.daemonset_foreign":     "DaemonSet {name} создан не контроллером",
 		"scaling.waiting.daemonset_error":       "DaemonSet нельзя построить из шаблона пода",
 		"scaling.waiting.pdb":                   "PodDisruptionBudget сейчас не отпускает копию",
@@ -283,7 +269,6 @@ func init() {
 		"fleet.node.bad_name":          "не годится: имя ноды",
 
 		// Report: DaemonSet, deprecation, rollout.
-		"fleet.deprecated.per_node":   "режим per-node устарел и будет удалён в следующей версии: переведите на scaling.mode: daemonset (README, «Переход per-node → daemonset»)",
 		"fleet.issue.foreign":         "управление копиями: DaemonSet {name} создан не контроллером — режим daemonset не включается, его не трогаю (удалите или задайте другое scaling.daemonset)",
 		"fleet.issue.ds_api":          "управление копиями: список DaemonSet не читается — режим daemonset не ведётся: {error}",
 		"fleet.issue.bad_names":       "управление копиями: ноды {nodes} подходят для копий, но их имя не годится для имени копии (место на VPN-сервере — [a-z0-9-]{1,63}) — копий на них нет; переименуйте ноды или исключите их меткой ({setting})",

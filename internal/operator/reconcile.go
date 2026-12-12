@@ -128,6 +128,15 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 	}
 	in, reason, m := o.prepare(ctx, &work, n, false)
 	if reason == "" {
+		// A server removed from spec.servers is remembered in the status
+		// before the configuration without it is applied (leaving.go).
+		retry, err := o.updateLeaving(ctx, &eg, in)
+		if err != nil {
+			return 0, err
+		}
+		if retry {
+			return time.Second, nil
+		}
 		reason, m = o.applyAll(ctx, &work, in)
 	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
@@ -393,7 +402,7 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	if d.kind() == "Deployment" && err == nil {
 		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
 	}
-	if d.resource == "configmaps" && d.name == in.controllerCM() && in.eg.Spec.Peers != nil && in.managed() {
+	if d.resource == "configmaps" && d.name == in.controllerCM() && in.peersOn() {
 		in.appliedCluster = in.eg.Spec.Peers.Cluster
 	}
 	return nil
@@ -580,7 +589,10 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	rep, pollErr := o.report(in.n)
 	msgs := map[string]i18n.Message{}
 	var peers *v1.PeersStatus
-	if in.eg.Spec.Peers != nil && in.managed() {
+	// A server still being removed keeps the peers status after the last
+	// managed server is gone (leaving.go).
+	leavingKept := eg.Status != nil && eg.Status.Peers != nil && len(eg.Status.Peers.Leaving) > 0
+	if in.eg.Spec.Peers != nil && in.managed() || leavingKept {
 		// The cluster the controller was given: the one just applied, otherwise
 		// the previous one (nothing applied: a conflict, an error).
 		peers = &v1.PeersStatus{Cluster: cmp.Or(in.appliedCluster, heldCluster(eg)), ClientSecretName: in.clientSecret}
@@ -589,8 +601,10 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 				peers.ClientSecretName = eg.Status.Peers.ClientSecretName
 			}
 			// Where slots were seen is kept for the life of the object: the
-			// deletion waits only for those agents.
+			// deletion waits only for those agents. The servers being
+			// removed are kept as updateLeaving left them.
 			peers.SlotsHeldAt = slices.Clone(eg.Status.Peers.SlotsHeldAt)
+			peers.Leaving = slices.Clone(eg.Status.Peers.Leaving)
 		}
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
@@ -616,6 +630,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	o.transitionEvents(ctx, eg, in.n, st, msgs)
 	o.flushStartEvent(ctx, eg, in.n, st, msgs)
 	o.joinEvents(ctx, eg, st)
+	o.serverEvents(ctx, eg, st)
 	o.pendingEvent(ctx, eg, st)
 	o.limitEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
@@ -661,7 +676,7 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names,
 			}
 		}
 		kind := "Normal"
-		if now.Status == bad {
+		if now.Status == bad && (typ != v1.CondReady || !waitingReasons[now.Reason]) {
 			kind = "Warning"
 		}
 		logText := now.Message
@@ -736,7 +751,7 @@ func (o *Operator) flushStartEvent(ctx context.Context, eg *v1.Egress, n names, 
 		return
 	}
 	kind := "Normal"
-	if c.Status == "False" {
+	if c.Status == "False" && !waitingReasons[c.Reason] {
 		kind = "Warning"
 	}
 	logText := c.Message
@@ -767,6 +782,31 @@ func (o *Operator) joinEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressS
 			// The text came from the controller, already in the operator language.
 			m := i18n.M("op.agent_join_failed", "server", s.Name, "error", s.AgentJoinMessage)
 			o.eventText(ctx, eg, "Warning", ReasonAgentJoinFailed, m.In(o.opt.Lang), m.In(i18n.EN))
+		}
+	}
+}
+
+// serverEvents writes one Normal event ServerAdded when a working object
+// gets a server (status.servers gains a name it did not have), and one
+// Normal event ServerIntroduced when a server being introduced is healthy
+// on every instance (a 1.9.0 controller tells status.servers[].introducing).
+// The problems of a server being introduced do not count meanwhile (the
+// controller), so nothing else is said about it.
+func (o *Operator) serverEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus) {
+	if eg.Status == nil || len(eg.Status.Servers) == 0 || len(st.Servers) == 0 {
+		return // the first status of an object: its servers are not news
+	}
+	prev := map[string]v1.ServerStatus{}
+	for _, s := range eg.Status.Servers {
+		prev[s.Name] = s
+	}
+	for _, s := range st.Servers {
+		p, had := prev[s.Name]
+		switch {
+		case !had:
+			o.event(ctx, eg, "Normal", ReasonServerAdded, i18n.M("op.server_added", "server", s.Name))
+		case p.Introducing && !s.Introducing && s.State == "healthy":
+			o.event(ctx, eg, "Normal", ReasonServerIntroduced, i18n.M("op.server_introduced", "server", s.Name))
 		}
 	}
 }
@@ -839,9 +879,18 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 			cluster = ""
 		}
 	}
-	if !release || spec.Peers == nil || !in.managed() || cluster == "" {
+	// Servers still being removed are released with the rest, also when no
+	// managed server is left.
+	var leaving []v1.PeersLeaving
+	if eg.Status != nil && eg.Status.Peers != nil {
+		leaving = eg.Status.Peers.Leaving
+	}
+	if !release || cluster == "" || (spec.Peers == nil || !in.managed()) && len(leaving) == 0 {
 		o.event(ctx, eg, "Normal", ReasonSlotsReleaseSkipped, i18n.M("op.slots_release_skipped"))
 		return 0, o.dropFinalizer(ctx, eg)
+	}
+	if work.Spec.Peers == nil {
+		work.Spec.Peers = &v1.PeersSpec{}
 	}
 	work.Spec.Peers.Cluster = cluster
 	timeout, _ := time.ParseDuration(string(spec.Deletion.Timeout))
@@ -857,6 +906,9 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 		timeout = min(timeout, controllerGoneGrace)
 	}
 	in, reason, text := o.prepare(ctx, &work, n, true)
+	// Servers still leaving: their slots are released with the rest.
+	in.leaving = leaving
+	o.leavingPeers(eg, in)
 	if reason == "" {
 		// Only the controller config (with decommission): nothing else is
 		// touched. It goes to the ConfigMap the Deployment mounts now: the

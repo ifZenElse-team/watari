@@ -51,6 +51,10 @@ type cellView struct {
 	Latency  *float64
 	Stale    bool
 	Hint     string
+	// Connections over the last hour that ended abnormally or got their
+	// first byte later than 8 s (0: none, or no statistics).
+	ConnAbnormal uint64
+	ConnSlow     uint64
 }
 
 type matrixRow struct {
@@ -226,6 +230,11 @@ func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg [
 				cv.Hint = in.Name + " → " + u.Name + ": " + t.StatusText
 			} else if cv.Hint == "" {
 				cv.Hint = in.Name + " → " + u.Name + ": " + cv.State.Label
+			}
+			if ok && c.Conn != nil && !c.Stale {
+				cv.ConnAbnormal, cv.ConnSlow = c.Conn.Abnormal, c.Conn.SlowFirstByte
+				cv.Hint += "; " + i18n.T(l, "connstats.ui.cell_hint", "established", i18n.Number(c.Conn.Established),
+					"abnormal", i18n.Number(c.Conn.Abnormal), "slow", i18n.Number(c.Conn.SlowFirstByte))
 			}
 			row.Cells = append(row.Cells, cv)
 		}

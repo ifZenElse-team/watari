@@ -183,6 +183,8 @@
     },
     "admissionPolicy": {"type": "object", "additionalProperties": false, "properties": {
       "enabled": {"type": "boolean"},
+      "validationActions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["Deny", "Warn", "Audit"]},
+        "description": "validationActions of the policy bindings; Deny and Warn exclude each other."},
       "deniedNamespaces": {"type": "array", "items": {"$ref": "#/definitions/namespace"}},
       "namespaceLabel": {"type": "string", "pattern": "^([A-Za-z0-9./_-]+=[A-Za-z0-9._-]*)?$"}}},
     "uiIngress": {

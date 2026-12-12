@@ -187,6 +187,7 @@ a.cell.s-muted { background: var(--mute-bg); }
 a.cell:hover { border-color: currentColor; }
 .cell-icon { font-weight: 700; }
 .cell-text { color: var(--text); white-space: nowrap; }
+.cell-conn { font-size: 0.75rem; margin-left: 0.25rem; white-space: nowrap; }
 .legend .mark { min-width: 1em; }
 .ok-line { color: var(--ok); }
 

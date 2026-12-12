@@ -3,6 +3,8 @@ package operator
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
@@ -79,5 +81,15 @@ func unsafeSecurityContexts(s *v1.EgressSpec) []error {
 			}
 		}
 	}
+	// The beta AppArmor annotation does what appArmorProfile does; the
+	// admission policy of the chart refuses it too.
+	for _, k := range slices.Sorted(maps.Keys(s.Copies.PodAnnotations)) {
+		if strings.HasPrefix(k, appArmorAnnotationPrefix) && s.Copies.PodAnnotations[k] == "unconfined" {
+			bad("spec.copies.podAnnotations["+k+"]", "unconfined")
+		}
+	}
 	return errs
 }
+
+// appArmorAnnotationPrefix is the beta per-container AppArmor annotation.
+const appArmorAnnotationPrefix = "container.apparmor.security.beta.kubernetes.io/"

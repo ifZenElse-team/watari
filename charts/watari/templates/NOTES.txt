@@ -21,6 +21,21 @@ every upgrade of the chart (the schema changes with the version):
 
      kubectl apply --server-side -f {{ $raw }}/deploy/crd/egresses.yaml
 {{- end }}
+{{- if not .Values.admissionPolicy.enabled }}
+
+Hardening: the admission policies are off (admissionPolicy.enabled: false); nothing but RBAC limits
+what the operator and the controllers may write. See docs/operator.md, "Admission policies".
+{{- else if not (has "Deny" .Values.admissionPolicy.validationActions) }}
+
+Hardening: the admission policies report violations ({{ join ", " .Values.admissionPolicy.validationActions }}) but do not refuse them.
+Once the operator log shows no "Kubernetes API warning", enforce them:
+--set 'admissionPolicy.validationActions={Deny}' (docs/operator.md, "Admission policies").
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+Hardening: the operator NetworkPolicy is off (networkPolicy.enabled: false): every pod may reach
+the operator's service port.
+{{- end }}
 
 Next steps (<ns> is the namespace of your Egress object; its instances and controller are created there):
 

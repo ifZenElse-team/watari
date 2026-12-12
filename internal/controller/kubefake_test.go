@@ -183,7 +183,8 @@ func (k *fakeKube) nextRV() string {
 	return strconv.FormatInt(k.rv, 10)
 }
 
-// createStatefulSet creates the egress StatefulSet (as deployed: Parallel, minReadySeconds 60).
+// createStatefulSet creates the egress StatefulSet (as deployed: Parallel,
+// minReadySeconds 60, OnDelete).
 func (k *fakeKube) createStatefulSet(replicas int32) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -193,7 +194,7 @@ func (k *fakeKube) createStatefulSet(replicas int32) {
 	s.Spec.Selector.MatchLabels = map[string]string{"app.kubernetes.io/name": "watari"}
 	s.Spec.MinReadySeconds = 60
 	s.Spec.PodManagementPolicy = "Parallel"
-	s.Spec.UpdateStrategy.Type = "RollingUpdate"
+	s.Spec.UpdateStrategy.Type = "OnDelete"
 	s.Status.CurrentRevision, s.Status.UpdateRevision = "egress-r1", "egress-r1"
 	s.Status.ObservedGeneration = 1
 	s.Metadata.ResourceVersion = k.nextRV()
@@ -291,12 +292,6 @@ func (k *fakeKube) deletePodLocked(name string) {
 	delete(k.pods, name)
 	p.Metadata.ResourceVersion = k.nextRV()
 	k.emitLocked("pods", "DELETED", p)
-}
-
-func (k *fakeKube) podNames() []string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return sortedKeysOf(k.pods)
 }
 
 // schedulableLocked picks a node for a new pod: Ready, not cordoned, no

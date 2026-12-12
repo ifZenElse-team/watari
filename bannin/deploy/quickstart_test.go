@@ -36,7 +36,7 @@ func TestQuickStartSedEditsExample(t *testing.T) {
 		var edits []string
 		for _, line := range strings.Split(read(doc), "\n") {
 			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "sed -i ") && strings.HasSuffix(line, " /etc/bannin/config.yaml") {
+			if strings.HasPrefix(line, "sed -i ") && strings.HasSuffix(line, " /etc/bannin/config.yaml") && !strings.Contains(line, "client_ca_file") {
 				edits = append(edits, line)
 			}
 		}

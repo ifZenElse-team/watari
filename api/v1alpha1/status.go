@@ -100,6 +100,12 @@ type ServerStatus struct {
 	AgentJoin string `json:"agentJoin,omitempty"`
 	// Why the agent refused the join token (operator's language); never the token itself.
 	AgentJoinMessage string `json:"agentJoinMessage,omitempty"`
+	// The server is being added to a working object: it has not been healthy on every instance yet, and is within the start grace or its agent awaits the registration. Its own problems do not count meanwhile (a planned change instead). Absent otherwise, and from a controller older than 1.9.0.
+	Introducing bool `json:"introducing,omitempty"`
+	// Share of the connections through this server over the last hour that ended abnormally after being established (reset, timeout, nothing from the destination, idle timeout), in whole percent ("2%"). Absent: fewer than 50 connections in the hour, or a controller older than 1.9.0. The details are in the controller's /status (upstreams[].conn_stats).
+	AbnormalRatio string `json:"abnormalRatio,omitempty"`
+	// Share of the connections through this server over the last hour whose first byte from the destination came later than 8 s, in whole percent. Absent: as for abnormalRatio.
+	SlowRatio string `json:"slowRatio,omitempty"`
 }
 
 // PeersStatus is the connection to the bannin agents.
@@ -110,7 +116,11 @@ type PeersStatus struct {
 	ClientSecretName string `json:"clientSecretName,omitempty"`
 	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
 	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
-	// The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
+	// How the bannin agents are to recognise this cluster, decided by the controller's certificate: key (by clientKeyFingerprint: a self-signed certificate, the pair the operator creates or a pinned pair of spec.peers.clientSecretName), uri or cn (by clientIdentity: a certificate issued by a CA, whose key changes with every reissue; the agent trusts that CA, tls.mode ca or mixed). registerCommand uses this form. Empty: not told yet (a controller older than 1.9.0 registers by the key).
+	ClientIdentityKind string `json:"clientIdentityKind,omitempty"`
+	// The URI SAN (clientIdentityKind uri) or the Common Name (cn) of the controller's certificate that the agents register (bannin client add -uri / -cn). Empty for key.
+	ClientIdentity string `json:"clientIdentity,omitempty"`
+	// The command that registers this cluster at a bannin agent, with the slot limit this object suggests (-max-slots: max(2 × count, count + eligible nodes), 2 × count while the nodes are unknown, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives): it identifies the cluster as clientIdentityKind says (-key, -uri or -cn). Run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it; `bannin rejected` on the server lists the addresses its agent has just refused). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
 	RegisterCommand string `json:"registerCommand,omitempty"`
 	// Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.
 	Unregistered []string `json:"unregistered,omitempty"`
@@ -120,10 +130,26 @@ type PeersStatus struct {
 	LimitWarnings []PeersLimitWarning `json:"limitWarnings,omitempty"`
 	// Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
 	SlotsHeldAt []string `json:"slotsHeldAt,omitempty"`
+	// Servers removed from spec.servers whose slots of this cluster the controller is releasing at their bannin agents: what it needs to reach the agent (no longer in the spec) is kept here until the release is reported or spec.deletion.timeout has passed since the removal. Absent when no server is leaving.
+	Leaving []PeersLeaving `json:"leaving,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.
 	Servers int32 `json:"servers"`
+}
+
+// PeersLeaving is a server removed from spec.servers whose slots are being released at its bannin agent.
+type PeersLeaving struct {
+	// Server (the former spec.servers[].name).
+	Server string `json:"server" egress:"required"`
+	// URL of its bannin agent (the former agent.url).
+	AgentURL string `json:"agentURL" egress:"required"`
+	// Name in the agent's certificate (the former agent.serverName).
+	ServerName string `json:"serverName,omitempty"`
+	// Fingerprints of the agent's public key (the former agent.pins), public values: the agent is verified by them and by spec.peers.caSecretRef, if set.
+	Pins []string `json:"pins,omitempty"`
+	// When the server was removed (RFC 3339).
+	Since string `json:"since" egress:"required"`
 }
 
 // PeersRefusal is a bannin agent that refuses slots of this cluster for one cause.

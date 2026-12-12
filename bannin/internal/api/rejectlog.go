@@ -39,6 +39,10 @@ type rejectLog struct {
 	// admitted reports whether the current config admits an address; nil —
 	// nothing is admitted.
 	admitted func(netip.Addr) bool
+	// onFlush runs at the end of every period (the list of recently refused
+	// addresses writes what it holds back); nil — nothing. Set before the
+	// listener serves.
+	onFlush func()
 
 	mu    sync.Mutex
 	open  bool      // a period is running
@@ -91,8 +95,11 @@ func (l *rejectLog) flush() {
 	l.mu.Lock()
 	seen, untracked, start := l.seen, l.untracked, l.start
 	l.open, l.seen, l.untracked, l.logged = false, nil, 0, 0
-	admitted := l.admitted
+	admitted, onFlush := l.admitted, l.onFlush
 	l.mu.Unlock()
+	if onFlush != nil {
+		onFlush()
+	}
 	connections, sources := untracked, 0
 	for a, n := range seen {
 		if n == 0 || (admitted != nil && admitted(a)) {

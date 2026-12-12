@@ -193,11 +193,8 @@ func ScalingCheckLinesIn(cfg *Config, l i18n.Lang) (lines, warnings []string) {
 	if sc == nil {
 		return nil, nil
 	}
-	switch sc.Mode {
-	case ScaleDaemonSet:
+	if sc.Mode == ScaleDaemonSet {
 		lines = append(lines, i18n.T(l, "rollout.check.daemonset", "daemonset", sc.DaemonSet, "statefulset", sc.StatefulSet))
-	case ScalePerNode:
-		warnings = append(warnings, i18n.T(l, "rollout.check.per_node_deprecated"))
 	}
 	rc := cfg.rollout()
 	lines = append(lines, i18n.T(l, "rollout.check.rollout", "promote", rc.promoteText(), "soak", i18n.Age(rc.Soak.D()),

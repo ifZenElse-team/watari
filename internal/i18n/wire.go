@@ -118,17 +118,13 @@ func encodeValue(v any) any {
 
 // Decode rebuilds a message from its transported form. text is the plain
 // text field sent alongside: it is used as is when there is no code, when
-// the code is not in this binary's catalog (a newer producer), or when the
-// parameters do not fit the template (a producer of another version).
+// the code is not in this binary's catalog (a newer producer, or an older
+// one with a code since removed), or when the parameters do not fit the
+// template (a producer of another version) — the same for a message nested
+// in a parameter.
 func Decode(code string, params map[string]any, text string) Message {
-	if code == "" || !Has(code) {
+	if !fitsCode(code, params) {
 		return Plain(text)
-	}
-	tpl, _ := Template(Default, code)
-	for _, p := range Params(tpl) {
-		if _, ok := params[p]; !ok {
-			return Plain(text)
-		}
 	}
 	m := Message{Key: code, Raw: text}
 	var cause any
@@ -143,6 +139,51 @@ func Decode(code string, params map[string]any, text string) Message {
 		return Message{Key: keyLocalizer, Args: []any{"value", &Error{Msg: m, Err: decodeCause(cause)}}, Raw: text}
 	}
 	return m
+}
+
+// fitsCode reports whether this binary can rebuild a transported message:
+// the code is in the catalog, the parameters its template names are there,
+// and so is every message nested in a parameter (rebuilt alone, a nested
+// one with an unknown code would render as an empty piece of the text).
+func fitsCode(code string, params map[string]any) bool {
+	if code == "" || !Has(code) {
+		return false
+	}
+	tpl, _ := Template(Default, code)
+	for _, p := range Params(tpl) {
+		if _, ok := params[p]; !ok {
+			return false
+		}
+	}
+	for _, v := range params {
+		if !fitsValue(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// fitsValue is fitsCode for a parameter value: a nested message (in either
+// transported form, also inside a list) must fit; anything else does.
+func fitsValue(v any) bool {
+	switch x := v.(type) {
+	case WireMessage:
+		return fitsCode(x.Code, x.Params)
+	case *WireMessage:
+		return x == nil || fitsCode(x.Code, x.Params)
+	case map[string]any:
+		if c, ok := x["code"].(string); ok {
+			p, _ := x["params"].(map[string]any)
+			return fitsCode(c, p)
+		}
+	case []any:
+		for _, e := range x {
+			if !fitsValue(e) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // DecodeErr is Decode for an error field: the zero code and an empty text

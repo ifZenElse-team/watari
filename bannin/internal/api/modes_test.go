@@ -280,6 +280,11 @@ func TestPinnedHappyPath(t *testing.T) {
 	if si.LeaseTTLSeconds != 86400 || si.PublicKey != e.fk.PubOf() {
 		t.Fatalf("%+v", si)
 	}
+	// the list tells how the client is identified: by its pinned key
+	if l, err := c.List(ctx); err != nil || l.Limits == nil || l.Limits.URI != "" || l.Limits.CN != "" ||
+		strings.Join(l.Limits.Keys, ",") != e.ctlPin.String() {
+		t.Fatalf("limits identification: %+v %v", l, err)
+	}
 	_, k := fake.GenKey()
 	r, err := c.Put(ctx, slot("demo/egress-1"), client.PutRequest{PublicKey: k})
 	if err != nil || r.Result != client.ResultCreated || !r.Applied || r.Server.LeaseTTLSeconds != 86400 {

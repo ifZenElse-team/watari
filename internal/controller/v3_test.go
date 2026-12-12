@@ -574,10 +574,11 @@ func TestContractV3Shape(t *testing.T) {
 				walk(fmt.Sprintf("%s[%d]", path, i), vv)
 			}
 		case nil:
-			// null is allowed only for objects, numbers and times (not for lists and strings).
+			// null is allowed only for objects, numbers and times (not for lists and strings);
+			// conn_stats is an object.
 			for _, suf := range []string{"s", "_on", "addresses", "instances", "upstreams", "ips", "countries", "colos", "problems", "notes"} {
 				if strings.HasSuffix(path, suf) && !strings.HasSuffix(path, "_seconds") && !strings.HasSuffix(path, "_ms") &&
-					!strings.HasSuffix(path, "_bytes") && !strings.HasSuffix(path, "selection") {
+					!strings.HasSuffix(path, "_bytes") && !strings.HasSuffix(path, "selection") && !strings.HasSuffix(path, "conn_stats") {
 					t.Errorf("%s: null instead of []", path)
 				}
 			}

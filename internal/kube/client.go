@@ -23,10 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +47,10 @@ type Config struct {
 	FieldManager string
 	// HTTPClient is a substitute client (tests); nil — our own.
 	HTTPClient *http.Client
+	// Log receives the warnings the API server sends with a response (the
+	// Warning header: an admission policy in Warn mode, a deprecated API);
+	// nil — they are dropped.
+	Log *slog.Logger
 }
 
 const saDir = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -217,6 +223,7 @@ func (c *Client) open(ctx context.Context, method, path string, q url.Values, co
 	if err != nil {
 		return nil, err
 	}
+	c.warnings(method, path, resp.Header)
 	if resp.StatusCode >= 300 {
 		defer func() { _ = resp.Body.Close() }()
 		var st struct {
@@ -231,6 +238,37 @@ func (c *Client) open(ctx context.Context, method, path string, q url.Values, co
 		return nil, &Error{Code: resp.StatusCode, Reason: st.Reason, Message: st.Message}
 	}
 	return resp, nil
+}
+
+// warnings logs the Warning headers of a response. The API server sends
+// them for a request it carried out (or refused) with a note for the
+// client; an admission policy in Warn mode is the one that matters here:
+// the request passes, and this log is where the cluster administrator sees
+// which rule it broke.
+func (c *Client) warnings(method, path string, h http.Header) {
+	if c.cfg.Log == nil {
+		return
+	}
+	for _, v := range h.Values("Warning") {
+		c.cfg.Log.Warn("Kubernetes API warning", "method", method, "path", path, "warning", warningText(v))
+	}
+}
+
+// warningText is the text of a Warning header value as the API server
+// writes it (RFC 7234: code, agent, quoted text — `299 - "text"`); any
+// other form is returned as it is.
+func warningText(v string) string {
+	code, rest, ok := strings.Cut(strings.TrimSpace(v), " ")
+	if !ok || len(code) != 3 {
+		return v
+	}
+	if _, rest, ok = strings.Cut(rest, " "); !ok {
+		return v
+	}
+	if t, err := strconv.Unquote(rest); err == nil {
+		return t
+	}
+	return v
 }
 
 // Get reads an object by path.

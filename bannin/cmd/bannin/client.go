@@ -86,6 +86,31 @@ func (c *cli) clientAdd(args []string) int {
 	// otherwise nothing is written.
 	res, err := config.AddClient(*path, config.Client{Name: *name, URI: *uri, CN: *cn, PublicKeySHA256: keys,
 		Clusters: clusters, MaxSlots: *maxSlots}, sources, config.AddOptions{Update: *update})
+	if len(sources) == 0 {
+		// Without -source: the addresses refused recently are the likely
+		// candidates (a cluster that is not registered yet connects and is
+		// closed before TLS). Said, never applied.
+		cmd := []string{"-name", *name}
+		if *path != defaultConfig {
+			cmd = append([]string{"-config", *path}, cmd...)
+		}
+		for _, k := range keys {
+			cmd = append(cmd, "-key", k)
+		}
+		if *uri != "" {
+			cmd = append(cmd, "-uri", *uri)
+		}
+		if *cn != "" {
+			cmd = append(cmd, "-cn", *cn)
+		}
+		for _, cl := range clusters {
+			cmd = append(cmd, "-cluster", cl)
+		}
+		if *maxSlots > 0 {
+			cmd = append(cmd, "-max-slots", strconv.Itoa(*maxSlots))
+		}
+		defer c.suggestSources(*path, err == nil || *update, cmd)
+	}
 	if err != nil {
 		c.addClientError(*path, clientPath(*path, *name), err)
 		return 1

@@ -3,6 +3,7 @@ package proxy
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -185,7 +187,8 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.httpError(w, r, statusFor(res), errorText(res))
 		return
 	}
-	s.metrics.dial(kindHTTP, time.Since(dialStart))
+	connectD := time.Since(dialStart)
+	s.metrics.dial(kindHTTP, connectD)
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		_ = up.Close()
@@ -215,7 +218,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		pre = int64(n)
 	}
 	upB, downB := relay(c, up, s.pol().IdleTimeout)
-	s.finish(kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
+	s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
 }
 
 // errorText is the client-facing text of a failed connection outcome.
@@ -251,8 +254,14 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	var upName atomic.Value
 	upName.Store("")
 	var dialErr atomic.Value
+	var hdr headerTimer
 	trace := &httptrace.ClientTrace{
-		GotConn: func(i httptrace.GotConnInfo) { upName.Store(upstream.UpstreamOf(i.Conn)) },
+		GotConn: func(i httptrace.GotConnInfo) {
+			upName.Store(upstream.UpstreamOf(i.Conn))
+			hdr.gotConn(i.Conn)
+		},
+		WroteRequest:         func(httptrace.WroteRequestInfo) { hdr.wrote() },
+		GotFirstResponseByte: hdr.firstByte,
 	}
 	ctx := httptrace.WithClientTrace(r.Context(), trace)
 	rp := &httputil.ReverseProxy{
@@ -276,7 +285,50 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 	if e, ok := dialErr.Load().(error); ok {
 		res, ferr = classify(e), e
 	}
-	s.finish(kindHTTP, r.Method, r.RemoteAddr, dest, upName.Load().(string), res, start, max(r.ContentLength, 0), sw.n, ferr)
+	var extra []slog.Attr
+	if d, ok := hdr.result(); ok {
+		extra = []slog.Attr{slog.Int64("response_header_ms", d.Milliseconds())}
+	}
+	s.finishWith(extra, kindHTTP, r.Method, r.RemoteAddr, dest, upName.Load().(string), res, start, max(r.ContentLength, 0), sw.n, ferr)
+}
+
+// headerTimer times the response headers of a plain HTTP request: from the
+// request written to the first byte of the response, and records the time
+// in the statistics of the upstream the request went through.
+type headerTimer struct {
+	mu    sync.Mutex
+	conn  net.Conn
+	sent  time.Time
+	d     time.Duration
+	known bool
+}
+
+func (h *headerTimer) gotConn(c net.Conn) {
+	h.mu.Lock()
+	h.conn = c
+	h.mu.Unlock()
+}
+
+func (h *headerTimer) wrote() {
+	h.mu.Lock()
+	h.sent = time.Now()
+	h.mu.Unlock()
+}
+
+func (h *headerTimer) firstByte() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sent.IsZero() || h.conn == nil {
+		return
+	}
+	h.d, h.known = time.Since(h.sent), true
+	upstream.ObserveResponseHeader(h.conn, h.d)
+}
+
+func (h *headerTimer) result() (time.Duration, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.d, h.known
 }
 
 type statusWriter struct {

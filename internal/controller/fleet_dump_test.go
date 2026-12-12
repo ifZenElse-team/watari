@@ -81,12 +81,11 @@ func TestDumpFleetScenarios(t *testing.T) {
 	e.run(60, time.Minute, nil, func(r Report) bool { return r.Rollout.Phase == RolloutStopped })
 	save("rollout-stopped", e.step())
 
-	// As in production before the transition: per-node, anti-affinity
-	// without DoesNotExist: the switch to daemonset does not start.
-	e = newFleetEnv(t, 3, "  mode: per-node\n  manage: true\n", nodes, names)
+	// fixed with an anti-affinity without DoesNotExist (an older pod
+	// template): the switch to daemonset does not start.
+	e = newFleetEnv(t, 3, fixed3, nodes, names)
 	e.setVersion("v1.4.0", stripAntiAffinityFix)
 	e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 })
-	save("per-node-deprecated", e.step())
 	e.reload(dsMode)
 	save("switch-blocked", e.step())
 }

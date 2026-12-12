@@ -15,7 +15,7 @@ Full documentation: [docs/operator.md](https://github.com/ifZenElse-team/watari/
 ## Prerequisites
 
 - Kubernetes ≥ 1.30 (the instances use the `preStop` `sleep` hook, on by
-  default since 1.30; the optional admission policies are
+  default since 1.30; the admission policies are
   `ValidatingAdmissionPolicy` `v1`).
 - A CNI that enforces NetworkPolicy. Without one everything still works, but
   the proxy and the service ports are open to every pod of the cluster.
@@ -41,8 +41,10 @@ and register the cluster at the agent: the
 [quick start](https://github.com/ifZenElse-team/watari/blob/main/README.md#quick-start)
 is the whole path.
 
-Installing needs cluster-admin by default (the CRD, ClusterRoles). For an
-install with namespace rights only see `watch.mode: own` in
+Installing needs cluster-admin by default (the CRD, ClusterRoles, the
+admission policies). For an install with namespace rights only see
+`watch.mode: own` (with `crds.enabled: false`, `controllerNodeAccess: false`
+and `admissionPolicy.enabled: false`) in
 [Layout and watch modes](https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#layout-and-watch-modes).
 
 ## Verifying the signatures
@@ -138,6 +140,11 @@ objects first, with its operator running) and 1.8.0 installed anew. Details:
 
   (the ready command is in `status.rollout.hint`), unless the object has
   `spec.rollout.promote: auto`.
+- A changed default applies on upgrade with `--reset-then-reuse-values`.
+  Since 1.9.0 the admission policies (in `Warn`, `Audit` mode) and the
+  operator NetworkPolicy are on by default: a release installed with the
+  old defaults gets them; to keep them off set
+  `admissionPolicy.enabled=false` and `networkPolicy.enabled=false`.
 - `helm rollback` returns the operator, the image and, the CRD being a
   template, the schema of the previous version. A field that only the newer
   schema knows is dropped from an object the next time the object is
@@ -210,9 +217,10 @@ finalizer:
 | `metrics.prometheusRule.namespace`, `labels` | release namespace | |
 | `metrics.prometheusRule.for.verdict`, `promotion`, `leader` | `5m`, `1h`, `5m` | how long before each alert fires |
 | `metrics.prometheusRule.severity.verdict`, `promotion`, `leader` | `critical`, `warning`, `critical` | the `severity` label |
-| `networkPolicy.enabled` | `false` | NetworkPolicy of the operator pods |
+| `networkPolicy.enabled` | `true` | NetworkPolicy of the operator pods: ingress only to the service port (metrics, probes); egress is not restricted. No effect without a CNI that enforces NetworkPolicy |
 | `networkPolicy.metricsFrom` | `[]` | who may read the operator metrics (NetworkPolicyPeer) |
-| `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator |
+| `admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies for the controllers and the operator (cluster-wide objects: `false` for an install with namespace rights only, or where another policy engine does the same) |
+| `admissionPolicy.validationActions` | `[Warn, Audit]` | what a violation does: `Warn` (the request passes, the operator logs `Kubernetes API warning`), `Audit` (audit log annotation), `Deny` (refused). `[Deny]` enforces the policies; `Deny` and `Warn` exclude each other |
 | `admissionPolicy.deniedNamespaces` | `kube-system`, `kube-public`, `kube-node-lease` | |
 | `admissionPolicy.namespaceLabel` | `""` | `key=value`: the operator acts only in namespaces with this label |
 | `uiIngress.enabled` | `false` | Ingress for the web UI of one object; requires `egressName`, `egressNamespace`, `host` and `tls`. One object per release (a second release would be a second operator): for the web UI of further objects create an Ingress by hand per object, pointing at its Service `<object>-controller-ui` port `ui` (`docs/operator.md`, "Several exit points"). In the Egress object set `spec.ui.trustedProxies` to the networks of the Ingress controller pods (or `spec.ui.secureCookies: always`): otherwise the session cookie has no `Secure` attribute and the login attempt limit counts every client as the proxy's address |

@@ -2,8 +2,10 @@ package controller
 
 import (
 	"encoding/json"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -261,10 +263,21 @@ func (k checkCond) rolloutUnmet(l i18n.Lang, ro RolloutInfo) []string {
 	return unmet
 }
 
+// checkParams are the parameters /check takes. Any other one is answered
+// with 400 and the list, not ignored: a misspelt condition (or one of
+// another version) must not pass silently.
+var checkParams = []string{"level", "wait", "instance", "upstream", "version", "converged", "settled", "rollout", "release", i18n.QueryParam}
+
 // handleCheck serves /check?level=ok|degraded&wait=2m&version=abc&converged=1&instance=egress-0&upstream=vpn-1.
 func (c *Controller) handleCheck(w http.ResponseWriter, req *http.Request) {
 	l := c.langOf(w, req)
 	q := req.URL.Query()
+	for _, name := range slices.Sorted(maps.Keys(q)) {
+		if !slices.Contains(checkParams, name) {
+			http.Error(w, i18n.T(l, "check.http.unknown_param", "name", strconv.Quote(name), "known", strings.Join(checkParams, ", ")), http.StatusBadRequest)
+			return
+		}
+	}
 	k := checkCond{level: q.Get("level"), version: q.Get("version"), instance: q.Get("instance"), upstream: q.Get("upstream")}
 	if k.level == "" {
 		k.level = VerdictOK

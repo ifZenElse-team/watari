@@ -67,9 +67,9 @@ func TestSlotRefusalForEveryAgentCode(t *testing.T) {
 		reasons[reason] = kind
 		for _, l := range i18n.Supported {
 			r := refusalIn{kind: kind, code: code, upstream: "vpn-1", agent: "https://vpn1.example.com:7443", insts: []string{"egress-1"},
-				pin: "sha256:x", cluster: "cluster-a", need: 8, limit: limit, limits: lim,
+				id: ClientIdentity{Kind: IdentityKey, Pin: "sha256:x"}, cluster: "cluster-a", need: 8, limit: limit, limits: lim,
 				info: &client.ServerInfo{Subnet: "10.8.1.0/24"}, err: fmt.Errorf("bannin: HTTP 409 %s: refused", code)}
-			text, short := slotRefusalText(l, r), refusalShort(kind, code).In(l)
+			text, short := slotRefusalText(l, r), refusalShort(kind, code, r.id).In(l)
 			for what, s := range map[string]string{"text": text, "short": short} {
 				if s == "" || strings.ContainsAny(s, "{}") || strings.HasPrefix(s, "accounts.") {
 					t.Errorf("%s (%s) %s: %q", code, l, what, s)
@@ -98,7 +98,7 @@ func TestSlotRefusalForEveryAgentCode(t *testing.T) {
 		client.CodeForbiddenCluster: "bannin client add -update -name cluster-a -key sha256:x -cluster other -cluster cluster-a -max-slots 8 -source 198.51.100.7/32",
 	} {
 		r := refusalIn{kind: slotRefusalKind(code, nil), code: code, upstream: "vpn-1", agent: "a", insts: []string{"egress-1"},
-			pin: "sha256:x", cluster: "cluster-a", need: 8, limits: lim}
+			id: ClientIdentity{Kind: IdentityKey, Pin: "sha256:x"}, cluster: "cluster-a", need: 8, limits: lim}
 		if text := slotRefusalText(i18n.EN, r); !strings.HasSuffix(text, want) {
 			t.Errorf("%s: %q", code, text)
 		}
@@ -142,12 +142,11 @@ func TestAgentSlotLimitAfterScaleUp(t *testing.T) {
 		return e.copies[0].status(t)["upstreams"].([]any)[0].(map[string]any)["state"] == "healthy"
 	})
 	rep := e.tc.round(t)
-	pin := rep.Accounts.ClientKeyFingerprint
 	need := rep.Accounts.RegisterSlots
 	if rep.Verdict != VerdictDegraded || len(rep.Issues) == 0 || rep.Issues[0].Kind != IssueAgentSlotLimit || rep.Issues[0].Severity != SeverityDegraded {
 		t.Fatalf("verdict %s, issues %v", rep.Verdict, issuesView(rep))
 	}
-	cmd := "bannin client add -update -name cluster-a -key " + pin + " -cluster cluster-a -max-slots " + strconv.Itoa(need)
+	cmd := "bannin client add -update -name cluster-a -uri " + peerstest.ClientURI + " -cluster cluster-a -max-slots " + strconv.Itoa(need)
 	text := rep.Issues[0].Text
 	if !strings.Contains(text, "refuses a slot for egress-1") || !strings.Contains(text, "(1 of 1 in use)") || !strings.HasSuffix(text, cmd) ||
 		!slices.Equal(rep.Issues[0].Instances, []string{"egress-1"}) || need < 2 {
@@ -195,8 +194,7 @@ func TestAgentClusterNotAllowed(t *testing.T) {
 	e.agent.SetClient("east", "198.51.100.7/32")
 	rep := e.tc.round(t)
 	is := hasIssue(rep, IssueAgentClusterNotAllowed)
-	pin := rep.Accounts.ClientKeyFingerprint
-	cmd := "bannin client add -update -name east -key " + pin + " -cluster cluster-old -cluster cluster-a -max-slots " +
+	cmd := "bannin client add -update -name east -uri " + peerstest.ClientURI + " -cluster cluster-old -cluster cluster-a -max-slots " +
 		strconv.Itoa(rep.Accounts.RegisterSlots) + " -source 198.51.100.7/32"
 	if is == nil || rep.Issues[0].Kind != IssueAgentClusterNotAllowed || is.Severity != SeverityDegraded ||
 		!strings.Contains(is.Text, "registered there for the client east with the clusters cluster-old, not for the cluster cluster-a") ||
@@ -316,7 +314,7 @@ func TestRegisterSlotsFixedModeNodes(t *testing.T) {
 		t.Fatalf("register_slots %d, command %q", r.Accounts.RegisterSlots, r.Accounts.RegisterCommand)
 	}
 	is := hasIssue(r, IssueAgentSlotLimitLow)
-	cmd := "bannin client add -update -name east -key " + r.Accounts.ClientKeyFingerprint + " -cluster cluster-a -max-slots 8"
+	cmd := "bannin client add -update -name east -uri " + peerstest.ClientURI + " -cluster cluster-a -max-slots 8"
 	if is == nil || is.Severity != SeverityNote || !strings.Contains(is.Text, "is 4, 0 in use, while this egress may need up to 8") ||
 		!strings.HasSuffix(is.Text, cmd) || r.Verdict != VerdictOK {
 		t.Fatalf("issues %v; want the command %q", issuesView(r), cmd)
@@ -352,5 +350,32 @@ func TestRegisterSlotsFixedModeNodes(t *testing.T) {
 	if is := hasIssue(r, IssueAgentServerSlotsLow); is == nil || is.Severity != SeverityNote ||
 		!strings.Contains(is.Text, "allows 5 slots for all its clients together (peers.max_slots), 2 in use, 3 free, while this egress may need 8 more") {
 		t.Fatalf("issues %v", issuesView(r))
+	}
+}
+
+// TestRefusalShortNamesTheIdentity — the short text of a request-level
+// "not registered" refusal follows how the agents recognise this
+// controller: its key, or its certificate's URI SAN / Common Name.
+func TestRefusalShortNamesTheIdentity(t *testing.T) {
+	for _, l := range i18n.Supported {
+		key := refusalShort(IssueNotRegisteredAtAgent, client.CodeUnauthenticated, ClientIdentity{Kind: IdentityKey, Pin: "sha256:x"}).In(l)
+		for _, id := range []ClientIdentity{
+			{Kind: IdentityURI, Value: "spiffe://example.com/ns/egress/sa/controller"},
+			{Kind: IdentityCN, Value: "egress-controller.example.com"},
+		} {
+			s := refusalShort(IssueNotRegisteredAtAgent, client.CodeUnauthenticated, id).In(l)
+			if s == key || !strings.Contains(s, id.Value) || strings.ContainsAny(s, "{}") {
+				t.Errorf("%s %s: %q (key: %q)", l, id.Kind, s, key)
+			}
+		}
+		if strings.ContainsAny(key, "{}") || key == "" {
+			t.Errorf("%s key: %q", l, key)
+		}
+	}
+	// refusedPhases takes the identity from the report.
+	rep := &Report{Accounts: AccountsInfo{ClientIdentityKind: IdentityURI, ClientIdentity: "spiffe://example.com/c"},
+		Tunnels: []TunnelReport{{Instance: "egress-1", Upstream: "vpn-1", Account: &TunnelAccount{Refused: IssueNotRegisteredAtAgent}}}}
+	if s := refusedPhases(rep)["egress-1"].In(i18n.Default); !strings.Contains(s, "spiffe://example.com/c") {
+		t.Errorf("refused phase: %q", s)
 	}
 }

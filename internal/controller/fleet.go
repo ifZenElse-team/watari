@@ -10,7 +10,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
-// Two sets of instances: StatefulSet (fixed, per-node) and DaemonSet
+// Two sets of instances: StatefulSet (fixed) and DaemonSet
 // (daemonset). A mode switch (docs/reference.md, "Switching modes") happens
 // without an egress outage, with one edit of scaling.mode, both ways:
 //
@@ -454,7 +454,7 @@ func (t truncatedErr) Localize(l i18n.Lang) string { return truncate(i18n.Text(l
 
 func (t truncatedErr) String() string { return t.Localize(i18n.Default) }
 
-// decideDSShrink: fixed mode (per-node) with a live DaemonSet: the DaemonSet
+// decideDSShrink: fixed mode with a live DaemonSet: the DaemonSet
 // instances leave one at a time once all StatefulSet instances are healthy.
 func decideDSShrink(p *scalePlan, in scaleInput) {
 	sc := in.sc
@@ -576,7 +576,7 @@ func switchOf(p *scalePlan, in scaleInput) switchPlan {
 }
 
 // dsNodesView: daemonset mode: nodes with room for a DaemonSet instance
-// (instead of per-node eligibility). The maintenance state is as in all
+// (instead of the general eligibility). The maintenance state is as in all
 // modes.
 func dsNodesView(p *scalePlan) {
 	v := p.DS

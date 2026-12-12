@@ -172,24 +172,6 @@ func plannedScenario(rep *controller.Report, name string) {
 		p.Changes = append(p.Changes, ch)
 		note(rep, controller.SeverityNote, controller.IssueControllerConfigSplit,
 			"a new controller configuration is being applied: the replicas get it at different times (egress-controller-7d9f-m8p2z sha256:9e8d7c6b5a4f), waiting for the second replica 25s of 2m")
-	case "planned-pernode":
-		s.Mode, s.DesiredSource = controller.ScalePerNode, "nodes"
-		n := &s.Nodes[3]
-		n.Eligible, n.EligibleNow, n.Schedulable, n.State, n.StatusText = false, false, false, controller.NodeMaintenance, "under maintenance"
-		n.Reasons = []string{"cordon (unschedulable)"}
-		s.Desired, s.DesiredText, s.EligibleNodes, s.MaintenanceNodes = ip(2), "eligible nodes 2: node-a, node-b", []string{"node-a", "node-b"}, []string{"node-c"}
-		cause := "node node-c under maintenance"
-		act(3, 2, cause, controller.InitNode, 6*time.Second)
-		s.Actual.Spec, s.ExpectedInstances, rep.Summary.InstancesExpected = 2, 2, 2
-		s.Pods[2].State, s.Pods[2].StatusText = controller.PodTerminating, "terminating"
-		dropInstance(rep, "egress-2")
-		rep.Summary.InstancesVisible, rep.Summary.InstancesReachable, rep.Summary.InstancesReady = 2, 2, 2
-		ch := controller.PlannedChange{Kind: controller.PlanKindScaleDown, Initiator: controller.InitNode, Cause: cause, Instances: []string{"egress-2"},
-			Upstreams: []string{}, From: ip(3), To: ip(2), Since: tp(g.Add(-6 * time.Second)), Deadline: tp(g.Add(59 * time.Second)),
-			ElapsedSeconds: fp(6), ElapsedText: "6s", Suppressed: []string{}, Text: "instances 3 → 2 (" + cause + "): egress-2 is stopping gracefully, 6s"}
-		p.Changes = append(p.Changes, ch)
-		note(rep, controller.SeverityNote, controller.IssuePlannedChange, "planned change — "+ch.Text, "egress-2")
-		note(rep, controller.SeverityNote, controller.IssueNodeMaintenance, "node node-c under maintenance (cordon (unschedulable)): egress-2 is on it", "egress-2")
 	}
 	for _, ch := range p.Changes {
 		if !ch.Overdue {

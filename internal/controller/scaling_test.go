@@ -288,32 +288,23 @@ func TestScalingFixedUpDown(t *testing.T) {
 	}
 }
 
-// A rolling update (including a canary between the steps) and a change that
-// has not converged block any change; scaling down is also blocked by
+// The controller's rollout (instances not on updateRevision) and a change
+// that has not converged block any change; scaling down is also blocked by
 // remaining instances that are not ready and by a critical verdict.
 func TestScalingSafetyBlocks(t *testing.T) {
 	e := newScaleEnv(t, 3, "  mode: fixed\n  count: 2\n  manage: true\n", []string{"n1", "n2", "n3", "n4", "n5"})
 	e.kube.reconcile()
-	e.kube.updateSTS(func(s *kStatefulSet) {
-		p := int32(2)
-		s.Spec.UpdateStrategy.RollingUpdate = &struct {
-			Partition *int32 `json:"partition,omitempty"`
-		}{Partition: &p}
-		s.Status.UpdateRevision, s.Status.UpdatedReplicas = "egress-r2", 1
-	})
+	// A new template: the instances are on the previous revision.
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Status.UpdateRevision = "egress-r2" })
 	r := e.step(t)
 	wantPlan(t, r, ScaleDown, 2, BlockRollout)
-	if !r.Scaling.Rollout.InProgress || !strings.Contains(r.Scaling.Rollout.Text, "partition 2") {
-		t.Fatalf("rolling update: %+v", r.Scaling.Rollout)
+	if !r.Scaling.Rollout.InProgress || !strings.Contains(r.Scaling.Rollout.Text, "of 3 updated") {
+		t.Fatalf("rollout: %+v", r.Scaling.Rollout)
 	}
 	e.reload(t, "  mode: fixed\n  count: 4\n  manage: true\n")
 	wantPlan(t, e.step(t), ScaleUp, 4, BlockRollout)
-	// The rolling update is over (deploy-all, all on the new revision).
-	e.kube.updateSTS(func(s *kStatefulSet) {
-		p := int32(0)
-		s.Spec.UpdateStrategy.RollingUpdate.Partition = &p
-		s.Status.CurrentRevision, s.Status.UpdatedReplicas = "egress-r2", 3
-	})
+	// The rollout is over (a rollback in git: the template is the instances' again).
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Status.UpdateRevision = "egress-r1" })
 	e.reload(t, "  mode: fixed\n  count: 2\n  manage: true\n")
 	// egress-0 is not ready: no scaling down.
 	e.kube.updatePod("egress-0", func(p *kPod) {
@@ -346,125 +337,6 @@ func TestScalingSafetyBlocks(t *testing.T) {
 	e.step(t)
 	if got := e.kube.scalePuts(); !slices.Equal(got, []int{2}) {
 		t.Fatalf("PUT scale: %v", got)
-	}
-}
-
-// per-node: nodes appear, leave, get cordoned, tainted, NotReady, with a
-// grace period; a node with an instance in the middle leaving means a
-// reshuffle with the fewest restarts.
-func TestScalingPerNode(t *testing.T) {
-	e := newScaleEnv(t, 3, "  mode: per-node\n  manage: true\n", []string{"node-a", "node-b", "node-c"})
-	e.kube.addNode("cp-1", func(n *kNode) {
-		n.Spec.Taints = []kTaint{{Key: "node-role.kubernetes.io/control-plane", Effect: "NoSchedule"}}
-	})
-	e.kube.reconcile()
-	r := e.step(t)
-	wantPlan(t, r, ScaleNone, 0, "")
-	if *r.Scaling.Desired != 3 || !slices.Equal(r.Scaling.EligibleNodes, []string{"node-a", "node-b", "node-c"}) {
-		t.Fatalf("desired: %v %v", *r.Scaling.Desired, r.Scaling.EligibleNodes)
-	}
-	var master *ScalingNode
-	for i := range r.Scaling.Nodes {
-		if r.Scaling.Nodes[i].Name == "cp-1" {
-			master = &r.Scaling.Nodes[i]
-		}
-		if r.Scaling.Nodes[i].Eligible && len(r.Scaling.Nodes[i].Instances) != 1 {
-			t.Errorf("eligible node %s has instances %v", r.Scaling.Nodes[i].Name, r.Scaling.Nodes[i].Instances)
-		}
-	}
-	if master == nil || master.Eligible || len(master.Reasons) != 1 || !strings.Contains(master.Reasons[0], "control-plane:NoSchedule") {
-		t.Fatalf("master: %+v", master)
-	}
-
-	// A short NotReady causes no changes.
-	e.kube.updateNode("node-b", func(n *kNode) { setReady(n, false) })
-	e.tc.clk.Add(time.Minute)
-	r = e.step(t)
-	wantPlan(t, r, ScaleNone, 0, "")
-	e.kube.updateNode("node-b", func(n *kNode) { setReady(n, true) })
-	e.tc.clk.Add(2 * time.Minute)
-	wantPlan(t, e.step(t), ScaleNone, 0, "")
-
-	// A new node: after the grace period, scaling up 3 → 4.
-	e.kube.addNode("nina", nil)
-	r = e.step(t)
-	wantPlan(t, r, ScaleNone, 0, "")
-	e.tc.clk.Add(2*time.Minute + time.Second)
-	e.step(t)
-	if got := e.kube.scalePuts(); !slices.Equal(got, []int{4}) {
-		t.Fatalf("PUT scale: %v", got)
-	}
-	e.kube.reconcile()
-	if p := e.kube.pods["egress-3"]; p.Spec.NodeName != "nina" {
-		t.Fatalf("egress-3 on %s", p.Spec.NodeName)
-	}
-	// cordon of the node with the last instance: scaling down removes exactly it, the healthy ones are not touched.
-	e.kube.updateNode("nina", func(n *kNode) { n.Spec.Unschedulable = true })
-	wantPlan(t, e.step(t), ScaleNone, 0, "") // grace period
-	e.tc.clk.Add(2*time.Minute + time.Second)
-	r = e.step(t)
-	if got := e.kube.scalePuts(); !slices.Equal(got, []int{4, 3}) {
-		t.Fatalf("PUT scale: %v (%+v)", got, r.Scaling.Plan)
-	}
-	e.kube.reconcile()
-	e.kube.deleteNode("nina")
-
-	// cordon of the node with an instance in the middle (egress-1 on node-b),
-	// the instance still runs: scaling down would remove the healthy egress-2,
-	// a reshuffle with no gain.
-	e.tc.clk.Add(5 * time.Minute)
-	e.kube.reconcile()
-	host1 := e.kube.pods["egress-1"].Spec.NodeName
-	e.kube.updateNode(host1, func(n *kNode) { n.Spec.Unschedulable = true })
-	e.step(t)
-	e.tc.clk.Add(2*time.Minute + time.Second)
-	r = e.step(t)
-	wantPlan(t, r, ScaleDown, 2, BlockNoGain)
-	// drain: the instance left the node and waits for a place: now the reshuffle is justified.
-	e.kube.mu.Lock()
-	e.kube.deletePodLocked("egress-1")
-	e.kube.mu.Unlock()
-	e.kube.reconcile()
-	if e.kube.pods["egress-1"].Status.Phase != "Pending" {
-		t.Fatalf("egress-1 must wait for a place: %+v", e.kube.pods["egress-1"].Status)
-	}
-	r = e.step(t)
-	if hasIssue(r, IssueInstanceUnschedulable) == nil {
-		t.Error("no instance_unschedulable")
-	}
-	if got := e.kube.scalePuts(); !slices.Equal(got, []int{4, 3, 2}) || r.Scaling.LastAction == nil || !r.Scaling.LastAction.Replacement {
-		t.Fatalf("PUT scale: %v, action %+v", got, r.Scaling.LastAction)
-	}
-	e.kube.reconcile()
-	host2 := e.kube.pods["egress-1"].Spec.NodeName
-	if host2 == "" || host2 == host1 || len(e.kube.podNames()) != 2 {
-		t.Fatalf("after the reshuffle: egress-1 on %q, pods %v", host2, e.kube.podNames())
-	}
-}
-
-// per-node: a node with an instance is lost (NotReady -> the pod hangs in
-// Terminating): no scaling down: it would remove a healthy instance, and the
-// stuck one would not go away.
-func TestScalingPerNodeStuckTerminating(t *testing.T) {
-	e := newScaleEnv(t, 3, "  mode: per-node\n  manage: true\n", []string{"node-a", "node-b", "node-c"})
-	e.kube.reconcile()
-	e.step(t)
-	host := e.kube.pods["egress-1"].Spec.NodeName
-	e.kube.updateNode(host, func(n *kNode) { setReady(n, false) })
-	now := e.tc.clk.Now()
-	e.kube.updatePod("egress-1", func(p *kPod) {
-		p.Metadata.DeletionTimestamp = &now
-		p.Status.Conditions = []kCondition{{Type: "Ready", Status: "False"}}
-	})
-	wantPlan(t, e.step(t), ScaleNone, 0, "") // grace period: the node still counts
-	e.tc.clk.Add(3 * time.Minute)
-	r := e.step(t)
-	wantPlan(t, r, ScaleDown, 2, BlockNotReady)
-	if is := hasIssue(r, IssueInstanceStuck); is == nil || is.Severity != SeverityDegraded {
-		t.Fatalf("instance_stuck: %+v", is)
-	}
-	if len(e.kube.scalePuts()) != 0 {
-		t.Fatal("scaled down with a stuck instance")
 	}
 }
 
@@ -559,7 +431,7 @@ func TestNodeEligibility(t *testing.T) {
 // permission (do nothing, show it), PUT scale error (recorded, with an
 // issue).
 func TestScalingAPIFailures(t *testing.T) {
-	e := newScaleEnv(t, 3, "  mode: per-node\n  manage: true\n", []string{"node-a", "node-b", "node-c"})
+	e := newScaleEnv(t, 3, "  mode: fixed\n  count: 3\n  manage: true\n", []string{"node-a", "node-b", "node-c"})
 	e.kube.reconcile()
 	wantPlan(t, e.step(t), ScaleNone, 0, "")
 	// The API is down: watches broken, new requests get 503; nodes would be "lost", but there is no data.
@@ -810,7 +682,7 @@ func TestScalingConfigValidation(t *testing.T) {
 		base + "expected_instances: 3\n",
 		base + "scaling: {mode: fixed, count: 3}\n",
 		base + "expected_instances: 3\nscaling: {mode: fixed, count: 3}\n",
-		base + "scaling: {mode: per-node, min: 2, max: 5, node_selector: {node-role: edge}}\n",
+		base + "scaling: {mode: daemonset, min: 2, node_selector: {node-role: edge}}\n",
 	}
 	for _, s := range ok {
 		if _, err := ParseConfig([]byte(s)); err != nil {
@@ -818,19 +690,21 @@ func TestScalingConfigValidation(t *testing.T) {
 		}
 	}
 	bad := map[string]string{
-		base + "expected_instances: 0\n":                                         "expected_instances",
-		base + "expected_instances: 2\nscaling: {mode: fixed, count: 3}\n":       "contradicts scaling.count",
-		base + "expected_instances: 3\nscaling: {mode: per-node}\n":              "contradicts scaling.mode per-node",
-		base + "scaling: {mode: per-node, count: 2}\n":                           "count: only for fixed mode",
-		base + "scaling: {mode: fixed}\n":                                        "count: required",
-		base + "scaling: {mode: fixed, count: 2, node_selector: {a: b}}\n":       "node_selector: only",
-		base + "scaling: {mode: per-node, min: 3, max: 2}\n":                     "max:",
-		base + "scaling: {mode: fixed, count: 5, max: 4}\n":                      "is greater than max",
-		base + "scaling: {mode: auto}\n":                                         "mode:",
-		base + "scaling: {mode: per-node, change_interval: 1s}\n":                "change_interval",
-		base + "scaling: {mode: per-node, kubernetes: {server: \"http://x\"}}\n": "kubernetes.server",
-		base + "scaling: {mode: per-node, statefulset: egress}\naccounts: {cluster: c, instance_prefix: other, tls: {cert_file: a, key_file: b, ca_file: c}, servers: [{upstream: vpn-1, agent: \"https://a:1\"}]}\n": "must match",
-		base + "scaling: {mode: per-node, bogus: 1}\n": "bogus",
+		base + "expected_instances: 0\n":                                          "expected_instances",
+		base + "expected_instances: 2\nscaling: {mode: fixed, count: 3}\n":        "contradicts scaling.count",
+		base + "expected_instances: 3\nscaling: {mode: daemonset}\n":              "contradicts scaling.mode daemonset",
+		base + "scaling: {mode: daemonset, count: 2}\n":                           "count: only for fixed mode",
+		base + "scaling: {mode: fixed}\n":                                         "count: required",
+		base + "scaling: {mode: fixed, count: 2, node_selector: {a: b}}\n":        "node_selector: only",
+		base + "scaling: {mode: fixed, count: 3, min: 3, max: 2}\n":               "max:",
+		base + "scaling: {mode: fixed, count: 5, max: 4}\n":                       "is greater than max",
+		base + "scaling: {mode: auto}\n":                                          "mode:",
+		base + "scaling: {mode: daemonset, change_interval: 1s}\n":                "change_interval",
+		base + "scaling: {mode: daemonset, kubernetes: {server: \"http://x\"}}\n": "kubernetes.server",
+		base + "scaling: {mode: daemonset, statefulset: egress}\naccounts: {cluster: c, instance_prefix: other, tls: {cert_file: a, key_file: b, ca_file: c}, servers: [{upstream: vpn-1, agent: \"https://a:1\"}]}\n": "must match",
+		base + "scaling: {mode: daemonset, bogus: 1}\n": "bogus",
+		// per-node was removed in 1.9.0: refused, pointing to daemonset.
+		base + "scaling: {mode: per-node}\n": "per-node was removed in 1.9.0: set scaling.mode: daemonset",
 	}
 	for s, want := range bad {
 		_, err := ParseConfig([]byte(s))

@@ -225,6 +225,20 @@ type ClientLimits struct {
 	// ServerSlots — the slots of every client now.
 	ServerMaxSlots int `json:"server_max_slots"`
 	ServerSlots    int `json:"server_slots"`
+	// How the caller's own client entry identifies it, as registered
+	// (`bannin client add -uri/-cn/-key`): URI — clients[].uri, CN —
+	// clients[].cn, Keys — clients[].public_key_sha256. A controller repeats
+	// exactly these in an -update command, so that the identification the
+	// administrator chose is kept. All empty from an agent older than 1.9.0.
+	URI  string   `json:"uri,omitempty"`
+	CN   string   `json:"cn,omitempty"`
+	Keys []string `json:"public_key_sha256,omitempty"`
+}
+
+// Identified reports whether the agent told how the client is identified
+// (an agent of 1.9.0 or later).
+func (l *ClientLimits) Identified() bool {
+	return l != nil && (l.URI != "" || l.CN != "" || len(l.Keys) > 0)
 }
 
 // PutResponse is the response of PUT.

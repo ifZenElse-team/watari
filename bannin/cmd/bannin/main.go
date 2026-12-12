@@ -12,7 +12,9 @@
 //	bannin token create  [-config F] -cluster C -source CIDR [-name N] [-max-slots N] [-ttl D]
 //	bannin token list    [-config F] [-json]
 //	bannin token revoke  [-config F] ID
-//	bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg A] [-force]
+//	bannin rejected  [-config F] [-json]
+//	bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg A] [-client-ca F] [-force]
+//	bannin keygen    -client-ca F [-force]
 //	bannin fingerprint FILE…
 //	bannin version
 //
@@ -51,6 +53,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 	"github.com/ifZenElse-team/watari/bannin/internal/tokens"
 	"github.com/ifZenElse-team/watari/bannin/internal/version"
@@ -113,7 +116,7 @@ func flagArgs(cmd string, args []string) []string {
 
 func usesConfig(cmd string) bool {
 	switch cmd {
-	case "serve", "check", "egress", "list", "reconcile", "delete", "client", "token":
+	case "serve", "check", "egress", "list", "reconcile", "delete", "client", "token", "rejected":
 		return true
 	}
 	return false
@@ -188,6 +191,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return c.client(rest)
 	case "token":
 		return c.token(rest)
+	case "rejected":
+		return c.rejected(rest)
 	case "keygen":
 		return c.keygen(rest)
 	case "fingerprint":
@@ -367,6 +372,12 @@ func (c *cli) serve(args []string) int {
 		e.log.Error("certificates", "error", err.Error())
 		return 1
 	}
+	// The recently refused source addresses, for `bannin rejected` and
+	// `bannin client add` without -source: the state directory is fixed for
+	// the life of the service (a change of state.dir needs a restart).
+	srv.RecordRejected(rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
+		e.log.Warn("list of rejected source addresses not written", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
+	}))
 	ln, err := srv.Listen()
 	if err != nil {
 		e.log.Error("API port", "error", err.Error())
@@ -500,6 +511,13 @@ func (c *cli) check(args []string) int {
 			}
 			if !hasServerAuth(cert.Leaf) {
 				bad(i18n.M("check.cert_no_server_auth"))
+			}
+			// tls.mode says how the agent verifies its clients; how a
+			// controller verifies the agent depends on this certificate.
+			if selfSigned(cert.Leaf) {
+				ok(i18n.M("check.cert_self_signed", "pin", client.PinOf(cert.Leaf)))
+			} else {
+				ok(i18n.M("check.cert_ca_issued", "issuer", cert.Leaf.Issuer.String()))
 			}
 		}
 		// The agent key fingerprint — the controller pins it in pinned mode.
@@ -880,12 +898,24 @@ func (c *cli) keygen(args []string) int {
 	force := fs.Bool("force", false, i18n.T(c.lang, "flag.force"))
 	var hosts multiFlag
 	fs.Var(&hosts, "host", i18n.T(c.lang, "flag.host"))
+	clientCA := fs.String("client-ca", "", i18n.T(c.lang, "flag.client_ca"))
 	if fs.Parse(args) != nil {
 		return 2
 	}
-	if *certFile == "" || *keyFile == "" || fs.NArg() != 0 {
+	if *clientCA != "" && *certFile == "" && *keyFile == "" && fs.NArg() == 0 && !*forClient {
+		// Only the client CA (installed later, or a new CA).
+		return c.installClientCA(*clientCA, defaultTLSDir, *force)
+	}
+	if *certFile == "" || *keyFile == "" || fs.NArg() != 0 || (*clientCA != "" && *forClient) {
 		c.say(c.stderr, "keygen.need_files")
 		return 2
+	}
+	if *clientCA != "" {
+		// The CA first: a file that is not a CA certificate stops the
+		// command before a key pair is written.
+		if code := c.installClientCA(*clientCA, filepath.Dir(*certFile), *force); code != 0 {
+			return code
+		}
 	}
 	o := client.KeygenOptions{Name: *name, Algorithm: *alg, Usage: client.UsageServer, Hosts: hosts}
 	if *forClient {

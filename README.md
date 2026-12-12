@@ -141,10 +141,14 @@ The whole path from nothing to a working proxy. What it assumes:
 
    The agent then accepts that address for this key, and the common
    `allowed_sources` can stay empty. Until then the object says what is
-   missing: `VERDICT critical` with the reason `NotRegisteredAtAgent` (the
-   agent does not know the key) or `AgentSourceNotAdmitted` (it closes
-   connections from the cluster's address), with this command in
-   `status.message` and in `kubectl describe egress`.
+   missing: the reason `AwaitingRegistration` (`VERDICT unknown`, not a
+   failure: a Normal event, no alert), with this command in
+   `status.message` and in `kubectl describe egress`; `bannin rejected` on
+   the server lists the address it refused. An agent that no longer lets
+   in a cluster that held slots there is a failure: `VERDICT critical`
+   with `NotRegisteredAtAgent` (the agent does not know the key) or
+   `AgentSourceNotAdmitted` (it closes connections from the cluster's
+   address).
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create

@@ -141,10 +141,14 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    Агент будет принимать этот адрес для этого ключа, общий
    `allowed_sources` может остаться пустым. До регистрации объект говорит,
-   чего не хватает: `VERDICT critical` с причиной `NotRegisteredAtAgent`
-   (агент не знает ключ) или `AgentSourceNotAdmitted` (агент закрывает
-   соединения с адреса кластера), и эта команда — в `status.message` и в
-   `kubectl describe egress`.
+   чего не хватает: причина `AwaitingRegistration` (`VERDICT unknown`, это
+   не сбой: событие Normal, без тревоги), и эта команда — в
+   `status.message` и в `kubectl describe egress`; `bannin rejected` на
+   сервере покажет отклонённый адрес. Агент, который перестал пускать
+   кластер, у которого там уже были места, — это сбой: `VERDICT critical`
+   с причиной `NotRegisteredAtAgent` (агент не знает ключ) или
+   `AgentSourceNotAdmitted` (агент закрывает соединения с адреса
+   кластера).
 
    Вместо того чтобы нести отпечаток на сервер, администратор сервера
    может выпустить одноразовый токен регистрации (`bannin token create

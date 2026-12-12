@@ -52,12 +52,6 @@
    "node_maintenance",
    "OnDelete"
   ],
-  "fleet-per-node-deprecated": [
-   "Предупреждение о настройке",
-   "per-node устарел",
-   "scaling_mode_deprecated",
-   "устарел: переведите на daemonset"
-  ],
   "fleet-rollout-promoting": [
    "продвижение",
    "обновлено 2 из 3",
@@ -178,10 +172,6 @@
    "подключения egress-3 сняты с vpn-1, vpn-2, vpn-3",
    "planned_change"
   ],
-  "planned-pernode": [
-   "нода node-c на обслуживании",
-   "инициатор: нода"
-  ],
   "planned-up": [
    "запускается",
    "s-info",
@@ -198,25 +188,13 @@
    "dry_run",
    "scaling_pending"
   ],
-  "scaling-pernode": [
-   "per-node — по копии на подходящую ноду",
-   "master-1",
-   "не подходит",
-   "control-plane:NoSchedule",
-   "cordon (unschedulable)",
-   "node-d",
-   "идёт выдержка",
-   "перестановка без пользы",
-   "no_gain",
-   "href=\"#i-egress-1\""
-  ],
   "scaling-rollout": [
    "идёт выкатка",
-   "обновлено 1 из 3 (partition 2)",
+   "обновлено 1 из 3",
    "увеличить 3 → 4",
    "идёт выкатка версии",
    "egress-7c9a1e2f5",
-   "partition 2"
+   "число копий не меняю до её окончания"
   ],
   "unknown": [
    "UNKNOWN",

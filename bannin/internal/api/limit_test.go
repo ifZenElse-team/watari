@@ -44,6 +44,10 @@ func TestClientSlotLimitHTTP(t *testing.T) {
 		l.MaxSlots != 2 || l.Slots != 2 || l.ServerMaxSlots < 2 || l.ServerSlots != 2 {
 		t.Fatalf("limits: %+v", list.Limits)
 	}
+	// how the client is identified, as registered (since 1.9.0)
+	if l := list.Limits; l.URI != ctlURI || l.CN != "" || len(l.Keys) != 0 || !l.Identified() {
+		t.Fatalf("limits identification: %+v", list.Limits)
+	}
 	if r, err := c.Put(ctx, slot("demo/egress-0"), client.PutRequest{PublicKey: k0}); err != nil || r.Result != client.ResultUnchanged {
 		t.Fatalf("an existing slot at the limit: %v", err)
 	}

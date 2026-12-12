@@ -1,4 +1,35 @@
 ---
+# Source: watari/templates/extras.yaml
+# Ingress only: the service port (metrics and the kubelet probes) from
+# networkPolicy.metricsFrom (empty: from everyone), nothing else. Egress is
+# deliberately not restricted: the operator must reach the API server, and
+# whether a NetworkPolicy sees the kubernetes Service address (443) or the
+# endpoint behind it (often a host-network address on port 6443) depends on
+# the CNI (Cilium does not match the API server by ipBlock at all), so an
+# egress rule that is right everywhere cannot be written here
+# (docs/operator.md, "The operator NetworkPolicy").
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: watari-operator
+  namespace: watari-system
+  labels:
+    app.kubernetes.io/name: watari-operator
+    app.kubernetes.io/instance: watari
+    app.kubernetes.io/part-of: watari
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "dev"
+    helm.sh/chart: watari-0.0.0-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: watari-operator
+      app.kubernetes.io/instance: watari
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: 9090, protocol: TCP}
+---
 # Source: watari/templates/deployment.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget

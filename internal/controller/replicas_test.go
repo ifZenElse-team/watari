@@ -28,8 +28,11 @@ import (
 // pair — leader a (10.0.0.1) and follower b (10.0.0.2); both serve their
 // endpoints and see each other at the addresses from replicas.dns.
 type pair struct {
-	a, b    *testCtl
-	aOld    atomic.Bool // a answers 404 on /v1/replica (an older version)
+	a, b *testCtl
+	aOld atomic.Bool // a answers 404 on /v1/replica (an older version)
+	// aEdit, when set, rewrites a's /v1/replica answer (decoded as generic
+	// JSON): what a leader of an older version would send.
+	aEdit   atomic.Pointer[func(map[string]any)]
 	aSrv    *httptest.Server
 	bSrv    *httptest.Server
 	resolve *fakeResolver
@@ -63,6 +66,18 @@ func newPair(t *testing.T, cfgA, cfgB string, base Options) *pair {
 	p.aSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if p.aOld.Load() && r.URL.Path == replicaPath {
 			http.NotFound(w, r)
+			return
+		}
+		if edit := p.aEdit.Load(); edit != nil && r.URL.Path == replicaPath {
+			rec := httptest.NewRecorder()
+			ah.ServeHTTP(rec, r)
+			var m map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			(*edit)(m)
+			writeJSON(w, http.StatusOK, m)
 			return
 		}
 		ah.ServeHTTP(w, r)

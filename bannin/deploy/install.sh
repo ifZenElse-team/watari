@@ -334,16 +334,23 @@ fi
 
 if [ ! -f /etc/bannin/config.yaml ]; then
   cat <<EOF
-No config yet: the service is not started. Next (README, "Quick start"):
+No config yet: the service is not started. First choose how the agent verifies the cluster:
+  - pinned (no CA): the controller key fingerprint — README, "Quick start (pinned keys, no CA)";
+  - a client certificate from your CA (cert-manager, Vault; recommended when the cluster has one):
+    README, "Quick start: client certificate from a CA" — the same steps, with -client-ca FILE
+    in step 1 and tls.mode: ca in the config.
+Next (README, "Quick start"):
   1. the agent key (prints the agent fingerprint; the key becomes root:bannin 0640):
      bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name NAME -host HOST
+     (client certificate from a CA: add -client-ca /path/to/client-ca.crt)
   2. the config, readable by the service (no clients needed yet; Russian comments: config.example.ru.yaml):
      install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
      then set server.name and server.endpoint (the README gives two sed lines); it starts with read_only: true
   3. bannin egress     (the entry of this server for spec.servers of the Egress object)
   4. runuser -u bannin -- bannin check
   5. systemctl enable --now bannin
-  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -max-slots S -source CIDR (or bannin token create)
+  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -max-slots S -source CIDR (or bannin token create);
+     client certificate from a CA: -uri URI-SAN instead of -key; bannin rejected shows the address the cluster connects from
 EOF
   exit 0
 fi

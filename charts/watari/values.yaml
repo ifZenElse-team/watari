@@ -96,8 +96,8 @@ controllerNodeAccess: true
 # AppArmor profile or Windows hostProcess (Reconciled=False, InvalidSpec).
 # true lifts that refusal for every object of this operator: such contexts
 # are applied as written, and write access to Egress becomes node-level
-# access. The admission policies (admissionPolicy.enabled) still deny
-# privileged instance pods. Environment WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT.
+# access; the admission policies (admissionPolicy) then leave out their
+# security context rules too. Environment WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT.
 # See docs/operator.md, "Who may create and change Egress objects".
 allowUnsafeSecurityContext: false
 
@@ -213,24 +213,39 @@ metrics:
       promotion: warning
       leader: critical
 
-# NetworkPolicy of the operator pods: ingress only to the service port (metrics, probes).
+# NetworkPolicy of the operator pods: ingress only to the service port
+# (metrics, probes); egress is not restricted (the API server address a
+# policy sees differs between CNIs). Without a CNI that enforces
+# NetworkPolicy it has no effect. false: no NetworkPolicy.
 networkPolicy:
-  enabled: false
+  enabled: true
   # Who may read the metrics (NetworkPolicyPeer); empty: everyone.
   metricsFrom: []
 
 # ValidatingAdmissionPolicies (Kubernetes >= 1.30), docs/operator.md,
-# "Permissions and threat model". Off by default: the chart changes nothing in
-# the cluster beyond its own objects.
+# "Admission policies". They limit what the operator's and the controllers'
+# ServiceAccounts may write (what RBAC cannot express), against a stolen
+# token:
 #   - the controller may create and change only the instances' DaemonSet (with
 #     the owner annotation and the set label);
-#   - the operator may create, change and delete only objects with its label
-#     and an Egress owner, not in deniedNamespaces (with namespaceLabel: only
-#     in labelled namespaces), with no host access or privileged containers in
-#     pod templates, Secrets of the tls/Opaque types only, RoleBindings of a
-#     controller to the controller role only.
+#   - the operator may create, change and delete only objects with an Egress
+#     owner (and its label, except on Services), not in deniedNamespaces
+#     (with namespaceLabel: only in labelled namespaces), with no host access
+#     or privileged containers in pod templates, Secrets of the tls/Opaque
+#     types only, RoleBindings of a controller to the controller role only.
+# They are cluster-wide objects: an install with namespace rights only
+# (watch.mode: own) sets enabled: false. Another policy engine that does the
+# same: enabled: false.
 admissionPolicy:
-  enabled: false
+  enabled: true
+  # What a violation does (ValidatingAdmissionPolicyBinding
+  # validationActions): Warn - the request passes, the client gets a warning
+  # (the operator logs it: "Kubernetes API warning"); Audit - an annotation in
+  # the audit log; Deny - the request is refused. [Deny] enforces the
+  # policies: recommended once the operator log has shown no warning; the
+  # default only reports, so that no rule can stop the reconciliation of a
+  # running egress. Deny and Warn exclude each other.
+  validationActions: [Warn, Audit]
   # The operator may not create, change or delete anything here.
   deniedNamespaces: [kube-system, kube-public, kube-node-lease]
   # "key=value": the operator may act only in namespaces with this label

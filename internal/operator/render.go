@@ -49,7 +49,10 @@ type renderInput struct {
 	promote          string
 	promoteAnnotated bool
 	decommission     bool
-	serviceAccount   string // ServiceAccount of the controller pods
+	// leaving are the servers removed from spec.servers whose slots the
+	// controller releases (status.peers.leaving, leaving.go).
+	leaving        []v1.PeersLeaving
+	serviceAccount string // ServiceAccount of the controller pods
 	// appliedCluster is the peers cluster of the controller config once it has
 	// been applied ("": not applied in this reconciliation).
 	appliedCluster string
@@ -386,7 +389,7 @@ func controllerConfig(in *renderInput) (string, error) {
 		}
 		cfg["alert"] = a
 	}
-	if in.managed() {
+	if in.peersOn() {
 		p := s.Peers
 		if p == nil { // the operator always sets it (withDefaults); the parser below rejects the empty cluster
 			p = &v1.PeersSpec{}
@@ -410,9 +413,13 @@ func controllerConfig(in *renderInput) (string, error) {
 			if sv.Agent.JoinTokenSecretRef != nil {
 				srv["join_token_file"] = ctlPeersJoinDir + "/" + sv.Name
 			}
-			// On deletion the controller waits for an agent that does not
-			// answer only where slots of the cluster were seen.
-			if in.decommission && in.eg.Status != nil && in.eg.Status.Peers != nil && slices.Contains(in.eg.Status.Peers.SlotsHeldAt, sv.Name) {
+			// Where slots of the cluster were seen (status.peers.slotsHeldAt):
+			// on deletion the controller waits only for such an agent that
+			// does not answer; while the object works, a refusal there is a
+			// lost registration, and at any other agent one not made yet
+			// (awaiting_registration). Written once, when the first slot is
+			// seen: the status is the memory across controller restarts.
+			if in.eg.Status != nil && in.eg.Status.Peers != nil && slices.Contains(in.eg.Status.Peers.SlotsHeldAt, sv.Name) {
 				srv["held"] = true
 			}
 			servers = append(servers, srv)
@@ -426,6 +433,9 @@ func controllerConfig(in *renderInput) (string, error) {
 		}
 		if in.decommission {
 			acc["decommission"] = true
+		}
+		if l := in.leavingConfig(); len(l) > 0 {
+			acc["leaving"] = l
 		}
 		cfg["accounts"] = acc
 	}
@@ -738,7 +748,7 @@ func deployment(in *renderInput) desired {
 	maps.Copy(labels, in.controllerSelector)
 	mounts := []obj{{"name": "config", "mountPath": ctlConfDir, "readOnly": true}}
 	vols := []obj{{"name": "config", "configMap": obj{"name": in.controllerCM()}}}
-	if in.managed() && in.clientSecret != "" {
+	if in.peersOn() && in.clientSecret != "" {
 		mounts = append(mounts, obj{"name": "peers-tls", "mountPath": ctlPeersTLSDir, "readOnly": true})
 		vols = append(vols, secretVolume("peers-tls", in.clientSecret, []obj{{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}}))
 		if ca := s.Peers.CASecretRef; ca != nil {

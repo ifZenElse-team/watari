@@ -142,6 +142,7 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 					"error", shortText(l, cmp.Or(u.lastErrSummary, u.LastError))))
 			}
 			b.WriteString("\n")
+			writeConnStats(&b, l, u.ConnStats)
 		}
 	}
 	shown := writeServers(&b, r, l)

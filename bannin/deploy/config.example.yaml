@@ -60,6 +60,11 @@ tls:                            # files are re-read live when replaced
   mode: pinned                  # required: pinned (no CA) | ca | mixed (both — during a migration)
   cert_file: /etc/bannin/tls/agent.crt
   key_file: /etc/bannin/tls/agent.key   # secret: root:bannin 0640
+  # Client certificate from a CA (the recommended setup, README "Quick start: client
+  # certificate from a CA"): the agent keeps the key above (pinned by the cluster) and
+  # verifies the controller by your CA. Install the CA with bannin keygen … -client-ca FILE,
+  # then set mode: ca and uncomment the next line (the README gives the sed line).
+  # client_ca_file: /etc/bannin/tls/client-ca.crt   # CA of the controller certificates (ca and mixed modes)
 
 # Allowed clients and the clusters whose slots they manage. A client cannot
 # touch slots of another cluster (403 forbidden_cluster). A cluster belongs

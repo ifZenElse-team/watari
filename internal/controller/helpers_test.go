@@ -37,6 +37,9 @@ type fakeInstance struct {
 	// patch, if set, edits the JSON answer before it is sent (fields the
 	// instance type does not have yet, e.g. X_code / X_params).
 	patch func(m map[string]any)
+	// other, if set, answers the paths other than /status (nil: 404, as
+	// an instance without such an endpoint).
+	other http.HandlerFunc
 }
 
 func newFake(t *testing.T, name, version string, ups map[string]bool) *fakeInstance {
@@ -49,6 +52,13 @@ func newFake(t *testing.T, name, version string, ups map[string]bool) *fakeInsta
 	f.setUpstreams(ups)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/status" {
+			f.mu.Lock()
+			other := f.other
+			f.mu.Unlock()
+			if other != nil {
+				other(w, r)
+				return
+			}
 			http.NotFound(w, r)
 			return
 		}

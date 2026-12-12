@@ -526,6 +526,10 @@ no new secrets in the instance pod:
 - a slot address, obfuscation or keepalive from a spoofed sender is only a
   denial of service for this upstream (the upstream stops being healthy; the
   probe shows it, the other upstreams work);
+- `PUT /v1/tunnels/{upstream}/awaiting` from a spoofed sender can only hold
+  back the waiting notification of that upstream (for at most an hour per
+  request); the tunnel, the state and `/status` are not touched, and the
+  wait still shows in `managed.state` and the controller's report;
 - the far-side DNS from the parameters is applied **only if `tunnels.dns` is
   not set**. With it set, substituting DNS does not work. Without it, whoever
   reaches the service port can read the instance's `/status` (public key,
@@ -779,6 +783,25 @@ not expire in this case: it is replaced by the procedure in the bannin README (`
 ("Key replacement": the new fingerprint at all agents → a new Secret → remove
 the old one).
 
+#### The recommended setup, step by step
+
+- **Agent** (bannin README, "Quick start: client certificate from a CA"):
+  `bannin keygen … -client-ca client-ca.crt` makes the agent pair and installs
+  the CA of the controller certificates; the shipped example config switches to
+  `tls.mode: ca` with one `sed` line; `bannin egress` prints `agent.pins`
+  whenever the agent certificate is self-signed, whatever `tls.mode` is.
+- **Cluster** ([operator](operator.md#client-certificate-from-a-ca),
+  "Client certificate from a CA"): the client certificate from the CA in a
+  `kubernetes.io/tls` Secret named by `spec.peers.clientSecretName` (for
+  example from cert-manager, `uris: [spiffe://…]`, `duration: 24h`), and
+  `servers[].agent.pins` from `bannin egress` (no `peers.caSecretRef`).
+- **Registration** by the identity of the certificate, not its key:
+  `bannin client add -name C -uri <URI SAN> -cluster C -max-slots N -source <address>`
+  (`-cn` for a certificate without a URI SAN); the address the cluster
+  connects from is listed by `bannin rejected` on the server. A reissued
+  certificate then needs no new registration; one registered with `-key`
+  would stop working at the next reissue.
+
 #### Replacing the agent key
 
 The order is "add the new fingerprint at the controller → replace the key on
@@ -835,6 +858,21 @@ the background (at once, without waiting for `reload.interval`). Errors are
 The `X-Watari-Controller` header (the controller replica's name) is for
 reference only, it goes to `managed.params_from` and the log.
 
+`PUT /v1/tunnels/{upstream}/awaiting` (since 1.9.0): the controller says the
+cluster awaits its registration at the upstream's agent (the
+`awaiting_registration` note: an agent at which the cluster has never held
+a slot refuses it). Body `{"public_key": "<the instance's current key>",
+"for_seconds": <n>}` (at most an hour); answer `200 {"result": "accepted"}`,
+errors as above (`key_mismatch` for another key). The leader sends it to the
+waiting instances of that server at every attempt at the agent, for the time
+until the next attempt plus a margin. While the word holds the instance
+sends no waiting notification (`managed.alert_after`), and it counts the
+wait from the last word: once the registration is made and the controller
+stops saying it, a wait that still lasts `managed.alert_after` is notified
+as usual. An instance older than 1.9.0 has no such endpoint (404): the
+controller asks it once (per instance and version) and it notifies the wait
+as before.
+
 ### Instance `/status`: new fields
 
 | Field | What |
@@ -842,7 +880,7 @@ reference only, it goes to `managed.params_from` and the log.
 | `upstreams[].key_source` | `file` or `managed` |
 | `upstreams[].config_file` | `""` for `managed` |
 | `upstreams[].server.source` | for `managed` — `managed` (address from the agent's parameters) or `config` (`upstreams[].endpoint`) |
-| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`. `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
+| `upstreams[].managed` | only for `managed`: `public_key`, `key_created_at`, `key_restored` (taken from the state directory), `state` (`waiting` / `ready` / `rejected`), `state_text`, `waiting_since`, `slot`, `address`, `server_name`, `server_endpoint`, `server_fingerprint`, `server_dns` (the far-side DNS of the applied parameters, a list; used by the tunnel only when `tunnels.dns` is not set), `params_received_at`, `params_confirmed_at` (the last delivery, including identical ones), `params_from`, `last_rejected_at`, `last_rejected_error` (the full text; multiple validation errors are separated by line breaks, by parameter name), `state_dir`, `persisted`, `persist_error`, `awaiting_registration_until` (since 1.9.0; while the controller says the cluster awaits its registration at the agent: no waiting notification until then). `state_text`, the upstream's `problem` and the waiting notification contain only the first rejection error and "… and N more". The texts `state_text`, `last_rejected_error` and `persist_error` come with `*_code` and `*_params` next to them (see [The GET /status contract](#the-get-status-contract-schema_version-3)) |
 
 Instance metrics: `watari_managed_params_total{upstream,result=applied|unchanged|rejected|stale}`,
 `watari_managed_waiting{upstream}` (1 — waiting for parameters). Notification:
@@ -1065,6 +1103,144 @@ were removed, see [Controller configuration](#controller-configuration)).
   are no client connections left, and exiting the process closes the devices
   (closing a device at the last moment gives nothing and only added risk).
 
+## Connection statistics per server
+
+When a request through the proxy goes wrong *behind* the proxy (the
+destination resets the connection, closes it before answering, answers after
+many seconds), the tunnel stays healthy and the instance logs the connection
+as established (`result: ok`): nothing in the verdict changes. The connection
+statistics answer the question these cases leave open — **is it us, the VPN
+server, or the far side** — with counters and fixed-bucket histograms only:
+no per-connection history is kept anywhere.
+
+**What the instance measures**, per upstream (server):
+
+- connections established through the tunnel (`established`, the same number
+  as `connections_total`) and the time to establish one: far-side name
+  resolution and the TCP handshake with the destination through the tunnel
+  (`connect_seconds`; successful connections);
+- the time to the first byte from the destination: from the client's first
+  bytes, or from the connection when the destination speaks first
+  (`first_byte_seconds`);
+- for plain HTTP requests (not CONNECT), the time from the request written to
+  the first byte of the response (`response_header_seconds`);
+- established connections that ended abnormally, by cause (`abnormal`):
+
+| Cause | What it means |
+|---|---|
+| `reset` | the destination side reset the connection (RST; a write into a connection it had closed) |
+| `timeout` | the TCP stack gave up (retransmission or keepalive), not the proxy's idle timeout |
+| `no_data` | the connection ended without a single byte from the destination although the client had sent data: EOF before any payload (a TLS handshake the destination cut), a client that gave up waiting, the idle timeout before an answer |
+| `idle_timeout` | closed by `proxy.idle_timeout` after data had come from the destination |
+
+  Only what can be known is counted: the end of a stream that carried data
+  both ways (an EOF in mid-stream) cannot be told from a normal close and is
+  not counted. Connections the instance closes itself (a tunnel being closed
+  or replaced, stalled connections of an unhealthy tunnel) are not counted
+  here either. One connection has at most one cause, in the order of the
+  table.
+
+The buckets are fixed: 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30 s and above. The
+cost is a few atomic operations per read and write of a connection and about
+40 counters per upstream; nothing is allocated per connection.
+
+The instance's `/status` has them in `upstreams[].conn_stats` (counters since
+the instance started):
+
+```json
+"conn_stats": {
+  "established": 1834,
+  "abnormal": {"reset": 1, "timeout": 0, "no_data": 3, "idle_timeout": 12},
+  "connect_seconds": {"buckets": [0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30],
+                      "counts": [1520, 280, 30, 4, 0, 0, 0, 0, 0, 0], "count": 1834, "sum_seconds": 171.2},
+  "first_byte_seconds": {"…": "the same shape"},
+  "response_header_seconds": {"…": "the same shape"}
+}
+```
+
+`counts` are per bucket, not cumulative; the last one (one more than
+`buckets`) counts those above the last bound. Metrics:
+`watari_upstream_connections_abnormal_total{upstream,cause}`,
+`watari_upstream_connect_duration_seconds{upstream}`,
+`watari_upstream_first_byte_seconds{upstream}`,
+`watari_upstream_response_header_seconds{upstream}` (histograms; established
+connections are `watari_upstream_connections_total`). The per-connection log
+line gets `connect_ms` and `first_byte_ms` (CONNECT and SOCKS5),
+`response_header_ms` (plain HTTP) and `end` (the cause, only for an abnormal
+end); `duration_ms`, `bytes_up` and `bytes_down` stay as they were.
+
+**What the controller makes of them.** It subtracts consecutive answers of
+each instance into one-minute slots (an hour per instance × server, two hours
+per server); an instance that restarted contributes what it counted since the
+restart, and one seen for the first time that started before the controller
+is a baseline, not a burst. In its `/status`:
+
+- `upstreams[].conn_stats` — the server over its instances: `total` (the sum
+  of the instances' counters since they started), `last_5m`, `last_60m`
+  (windows, with `since`: the start of the window's data, later than the
+  window's start after a controller restart), `instances` (whose numbers are
+  included), `instances_without_data` (reachable instances older than 1.9.0
+  that do not report them), `stands_out` (below);
+- `tunnels[].conn_stats` — the same for one instance × server (without the
+  instance lists);
+- `matrix[instance][upstream].conn` — the last hour in brief: `established`,
+  `abnormal`, `slow_first_byte`, `first_byte_p95_seconds`.
+
+Each counter block has `established`, `abnormal`, `abnormal_by_cause`,
+`abnormal_ratio`, `slow_first_byte` (first byte later than 8 s),
+`slow_ratio` (of the connections that got a first byte),
+`connect_p50_seconds`, `connect_p95_seconds`, `first_byte_p50_seconds`,
+`first_byte_p95_seconds`, `response_header_p95_seconds`, `response_headers`,
+`slow_response_headers`. The estimates come from the buckets (linear within a
+bucket; 30 means "30 s or more"); ratios and estimates are `null` without
+observations. **No data is `null`, never zeros**: an instance of 1.8.0 has
+`conn_stats: null` in its tunnels and is listed in `instances_without_data`;
+a server none of whose instances report them has `conn_stats: null`.
+
+Controller metrics (counters since the controller first saw the pair, so
+they only grow whatever the instances' restarts; a pair not seen for an hour
+disappears): `watari_controller_tunnel_connections_established_total{instance,upstream}`,
+`watari_controller_tunnel_connections_abnormal_total{instance,upstream,cause}`,
+`watari_controller_tunnel_connect_duration_seconds{instance,upstream}`,
+`watari_controller_tunnel_first_byte_seconds{instance,upstream}`,
+`watari_controller_tunnel_response_header_seconds{instance,upstream}`
+(histograms), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
+
+**The note `server_stands_out`** (severity `note`: it never changes the
+verdict, the alert or the rollout). Over the last hour a server stands out
+
+- by abnormal ends (`kind: abnormal`) — at least 2% of its established
+  connections ended abnormally, at least 5 of them, and at least 3 times the
+  baseline;
+- by slowness (`kind: slow`) — the 95th percentile of its time to the first
+  byte is at least 2 s and at least 3 times the baseline (with at least 50
+  first bytes),
+
+when it had at least 50 connections in the hour. The baseline is the median
+of the other servers with at least 50 connections (`basis: others`); with no
+such other server, the server's own previous hour with at least 50
+connections (`basis: previous_hour`); otherwise nothing is said. The text
+names the server, its value and the baseline; `upstreams[].conn_stats.stands_out`
+has `kind`, `basis`, `value`, `baseline`, `text`.
+
+**How to read them: is it us, the VPN server, or the far side.**
+
+- One server stands out and the others do not: the path through that VPN
+  server (the server itself, its provider, its exit's reputation with the
+  destinations). Compare the same server across instances in the matrix: the
+  same picture on every instance points at the server; one instance only
+  points at that instance (its node, its tunnel).
+- All servers show the same causes at the same rate: the destinations or the
+  clients, not the tunnels. `no_data` with slow first bytes on every server is
+  usually a destination that is slow or refuses the exit addresses;
+  `idle_timeout` on every server is usually long-lived client connections.
+- `connect_seconds` slow but `first_byte_seconds` normal: the tunnel or the
+  far-side DNS (the connection is set up through the tunnel); the reverse —
+  the destination is slow to answer.
+- A single `reset` or `no_data` in hours on a busy server is noise; the log
+  line of that connection (`end`, `first_byte_ms`, `upstream`, `dest`) tells
+  which destination it was.
+
 ## Service port
 
 | Path | What |
@@ -1074,6 +1250,7 @@ were removed, see [Controller configuration](#controller-configuration)).
 | `/status` | JSON: instance, readiness, policy, for each upstream — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, tunnel and payload bytes, connections (active, total, failed), probes, server and exit; the last reload; notifications (configured and active store, queue); node. No secrets (below). Texts in the language of `?lang=` / `Accept-Language`, otherwise the instance language |
 | `/metrics` | metrics in Prometheus format; also served on the metrics port (below) |
 | `PUT /v1/tunnels/{upstream}` | parameters of a managed upstream from the controller (see [Managed connections](#managed-connections)) |
+| `PUT /v1/tunnels/{upstream}/awaiting` | the controller's word that the cluster awaits its registration at the agent: no waiting notification meanwhile (since 1.9.0) |
 
 **Metrics port** (`listen.metrics`, off by default). The service port has no
 authentication and accepts tunnel parameters, so in a cluster it is open
@@ -1212,6 +1389,7 @@ The fields of the previous version are unchanged (`instance`, `version`,
 | `reload.sources` | object | reload breakdown by source: `config`, `tunnel` — each with `ok`, `last_at`, `last_error`. `reload.ok` — both are ok, `reload.last_error` — errors of failing sources prefixed with `config:` / `tunnel:` |
 | `upstreams[].tunnel_starts_ok`, `tunnel_starts_failed`, `key_checks_failed` | number | tunnel bring-ups by outcome; `key_checks_failed` — a new key rejected by the check without bring-up (the previous one is working) |
 | `upstreams[].stalled_connections_closed` | number | connections of an unhealthy tunnel closed after no incoming data for longer than `health.timeout` |
+| `upstreams[].conn_stats` | object | connection statistics since start (1.9.0): `established`, `abnormal` by cause, histograms `connect_seconds`, `first_byte_seconds`, `response_header_seconds` (see [Connection statistics per server](#connection-statistics-per-server)) |
 | `upstreams[].destination_refused`, `destination_not_found` | number | destination failures while the tunnel is alive (RST, no such name); not included in `connections_failed` |
 | `upstreams[].exit` | object | the exit: `ip`, `country`, `colo`, `detected_at`, `age_seconds`, `stale`, `country_mismatch`, `error`, `error_at`, `previous_ip`, `changed_at`, `detections_ok`, `detections_failed` (meaning — see [Exit detection](#exit-detection)) |
 | `X_code`, `X_params` next to a text `X` | string, object | for the texts `upstreams[].problem`, `upstreams[].last_error`, `server.resolve_error`, `exit.error`, `managed.state_text`, `managed.last_rejected_error`, `managed.persist_error`, `reload.last_error`, `reload.sources.*.last_error`: the message key and its parameters (omitted when empty). They are emitted next to the text so that the controller renders the text in its own reader's language instead of relaying the instance's language; a reader that does not know the code (or an older reader that ignores these fields) shows the text as received. Low-level errors (network, file system) have no code |
@@ -1232,6 +1410,9 @@ Metrics:
   `watari_upstream_destination_failures_total{reason=refused|not_found}`, `watari_upstream_probes_total{result}`,
   `watari_upstream_tunnel_starts_total{result=ok|error|check_error}`,
   `watari_upstream_stalled_connections_closed_total`,
+  `watari_upstream_connections_abnormal_total{cause}`, `watari_upstream_connect_duration_seconds`,
+  `watari_upstream_first_byte_seconds`, `watari_upstream_response_header_seconds` (histograms, see
+  [Connection statistics per server](#connection-statistics-per-server)),
   `watari_upstreams_healthy`, `watari_dial_retries_total`;
 - server and exit: `watari_upstream_endpoint_resolves_total{result=ok|error}`,
   `watari_upstream_endpoint_resolve_error` (1 — the last resolution failed),
@@ -1276,6 +1457,11 @@ language (`language`, see [Configuration](#configuration)). Events:
 - an upstream recovered — with the downtime duration (without sound with
   `silent_recovery`);
 - the instance has no healthy tunnel left / has one again;
+- an upstream added to the configuration of a running instance is being
+  introduced until it has been healthy once: its loss is reported only
+  after 3 minutes from when it was added (the start grace, as at the
+  controller), then as usual; the upstreams of a starting instance get no
+  grace;
 - instance start (`notify_start`, off by default);
 - ℹ️ a server changed its address (the name started resolving to another
   address or the address was changed in the config; iterating addresses while
@@ -1892,13 +2078,15 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `controller_config_error` | note | a new controller config was not applied |
 | `config_unknown_keys` | note | the active configuration of the controller, or of the instances listed in `instances`, has keys their version does not know; the keys are skipped and the rest is applied (the file was written for a newer version: see `docs/operator.md`, "Upgrades and version skew"). One entry for the controller, one per distinct set of keys for the instances |
 | `notify_restart_needed` | note | the instances listed in `instances` keep the previous `notify.queue`: the changed one is applied by restarting them |
+| `server_stands_out` | note | the server in `upstreams` stands out over the last hour by abnormal ends or by slow first bytes, against the other servers or its own previous hour (see [Connection statistics per server](#connection-statistics-per-server)) |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
-| `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
+| `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note; critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
+| `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
 | `agent_slot_limit_low`, `agent_server_slots_low` | note | before a limit is hit: the slot limit of this cluster's client at the agent (`clients[].max_slots`) is lower than `accounts.register_slots`, or the room left under the agent's limit for all clients (`peers.max_slots`) is smaller than what this egress may still need; the text has the numbers and the `-update` command or the config key. Also in `upstreams[].agent.limit_warnings` and the object's `status.peers.limitWarnings` |
 | `agent_slot_limit` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent knows the controller but refuses a new slot with `409 slot_limit`: this cluster's client there holds `clients[].max_slots` slots (for example, registered with `-max-slots 1` and the count raised to 2). The text says how many of how many are in use, the limit this egress may need (`accounts.register_slots`) and the command that raises it: `bannin client add -update -name <client> -key <fingerprint> -cluster <cluster> -max-slots <n> [-source …]` — with the client's name, its clusters and its own sources as the agent tells them (`limits` of its list); `<address>` only for an agent older than 1.8.0-rc.17 |
@@ -1918,22 +2106,20 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
 | `scaling_forbidden` | degraded with `scaling.manage: true`, otherwise note | no permissions in the Kubernetes API (401/403) — the number of instances does not change |
 | `instance_stuck` | degraded | the instance is terminating on an unreachable node, and the StatefulSet will not recreate it until the node comes back or the pod is force-deleted |
-| `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready, a rearrangement with no benefit…) |
+| `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready…) |
 | `scaling_failed` | note | the last change of the number of instances failed (on the leader controller replica) |
-| `scaling_clamped` | note | the desired number hit `scaling.min` / `max` |
-| `scaling_nodes_stale` | note | node data is stale — no scaling down |
 | `instance_unschedulable` | note | the instance is Pending: no suitable node (waiting for room); the text is a clear line ("waiting for a node: node-c is under maintenance, no free suitable nodes"), the scheduler's raw text is in `scaling.pods[].scheduler_message` |
 | `planned_change` | note | a planned change is in progress ([Planned operations](#planned-operations)): what, who initiated it, how long it has been running and its deadline; one entry per change (= `planned.changes[]`) |
 | `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint), or closed for new instances by another taint that appeared while the controller was watching, and what will happen to the instance on it. Never a control-plane node: that is the node's role, it is "not for instances" |
 | `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
 | `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, fits 3: 3 suitable nodes (…); reduce scaling.count to 3 or add a worker node. Not counted: cp-1 — control-plane node (taint …, not tolerated by the pod template)" (the text names the setting as `spec.copies.count` under the operator, see `setting_names`, and up to five nodes that do not count, with the reason); daemonset: fewer suitable nodes than `scaling.min` |
-| `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `watari-N`) — there is no instance on it |
 | `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
 | `mode_switch_stalled` | degraded | a mode switch (fixed ↔ daemonset) did not finish within `scaling.switch_grace`; the text says which new instances are unhealthy and why (the upstream works on the old ones) |
 | `rollout_waiting` | note | rollout: the canary is healthy and awaiting promotion by a human (`rollout.promote`); verdict `ok`, no deadline |
 | `rollout_failed` | degraded | the rollout stopped: an updated instance did not become healthy within `rollout.verify_timeout` (the text says what exactly: the image cannot be pulled, the instance crashes, tunnels, connections); the other instances stay on the previous version |
 | `rollout_single_copy` | **warning** | a rollout with a single instance: updating it will cause an interruption |
+| `statefulset_update_strategy` | **warning** | the instances' StatefulSet has an update strategy other than `OnDelete` (`RollingUpdate`, maybe with `partition`: a hand-written manifest): the controller runs no rollout (`rollout.blocked_by: update_strategy`) and does not follow `partition`, while Kubernetes updates the instances by itself; set `updateStrategy.type: OnDelete` and remove `rollingUpdate` |
 
 New codes may appear in later versions: show an unknown `kind` by its
 `severity` and `text`. Show an unknown `severity` as `note` (new levels do not
@@ -2003,6 +2189,7 @@ text with `format=text`). The selection also works for `GET /`.
 | `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | the most recent detection and its age |
 | `connections_*`, `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number | sums over the upstream's tunnels on reachable instances |
 | `discrepancies` | [object] | discrepancies of the upstream — entries of the same shape as `issues[]` (they are also in `issues`) |
+| `introducing` | bool; absent when false | the server is being added to a working egress ([Planned operations](#planned-operations), `server_added`): its own problems are not raised |
 
 Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 `degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
@@ -2099,11 +2286,13 @@ registration).
 | `servers`, `servers_reachable` | number | agents in the config / that answered |
 | `tunnels_managed`, `tunnels_active` | number | tunnels on a managed key on reachable instances / of them in order (`active`) |
 | `client_key_fingerprint` | string | the fingerprint of the controller's own pair (`tls.cert_file`) — agents in pinned/mixed mode pin it |
-| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it); `<n>` is `register_slots` |
+| `client_identity_kind`, `client_identity` | string; absent without the certificate (and from a controller older than 1.9.0) | how the agents are to recognise this controller, decided by its own certificate: `key` — by `client_key_fingerprint` (a self-signed certificate: the pair the operator creates, a pinned pair of the user's); `uri` / `cn` — by `client_identity`, the URI SAN (the first) or the Common Name of a certificate issued by a CA (its key changes with every reissue, so the fingerprint would stop working; the agent trusts that CA: `tls.mode` `ca` or `mixed`). A CA-issued certificate with neither is `key` |
+| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (`-uri <URI SAN>` or `-cn <CN>` instead of `-key` as `client_identity_kind` says), where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused); `<n>` is `register_slots`. The `-update` commands of refusals and limit warnings repeat the identification of the client's entry as the agent tells it (`limits` `uri`, `cn`, `public_key_sha256`, agent 1.9.0+), else the controller's own |
 | `register_slots` | number; absent without the fingerprint | the slot limit in `register_command`, suggested for this cluster's client at one agent: `max(2 × n, n + eligible nodes)` with `n` instances (count in fixed mode, the eligible nodes in daemonset mode) — `2 × n` while the nodes are unknown — at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the controller runs, unless it falls to a quarter or less (`docs/operator.md`, "The limit the status suggests") |
 | `client_cert_not_after`, `client_cert_self_signed`, `client_cert_error` | time / null, bool, string | the expiry of its own certificate, whether it is self-signed, a file read error |
 | `agents_ca` | bool | an agents' CA is set (`tls.ca_file`) |
 | `server_pins_file` | object / null | the fingerprints file (`null` — not set): `path`, `ok` (the last read succeeded), `loaded`, `loaded_at`, `upstreams` (upstreams in the file), `error`, `error_at` (an invalid file is not applied — the previous fingerprints stay in effect) |
+| `leaving` | array; `[]` when none, `null` without the `accounts` block (absent from a controller older than 1.9.0) | servers taken out of the egress whose slots are being released (`accounts.leaving`, written by the operator; [Planned operations](#planned-operations), `server_removed`): `upstream`, `agent`, `since` (when it was taken out), `reachable`, `slots` (the cluster's slots there by the last list), `instances` (instances that still report the upstream: the release waits for them, at most 3 minutes from `since`), `released` (nothing of the cluster is left there that this controller can release: the operator drops the entry), `outcome` (`released`; `not_client` — the agent does not know the controller's key; `never_held` — it does not answer and the cluster has never had a slot there; `shared_agent` — the agent is the agent of a server in `servers`, a renamed server, whose slots these are; empty while it goes on), `text` |
 
 `upstreams[].agent` — the server's bannin agent (`null` — it is not in `accounts.servers`):
 
@@ -2175,8 +2364,11 @@ Metrics: `watari_controller_accounts_leader`, `watari_controller_accounts_agent_
 
 #### The `matrix[instance][upstream]` cell
 
-Exactly four fields: `state` (as in `tunnels[]`), `healthy`, `latency_ms`
-(smoothed latency or `null`), `stale` (the instance's data is stale).
+Four fields: `state` (as in `tunnels[]`), `healthy`, `latency_ms`
+(smoothed latency or `null`), `stale` (the instance's data is stale); since
+1.9.0 also `conn` (connections over the last hour, see
+[Connection statistics per server](#connection-statistics-per-server)) when
+the instance reports them and its data is fresh.
 Everything else about the tunnel is in `tunnels[]` (`id` = `instance/upstream`).
 
 #### `controller`
@@ -2215,7 +2407,8 @@ is unknown.
 ### `GET /check`: yes/no for automation
 
 200: the condition is met; 503: it is not (including `unknown`); 400: an
-invalid parameter; 429: too many concurrent waits. Body (real output, a
+invalid or unknown parameter (the answer lists the known ones, those of the
+table below; before 1.9.0 an unknown one was ignored); 429: too many concurrent waits. Body (real output, a
 local run, `?instance=watari-0&level=degraded`; only the first entry of
 `selection.issues` is shown):
 
@@ -2291,8 +2484,9 @@ curl -fsS "$C/check?level=degraded"
 curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 ```
 
-The previous scheme (`partition`, StatefulSet RollingUpdate) still works:
-`instance=watari-2&version=<build>` and `version=<build>&converged=1`.
+`version=` and `converged=1` look at what the instances report (their
+build), whoever replaces them. Any other parameter is answered with 400 and
+the list of the known ones: a misspelt condition does not pass silently.
 
 Through `kubectl get --raw` a long `wait` runs into the API server request
 timeout (usually 60 s); for long waits, call from inside the cluster.
@@ -2361,7 +2555,9 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   `watari_controller_tunnels{state}` (pairs by state),
   `watari_controller_upstream_discrepancy{upstream,kind}` (1/0 for each kind of discrepancy),
   `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
-  `watari_controller_instance_node_info{instance,node}`. The `instance` label
+  `watari_controller_instance_node_info{instance,node}`, the connection statistics
+  `watari_controller_tunnel_*{instance,upstream}` and `watari_controller_upstream_stands_out{upstream,kind}`
+  (see [Connection statistics per server](#connection-statistics-per-server)). The `instance` label
   is the pod name from the first cycle on (SRV). Metric names, labels and
   HELP texts are English and do not depend on the language.
 
@@ -2433,7 +2629,7 @@ accounts:                      # managed connections; no block = observation onl
     key_file: /etc/watari-controller/peers-tls/tls.key
     ca_file: /etc/watari-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
     server_pins_file: ""       # file "upstream: [sha256:…]": fingerprints of the agents' keys, re-read on the fly
-  servers:                     # at least one is required
+  servers:                     # at least one is required, unless leaving has one (the last server taken out)
     - upstream: vpn-1          # upstream name on the instances
       agent: "https://vpn-1.example.net:7443"
       server_name: ""          # name in the agent's certificate for CA verification; "" = from agent
@@ -2453,14 +2649,20 @@ accounts:                      # managed connections; no block = observation onl
   label: ""                    # slot label on the agent
   decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
                                # (/status accounts.decommissioned) when every agent has released them, refuses the key
-                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held)
+                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held);
+                               # the leaving servers are released with the rest
+  leaving: []                  # servers taken out of the egress (the operator writes them): the fields of servers[]
+                               # (no join) and since (RFC 3339, when it was taken out). Nothing is registered or renewed
+                               # there; once no instance reports the upstream (at most 3m after since) every slot of the
+                               # cluster there is released; /status accounts.leaving. An upstream also in servers (added
+                               # back) is a server again; an agent of a server in servers (renamed) releases nothing
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
   listen: ":8080"              # a separate port
   password_file: /etc/watari-controller/ui/password
   session_secret_file: /etc/watari-controller/ui/session-secret
 scaling:                       # number of instances; no block = not managed (see "Scaling")
-  mode: fixed                  # fixed | daemonset (per-node is deprecated)
+  mode: fixed                  # fixed | daemonset
   count: 3
   manage: false                # false = dry run
   # the rest is in "Modes: fixed and daemonset" and "Planned operations": daemonset,
@@ -2963,12 +3165,12 @@ screenshots in either language:
 
 ```sh
 WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
-# ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
+# ok | degraded | critical | unknown | empty | scaling-dry | scaling-rollout
 # | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
-# | config-wait | planned-pernode | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
+# | config-wait | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
 # reports of the real controller (fake Kubernetes API, testdata/fleet, written by
 # WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
-# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
+# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance
 # | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
 ```
 
@@ -2983,9 +3185,8 @@ derives from the StatefulSet template and manages itself), and it runs the
 `scaling.mode`; switching is a single edit of it, without an egress
 interruption (see [Switching modes](#switching-modes)). Without the block
 it does not manage instances and does not talk to the Kubernetes API (as
-before). `per-node` (the former imitation of "one instance per node"
-through a StatefulSet) is deprecated, works as before and will be removed in
-the next version ("Moving from per-node to daemonset").
+before). Any other `scaling.mode` is a configuration error (`-check`; a
+running controller keeps its previous configuration).
 
 **Mechanism.** The source of truth is the pod template of the `watari`
 StatefulSet in git (image, configuration, volumes, probes,
@@ -3021,17 +3222,17 @@ to decide *when* to recreate instances.
 
 ```yaml
 scaling:
-  mode: fixed          # fixed | daemonset (per-node is deprecated)
+  mode: fixed          # fixed | daemonset
   count: 3             # fixed: exactly this many
   min: 1               # at least (default 1); fixed: count within min…max; daemonset: fewer suitable nodes = a warning, StatefulSet instances are not removed
-  max: 0               # fixed/per-node: at most; 0 = no limit (not set in daemonset)
-  node_selector: {}    # daemonset/per-node: labels of a suitable node (in addition to the pod template; in daemonset, into the DaemonSet's nodeSelector)
+  max: 0               # fixed: at most; 0 = no limit (not set in daemonset)
+  node_selector: {}    # daemonset: labels of a suitable node (in addition to the pod template; into the DaemonSet's nodeSelector)
   manage: false        # false = dry run: only computes and shows
   statefulset: watari  # = accounts.instance_prefix (instance names <statefulset>-N)
   daemonset: watari-node # daemonset: DaemonSet name (default <statefulset>-node)
   switch_grace: 20m    # time limit for a mode switch; longer = degraded mode_switch_stalled (1m … 24h)
   change_interval: 2m  # at most one change in this period
-  node_grace: 2m       # per-node: grace period for a change in node suitability
+  node_grace: 2m       # grace period for a change in node suitability
   respect_capacity: true # fixed: no more instances than nodes can take ("one instance per node" from the template)
   start_grace: 3m      # planned operations: instance start and registration (10s … 1h)
   stop_grace: 0s       # normal stop; 0 = the template's terminationGracePeriodSeconds + 30 s
@@ -3053,14 +3254,12 @@ scaling:
   template source). Details in [Daemonset mode](#daemonset-mode). The desired
   value for `scaling.desired` is 0 (it is about the StatefulSet); the
   DaemonSet instances are in `scaling.daemonset.expected_nodes`.
-- **per-node** (deprecated; `-check` and `/status` warn,
-  `scaling_mode_deprecated`). A **suitable node** is Ready, not cordoned,
-  without a `NoSchedule`/`NoExecute` taint that the pod template's
+- A **suitable node** (`scaling.nodes[]`, `eligible_nodes`) is Ready, not
+  cordoned, without a `NoSchedule`/`NoExecute` taint that the pod template's
   `tolerations` do not tolerate, and matches `node_selector`, `nodeSelector`
   and the template's required `nodeAffinity` (In, NotIn, Exists,
-  DoesNotExist, Gt, Lt, `matchFields metadata.name`). Desired = the number
-  of suitable nodes, within `min`…`max`. On cluster-a: three worker nodes;
-  masters with the `control-plane:NoSchedule` taint are not suitable.
+  DoesNotExist, Gt, Lt, `matchFields metadata.name`). Masters with the
+  `control-plane:NoSchedule` taint are not suitable.
 - **fixed: capacity** (`respect_capacity`, default `true`). If the pod
   template requires "at most one instance per node" (a required
   `podAntiAffinity` on `kubernetes.io/hostname` with a selector that matches
@@ -3087,7 +3286,7 @@ scaling:
   reshuffling. The first node list after the controller starts is accepted
   at once.
 - **`expected_instances`** is not set with a `scaling` block (set and not
-  equal to `count`, or set with `per-node`, is a config check error). The
+  equal to `count`, or set with `daemonset`, is a config check error). The
   expected value for the verdict (`summary.instances_expected`) is the
   StatefulSet's `spec.replicas` (how many Kubernetes is currently obliged to
   keep: with `manage: true` it follows the desired value, and in dry run the
@@ -3231,14 +3430,13 @@ gets one entry per change of reason.
 - **Scale down**: **one instance** per change, and only if all remaining
   instances have been ready for longer than `minReadySeconds` (per API
   data); the verdict is neither `critical` nor `unknown`; the data about
-  pods (and nodes, for `per-node`) is fresh.
+  pods is fresh.
 - For both: no more often than `change_interval` (the time of the previous
   change is taken from the StatefulSet's `managedFields`, the entry of the
   `watari-controller` manager, `scale` subresource, so the interval is
   shared by both controller replicas and survives a restart). The interval
-  damps the changes nobody asks for one by one: the node count
-  (`per-node`), the capacity of the nodes (`fixed` with
-  `respect_capacity`) and the steps of a scale-down. **A `count` edited by
+  damps the changes nobody asks for one by one: the capacity of the nodes
+  (`fixed` with `respect_capacity`) and the steps of a scale-down. **A `count` edited by
   a person in `fixed` mode after the previous change is acted on at once**
   (`plan.manual: true`): the person asked for exactly this change, and
   making them wait up to `change_interval` for it only hid it. A
@@ -3264,42 +3462,32 @@ gets one entry per change of reason.
 - Each change is a log entry (`before → after`, reason, whether it is a
   replacement) and an entry in `scaling.actions` / `scaling.last_action`.
 
-**The "rolling update in progress" criterion** is
-`status.updateRevision ≠ status.currentRevision` (with
-`observedGeneration` = `generation`). This includes the canary between
-`deploy-canary` and `deploy-all` (`partition` > 0): Kubernetes moves
-`currentRevision` to the new revision only when all instances are updated.
-During this time scaling is **forbidden**, even if the canary lives for
-hours: a new instance with an ordinal ≥ `partition` would get the new
-version (two canaries instead of one), scaling down would remove the canary
-itself (the experiment would be lost), and `partition = replicas-1` in the
-manifest would no longer match the number of instances. The desired change
-waits for `deploy-all` (or a rollback) and is visible as
-`blocked_by: rollout`. `partition` > 0 with equal revisions (the canary
-rolled back without changing `partition`) is not considered a rolling
-update.
+**The "rollout in progress" criterion** (`scaling.rollout`): instances
+not on `status.updateRevision` (with `updateStrategy: OnDelete` Kubernetes
+does not move `currentRevision`). While the controller's rollout runs the
+number of instances does not change: the desired change waits for its end
+(or a revert in git) and is visible as `blocked_by: rollout`. A StatefulSet
+with another update strategy (`RollingUpdate`, with or without
+`partition`; only a hand-written manifest of an installation without the
+operator can have one) is a configuration problem: the controller runs no
+rollout there (`rollout.blocked_by: update_strategy`), does not follow
+`partition` and does not hold scaling back for it; the warning
+`statefulset_update_strategy` says how to fix the manifest (see
+[Rollout](#rollout)).
 
-#### per-node: node departure and replacements
+#### Scaling down: stuck and waiting instances
 
 When scaling down, a StatefulSet always removes the instance **with the
-highest ordinal**, and an instance from a departed node (required
-anti-affinity: one instance per node) stays Pending until the number goes
-down. What the controller does (in terms of the instances that remain after
-scaling down):
+highest ordinal**. What the controller does (in terms of the instances
+that remain after scaling down):
 
 | Situation | Decision |
 |---|---|
-| the node with the highest-ordinal instance left | scaling down removes exactly that one; healthy instances are not touched |
-| the node is NotReady longer than the grace period, the instance on it is still "Terminating" (the StatefulSet will not recreate it until the node returns or the pod is force-deleted) | **do not scale down** (`not_ready`): scaling down would remove a healthy instance, and the stuck one would not go away; `issues[]` `instance_stuck` (degraded) |
-| the node is cordoned / tainted, an instance in the middle **is still running** on it | **do not scale down** (`no_gain`): scaling down would remove a healthy instance on a suitable node, and the running one would stay on the unsuitable node: a replacement with no benefit |
-| the instance left its node (drain, node deleted) and waits for a place (Pending, `Unschedulable`) | **replacement**: scale down by one; the highest-ordinal instance frees a suitable node and the waiting one takes it (`scaling.plan.replacement: true`; the log says which replaces which). The cost is one restart of a healthy instance; while the waiting one starts (seconds), there is one healthy instance fewer |
-| there is a waiting instance, but scaling down does not free a suitable node | scale down without a replacement |
+| a node is NotReady, the instance on it is still "Terminating" (the StatefulSet will not recreate it until the node returns or the pod is force-deleted) | **do not scale down** (`not_ready`): scaling down would remove a healthy instance, and the stuck one would not go away; `issues[]` `instance_stuck` (degraded) |
+| an instance waits for a place (Pending, `Unschedulable`) and the highest-ordinal one is ready | **replacement**: scale down by one (`scaling.plan.replacement: true`; the log says which waits). While the waiting one starts there is one healthy instance fewer |
 
-In total, when a node with an instance in the middle leaves: exactly one
-restart of a healthy instance, and only when the Pending one would not
-resolve otherwise; without node departures, none. A Pending instance is
-visible as `instance_unschedulable` (note); its node has an empty
-`scaling.nodes[].instances`.
+A Pending instance is visible as `instance_unschedulable` (note); its node
+has an empty `scaling.nodes[].instances`.
 
 #### Cleaning up connections on VPN servers
 
@@ -3315,7 +3503,7 @@ waiting for the handshake to go stale (`active_handshake` protects a live
 connection, and there is certainly no live process with this key), and
 reconciliation with the agents starts at the same moment. It does not
 matter who reduced the number (the controller, a person with
-`kubectl scale`, a node leaving in `per-node`); what matters is that the
+`kubectl scale`); what matters is that the
 instance is outside the desired set and there is no pod. In the state:
 `upstreams[].agent.orphan_slots[].planned: true`, reason "being removed:
 the instance was stopped normally", an `account_cleanup` entry (not
@@ -3370,7 +3558,7 @@ rules with this list: nothing beyond it).
 | Failure | What happens |
 |---|---|
 | the controller is down (both replicas) | instances keep working; the number does not change (Kubernetes keeps the last `spec.replicas`); if a node leaves, its instance stays Pending until the controller returns |
-| the Kubernetes API is unreachable / watch broken | nothing is done; `issues[]` `scaling_api_error` (degraded with `manage: true`, otherwise a note); data older than `stale_after` means no scaling down (`scaling_nodes_stale`); reconnection with a backoff of up to 15 s, then watch by `resourceVersion` or a new list |
+| the Kubernetes API is unreachable / watch broken | nothing is done; `issues[]` `scaling_api_error` (degraded with `manage: true`, otherwise a note); data older than `stale_after` means no scaling down; reconnection with a backoff of up to 15 s, then watch by `resourceVersion` or a new list |
 | no rights (401/403) | nothing is done; `scaling_forbidden`; a change without the `update` right on `scale` gives `last_action.result: error`, `scaling_failed` |
 | two leaders (election failure) | `resourceVersion`: the second gets 409 and recomputes; on a DNS error for the replicas nobody changes anything |
 
@@ -3380,32 +3568,29 @@ value. Completely: remove the `scaling` block.
 
 #### Contract: `/status` → `scaling` (additions only)
 
-Example: a test run against a fake Kubernetes API (`per-node`, nodes
-node-a, node-b, node-c, master cp-1 with a taint; node-b is cordoned, its
-instance is still running); one or two elements of `pods` and `nodes` are
-shown, `api` is abbreviated. Human-readable fields (`leader_note`,
+Example: a test run against a fake Kubernetes API (`fixed`, `count`
+lowered from 3 to 2 a minute after the previous change; nodes node-a,
+node-b, node-c, master cp-1 with a taint); one or two elements of `pods`
+and `nodes` are shown, `api` is abbreviated. Human-readable fields (`leader_note`,
 `desired_text`, `status_text`, `reasons`, `reason`, `blocked_text`) are in
 the request language; the example is in English:
 
 ```json
 {
   "enabled": true,
-  "mode": "per-node",
+  "mode": "fixed",
   "manage": true,
   "statefulset": "watari",
   "namespace": "watari",
   "leader": true,
   "leader_note": "single controller replica (replicas.dns is not set)",
   "desired": 2,
-  "desired_source": "nodes",
-  "desired_text": "suitable nodes 2: node-a, node-c",
+  "desired_source": "count",
+  "desired_text": "scaling.count 2",
   "min": 1,
   "max": null,
   "clamped": "",
-  "eligible_nodes": [
-    "node-a",
-    "node-c"
-  ],
+  "eligible_nodes": [],
   "expected_instances": 3,
   "expected_source": "statefulset",
   "actual": {
@@ -3451,15 +3636,13 @@ the request language; the example is in English:
     },
     {
       "name": "node-b",
-      "eligible": false,
-      "eligible_now": false,
+      "eligible": true,
+      "eligible_now": true,
       "change_at": null,
-      "reasons": [
-        "cordon (unschedulable)"
-      ],
+      "reasons": [],
       "present": true,
       "ready": true,
-      "schedulable": false,
+      "schedulable": true,
       "instances": [
         "watari-1"
       ]
@@ -3473,13 +3656,13 @@ the request language; the example is in English:
     "action": "scale_down",
     "from": 3,
     "to": 2,
-    "reason": "scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c)",
+    "reason": "scale down 3 → 2 (desired 2: scaling.count 2)",
     "replacement": false,
     "blocked": true,
-    "blocked_by": "no_gain",
-    "blocked_text": "watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance leaves the node (drain) and waits for a place",
-    "next_allowed_at": null,
-    "last_change_at": null
+    "blocked_by": "interval",
+    "blocked_text": "previous change 1m ago, the next one not earlier than in 1m (change_interval 2m)",
+    "next_allowed_at": "2026-12-09T12:03:01Z",
+    "last_change_at": "2026-12-09T12:01:01Z"
   },
   "last_action": null,
   "actions": [],
@@ -3507,17 +3690,19 @@ the request language; the example is in English:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `manage` | bool, string, bool | the block is present; `fixed` / `per-node`; `false` = dry run |
+| `enabled`, `mode`, `manage` | bool, string, bool | the block is present; `fixed` / `daemonset`; `false` = dry run |
 | `statefulset`, `namespace` | string | what it manages |
 | `leader`, `leader_note` | bool, string | this controller replica may change the number of instances (it is the leader and is sure of it); why |
-| `desired`, `desired_source`, `desired_text` | number / null, string, string | the desired value (`null` = unknown: no node list); `count` / `nodes`; in words |
-| `min`, `max`, `clamped` | number, number / null, string | limits; `clamped`: the desired value hit a limit |
-| `eligible_nodes` | [string] | nodes suitable now (taking the grace period into account) |
+| `desired`, `desired_source`, `desired_text` | number / null, string, string | the desired value (`null` = not computed yet); `count` / `daemonset`; in words |
+| `min`, `max` | number, number / null | limits |
+| `clamped` | string | **deprecated**, always `""`: it said that the desired value of the removed `per-node` mode hit `min`/`max` (kept because fields are only added) |
+| `eligible_nodes` | [string] | daemonset: nodes suitable now (taking the grace period into account); `[]` in `fixed` |
 | `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
+| `actual.partition` | number | informational: `rollingUpdate.partition` as read from the StatefulSet, `0` without one. The controller does not follow it: it runs rollouts only with `updateStrategy: OnDelete` (another strategy is the warning `statefulset_update_strategy`) |
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
 | `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance" or, with the same `state: maintenance`, "closed by a taint", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
-| `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
+| `rollout` | object | `in_progress`, `text`: the controller's rollout is in progress (criterion above) |
 | `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null` when it does not apply), `last_change_at`, `manual` (the count was edited after the previous change: no `change_interval`), `waiting` (why the change waits, for people: one sentence per `blocked_by` code, the setting named as the person knows it), `not_before` (the earliest time it can be made, when known in advance: `interval`; `null` otherwise) |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
 | `api` | object | `ok`, `error`, `forbidden`; per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
@@ -3525,22 +3710,22 @@ the request language; the example is in English:
 | `pods[].set`, `pods[].instance`, `pods[].version`, `pods[].on_target` | string, string, string, bool | the set (`statefulset` / `daemonset`); the instance name (for a StatefulSet, the pod name; for a DaemonSet, the node; `name` of a DaemonSet instance is the pod name, `""` while there is no pod); the version (image tag, if on the version from git) and whether it is on it. DaemonSet instances are in the same list, `ordinal: -1` |
 | `daemonset` | object / null | the instances' DaemonSet (`null` = the DaemonSet list is not read): `name`, `known`, `exists`, `managed`, `foreign`, `expected_nodes` (where an instance must be), `excluded`, `bad_names`, `desired_scheduled`, `current_scheduled`, `ready`, `available`, `updated_scheduled`, `misscheduled`, `maintenance` (expected nodes under maintenance), `update_strategy`, `template_hash` (which template it was derived from), `target_hash` (the template in git), `synced`, `created_at`, `error`, `plan` (`action`: `""`/`create`/`update`/`exclude`/`delete`, `node`, `reason`, `blocked`, `blocked_by`, `blocked_text`) |
 | `switch` | object | mode switch: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
-| `deprecated` | string | the mode is deprecated (per-node): what to do; `""` = no |
+| `deprecated` | string | **deprecated**, always `""`: it named the deprecated `per-node` mode, removed in 1.9.0 (kept because fields are only added) |
 | `api.daemonset` | object | the DaemonSet list, like `api.statefulset` |
 
 `plan.blocked_by` codes: `dry_run` (manage: false), `follower` (follower),
 `leader_unknown` (DNS error for the controller replicas),
-`api_unavailable`, `forbidden`, `statefulset_not_found`, `nodes_unknown`
-(no node list yet), `nodes_stale`, `rollout`, `converging` (the previous
-change has not converged), `interval`, `verdict` (critical/unknown: do not
-scale down), `not_ready` (the remaining instances are not ready), `no_gain`
-(a replacement with no benefit), `config_wait`, `pdb` (in
+`api_unavailable`, `forbidden`, `statefulset_not_found`, `rollout`,
+`converging` (the previous change has not converged), `interval`, `verdict`
+(critical/unknown: do not scale down), `not_ready` (the remaining instances
+are not ready), `config_wait`, `pdb` (in
 `rollout.blocked_by`: the PDB refused an eviction), `switch_wait` (mode
 switch: waiting for the new instances to become healthy),
 `daemonset_foreign`, `daemonset_error` (the DaemonSet cannot be derived from
 the template), `affinity_conflict` (the template's anti-affinity selects
 DaemonSet instances), `mode_switch` (in `rollout.blocked_by`: a switch is in
-progress). With `action: none` and `blocked: true`, it cannot be computed
+progress), `update_strategy` (in `rollout.blocked_by`: the StatefulSet's
+update strategy is not `OnDelete`). With `action: none` and `blocked: true`, it cannot be computed
 (no data). Each code has its own sentence in `plan.waiting` (and in
 `planned.waiting[].text`); on a follower the plan is the leader's, so the
 reason shown is the leader's, not `follower`.
@@ -3559,9 +3744,9 @@ do: … not doing: …" or "doing: …"; the last change. Example (the same
 run):
 
 ```
-instances (per-node, scaling enabled; this controller replica is the leader): desired 2 (suitable nodes 2: node-a, node-c) · StatefulSet 3, ready 3 · rolling update: no
-  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — watari-0 · ⛔ node-b — watari-1 (cordon (unschedulable)) · ✅ node-c — watari-2
-  would do: scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c); not doing: watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance le…
+instances (fixed, manage on; this controller replica: leader): desired 2 (scaling.count 2) · StatefulSet 3, 3 ready · rolling update: no
+  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — watari-0 · ✅ node-b — watari-1 · ✅ node-c — watari-2
+  would do: scale down 3 → 2 (desired 2: scaling.count 2); not doing it: previous change 1m ago, the next one not earlier than in 1m (change_interval 2m)
 ```
 
 Metrics: `watari_controller_scaling_desired`,
@@ -3569,7 +3754,7 @@ Metrics: `watari_controller_scaling_desired`,
 `watari_controller_scaling_manage`, `watari_controller_scaling_leader`,
 `watari_controller_scaling_api_up`, `watari_controller_scaling_pending` (desired ≠
 spec.replicas), `watari_controller_scaling_blocked{reason}` (1 for the current reason),
-`watari_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`watari_controller_scaling_nodes{kind=total|eligible}` (daemonset),
 `watari_controller_scaling_actions_total{action,result}`,
 `watari_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
 
@@ -3587,16 +3772,17 @@ state of the StatefulSet, pods and nodes from the API:
 
 | What | When it is planned | Time limit | How it looks |
 |---|---|---|---|
-| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller, by hand, or a node leaving in per-node) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): watari-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
+| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller or by hand) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): watari-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
 | an instance **has stopped** | there is no pod | — | a line in `planned.recent` "watari-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
 | a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "watari-2 started and ready … in 34s") |
 | **rollout** (driven by the controller) | the instance was evicted by the controller and is being recreated and verified (see [Rollout](#rollout)) | `rollout.verify_timeout` (10 min) from the eviction | one `rollout` line for the whole rollout, the phase in words: "rollout v1.5.0: canary node-c healthy for 40s of 2m", "… awaiting promotion" (**no time limit**: waiting for a human is not an outage), "progressing, 2 of 3 updated"; an instance in transition shows "updating". Not healthy in time: `overdue`, `rollout_failed` (degraded) |
-| **rollout** (the previous scheme, `partition`) | a rolling update is in progress (`updateRevision ≠ currentRevision`): an instance on the old revision terminates, is recreated and starts on the new one | `stop_grace` + `start_grace` | `rollout` "rollout: updating watari-1 …" |
 | **mode switch** (fixed ↔ daemonset) | a switch is in progress (see [Switching modes](#switching-modes)) | `scaling.switch_grace` (20 min) from the start | one `mode_switch` line "switching to daemonset: DaemonSet instances are coming up (2 of 3 healthy), then the StatefulSet shrinks one at a time"; new instances show "⇄ mode switch", departing ones leave the report at once, as when scaling down; beyond the limit, `mode_switch_stalled` (degraded) |
 | **DaemonSet instance**: a new node / a node deleted or no longer suitable | the node was created recently (or became suitable while the controller was watching) / a pod on a node outside the expected set | `start_grace` / `stop_grace` | `scale_up` "new DaemonSet instance (node … is suitable for an instance)"; `scale_down` "DaemonSet instance node-c is leaving (node node-c was removed from the cluster)", then `planned.recent` and slot release |
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
 | a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
+| a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); only while some other tunnel is healthy. Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it. Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
+| a **server taken out** of the egress: its slots are being released | the server is in `accounts.leaving` (the operator writes it when the server is removed from the object) and its agent may still hold slots of the cluster | none of its own: the release waits for the instances to stop reporting the upstream, at most 3 min from the removal; the operator drops the entry after `spec.deletion.timeout` (5 min) | `server_removed` "vpn-3 is being removed (40s): vpn-3: 3 slots to release once the instances stop using the server (still reported by egress-0; at most 2m20s more)"; `accounts.leaving[]`. The server is no longer in `upstreams` (its tunnel is not judged); released — over (the operator writes `SlotsReleased`) |
 
 **Verdict.** Within the time limit and while the other instances are
 healthy: `ok`, `changing: true`, note `planned_change`;
@@ -3648,10 +3834,7 @@ not among them: such a node is "not for instances" and gets no note. Note
   tolerates cordon, `drain --ignore-daemonsets` does not evict it): note
   "instance … works until the node is shut down", no degraded; a node shut
   down for maintenance is planned within `maintenance_grace` (see
-  [Daemonset mode](#daemonset-mode));
-- **per-node** (deprecated): the same generic wording "under maintenance";
-  the rest is as before (grace period `node_grace`, then a planned stop of
-  the instance with the initiator "node").
+  [Daemonset mode](#daemonset-mode).
 
 **Two controller replicas: configuration arriving at different times.** A
 ConfigMap takes up to a minute to reach the replicas. While the answering
@@ -3682,7 +3865,7 @@ maintenance, disappearance, a free node), `rollout` (a rollout), `manual`
 |---|---|---|
 | `enabled`, `note` | bool, string | planned changes are recognized (a `scaling` block and fresh API data); why not |
 | `changing` | bool | = the top-level `changing` |
-| `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
+| `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`, `server_added`, `server_removed`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
 | `waiting[]` | object | accepted, not started yet: a change of the number of instances that waits (at most one; the leader's plan on a follower). The fields of `changes[]` plus `blocked_by` (the code of `scaling.plan.blocked_by`) and `not_before` (when known); `text`: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)", "… (on the way to 1)" for a scale-down of several steps, "…: not done — …" for a dry run. It does not make `changing` true and is not a `planned_change` note (the `scaling_pending` note tells it) |
 | `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. One line per instance: a scale-up or a rollout is listed as its instances' `instance_started` / `instance_updated`, a scale-down as `instance_stopped` (and `slots_removed`). Kept in the memory of the controller replicas: it starts empty after they restart |
 | `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries — the leader releases the slots — completed with the follower's own: a change the leader has not seen, because it restarted or took over after it, is still listed) |
@@ -3722,9 +3905,9 @@ as a bar above the verdict.
 | `kind` | When | What to do |
 |---|---|---|
 | `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce the requested number (`spec.copies.count` of the Egress object; without the operator, `scaling.count`) to the number of nodes or add a worker node |
-| `scaling_mode_deprecated` | `scaling.mode: per-node` | move to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
 | `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |
+| `statefulset_update_strategy` | the StatefulSet's update strategy is not `OnDelete` | in its manifest set `updateStrategy.type: OnDelete` and remove `rollingUpdate` (and `partition`) |
 
 ### What's next (not done in this version)
 
@@ -3840,7 +4023,8 @@ name); a canary failure (ImagePullBackOff → `rollout_failed` with the
 reason, the others untouched) and a revert without the gate; a failure on
 the third instance; a new rollout on top of an unfinished one; a leader
 change in the middle of progressing; blocking of the instance count and the
-mode during a rollout; the previous partition scheme (display only); a PDB
+mode during a rollout; a StatefulSet with `RollingUpdate` (a warning, no
+rollout, nothing evicted); a PDB
 refusal; `/check?rollout=…&release=…`; a follower showing the leader's
 rollout; checks of the configuration and of the `-check` lines. The reports
 of these runs feed the UI stand (`fleet-*`).
@@ -3849,12 +4033,8 @@ Live (10.12.2026, k3d: k3s v1.36.6, a server with the `control-plane` taint
 and three worker nodes; a StatefulSet of `pause` placeholder pods, fake
 instance `/status`; the controller outside the cluster with a
 ServiceAccount token and the roles from `deploy/k8s`): dry run; `fixed`
-3 → 2 → 3 → 2 → 1 (scaling down one at a time, the interval); `per-node`:
-the master is excluded, a new node gives 3 → 4 after the grace period,
-deleting a node gives 4 → 3 (the instance from that node left), cordoning
-a node with an instance in the middle gives `no_gain`, after drain a
-replacement 3 → 2 (the waiting instance took the freed node), uncordon
-gives 2 → 3; stopping the API server gives `scaling_api_error` and the
+3 → 2 → 3 → 2 → 1 (scaling down one at a time, the interval); stopping
+the API server gives `scaling_api_error` and the
 number does not change, after it returns a new list after 410 and work
 continues. The rights were checked with requests using the token (see
 [Controller permissions](#controller-permissions)); the handover of
@@ -3975,8 +4155,7 @@ tag on a `main` commit (`v*` tags are protected; a Maintainer sets them).
 in fixed and daemonset modes. The source of the version is the pod template
 of the `watari` StatefulSet in the gitops repository (the image with a
 digest); the StatefulSet has `updateStrategy: OnDelete`, so Kubernetes does
-not restart pods by itself. Neither `partition` nor the number of instances
-is needed in CI any more.
+not restart pods by itself. The number of instances is not needed in CI.
 
 ```
  tag vX.Y.Z ─► deploy (CI, automatic) ─► gitops repo: image in statefulset.yaml ─► Flux ─► pod template changed
@@ -4075,10 +4254,15 @@ is needed in CI any more.
   **template** (not only the image, but also variables such as
   `WATARI_LANG`, resources, probes, anti-affinity) is a rollout, in the
   same order.
-- **The previous scheme** (StatefulSet `RollingUpdate` + `partition`): the
-  controller only shows it (`rollout.mode: partition`), and Kubernetes
-  updates the instances as before. This is how rollouts work before the
-  migration ("Moving from the previous scheme").
+- **Another update strategy** (a hand-written StatefulSet with
+  `RollingUpdate`, maybe with `partition`; the operator always renders
+  `OnDelete`) is a configuration problem: `rollout.phase: blocked`,
+  `blocked_by: update_strategy`, and the warning
+  `statefulset_update_strategy` names the StatefulSet, the strategy and the
+  partition. The controller evicts nothing and does not follow `partition`;
+  Kubernetes updates the instances by itself on every template change,
+  without a canary or verification. Fix the manifest:
+  `updateStrategy: {type: OnDelete}`, without `rollingUpdate`.
 
 **Controller and instances of different versions.** The controller's
 Deployment is updated by Flux/CI as before: the `promote` job writes its
@@ -4098,8 +4282,8 @@ version is running.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable) |
-| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
+| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable). A follower shows its leader's block as received: a leader of 1.8.0 may still say `partition` there |
+| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch, or the StatefulSet's update strategy is not `OnDelete`: `blocked_by: update_strategy`); in words |
 | `set` | string | `statefulset` / `daemonset` |
 | `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |

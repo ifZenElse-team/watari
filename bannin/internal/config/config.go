@@ -332,6 +332,27 @@ func PeekLanguage(path string) string {
 	return v.Language
 }
 
+// PeekStateDir reads state.dir from the main config file without validating
+// it (the default when it is not set; "" when the file cannot be read).
+func PeekStateDir(path string) string {
+	b, err := os.ReadFile(path) // #nosec G304 -- the config path is set by the administrator
+	if err != nil {
+		return ""
+	}
+	var v struct {
+		State struct {
+			Dir string `yaml:"dir"`
+		} `yaml:"state"`
+	}
+	if yaml.Unmarshal(b, &v) != nil {
+		return ""
+	}
+	if v.State.Dir == "" {
+		return Defaults().State.Dir
+	}
+	return v.State.Dir
+}
+
 var (
 	nameRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$`)
 	clusterRe  = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)

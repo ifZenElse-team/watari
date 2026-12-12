@@ -44,6 +44,7 @@ func newMetrics(c *Controller) *metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.polls, m.reloads, m.waits, m.alertAttempts, m.alertMessages,
 		&snapshotCollector{c: c},
+		&connCollector{c: c},
 	)
 	return m
 }
@@ -126,7 +127,7 @@ func (s *snapshotCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descVerdict, descIssues, descInstances, descRollout, descPairHealthy,
 		descUpHealthyInst, descUpState, descInstUp, descInstReady, descDataAge, descPollErr, descLastPoll, descBuild,
 		descTunnels, descDisc, descExitInfo, descNode, descAlertActive,
-		descAccLeader, descAccAgentUp, descAccSlots, descAccLease, descAccRenew, descAccTunnels} {
+		descAccLeader, descAccAgentUp, descAccSlots, descAccLease, descAccRenew, descAccTunnels, descConnStandsOut} {
 		ch <- d
 	}
 	for _, d := range scalingDescs {
@@ -212,10 +213,11 @@ func (s *snapshotCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 	}
 	collectScaling(r, g)
+	collectStandsOut(r, g)
 	type exitKey struct{ up, ip, country string }
 	exits := map[exitKey]int{}
 	for _, t := range r.Tunnels {
-		if !t.Stale && t.Exit.IP != "" {
+		if !t.Stale && t.Exit != nil && t.Exit.IP != "" {
 			exits[exitKey{t.Upstream, t.Exit.IP, t.Exit.Country}]++
 		}
 	}

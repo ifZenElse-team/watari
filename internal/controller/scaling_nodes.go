@@ -9,8 +9,8 @@ import (
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
-// Node eligibility for an instance in per-node mode: an instance can (and
-// must) run on it. The same rules as the scheduler's for the pod template,
+// Node eligibility for an instance (the nodes view of every mode, the
+// capacity in fixed): an instance can run on it. The same rules as the scheduler's for the pod template,
 // except resources: Ready, not cordoned, no NoSchedule/NoExecute taint the
 // template does not tolerate, labels match scaling.node_selector, and the
 // template's nodeSelector and required nodeAffinity.

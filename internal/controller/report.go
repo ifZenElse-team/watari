@@ -276,8 +276,16 @@ type UpstreamReport struct {
 	TunnelRxBytes     uint64         `json:"tunnel_rx_bytes"`
 	TunnelTxBytes     uint64         `json:"tunnel_tx_bytes"`
 	Discrepancies     []Issue        `json:"discrepancies"`
+	// Introducing: the server is being added to a working egress (never
+	// healthy on all its instances yet, within the start grace or while its
+	// agent awaits the registration): its own problems are not raised
+	// (introduce.go). Absent otherwise.
+	Introducing bool `json:"introducing,omitempty"`
 	// Agent is the server's bannin agent (null: it is not in accounts.servers).
 	Agent *UpstreamAgent `json:"agent"`
+	// ConnStats: connections through the server over its instances
+	// (connstats.go); null: no instance reports them.
+	ConnStats *ConnStats `json:"conn_stats"`
 
 	// lastErrSummary is LastError for summaries (the first error and "… and
 	// N more"); not in JSON, used by the text view.
@@ -378,6 +386,9 @@ type Cell struct {
 	Healthy   bool     `json:"healthy"`
 	LatencyMs *float64 `json:"latency_ms"`
 	Stale     bool     `json:"stale"`
+	// Conn: connections over the last hour; absent: the instance does not
+	// report connection statistics (an older version) or its data is stale.
+	Conn *CellConn `json:"conn,omitempty"`
 }
 
 // TunnelReport is one tunnel (instance × upstream), self-contained:
@@ -434,6 +445,10 @@ type TunnelReport struct {
 	// the agent, registration and parameter delivery (null: no such upstream
 	// or an older instance).
 	Account *TunnelAccount `json:"account"`
+	// ConnStats: connections through this tunnel (connstats.go); null: the
+	// instance does not report them (an older version) or its data is
+	// stale.
+	ConnStats *ConnStats `json:"conn_stats"`
 
 	// statusMsg is StatusText as a message (for texts rendered later in
 	// another language, see healthOf).
@@ -646,7 +661,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
 		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
-		lang: l, regSlots: regSlots,
+		lang: l, regSlots: regSlots, intro: c.intro.view(), conn: c.conns.view(now),
 	})
 	rep.Controller.Version = c.opt.Version
 	rep.Controller.StartedAt = c.started.UTC()
@@ -673,6 +688,8 @@ type buildInput struct {
 	// regSlots — the slot limit this egress suggests at an agent
 	// (Controller.registerSlots); 0 — compute it from cfg and the plan.
 	regSlots int
+	intro    introView // the servers being introduced (introduce.go)
+	conn     connView  // connection statistics windows (connstats.go)
 }
 
 // registerSlots is the slot limit suggested now: RegisterSlots held by
@@ -895,7 +912,7 @@ func build(in buildInput) Report {
 	dupNames := map[string]bool{} // one name, several addresses in discovery (pod recreated)
 	var rows []row
 	ps := in.scale.planned
-	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created)
+	transit := plannedTransit(ps, in.now, in.scale.stsN, in.scale.actions, in.scale.created, in.scale.gaps)
 	done := map[string]bool{}
 	for _, r := range in.rows {
 		name := r.t.displayName()
@@ -1332,6 +1349,7 @@ func build(in buildInput) Report {
 	applyAccounts(&rep, in, rows)
 	applyScaling(&rep, in)
 	applyRollout(&rep, in)
+	applyConnStats(&rep, in)
 
 	// Problems that determine the verdict.
 	if unknownKind != "" {
@@ -1390,6 +1408,8 @@ func build(in buildInput) Report {
 	} else {
 		applyPlanned(&rep, buildInput{scale: scalingView{planned: plannedSnap{enabled: ps.enabled}}, lang: l}, nil, nil, nil)
 	}
+	applyIntroduce(&rep, in)
+	applyLeaving(&rep, in)
 	rep.Changing = rep.Planned.Changing
 	finishIssues(&rep)
 

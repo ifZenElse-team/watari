@@ -101,6 +101,32 @@ func TestChecksRefuseUnknownKeys(t *testing.T) {
 	}
 }
 
+// `controller -check` refuses the removed scaling mode per-node with a
+// message naming daemonset and the changelog, in the language of the
+// command.
+func TestControllerCheckRefusesPerNode(t *testing.T) {
+	text := "listen: \":9090\"\nupstreams: [{name: vpn-1}]\ndiscovery: {static: [\"127.0.0.1:1\"]}\n" +
+		"scaling: {mode: per-node, manage: true, statefulset: egress, change_interval: 2m, node_grace: 2m}\n"
+	for _, l := range i18n.Supported {
+		var out, errOut bytes.Buffer
+		c := testCLI(&out, &errOut)
+		c.lang = l
+		if code := c.controllerCheck(writeFile(t, text)); code != 1 {
+			t.Fatalf("%s: code %d, stdout:\n%s", l, code, out.String())
+		}
+		if want := i18n.T(l, "scaling.config.per_node_removed"); !strings.Contains(errOut.String(), want) {
+			t.Fatalf("%s: no %q in:\n%s", l, want, errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	testCLI(&out, &errOut).controllerCheck(writeFile(t, text))
+	for _, want := range []string{"per-node was removed in 1.9.0", "scaling.mode: daemonset", "CHANGELOG.md"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errOut.String())
+		}
+	}
+}
+
 // Warnings do not change the exit code.
 func TestCheckConfigWarnings(t *testing.T) {
 	text := `
