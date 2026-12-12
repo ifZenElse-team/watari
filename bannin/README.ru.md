@@ -346,7 +346,17 @@ English: [README.md](README.md)
    # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Выполните её, заменив `<address>` адресом, с которого приходит кластер
-   (контроллер узнать его не может):
+   (контроллер узнать его не может). Кластер уже пытается подключиться, и
+   агент помнит адреса, которые отклонил:
+   ```sh
+   bannin rejected
+   # АДРЕС         ПОСЛЕДНЕЕ                ПЕРВОЕ                   ПОДКЛЮЧЕНИЙ  ПОЧЕМУ
+   # 198.51.100.7  2026-12-13 10:04:31 UTC  2026-12-13 10:01:02 UTC  7            нет ни в одном allowed_sources
+   ```
+   (те же адреса есть в журнале: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
+   Незнакомый адрес — сканер публичного порта: его не разрешайте.
+   `bannin client add` без `-source` выводит эти адреса и команду с
+   `-source`; сам он ни один адрес не разрешает.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
@@ -376,7 +386,7 @@ English: [README.md](README.md)
 `rejected: client not allowed` с `public_key_sha256` пришедшего ключа:
 сравните его с зарегистрированным. Соединение с недопущенного адреса
 закрывается до TLS; смотрите `allowed_sources` клиента
-(`bannin client list`).
+(`bannin client list`) и недавно отклонённые адреса (`bannin rejected`).
 
 ### Вариант: режим с центром сертификации (ca)
 
@@ -1173,6 +1183,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
                 токен — единственная строка в stdout, показывается один раз
 bannin token list    [-config F] [-json] [-lang L]        токены регистрации: действующие, использованные, истёкшие (без самих токенов)
 bannin token revoke  [-config F] [-lang L] ID             удалить токен по идентификатору
+bannin rejected  [-config F] [-json] [-lang L]            адреса, которые служба недавно отклонила (последние
+                32, со временем и числом подключений, <каталог состояния>/rejected.json): откуда
+                подключается ещё не зарегистрированный кластер; сам ни один не разрешается
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
                 пара для режима pinned: закрытый ключ и самоподписанный сертификат
                 без срока; печатает отпечаток. Пару агента, созданную root на сервере с

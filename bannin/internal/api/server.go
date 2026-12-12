@@ -27,6 +27,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 )
 
 // Server is the agent API. The config, certificates and rate limiter are
@@ -43,6 +44,23 @@ type Server struct {
 	join atomic.Pointer[joiner]
 	// rejects is the bounded log of connections closed by the source filter.
 	rejects *rejectLog
+	// recent remembers the refused source addresses for `bannin rejected`
+	// (nil: not kept, see RecordRejected).
+	recent atomic.Pointer[rejected.Recorder]
+}
+
+// RecordRejected keeps the recently refused source addresses in r (written
+// to the state directory for `bannin rejected`).
+func (srv *Server) RecordRejected(r *rejected.Recorder) {
+	srv.recent.Store(r)
+	srv.rejects.mu.Lock()
+	srv.rejects.onFlush = r.Flush
+	srv.rejects.mu.Unlock()
+}
+
+// rejectedFrom records a refused source address (a no-op without a recorder).
+func (srv *Server) rejectedFrom(addr netip.Addr, reason, client string) {
+	srv.recent.Load().Add(addr, reason, client)
 }
 
 // New creates the API (reads the certificates — an error if they are missing or invalid).
@@ -108,6 +126,7 @@ func (l sourceListener) Accept() (net.Conn, error) {
 		}
 		l.srv.m.Rejected("source")
 		l.srv.rejects.reject(c.RemoteAddr().String(), ap.Addr())
+		l.srv.rejectedFrom(ap.Addr(), rejected.ReasonSource, "")
 		_ = c.Close()
 	}
 }
@@ -205,6 +224,9 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	admitted := err == nil && (cfg.SourceAllowed(ap.Addr()) || isJoin && srv.joinAdmits(ap.Addr()))
 	if !admitted {
 		srv.m.Rejected("source")
+		if err == nil {
+			srv.rejectedFrom(ap.Addr(), rejected.ReasonSource, "")
+		}
 		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
 		return
 	}
@@ -243,6 +265,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !cfg.ClientSourceAllowed(cl, ap.Addr()) {
 		srv.m.Rejected("client_source")
 		srv.log.Warn("rejected: source address not allowed for this client", "actor", actor, "remote", ap.Addr().String())
+		srv.rejectedFrom(ap.Addr(), rejected.ReasonClientSource, cmp.Or(cl.Name, cl.Identity()))
 		w.Header().Set("Connection", "close")
 		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
 		return

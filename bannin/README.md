@@ -354,7 +354,17 @@ run on the VPN server as root.
    # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source <address>
    ```
    Run it with `<address>` replaced by the address the cluster connects from
-   (the controller cannot know it):
+   (the controller cannot know it). The cluster already tries to connect,
+   and the agent remembers the addresses it refused:
+   ```sh
+   bannin rejected
+   # ADDRESS       LAST SEEN                FIRST SEEN               CONNECTIONS  WHY
+   # 198.51.100.7  2026-12-13 10:04:31 UTC  2026-12-13 10:01:02 UTC  7            in no allowed_sources
+   ```
+   (the same addresses are in the log: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
+   An address you do not recognize is a scanner of the public port: do not
+   admit it. `bannin client add` without `-source` prints these addresses
+   and the command with `-source`; it never admits one by itself.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
@@ -385,7 +395,8 @@ If the controller is refused, the agent log has the line
 `rejected: client not allowed` with the `public_key_sha256` of the key that
 arrived: compare it with the registered one. A connection from an address
 that is not admitted is closed before TLS. Look at the client's
-`allowed_sources` (`bannin client list`).
+`allowed_sources` (`bannin client list`) and at the addresses refused
+recently (`bannin rejected`).
 
 ### Alternative: CA mode
 
@@ -1186,6 +1197,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
                 the token is the only line on stdout and is shown once
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
+bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
+                last 32, with times and counts, <state dir>/rejected.json): where a cluster that
+                is not registered yet connects from; nothing in it is ever admitted by itself
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force] [-lang L]
                 key pair for pinned mode: private key and a self-signed certificate
                 without expiry; prints the fingerprint. The agent pair made by root on a

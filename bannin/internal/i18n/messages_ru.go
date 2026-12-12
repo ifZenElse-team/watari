@@ -20,6 +20,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
                   одноразовый токен регистрации: контроллер кластера регистрируется по нему сам
   bannin token list    [-config F] [-json]    токены регистрации: active, used, expired
   bannin token revoke  [-config F] ID
+  bannin rejected  [-config F] [-json]        адреса, отклонённые недавно: откуда подключается кластер
   bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force]
                   ключ и самоподписанный сертификат для режима pinned, печатает отпечаток
   bannin fingerprint ФАЙЛ …                   отпечаток открытого ключа (сертификат, ключ PEM)
@@ -139,16 +140,25 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 	"client.usage": `bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cluster C [-cluster C2 …] [-max-slots N] [-source CIDR …] [-update]
 bannin client list   [-config F] [-json]
 bannin client remove [-config F] [-delete-slots -yes] N`,
-	"client.add.usage":             "bannin client add: нужны -name, -cluster и одно из -key, -uri, -cn (bannin client add -h)",
-	"client.remove.usage":          "bannin client remove [-config F] [-delete-slots -yes] ИМЯ",
-	"client.invalid_name":          "имя клиента {name}: ожидается [a-z0-9][a-z0-9-]{0,39} (оно же имя файла)",
-	"client.add.exists":            "{path} уже существует; чтобы заменить, добавьте -update",
-	"client.nothing_changed":       "ничего не изменено",
-	"client.add.not_included":      "конфиг {config} не читает {path}: ничего не записано. Добавьте в конфиг эту строку и повторите команду:\n  {line}",
-	"client.add.written":           "записан {path}:",
-	"client.add.updated":           "заменён {path}:",
-	"client.applies":               "служба применит изменение сама в течение {interval} (сразу: systemctl reload bannin)",
-	"client.permission":            "{path}: нет прав — запустите команду от пользователя, которому можно писать в каталог конфига (root)",
+	"client.add.usage":           "bannin client add: нужны -name, -cluster и одно из -key, -uri, -cn (bannin client add -h)",
+	"client.remove.usage":        "bannin client remove [-config F] [-delete-slots -yes] ИМЯ",
+	"client.invalid_name":        "имя клиента {name}: ожидается [a-z0-9][a-z0-9-]{0,39} (оно же имя файла)",
+	"client.add.exists":          "{path} уже существует; чтобы заменить, добавьте -update",
+	"client.nothing_changed":     "ничего не изменено",
+	"client.add.not_included":    "конфиг {config} не читает {path}: ничего не записано. Добавьте в конфиг эту строку и повторите команду:\n  {line}",
+	"client.add.written":         "записан {path}:",
+	"client.add.updated":         "заменён {path}:",
+	"client.applies":             "служба применит изменение сама в течение {interval} (сразу: systemctl reload bannin)",
+	"client.add.rejected":        "без -source; недавно отклонены подключения с адресов (самый свежий первым):\n{list}\nЕсли кластер подключается с одного из них, зарегистрируйте клиента с этим адресом (сам он не принимается никогда; незнакомый адрес — сканер публичного порта):\n  {command}",
+	"client.add.rejected_line":   "  {address}  последнее {last}, подключений {n}",
+	"rejected.usage":             "bannin rejected [-config F] [-json] (без аргументов)",
+	"rejected.no_config":         "конфигурация {path} не читается: не найти каталог состояния (state.dir)",
+	"rejected.none":              "недавно отклонённых адресов нет: служба ни одного не отклоняла с запуска (или она старше 1.9.0). Подключение с неразрешённого адреса закрывается до TLS; оно появится здесь и в журнале строкой «rejected: source address not allowed»",
+	"rejected.header":            "АДРЕС\tПОСЛЕДНЕЕ\tПЕРВОЕ\tПОДКЛЮЧЕНИЙ\tПОЧЕМУ",
+	"rejected.hint":              "Кластер, который ещё не зарегистрирован, подключается со своего публичного адреса (узлов или их NAT): зарегистрируйте его с этим адресом, например bannin client add … -source {source}. Ничего не принимается само; незнакомый адрес — сканер публичного порта, его не разрешайте",
+	"rejected.why.source":        "нет ни в одном allowed_sources",
+	"rejected.why.client_source": "не из allowed_sources клиента {client}",
+	"rejected.why.admitted_now":  "уже разрешён конфигурацией", "client.permission": "{path}: нет прав — запустите команду от пользователя, которому можно писать в каталог конфига (root)",
 	"client.list.header":           "ИМЯ\tКЛАСТЕРЫ\tМЕСТА\tПРЕДЕЛ\tФАЙЛ\tКТО",
 	"client.list.state_unreadable": "число мест неизвестно: {error}",
 	"client.remove.needs_yes":      "bannin client remove {name} -delete-slots удаляет с сервера все места кластеров клиента; добавьте -yes",

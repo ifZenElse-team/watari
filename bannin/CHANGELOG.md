@@ -30,6 +30,17 @@ version.
   the agent** (#30): whether the server certificate is self-signed (pinned
   by its fingerprint, `servers[].agent.pins`) or issued by a CA (verified
   through it, `spec.peers.caSecretRef`).
+- **`bannin rejected`: the source addresses refused recently** (#33). The
+  service remembers the last 32 distinct addresses it refused (closed before
+  TLS, or a registered key from an address outside its client's own
+  `allowed_sources`) with the first and last time and the number of
+  connections, in memory and in `<state dir>/rejected.json` (0600, written
+  in the background: on a new address at most every 10 s and at the end of
+  each minute of refusals). `bannin rejected [-json]` lists them, marking
+  those the config admits by now; `bannin client add` without `-source`
+  prints them with the exact command to run with `-source`. Nothing is ever
+  admitted by itself. The log line `rejected: source address not allowed`
+  stays.
 
 ## [1.8.0] — 2026-12-12
 

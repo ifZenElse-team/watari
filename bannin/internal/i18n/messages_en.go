@@ -27,6 +27,7 @@ var messagesEN = map[string]string{ // #nosec G101 -- message texts (some about 
                   one-time join token: the cluster's controller registers itself with it
   bannin token list    [-config F] [-json]    join tokens: active, used, expired
   bannin token revoke  [-config F] ID
+  bannin rejected  [-config F] [-json]        source addresses refused recently: where a cluster connects from
   bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-force]
                   key and self-signed certificate for pinned mode; prints the fingerprint
   bannin fingerprint FILE …                   public key fingerprint (certificate, PEM key)
@@ -155,6 +156,16 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.add.written":           "written {path}:",
 	"client.add.updated":           "replaced {path}:",
 	"client.applies":               "the service applies the change by itself within {interval} (at once: systemctl reload bannin)",
+	"client.add.rejected":          "no -source; connections from these addresses were refused recently (the most recent first):\n{list}\nIf the cluster connects from one of them, register the client with that address (none is ever admitted by itself; an address you do not recognize is a scanner of the public port):\n  {command}",
+	"client.add.rejected_line":     "  {address}  last {last}, {n} connections",
+	"rejected.usage":               "bannin rejected [-config F] [-json] (no arguments)",
+	"rejected.no_config":           "the config {path} cannot be read: the state directory (state.dir) is not known",
+	"rejected.none":                "no address has been refused recently: the service has refused none since it started (or it is older than 1.9.0). A connection from an address that is not admitted is closed before TLS; it shows up here and in the log as \"rejected: source address not allowed\"",
+	"rejected.header":              "ADDRESS\tLAST SEEN\tFIRST SEEN\tCONNECTIONS\tWHY",
+	"rejected.hint":                "A cluster that is not registered yet connects from its public address (of the nodes or their NAT): register it with that address, e.g. bannin client add … -source {source}. Nothing is admitted by itself; an address you do not recognize is a scanner of the public port, do not admit it",
+	"rejected.why.source":          "in no allowed_sources",
+	"rejected.why.client_source":   "not in the allowed_sources of client {client}",
+	"rejected.why.admitted_now":    "admitted by the config now",
 	"client.permission":            "{path}: permission denied — run the command as a user who may write the config directory (root)",
 	"client.list.header":           "NAME\tCLUSTERS\tSLOTS\tMAX\tFILE\tIDENTITY",
 	"client.list.state_unreadable": "the number of slots is unknown: {error}",

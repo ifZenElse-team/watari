@@ -12,6 +12,7 @@
 //	bannin token create  [-config F] -cluster C -source CIDR [-name N] [-max-slots N] [-ttl D]
 //	bannin token list    [-config F] [-json]
 //	bannin token revoke  [-config F] ID
+//	bannin rejected  [-config F] [-json]
 //	bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg A] [-force]
 //	bannin fingerprint FILE…
 //	bannin version
@@ -51,6 +52,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 	"github.com/ifZenElse-team/watari/bannin/internal/tokens"
 	"github.com/ifZenElse-team/watari/bannin/internal/version"
@@ -113,7 +115,7 @@ func flagArgs(cmd string, args []string) []string {
 
 func usesConfig(cmd string) bool {
 	switch cmd {
-	case "serve", "check", "egress", "list", "reconcile", "delete", "client", "token":
+	case "serve", "check", "egress", "list", "reconcile", "delete", "client", "token", "rejected":
 		return true
 	}
 	return false
@@ -188,6 +190,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return c.client(rest)
 	case "token":
 		return c.token(rest)
+	case "rejected":
+		return c.rejected(rest)
 	case "keygen":
 		return c.keygen(rest)
 	case "fingerprint":
@@ -367,6 +371,12 @@ func (c *cli) serve(args []string) int {
 		e.log.Error("certificates", "error", err.Error())
 		return 1
 	}
+	// The recently refused source addresses, for `bannin rejected` and
+	// `bannin client add` without -source: the state directory is fixed for
+	// the life of the service (a change of state.dir needs a restart).
+	srv.RecordRejected(rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
+		e.log.Warn("list of rejected source addresses not written", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
+	}))
 	ln, err := srv.Listen()
 	if err != nil {
 		e.log.Error("API port", "error", err.Error())
