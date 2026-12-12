@@ -17,6 +17,9 @@
   choice of the mode in the config step, as the README's quick starts now
   do too. `bannin check` warns when a client CA is installed but
   `tls.mode` is `pinned` (the CA is not used).
+- **CA quick start**: after `bannin keygen … -client-ca FILE` the command
+  and the README say that FILE is no longer needed (the agent reads its
+  copy).
 - **`bannin client add` without `-source`** (the common `allowed_sources`
   empty) leads with the refused addresses and the command to run, the
   reason last in one short line, instead of starting with the config's

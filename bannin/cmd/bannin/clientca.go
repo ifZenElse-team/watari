@@ -125,6 +125,11 @@ func (c *cli) installClientCA(src, dir string, force bool) int {
 		}
 	}
 	c.say(c.stderr, "keygen.client_ca_done", "path", dst, "n", n)
+	absSrc, err1 := filepath.Abs(src)
+	absDst, err2 := filepath.Abs(dst)
+	if err1 != nil || err2 != nil || absSrc != absDst {
+		c.say(c.stderr, "keygen.client_ca_source", "src", src, "path", dst)
+	}
 	c.say(c.stderr, "keygen.client_ca_config", "path", dst)
 	return 0
 }

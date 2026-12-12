@@ -86,6 +86,10 @@ version.
   (`client-ca.crt` next to the agent pair, or the file the commented
   `client_ca_file` line names) while `tls.mode` is `pinned` is a WARN: the
   CA is not used, with the two config values to set.
+- **The CA quick start says the original CA file is no longer needed**:
+  `bannin keygen … -client-ca FILE` adds the line `FILE is no longer
+  needed: the agent reads its copy /etc/bannin/tls/client-ca.crt`, and step
+  2 of the README's CA quick start says so (English and Russian).
 - **`bannin client add` without `-source` leads with what to run**: while
   the common `allowed_sources` is empty, it printed the config's validation
   error first (`config: allowed_sources: at least one CIDR is required …`)

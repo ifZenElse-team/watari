@@ -35,6 +35,14 @@ func TestKeygenClientCA(t *testing.T) {
 	if !strings.Contains(strings.Join(*calls, " "), "client-ca.crt") {
 		t.Fatalf("not given to root:bannin: %v", *calls)
 	}
+	// The file given is not needed any more: the agent reads its copy.
+	if !strings.Contains(errs, caFile+" is no longer needed: the agent reads its copy "+installed) {
+		t.Fatalf("no word about the original file:\n%s", errs)
+	}
+	// Installing the installed copy itself says nothing of the kind.
+	if _, _, errs := bannin(t, "keygen", "-cert", crt, "-key", key, "-force", "-client-ca", installed); strings.Contains(errs, "no longer needed") {
+		t.Fatalf("the installed copy given:\n%s", errs)
+	}
 	// The same CA again: fine, nothing to replace.
 	if code, _, errs := bannin(t, "keygen", "-cert", crt, "-key", key, "-force", "-client-ca", caFile); code != 0 || !strings.Contains(errs, "already installed") {
 		t.Fatalf("again: %d %s", code, errs)

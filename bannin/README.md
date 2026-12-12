@@ -431,6 +431,7 @@ URI SAN the controller certificate carries (here
    (a private key is refused) and installs it next to the agent pair as
    `client-ca.crt`, readable by the service. `bannin keygen -client-ca FILE`
    alone installs only the CA (a CA added later, or a new one with `-force`).
+   The original `/root/client-ca.crt` is no longer needed after that.
 3. **Config** — step 3 above, then switch the example to `tls.mode: ca`
    (it has the `client_ca_file` line ready, commented out):
    ```sh
