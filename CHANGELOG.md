@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The rollout phase no longer reads `off` for a few seconds while the
+  controller restarts** (an operator upgrade replaces it: `kubectl get
+  egress` showed ROLLOUT `done` → `off` → `canary`). A controller that has
+  not evaluated yet, or has not read the StatefulSet from the API (or cannot
+  reach the API), now reports the new phase and mode `unknown` with a text
+  that says so, in `/status`, the text view and the web UI; `off` stays for
+  "no scaling block" and "no StatefulSet". The operator keeps the last known
+  `status.rollout` (and `status.version`) while the controller reports
+  `unknown`, the same way it keeps the other fields while the controller
+  starts; an object without a previous phase shows `unknown` and is
+  followed closely until the controller tells it.
+
 ## v1.8.0-rc.13 — 2026-12-12
 
 ### Changed

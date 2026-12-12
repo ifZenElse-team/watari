@@ -251,6 +251,16 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	if r.Rollout.Target != nil {
 		st.Rollout.Target = r.Rollout.Target.Version
 	}
+	if r.Rollout.Phase == controller.RolloutUnknown && in.prev != nil && in.prev.Rollout.Phase != "" {
+		// The controller has just started and has not read the StatefulSet
+		// yet (an upgrade of the operator replaces it): the rollout is where
+		// it was a moment ago, so the last known phase stays until the
+		// controller tells it again.
+		st.Rollout = in.prev.Rollout
+		if st.Version == "" {
+			st.Version = in.prev.Version
+		}
+	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances)}
 		ss.ExitIP, ss.ExitCountry = u.Exit.IP, u.Exit.Country
@@ -331,7 +341,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		set(v1.CondCapacityLimited, "False", ReasonCapacityFits, i18n.M("op.capacity_fits"))
 	}
 	// Progressing: a rollout or a planned change.
-	switch ph := r.Rollout.Phase; {
+	switch ph := st.Rollout.Phase; {
 	case ph == "waiting_promotion":
 		set(v1.CondProgressing, "True", ReasonRolloutWaiting, i18n.M("op.rollout_waiting", "version", st.Rollout.Target, "canary", st.Rollout.Canary, "hint", st.Rollout.Hint))
 	case ph == "canary" || ph == "verify" || ph == "promoting" || ph == "blocked":
@@ -450,7 +460,7 @@ func atTarget(st *v1.EgressStatus) bool {
 	c := st.Copies
 	want := max(c.Desired, c.Requested)
 	switch st.Rollout.Phase {
-	case "canary", "verify", "promoting", "blocked":
+	case "canary", "verify", "promoting", "blocked", controller.RolloutUnknown:
 		return false
 	}
 	if p := condition(st, v1.CondProgressing); p != nil && p.Status == "Unknown" {

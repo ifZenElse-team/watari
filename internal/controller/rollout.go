@@ -37,7 +37,8 @@ import (
 
 // Rollout phases (rollout.phase).
 const (
-	RolloutOff       = "off"               // the controller does not run rollouts (no scaling, no data)
+	RolloutOff       = "off"               // the controller does not run rollouts (no scaling block, no StatefulSet)
+	RolloutUnknown   = "unknown"           // not known yet: the controller has not read the StatefulSet (just started, API unavailable)
 	RolloutPartition = "partition"         // legacy scheme: StatefulSet RollingUpdate + partition (run by Kubernetes)
 	RolloutIdle      = "idle"              // all instances are on the version from git
 	RolloutDone      = "done"              // the rollout of this version is complete
@@ -166,6 +167,14 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	sts := p.StatefulSet
 	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash, fromEgress: in.sc.fromEgress()}
 	if sts == nil {
+		if !in.stsSt.synced || in.kcErr != nil {
+			// A controller that has just started (or cannot reach the API)
+			// does not know yet whether a rollout is in progress: "off" would
+			// read as "rollouts are switched off".
+			r.Mode, r.Phase = RolloutUnknown, RolloutUnknown
+			r.ModeText = i18n.M("rollout.mode.unknown")
+			return r
+		}
 		r.ModeText = i18n.M("rollout.mode.no_statefulset")
 		return r
 	}
@@ -1010,7 +1019,7 @@ func copiesVersion(r rolloutPlan, hs healthSnap) string {
 func rolloutStatusLine(ri RolloutInfo) string {
 	l := cmp.Or(ri.lang, i18n.Default)
 	switch ri.Phase {
-	case RolloutOff, "":
+	case RolloutOff, RolloutUnknown, "":
 		return ""
 	case RolloutIdle, RolloutDone:
 		if ri.Mode == RolloutPartition {

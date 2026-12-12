@@ -5,6 +5,7 @@ package i18n
 func init() {
 	register(EN, "rollout", map[string]string{
 		// Rollout mode (rollout.mode_text).
+		"rollout.mode.unknown":          "not known yet: the controller has not read the instances' StatefulSet from the Kubernetes API (it has just started, or the API is unavailable)",
 		"rollout.mode.no_statefulset":   "StatefulSet not read — no rollout is run",
 		"rollout.mode.controller_short": "the controller runs the rollout",
 		"rollout.mode.partition":        "legacy scheme: StatefulSet RollingUpdate — Kubernetes updates the instances by partition (deploy-canary / deploy-all); the controller only reports",

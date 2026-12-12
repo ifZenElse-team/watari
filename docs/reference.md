@@ -4062,8 +4062,8 @@ version is running.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`) or not at all (`off`) |
-| `phase`, `phase_text` | string | `off`, `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
+| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable) |
+| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
 | `set` | string | `statefulset` / `daemonset` |
 | `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |

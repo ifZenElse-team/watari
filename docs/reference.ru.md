@@ -3770,8 +3770,8 @@ Flux/CI, как раньше, — задание `promote` записывает 
 
 | Поле | Тип | Что |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), прежняя схема (`partition`) или не ведётся (`off`) |
-| `phase`, `phase_text` | строка | `off`, `partition`, `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима); словами |
+| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), прежняя схема (`partition`), не ведётся (`off`: нет блока scaling, нет StatefulSet) или пока неизвестно (`unknown`: контроллер только что запущен и ещё не прочитал StatefulSet из API или API недоступен) |
+| `phase`, `phase_text` | строка | `off`, `unknown` (как в `mode`: пока неизвестно; не показывается как `off`), `partition`, `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима); словами |
 | `set` | строка | `statefulset` / `daemonset` |
 | `target` | объект | версия из git: `version` (тег образа или начало digest), `image`, `template_hash`, `revision` |
 | `from` | строка | с какой версии (по памяти ведущей или сборка копий) |

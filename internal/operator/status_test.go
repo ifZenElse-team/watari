@@ -97,3 +97,55 @@ func TestStatusMessageNamesRequested(t *testing.T) {
 		t.Errorf("ru: %q, want %q", ru.Message, want)
 	}
 }
+
+// engineFrom decodes a controller report given as a JSON-like map.
+func engineFrom(t *testing.T, m map[string]any) *engineReport {
+	t.Helper()
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &engineReport{}
+	if err := json.Unmarshal(raw, rep); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// An operator upgrade replaces the controller: the new one reports the
+// rollout phase "unknown" until it has read the StatefulSet. The object
+// keeps the last known phase meanwhile (never "off", which reads as
+// "rollouts are switched off"); a status without a previous phase says
+// "unknown", and such an object is followed closely, not at target.
+func TestStatusKeepsRolloutPhaseWhileControllerStarts(t *testing.T) {
+	report := func(phase string, target bool) *engineReport {
+		ro := map[string]any{"phase": phase}
+		if target {
+			ro["target"] = map[string]any{"version": "v1.2.0", "template_hash": "abc"}
+		}
+		return engineFrom(t, map[string]any{"verdict": "ok", "reason": "", "issues": []any{},
+			"scaling": map[string]any{"mode": "fixed", "requested": 2},
+			"summary": map[string]any{"instances_expected": 2, "instances_visible": 2, "instances_ready": 2},
+			"rollout": ro})
+	}
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	prev := buildStatus(statusInput{eg: sampleEgress(), rep: report("done", true), ctlReady: 2, applyReason: ReasonReconciled, now: now, lang: i18n.EN})
+	if prev.Rollout.Phase != "done" || prev.Version != "v1.2.0" {
+		t.Fatalf("before: %+v, version %q", prev.Rollout, prev.Version)
+	}
+	st := buildStatus(statusInput{eg: sampleEgress(), rep: report("unknown", false), ctlReady: 1, applyReason: ReasonReconciled,
+		now: now.Add(4 * time.Second), lang: i18n.EN, prev: prev})
+	if st.Rollout != prev.Rollout || st.Version != "v1.2.0" {
+		t.Fatalf("while the controller starts: rollout %+v, version %q; want %+v", st.Rollout, st.Version, prev.Rollout)
+	}
+	if c := condition(st, "Progressing"); c == nil || c.Reason != ReasonStable {
+		t.Errorf("Progressing: %+v", c)
+	}
+	first := buildStatus(statusInput{eg: sampleEgress(), rep: report("unknown", false), ctlReady: 1, applyReason: ReasonReconciled, now: now, lang: i18n.EN})
+	if first.Rollout.Phase != "unknown" {
+		t.Errorf("no previous status: phase %q, want unknown", first.Rollout.Phase)
+	}
+	if atTarget(first) {
+		t.Error("an unknown phase is not at target: the object is followed until the controller tells it")
+	}
+}

@@ -45,7 +45,7 @@ func rolloutPhaseState(l i18n.Lang, phase string, egress bool) stateView {
 	s := func(key, icon, class string) stateView { return stateView{phase, i18n.T(l, key), icon, class} } // i18n:dynamic
 	// i18n:keys ui.rollout.phase.idle ui.rollout.phase.done ui.rollout.phase.canary ui.rollout.phase.verify
 	// i18n:keys ui.rollout.phase.waiting ui.rollout.phase.promoting ui.rollout.phase.stopped ui.rollout.phase.blocked
-	// i18n:keys ui.rollout.phase.partition ui.rollout.phase.off ui.rollout.phase.idle_egress
+	// i18n:keys ui.rollout.phase.partition ui.rollout.phase.off ui.rollout.phase.idle_egress ui.rollout.phase.unknown
 	switch phase {
 	case controller.RolloutIdle:
 		if egress {
@@ -68,6 +68,8 @@ func rolloutPhaseState(l i18n.Lang, phase string, egress bool) stateView {
 		return s("ui.rollout.phase.blocked", "⏸", "info")
 	case controller.RolloutPartition:
 		return s("ui.rollout.phase.partition", "⟳", "muted")
+	case controller.RolloutUnknown:
+		return s("ui.rollout.phase.unknown", "…", "muted")
 	}
 	return s("ui.rollout.phase.off", "–", "muted")
 }

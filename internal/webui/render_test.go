@@ -259,6 +259,11 @@ func TestLabelsUnderOperator(t *testing.T) {
 		if got := rolloutPhaseState(l, controller.RolloutIdle, false).Label; !strings.Contains(got, "git") {
 			t.Errorf("%s: idle phase from a configuration file: %q", l, got)
 		}
+		// A controller that has just started does not know the phase: it
+		// is not "the controller does not run rollouts".
+		if got := rolloutPhaseState(l, controller.RolloutUnknown, true).Label; got != i18n.T(l, "ui.rollout.phase.unknown") {
+			t.Errorf("%s: unknown phase: %q", l, got)
+		}
 	}
 }
 

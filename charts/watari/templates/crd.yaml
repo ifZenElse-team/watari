@@ -1047,7 +1047,7 @@ spec:
                   type: object
                   properties:
                     phase:
-                      description: 'Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off.'
+                      description: 'Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off (no rollouts: no StatefulSet), unknown (the controller has just started and has not read the StatefulSet yet; the operator keeps the last known phase meanwhile).'
                       type: string
                     target:
                       description: Version being rolled out.

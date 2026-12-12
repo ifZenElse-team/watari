@@ -103,6 +103,16 @@ func applyFleet(rep *Report, in buildInput) {
 	}
 }
 
+// rolloutNotKnown is the rollout block of a controller that has not
+// evaluated yet (it has just started): the phase is not known, which is not
+// the same as "off" (no rollouts).
+func rolloutNotKnown() RolloutInfo {
+	ri := RolloutInfo{Mode: RolloutUnknown, Phase: RolloutUnknown, Checks: []RolloutCheck{}, Copies: []RolloutCopyInfo{},
+		History: []RolloutEvent{}, Source: SourceSelf}
+	ri.msg.mode = i18n.M("rollout.mode.unknown")
+	return ri
+}
+
 // applyRollout fills the rollout block and the rollout issues[] entries.
 func applyRollout(rep *Report, in buildInput) {
 	l := in.lang
@@ -113,7 +123,9 @@ func applyRollout(rep *Report, in buildInput) {
 		return
 	}
 	v := in.scale
-	if !v.evalAt.IsZero() {
+	if v.evalAt.IsZero() {
+		ri = rolloutNotKnown()
+	} else {
 		ri = rolloutInfo(in.cfg, v.plan.RO, v.ro, v.health, in.now)
 	}
 	switch in.leadSource() {

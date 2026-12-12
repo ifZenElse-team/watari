@@ -459,6 +459,7 @@ func init() {
 		"ui.rollout.phase.stopped":     "stopped: the new version did not become healthy",
 		"ui.rollout.phase.blocked":     "waiting (mode switch)",
 		"ui.rollout.phase.partition":   "old scheme: partition",
+		"ui.rollout.phase.unknown":     "not known yet (the controller has just started)",
 		"ui.rollout.phase.off":         "the controller does not run rollouts",
 
 		// Servers and bannin agents.

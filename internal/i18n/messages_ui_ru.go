@@ -454,6 +454,7 @@ func init() {
 		"ui.rollout.phase.stopped":     "остановлен: новая версия не стала исправной",
 		"ui.rollout.phase.blocked":     "ждёт (переключение режима)",
 		"ui.rollout.phase.partition":   "прежняя схема: partition",
+		"ui.rollout.phase.unknown":     "пока неизвестно (контроллер только что запущен)",
 		"ui.rollout.phase.off":         "контроллер выпуск не ведёт",
 
 		// Servers and bannin agents.

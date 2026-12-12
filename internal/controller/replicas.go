@@ -518,7 +518,9 @@ func (c *Controller) ownReplicaStateIn(l i18n.Lang) ReplicaState {
 		applyScaling(&rep, in)
 		pl := rep.Scaling.Plan
 		sc := rep.Scaling
-		ri := RolloutInfo{}
+		// A leader that has not evaluated yet says "unknown" (the follower
+		// shows the leader's block).
+		ri := rolloutNotKnown().In(l)
 		if !in.scale.evalAt.IsZero() {
 			ri = rolloutInfo(cfg, in.scale.plan.RO, in.scale.ro, in.scale.health, in.now).In(l)
 		}

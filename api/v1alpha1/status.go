@@ -48,7 +48,7 @@ type CopiesStatus struct {
 
 // RolloutStatus describes the rollout.
 type RolloutStatus struct {
-	// Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off.
+	// Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off (no rollouts: no StatefulSet), unknown (the controller has just started and has not read the StatefulSet yet; the operator keeps the last known phase meanwhile).
 	Phase string `json:"phase,omitempty"`
 	// Version being rolled out.
 	Target string `json:"target,omitempty"`

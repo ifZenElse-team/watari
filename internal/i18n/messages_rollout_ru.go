@@ -5,6 +5,7 @@ package i18n
 func init() {
 	register(RU, "rollout", map[string]string{
 		// Rollout mode (rollout.mode_text).
+		"rollout.mode.unknown":          "пока неизвестно: контроллер ещё не прочитал StatefulSet копий из Kubernetes API (только что запущен или API недоступен)",
 		"rollout.mode.no_statefulset":   "StatefulSet не прочитан — выпуск не ведётся",
 		"rollout.mode.controller_short": "выпуск ведёт контроллер",
 		"rollout.mode.partition":        "прежняя схема: StatefulSet RollingUpdate — копии обновляет Kubernetes по partition (deploy-canary / deploy-all); контроллер только показывает",
