@@ -1156,6 +1156,9 @@ spec:
                     clientKeyFingerprint:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
+                    registerCommand:
+                      description: 'The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it).'
+                      type: string
                     serversReachable:
                       description: Agents reachable.
                       type: integer

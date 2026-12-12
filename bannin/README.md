@@ -230,9 +230,12 @@ registers. So the agent is installed and started first, **without any
 client**, and the cluster is registered at the end. Every command below is
 run on the VPN server as root.
 
-1. **Install** ([Installation details](#installation-details)):
+1. **Install** ([Installation details](#installation-details)). `<version>`
+   is a release without `v`, the same as the watari chart (`1.8.0`; a
+   release candidate such as `1.8.0-rc.12` also needs `-p`):
    ```sh
-   sh install.sh -v 1.2.3          # -S: refuse to install without a verified release signature (needs cosign)
+   curl -fsSLO https://github.com/ifZenElse-team/watari/releases/download/v<version>/install.sh
+   sh install.sh -v <version>      # -S: refuse to install without a verified release signature (needs cosign)
    ```
    This creates the system user `bannin` (member of `docker`), installs
    `/usr/local/bin/bannin`, the unit and `/etc/bannin/config.example.yaml`,
@@ -248,27 +251,25 @@ run on the VPN server as root.
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client
    pair (`-client`), the key is `0600` and belongs to the caller.
-3. **The three values the cluster needs** (step 1 of the
-   [watari quick start](../README.md#quick-start)):
+3. **Config.** No client is needed yet. Two values are this server's own:
+   `server.name` (its name in the cluster and in the logs) and
+   `server.endpoint` (the public name or address the cluster connects to).
+   Put yours into the first line and run the three commands as they are:
    ```sh
-   docker ps --format '{{.Names}}' | grep amnezia-awg       # the container, e.g. amnezia-awg2
-   docker exec amnezia-awg2 awg show awg0 listen-port       # UDP port: the address is vpn1.example.com:<port>
-   docker exec amnezia-awg2 awg show awg0 public-key        # the server public key
-   bannin fingerprint /etc/bannin/tls/agent.crt             # the agent fingerprint (step 2)
-   ```
-4. **Config.** No client is needed yet:
-   ```sh
+   NAME=vpn1 HOST=vpn1.example.com
    install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
-   $EDITOR /etc/bannin/config.yaml               # server.name, server.endpoint
+   sed -i -e "s/^  name: vpn1 /  name: $NAME /" -e "s/^  endpoint: vpn1\.example\.com /  endpoint: '$HOST' /" /etc/bannin/config.yaml
+   grep -E '^  (name|endpoint):' /etc/bannin/config.yaml   # your two values
    ```
    Use `install`, not `cp`. The service runs as `bannin` and must be able to
    read the file. A copy made by root stays `root:root 0640`, and the agent
    then fails with `permission denied` (`bannin check` names the file and the
-   command that fixes it). The example is ready for this path: `tls` in
-   `pinned` mode with the files of step 2, `clients: []`,
-   `allowed_sources: []`, `read_only: true` and the line that reads
-   `clients.d`. Set `server.name` and `server.endpoint`; the effective part
-   is:
+   command that fixes it). The `sed` expressions match the two lines of the
+   shipped example (English and Russian alike) and nothing else; any other
+   value can be changed the same way or in an editor. The example is ready
+   for this path: `tls` in `pinned` mode with the files of step 2,
+   `clients: []`, `allowed_sources: []`, `read_only: true` and the line that
+   reads `clients.d`. The effective part is:
    ```yaml
    server:
      name: vpn1
@@ -282,32 +283,58 @@ run on the VPN server as root.
    include: [clients.d/*.yaml]
    read_only: true
    ```
+4. **The entry for the cluster** (step 3 of the
+   [watari quick start](../README.md#quick-start)): this server as an entry
+   of `spec.servers` of the Egress object, from the config and the running
+   AmneziaWG container (it detects the container, the interface and the
+   port, and changes nothing):
+   ```sh
+   bannin egress
+   ```
+   ```yaml
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"     # server.endpoint and the AmneziaWG UDP port
+         serverPublicKey: "…"                   # the server public key
+         agent:
+           url: "https://vpn1.example.com:7443" # server.endpoint and the port of listen.api
+           pins: ["sha256:…"]                   # the agent fingerprint (step 2)
+   ```
+   Copy the lines as they are: they are indented to replace the entry under
+   `servers:` of the example object. `bannin egress -json` prints the same
+   as JSON. If the container is not running, the command says so and how to
+   start it.
 5. **First run, read-only:**
    ```sh
    runuser -u bannin -- bannin check                 # OK lines, the agent key; WARN read_only and "no clients yet: register a cluster …"
    systemctl enable --now bannin
-   journalctl -u bannin -n 20                       # "bannin started", read_only: true, WARN "no clients yet: …"
+   journalctl --no-pager _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value bannin)   # this start only: "bannin started", read_only: true, WARN "no clients yet: …"
    runuser -u bannin -- bannin reconcile -dry-run    # "No drift."
    curl -s 127.0.0.1:9201/healthz                    # {"status":"ok"}
    ```
+   The `journalctl` line shows the log of the current start of the service
+   only (`-u bannin -n 20` would also show the end of an earlier
+   installation's log).
    An agent without clients is a valid state. It runs, reconciles and serves
    `/healthz`, and it refuses every API request: until a client is
    registered, no address is admitted and no key is accepted.
-6. **Go live.** Set `read_only: false` and run `systemctl reload bannin`. No
-   restart is needed, and nothing happens yet because no client is
-   registered.
-7. **Register the cluster.** In the cluster, install the operator and apply
-   the Egress object with the three values of step 3 (steps 2–3 of the watari
-   quick start). Its status then gives the controller key fingerprint and the
-   name of its slots on this server:
+6. **Go live.** Set `read_only: false` and apply it; no restart is needed,
+   and nothing happens yet because no client is registered:
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1
+   sed -i 's/^read_only: true/read_only: false/' /etc/bannin/config.yaml
+   systemctl reload bannin
    ```
-   Register them, together with the address the cluster connects from:
+7. **Register the cluster.** In the cluster, install the operator and apply
+   the Egress object with the entry of step 4 (steps 2–3 of the watari
+   quick start). Its status then gives the controller key fingerprint and the
+   name of its slots on this server, and the command that registers them:
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   ```
+   Run it with `<address>` replaced by the address the cluster connects from
+   (the controller cannot know it):
+   ```sh
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` becomes the client's own `allowed_sources`: the agent accepts
    connections from that address, for this key only. The common
@@ -321,9 +348,9 @@ run on the VPN server as root.
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
    The controller retries the agent with a backoff, so the object reaches
-   `VERDICT ok` about two minutes after the registration. In the Amnezia app
-   the instances appear as `watari · watari-3fa9c1 · …`, and people's entries
-   are left intact.
+   `VERDICT ok` a minute or two after the registration (50–100 s in test
+   runs). In the Amnezia app the instances appear as
+   `watari · watari-3fa9c1 · …`, and people's entries are left intact.
 
 Controllers other than the watari operator follow the same steps.
 `bannin keygen -client -cert ctl.crt -key ctl.key -name demo-controller`
@@ -914,8 +941,12 @@ error — `code`. Keys and PSKs never appear in the log (checked by tests).
 Connections from addresses outside `allowed_sources` are logged sparingly
 (the port is public): the first connection of an address within a minute is
 a record `rejected: source address not allowed` (at most 10 addresses a
-minute), the rest is one summary record a minute with the counts
-`connections` and `sources`; the metric counts every connection.
+minute), the rest is one summary record at the end of the minute,
+`rejected: source address not allowed: further connections in this period,
+not logged one by one`, with the counts `connections` and `sources` and the
+period it covers, `from` and `to`. Connections from an address the config
+admits by then (a cluster registered in the meantime) are left out of the
+summary. The metric counts every connection.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,
@@ -1107,6 +1138,10 @@ public (they can be sent around, kept in git and configs).
 ```
 bannin serve     [-config F] [-read-only] [-lang L]        the service
 bannin check     [-config F] [-lang L]                    config, certificates, Docker, container, files, interface, trial reconcile
+bannin egress    [-config F] [-json] [-lang L]            this server as an entry of spec.servers of a watari Egress object:
+                endpoint (server.endpoint, the detected port), serverPublicKey (live), agent url
+                (server.endpoint host, listen.api port) and pins (the agent fingerprint); reads only,
+                works in read_only and without clients, as root or as the service user
 bannin list      [-config F] [-json] [-no-live] [-cluster C] [-lang L] own slots (locally); -cluster — of one cluster
 bannin reconcile [-config F] [-dry-run] [-json] [-lang L] reconcile now (-dry-run — only show)
 bannin delete    [-config F] [-lang L] (-all -yes | -cluster C -yes | cluster/instance …)
@@ -1265,17 +1300,45 @@ the firewall.
 
 ### Removing the agent
 
-```sh
-runuser -u bannin -- bannin delete -all -yes   # optional: first remove own entries from the server
-systemctl disable --now bannin
-rm -f /etc/systemd/system/bannin.service /usr/local/bin/bannin && systemctl daemon-reload
-rm -rf /etc/bannin /var/lib/bannin             # state (slot PSKs) and copies of server files
-userdel bannin
-```
+The cluster first, then the server, so that nothing is left behind and the
+cluster stops calling an agent that is gone:
 
-Without the first step the agent's entries stay on the server as ordinary
-clients (people can delete them with the app — nobody reconciles them any
-more).
+1. **In the cluster:** delete the Egress object (`kubectl -n watari delete
+   egress watari --wait`), or remove this server from its `spec.servers`.
+   The controller then deletes its slots on this server through the agent,
+   which must still be running and not `read_only`. Do this for every
+   cluster registered here (`bannin client list`).
+2. **On the server, as root:**
+   ```sh
+   runuser -u bannin -- bannin delete -all -yes   # own entries the clusters did not delete (all of them, if a cluster is gone)
+   systemctl disable --now bannin
+   rm -f /etc/systemd/system/bannin.service /usr/local/bin/bannin && systemctl daemon-reload
+   rm -rf /etc/bannin /var/lib/bannin             # config, keys, clients.d; state (slot PSKs), join tokens, copies of server files
+   userdel bannin                                 # the account and its membership in docker
+   ```
+   Without the first command the agent's entries stay on the server as
+   ordinary clients (people can delete them with the app — nobody reconciles
+   them any more).
+3. **What those commands leave**, to remove as well:
+   - **The firewall rule** for the agent port, if you opened one
+     ([Network](#network)): remove it the way it was added, for example
+     `ufw status numbered` and `ufw delete <number>`, `firewall-cmd
+     --permanent --remove-rich-rule='…' && firewall-cmd --reload`, or the
+     line in your nftables/iptables rules.
+   - **A drop-in of the unit**, if you added one (`IPAddressAllow=`, see
+     [systemd unit](#systemd-unit)): `rm -rf /etc/systemd/system/bannin.service.d
+     && systemctl daemon-reload`.
+   - **`install.sh`** and any release files you downloaded: `rm -f
+     install.sh` in the directory where you downloaded it (with `-d DIR`,
+     that directory).
+   - **The service log** in journald (`journalctl -u bannin`). journald
+     drops it by its own retention limits and cannot delete the lines of one
+     unit. To drop them now, the archived journal of the whole system has to
+     go: `journalctl --rotate && journalctl --vacuum-time=1s` (only if
+     losing the log of every other service is acceptable).
+   - **cosign**, if you installed it only for `install.sh -S`: remove it the
+     way it was installed (`rm -f /usr/local/bin/cosign`, or the package
+     manager).
 
 ## Installation details
 

@@ -92,6 +92,8 @@ type PeersStatus struct {
 	ClientSecretName string `json:"clientSecretName,omitempty"`
 	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
 	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
+	// The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it).
+	RegisterCommand string `json:"registerCommand,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.

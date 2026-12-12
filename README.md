@@ -50,9 +50,10 @@ The whole path from nothing to a working proxy. What it assumes:
    the agent on the server, steps 1–6 of
    [bannin/README.md, "Quick start"](bannin/README.md#quick-start-pinned-keys-no-ca).
    It starts without any client: the cluster is registered in step 4 below.
-   Step 3 there prints the three values this cluster needs: the address of
-   the AmneziaWG server (`host:port`), its public key and the agent
-   fingerprint.
+   Step 4 there, `bannin egress`, prints what this cluster needs to know of
+   the server, ready to paste into the object of step 3: the address of the
+   AmneziaWG server (`host:port`), its public key, the agent URL and the
+   agent fingerprint.
 
 2. **The operator**, in its own namespace (the CRD comes with the chart;
    `<version>` is a release without `v`, for example `1.8.0`):
@@ -62,15 +63,27 @@ The whole path from nothing to a working proxy. What it assumes:
      -n watari-system --create-namespace
    ```
 
-3. **The object**, in the namespace where the egress should live. Take the
-   example, put in the three values of step 1 and apply it:
+3. **The object**, in the namespace where the egress should live: the lines
+   below, followed by the lines `bannin egress` prints on the server (they
+   are the server's entry of `spec.servers`, indented to fit):
 
    ```sh
    kubectl create namespace watari
-   curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<version>/examples/minimal.yaml
-   $EDITOR egress.yaml
+   cat > egress.yaml <<'EOF'
+   apiVersion: watari.ifzenelse.space/v1alpha1
+   kind: Egress
+   metadata:
+     name: watari
+   spec:
+     copies:
+       count: 1                  # one instance per node; raise on a multi-node cluster
+     servers:
+   EOF
+   ssh root@vpn1.example.com bannin egress >> egress.yaml   # or: cat >> egress.yaml, paste the lines, Ctrl-D
    kubectl -n watari apply -f egress.yaml
    ```
+
+   The file then reads:
 
    ```yaml
    apiVersion: watari.ifzenelse.space/v1alpha1
@@ -79,33 +92,42 @@ The whole path from nothing to a working proxy. What it assumes:
      name: watari
    spec:
      copies:
-       count: 1                              # one instance per node; raise on a multi-node cluster
+       count: 1                  # one instance per node; raise on a multi-node cluster
      servers:
-       - name: vpn-1
-         endpoint: vpn-1.example.com:51820   # the AmneziaWG server address (UDP)
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
          serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
          agent:
-           url: https://vpn-1.example.com:7443
-           pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # the agent fingerprint
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]
    ```
+
+   The same object with comments: [examples/minimal.yaml](examples/minimal.yaml).
 
 4. **Register the cluster at the agent.** The operator has made a client key
    pair for the controller and a name for its slots on the server (the
-   *peers cluster*). Read both from the status:
+   *peers cluster*). The status has the command that registers both:
 
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1      (the end identifies your Kubernetes cluster: yours differs)
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   #   (watari-3fa9c1: the end identifies your Kubernetes cluster, yours differs)
    ```
 
-   and give them to the agent, on the VPN server as root (`-source` is the
-   address your cluster connects from; the agent then accepts that address
-   for this key, and the common `allowed_sources` can stay empty):
+   Run it on the VPN server as root, with `<address>` replaced by the
+   address your cluster connects from as the server sees it (the public
+   address of the nodes or of their NAT; the controller cannot know it):
 
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
+
+   The agent then accepts that address for this key, and the common
+   `allowed_sources` can stay empty. Until then the object says what is
+   missing: `VERDICT critical` with the reason `NotRegisteredAtAgent` (the
+   agent does not know the key) or `AgentSourceNotAdmitted` (it closes
+   connections from the cluster's address), with this command in
+   `status.message` and in `kubectl describe egress`.
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create
@@ -114,9 +136,9 @@ The whole path from nothing to a working proxy. What it assumes:
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).
 
-5. **Wait for the verdict.** It takes about two minutes after step 4. The
-   controller retries the agent with a backoff, then the instance gets a
-   slot and brings the tunnel up:
+5. **Wait for the verdict.** It takes a minute or two after step 4 (50–100 s
+   in test runs). The controller retries the agent with a backoff, then the
+   instance gets a slot and brings the tunnel up:
 
    ```sh
    kubectl get egress -A
@@ -131,16 +153,17 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-     curl -sS --retry 5 --retry-connrefused --retry-delay 1 \
+     curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors \
        -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
    # … ip=<the address of the VPN server> …
    ```
 
-   The retries are there for a reason. On some clusters (k3s and k3d with
-   kube-router, for example) the NetworkPolicy controller learns the address
-   of a new pod about a second after the pod starts, so the very first
-   connection can be refused (`Could not connect to server`). A later one
-   gets through.
+   The retries are there for a reason: in the first seconds of a new pod the
+   cluster's NetworkPolicy controller (k3s and k3d with kube-router, for
+   example) may not know its address yet, and its connections are refused
+   (`Could not connect to server`) or dropped (a connect timeout). A later
+   attempt gets through; `--retry-all-errors` retries both forms, which
+   `--retry-connrefused` alone does not.
 
    The proxy is `http://watari.watari.svc:8888` (HTTP CONNECT) and
    `socks5://watari.watari.svc:1080`. A NetworkPolicy admits the pods of the

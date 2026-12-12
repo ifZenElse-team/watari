@@ -15,6 +15,7 @@ var messagesEN = map[string]string{ // #nosec G101 -- message texts (some about 
 
   bannin serve     [-config F] [-read-only]   service (mTLS API, reconciliation, leases)
   bannin check     [-config F]                check the config and the environment
+  bannin egress    [-config F] [-json]        this server as an entry of spec.servers of a watari Egress object
   bannin list      [-config F] [-json] [-no-live] [-cluster C]
   bannin reconcile [-config F] [-dry-run] [-json]
   bannin delete    [-config F] (-all -yes | -cluster C -yes | cluster/instance …)
@@ -168,11 +169,20 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "cluster {cluster}: {n} slot(s) stay on the server until their lease expires ({ttl} without renewal); delete them now: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files":   "-cert and -key are required",
-	"keygen.failed":       "keygen: {error}",
-	"keygen.done":         "key: {key} (secret, 0600), certificate: {cert} (no expiry); hand the fingerprint above to the other side",
-	"keygen.done_service": "key: {key} (secret, root:{group} 0640: readable by the service), certificate: {cert} (root:{group}, no expiry); hand the fingerprint above to the other side",
-	"fingerprint.usage":   "bannin fingerprint FILE … (certificate, public or private PEM key)",
+	"keygen.need_files":     "-cert and -key are required",
+	"keygen.failed":         "keygen: {error}",
+	"keygen.done":           "key: {key} (secret, 0600), certificate: {cert} (no expiry); hand the fingerprint above to the other side",
+	"keygen.done_service":   "key: {key} (secret, root:{group} 0640: readable by the service), certificate: {cert} (root:{group}, no expiry); hand the fingerprint above to the other side",
+	"egress.usage":          "bannin egress [-config F] [-json] (no arguments)",
+	"egress.no_endpoint":    "server.endpoint is not set in {path}: set it to the public name or address of this server (the cluster connects to it), then run the command again",
+	"egress.no_cert":        "the agent certificate {path}: {error} (create the agent pair with bannin keygen first)",
+	"egress.bad_listen":     "listen.api {value}: not host:port",
+	"egress.no_container":   "no running AmneziaWG container matches {pattern} ({error}). Start it (docker ps -a lists stopped containers; the Amnezia app restarts it), or set amnezia.container",
+	"egress.container_down": "the AmneziaWG container {container} is not running ({error}). Start it: docker start {container}",
+	"egress.server_failed":  "cannot read the AmneziaWG server: {error} (bannin check says more)",
+	"egress.problem":        "WARN  {problem}",
+	"egress.ca_mode":        "tls.mode is ca: the cluster trusts the agent through the CA (spec.peers.caSecretRef), so the entry has no pins",
+	"fingerprint.usage":     "bannin fingerprint FILE … (certificate, public or private PEM key)",
 
 	// Configuration errors.
 	"config.error":                       "config: {problems}",

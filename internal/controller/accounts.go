@@ -113,9 +113,13 @@ type serverState struct {
 	lastOK          time.Time
 	lastErr         error
 	lastErrAt       time.Time
-	nextTry         time.Time
-	backoff         time.Duration
-	errSit          string // situation of the last error (agent address, TLS files): changed — attempt now
+	// refusal — the agent answers but does not let this controller in
+	// (refusalSource, refusalKey; "" — it answers, or cannot be reached at
+	// all): see agentRefusal.
+	refusal string
+	nextTry time.Time
+	backoff time.Duration
+	errSit  string // situation of the last error (agent address, TLS files): changed — attempt now
 	// The current outage (zero while the agent answers): since when it has
 	// not answered, how many attempts have failed, and when a failed attempt
 	// was last logged (the log is rate-limited, see serverErr).
@@ -360,6 +364,7 @@ func stateErr(err error) error {
 func (m *accountsManager) run(ctx context.Context) {
 	t := time.NewTimer(0)
 	defer t.Stop()
+	stepped := false // a reconciliation has run with the instances' data
 	for {
 		m.c.mu.Lock()
 		polled := m.c.changed
@@ -369,12 +374,19 @@ func (m *accountsManager) run(ctx context.Context) {
 			return
 		case <-polled:
 			m.refresh(ctx) // a poll cycle of the instances has finished
-			continue
+			if stepped {
+				continue
+			}
+			// The first poll cycle: reconcile now rather than a poll
+			// interval later, so that the agents are asked (and a refusal
+			// is known) as soon as the instances are.
+			t.Stop()
 		case <-m.kick:
 			t.Stop()
 		case <-t.C:
 		}
 		done := m.step(ctx)
+		stepped = stepped || done
 		cfg := m.c.cfg.Load()
 		next := cfg.Reload.Interval.D()
 		switch {
@@ -662,6 +674,7 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	st.attempts++
 	st.checked, st.reachable = true, false
 	st.lastErr, st.lastErrAt = e, now
+	st.refusal = agentRefusal(err)
 	if st.errSit != sit {
 		st.backoff = 0
 	}
@@ -675,16 +688,16 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 	if first || repeat {
 		st.downLogAt = now
 	}
-	attempt, since, retryIn := st.attempts, st.downSince, st.backoff
+	attempt, since, retryIn, refusal := st.attempts, st.downSince, st.backoff, st.refusal
 	m.mu.Unlock()
 	m.op(st.upstream, op, err)
 	switch {
 	case first:
 		m.c.log.Warn("bannin agent unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", retryIn,
-			"attempt", attempt, "since", since.UTC())
+			"attempt", attempt, "since", since.UTC(), "refused", refusal)
 	case repeat:
 		m.c.log.Info("bannin agent still unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", retryIn,
-			"attempt", attempt, "since", since.UTC(), "unreachable_for", now.Sub(since).Round(time.Second))
+			"attempt", attempt, "since", since.UTC(), "unreachable_for", now.Sub(since).Round(time.Second), "refused", refusal)
 	}
 }
 
@@ -792,6 +805,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		}
 	}
 	st.checked, st.reachable, st.lastOK, st.lastErr, st.lastErrAt = true, true, now, nil, time.Time{}
+	st.refusal = ""
 	st.backoff, st.nextTry, st.errSit = 0, time.Time{}, ""
 	st.downSince, st.attempts, st.downLogAt = time.Time{}, 0, time.Time{}
 	// The agent knows this controller: a refusal of a join token is history.

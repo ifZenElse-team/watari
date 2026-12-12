@@ -1,16 +1,21 @@
 # Минимальный Egress (русский вариант examples/minimal.yaml): одна копия-прокси, один VPN-сервер AmneziaWG с агентом
 # bannin. Ключи туннелей рождаются в копиях, места на сервере заводит
 # контроллер копий. Адреса и ключи — заглушки (example.com, RFC 5737):
-# замените три отмеченных значения значениями своего сервера.
+# замените элемент под `servers:` строками, которые печатает `bannin egress`
+# на вашем VPN-сервере (bannin/README.ru.md, «Быстрый старт»); отступ у них
+# рассчитан на это место.
 #
 # Создать в том namespace, где должен жить выход (kubectl -n <ns> apply -f ...;
-# сам оператор живёт в своём namespace). Затем отпечаток клиента контроллера
-# и кластер мест (по умолчанию его составляет оператор: «<имя>-<id>» или
+# сам оператор живёт в своём namespace). Затем команду, регистрирующую отпечаток клиента
+# контроллера и кластер мест (по умолчанию его составляет оператор: «<имя>-<id>» или
 # «<namespace>-<имя>-<id>», где <id> обозначает ваш кластер Kubernetes,
 # например «watari-3fa9c1») —
-#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# зарегистрировать у агента bannin (на VPN-сервере, от root):
-#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.registerCommand}'
+# выполнить у агента bannin (на VPN-сервере, от root), заменив <address>
+# адресом, с которого подключается кластер:
+#   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+# До этого `kubectl describe egress` показывает эту команду с подставленными
+# значениями.
 apiVersion: watari.ifzenelse.space/v1alpha1
 kind: Egress
 metadata:
@@ -24,12 +29,13 @@ spec:
     # увеличьте: с 2 и более прокси доступен, пока одна копия перезапускается.
     count: 1
   servers:
+    # Замените этот элемент выводом `bannin egress` на сервере.
     - name: vpn-1
-      endpoint: vpn-1.example.com:51820     # заменить: адрес сервера AmneziaWG (UDP)
-      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # заменить: `awg show awg0 public-key` на сервере или [Peer] PublicKey из клиентского конфига
+      endpoint: vpn-1.example.com:51820     # адрес сервера AmneziaWG (UDP)
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # открытый ключ сервера
       agent:
         url: https://vpn-1.example.com:7443
-        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # заменить: `bannin fingerprint` на сервере
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # отпечаток агента
   # Прокси открыт подам своего namespace объекта (NetworkPolicy). Чтобы
   # пустить ещё и другие namespace, перечислите их здесь — они добавляются к
   # своему namespace:

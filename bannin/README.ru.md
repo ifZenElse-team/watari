@@ -220,9 +220,12 @@ English: [README.md](README.md)
 агент ставится и запускается первым, **без единого клиента**, а кластер
 регистрируется в конце. Все команды ниже выполняются на VPN-сервере от root.
 
-1. **Установка** ([Установка подробно](#установка-подробно)):
+1. **Установка** ([Установка подробно](#установка-подробно)). `<версия>` —
+   выпуск без `v`, та же, что у чарта watari (`1.8.0`; для кандидата в
+   выпуск, например `1.8.0-rc.12`, нужен ещё `-p`):
    ```sh
-   sh install.sh -v 1.2.3          # -S: не ставить без проверенной подписи выпуска (нужен cosign)
+   curl -fsSLO https://github.com/ifZenElse-team/watari/releases/download/v<версия>/install.sh
+   sh install.sh -v <версия>       # -S: не ставить без проверенной подписи выпуска (нужен cosign)
    ```
    Создаётся системный пользователь `bannin` (в группе `docker`), ставятся
    `/usr/local/bin/bannin`, юнит и `/etc/bannin/config.example.ru.yaml`,
@@ -238,27 +241,26 @@ English: [README.md](README.md)
    `keygen` отдаёт пару агента `root:bannin`, ключ получает права `0640`:
    служба его читает, больше никто. В остальных случаях и для пары клиента
    (`-client`) ключ — `0600` и принадлежит тому, кто запустил команду.
-3. **Три значения, нужные кластеру** (шаг 1
-   [быстрого старта watari](../README.ru.md#быстрый-старт)):
+3. **Конфиг.** Клиенты пока не нужны. Два значения — собственные значения
+   этого сервера: `server.name` (его имя в кластере и в журналах) и
+   `server.endpoint` (публичное имя или адрес, к которому подключается
+   кластер). Впишите свои в первую строку и выполните три команды как есть:
    ```sh
-   docker ps --format '{{.Names}}' | grep amnezia-awg       # контейнер, например amnezia-awg2
-   docker exec amnezia-awg2 awg show awg0 listen-port       # порт UDP: адрес — vpn1.example.com:<порт>
-   docker exec amnezia-awg2 awg show awg0 public-key        # открытый ключ сервера
-   bannin fingerprint /etc/bannin/tls/agent.crt             # отпечаток агента (шаг 2)
-   ```
-4. **Конфиг.** Клиенты пока не нужны:
-   ```sh
+   NAME=vpn1 HOST=vpn1.example.com
    install -o root -g bannin -m 0640 /etc/bannin/config.example.ru.yaml /etc/bannin/config.yaml
-   $EDITOR /etc/bannin/config.yaml               # server.name, server.endpoint
+   sed -i -e "s/^  name: vpn1 /  name: $NAME /" -e "s/^  endpoint: vpn1\.example\.com /  endpoint: '$HOST' /" /etc/bannin/config.yaml
+   grep -E '^  (name|endpoint):' /etc/bannin/config.yaml   # ваши два значения
    ```
    Именно `install`, а не `cp`: служба работает от `bannin` и должна читать
    файл. Копия, сделанная root, остаётся `root:root 0640`, и агент падает с
    `permission denied` (`bannin check` называет файл и команду, которая это
-   исправит). Пример готов к этому пути: `tls` в режиме `pinned` с файлами
-   шага 2, `clients: []`, `allowed_sources: []`, `read_only: true` и строка,
-   читающая `clients.d`; в русском примере ещё `language: ru` (вывод команд и
-   тексты API по-русски). Задайте `server.name` и `server.endpoint`; по сути
-   конфиг такой:
+   исправит). Выражения `sed` совпадают ровно с двумя строками поставляемого
+   примера (английского и русского) и ни с чем больше; любое другое значение
+   меняется так же или в редакторе. Пример готов к этому пути: `tls` в
+   режиме `pinned` с файлами шага 2, `clients: []`, `allowed_sources: []`,
+   `read_only: true` и строка, читающая `clients.d`; в русском примере ещё
+   `language: ru` (вывод команд и тексты API по-русски). По сути конфиг
+   такой:
    ```yaml
    server:
      name: vpn1
@@ -273,31 +275,57 @@ English: [README.md](README.md)
    read_only: true
    language: ru
    ```
+4. **Элемент для кластера** (шаг 3
+   [быстрого старта watari](../README.ru.md#быстрый-старт)): этот сервер как
+   элемент `spec.servers` объекта Egress — из конфига и работающего
+   контейнера AmneziaWG (команда сама находит контейнер, интерфейс и порт и
+   ничего не меняет):
+   ```sh
+   bannin egress
+   ```
+   ```yaml
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"     # server.endpoint и порт UDP AmneziaWG
+         serverPublicKey: "…"                   # открытый ключ сервера
+         agent:
+           url: "https://vpn1.example.com:7443" # server.endpoint и порт listen.api
+           pins: ["sha256:…"]                   # отпечаток агента (шаг 2)
+   ```
+   Скопируйте строки как есть: отступ рассчитан на то, чтобы заменить ими
+   элемент под `servers:` в примере объекта. `bannin egress -json` печатает
+   то же в JSON. Если контейнер не запущен, команда так и скажет и подскажет,
+   как его запустить.
 5. **Первый запуск — только чтение:**
    ```sh
    runuser -u bannin -- bannin check                 # строки OK, ключ агента; WARN про read_only и «клиентов пока нет: зарегистрируйте кластер …»
    systemctl enable --now bannin
-   journalctl -u bannin -n 20                       # "bannin started", read_only: true, WARN "no clients yet: …"
+   journalctl --no-pager _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value bannin)   # только этот запуск: "bannin started", read_only: true, WARN "no clients yet: …"
    runuser -u bannin -- bannin reconcile -dry-run    # «Расхождений нет.»
    curl -s 127.0.0.1:9201/healthz                    # {"status":"ok"}
    ```
+   Строка `journalctl` показывает журнал только текущего запуска службы
+   (`-u bannin -n 20` показал бы и конец журнала прежней установки).
    Агент без клиентов — допустимое состояние: он работает, сверяет и
    отвечает на `/healthz`, а каждый запрос к API отклоняет: пока клиент не
    зарегистрирован, не допущен ни один адрес и не принят ни один ключ.
-6. **Рабочий режим.** `read_only: false` и `systemctl reload bannin`.
-   Перезапуск не нужен; пока клиентов нет, ничего не происходит.
-7. **Регистрация кластера.** В кластере поставьте оператор и примените
-   объект Egress с тремя значениями шага 3 (шаги 2–3 быстрого старта
-   watari). В его статусе появятся отпечаток ключа контроллера и имя его мест
-   на этом сервере:
+6. **Рабочий режим.** `read_only: false` и применить; перезапуск не нужен,
+   пока клиентов нет, ничего не происходит:
    ```sh
-   kubectl -n watari get egress watari \
-     -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-   # sha256:…  watari-3fa9c1
+   sed -i 's/^read_only: true/read_only: false/' /etc/bannin/config.yaml
+   systemctl reload bannin
    ```
-   Зарегистрируйте их вместе с адресом, с которого подключается кластер:
+7. **Регистрация кластера.** В кластере поставьте оператор и примените
+   объект Egress с элементом шага 4 (шаги 2–3 быстрого старта watari). В его
+   статусе появятся отпечаток ключа контроллера и имя его мест на этом
+   сервере и команда, которая их регистрирует:
    ```sh
-   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   ```
+   Выполните её, заменив `<address>` адресом, с которого приходит кластер
+   (контроллер узнать его не может):
+   ```sh
+   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` становится собственным `allowed_sources` клиента: агент
    принимает соединения с этого адреса и только для этого ключа. Общий
@@ -310,8 +338,8 @@ English: [README.md](README.md)
    ([Регистрация кластера по токену регистрации](#регистрация-кластера-по-токену-регистрации)).
 
    Контроллер повторяет обращения к агенту с нарастающей паузой, поэтому
-   `VERDICT ok` объект получает примерно через две минуты после
-   регистрации. В приложении Amnezia копии видны как
+   `VERDICT ok` объект получает через минуту-две после регистрации (в
+   проверочных прогонах — 50–100 с). В приложении Amnezia копии видны как
    `watari · watari-3fa9c1 · …`, записи людей не тронуты.
 
 Контроллеры, отличные от оператора watari, проходят те же шаги:
@@ -900,8 +928,12 @@ HTTPS на `listen.api` (по умолчанию `:7443`), **только mTLS**
 Соединения с адресов вне `allowed_sources` пишутся скупо (порт открыт в
 интернет): первое соединение адреса за минуту — запись
 `rejected: source address not allowed` (не больше 10 адресов в минуту),
-остальное — одна сводная запись в минуту со счётчиками `connections` и
-`sources`; метрика считает каждое соединение.
+остальное — одна сводная запись в конце минуты,
+`rejected: source address not allowed: further connections in this period,
+not logged one by one`, со счётчиками `connections` и `sources` и периодом,
+который она охватывает, `from` и `to`. Соединения с адреса, который к этому
+времени допущен конфигом (кластер успели зарегистрировать), в сводку не
+входят. Метрика считает каждое соединение.
 
 **Метрики** (`/metrics`): `bannin_slots`, `bannin_slots_limit`, `bannin_read_only`,
 `bannin_operations_total{op,result}`, `bannin_reconcile_total{result}`,
@@ -1091,6 +1123,10 @@ SSH, к записям людей это не даёт.
 ```
 bannin serve     [-config F] [-read-only] [-lang L]        служба
 bannin check     [-config F] [-lang L]                    конфиг, сертификаты, Docker, контейнер, файлы, интерфейс, пробная сверка
+bannin egress    [-config F] [-json] [-lang L]            этот сервер как элемент spec.servers объекта Egress watari:
+                endpoint (server.endpoint, найденный порт), serverPublicKey (с работающего интерфейса),
+                url агента (хост server.endpoint, порт listen.api) и pins (отпечаток агента); только читает,
+                работает в read_only и без клиентов, от root и от пользователя службы
 bannin list      [-config F] [-json] [-no-live] [-cluster C] [-lang L] свои места (локально); -cluster — одного кластера
 bannin reconcile [-config F] [-dry-run] [-json] [-lang L] сверка сейчас (с -dry-run — только показать)
 bannin delete    [-config F] [-lang L] (-all -yes | -cluster C -yes | кластер/экземпляр …)
@@ -1242,16 +1278,43 @@ docker. Комментарий в юните показывает, как доб
 
 ### Удаление агента
 
-```sh
-runuser -u bannin -- bannin delete -all -yes   # по желанию: сначала убрать свои записи с сервера
-systemctl disable --now bannin
-rm -f /etc/systemd/system/bannin.service /usr/local/bin/bannin && systemctl daemon-reload
-rm -rf /etc/bannin /var/lib/bannin             # состояние (PSK мест) и копии файлов сервера
-userdel bannin
-```
+Сначала кластер, потом сервер: так ничего не остаётся и кластер перестаёт
+обращаться к агенту, которого больше нет.
 
-Без первого шага записи агента останутся на сервере как обычные клиенты
-(люди смогут удалить их приложением — сверять больше некому).
+1. **В кластере:** удалите объект Egress (`kubectl -n watari delete egress
+   watari --wait`) или уберите этот сервер из его `spec.servers`. Контроллер
+   удалит свои места на этом сервере через агента — тот должен ещё работать
+   и не быть в `read_only`. Так — для каждого кластера, зарегистрированного
+   здесь (`bannin client list`).
+2. **На сервере, от root:**
+   ```sh
+   runuser -u bannin -- bannin delete -all -yes   # свои записи, которые кластеры не удалили (все, если кластера уже нет)
+   systemctl disable --now bannin
+   rm -f /etc/systemd/system/bannin.service /usr/local/bin/bannin && systemctl daemon-reload
+   rm -rf /etc/bannin /var/lib/bannin             # конфиг, ключи, clients.d; состояние (PSK мест), токены регистрации, копии файлов сервера
+   userdel bannin                                 # учётная запись и её членство в docker
+   ```
+   Без первой команды записи агента останутся на сервере как обычные
+   клиенты (люди смогут удалить их приложением — сверять больше некому).
+3. **Что эти команды оставляют** — убрать тоже:
+   - **Правило межсетевого экрана** для порта агента, если вы его открывали
+     ([Сеть](#сеть)): удалите тем же способом, каким добавляли, например
+     `ufw status numbered` и `ufw delete <номер>`, `firewall-cmd
+     --permanent --remove-rich-rule='…' && firewall-cmd --reload` или
+     строку в своих правилах nftables/iptables.
+   - **Дополнение юнита**, если вы его добавляли (`IPAddressAllow=`, см.
+     [Юнит systemd](#юнит-systemd)): `rm -rf /etc/systemd/system/bannin.service.d
+     && systemctl daemon-reload`.
+   - **`install.sh`** и скачанные файлы выпуска: `rm -f install.sh` в
+     каталоге, куда вы его скачали (с `-d КАТАЛОГ` — этот каталог).
+   - **Журнал службы** в journald (`journalctl -u bannin`). journald
+     удаляет его по своим ограничениям хранения и не умеет удалять строки
+     одного юнита. Чтобы убрать их сейчас, придётся удалить архив журнала
+     всей системы: `journalctl --rotate && journalctl --vacuum-time=1s`
+     (только если потерять журнал всех остальных служб допустимо).
+   - **cosign**, если вы ставили его только для `install.sh -S`: удалите
+     тем же способом, каким ставили (`rm -f /usr/local/bin/cosign` или
+     менеджером пакетов).
 
 ## Установка подробно
 

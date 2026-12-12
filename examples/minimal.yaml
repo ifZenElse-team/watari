@@ -1,17 +1,22 @@
 # Minimal Egress: one proxy instance, one AmneziaWG VPN server with a bannin
 # agent. Tunnel keys are generated in the instances; the controller registers
 # the slots on the server. Addresses and keys are placeholders (example.com,
-# RFC 5737): replace the three marked values with those of your server. A
-# Russian variant: examples/minimal.ru.yaml.
+# RFC 5737): replace the entry under `servers:` with the lines that
+# `bannin egress` prints on your VPN server (bannin/README.md, "Quick
+# start"); they are indented to fit here. A Russian variant:
+# examples/minimal.ru.yaml.
 #
 # Create it in the namespace where the egress should live (kubectl -n <ns>
-# apply -f ...; the operator itself lives in its own namespace). Then take
-# the controller's client fingerprint and the slot cluster (by default the
+# apply -f ...; the operator itself lives in its own namespace). Then take the
+# command that registers the controller's client fingerprint and the slot cluster (by default the
 # operator makes it up: "<name>-<id>" or "<namespace>-<name>-<id>", where
 # <id> identifies your Kubernetes cluster, for example "watari-3fa9c1")
-#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# and register them at the bannin agent (on the VPN server, as root):
-#   bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1
+#   kubectl -n <ns> get egress watari -o jsonpath='{.status.peers.registerCommand}'
+# and run it at the bannin agent (on the VPN server, as root), with <address>
+# replaced by the address the cluster connects from:
+#   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+# Until then `kubectl describe egress` shows this command with the values
+# filled in.
 apiVersion: watari.ifzenelse.space/v1alpha1
 kind: Egress
 metadata:
@@ -24,12 +29,13 @@ spec:
     # instance restarts.
     count: 1
   servers:
+    # Replace this entry with the output of `bannin egress` on the server.
     - name: vpn-1
-      endpoint: vpn-1.example.com:51820     # replace: the AmneziaWG server address (UDP)
-      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # replace: `awg show awg0 public-key` on the server, or [Peer] PublicKey of a client config
+      endpoint: vpn-1.example.com:51820     # the AmneziaWG server address (UDP)
+      serverPublicKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="   # the server public key
       agent:
         url: https://vpn-1.example.com:7443
-        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # replace: `bannin fingerprint` on the server
+        pins: ["sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]   # the agent fingerprint
   # The proxy is open to the pods of this object's own namespace (a
   # NetworkPolicy). To admit other namespaces as well, list them here; they
   # are added to the own namespace:

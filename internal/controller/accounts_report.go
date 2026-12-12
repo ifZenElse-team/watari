@@ -88,8 +88,15 @@ type UpstreamAgent struct {
 	// the next one (backoff interval … retry_max): it is made by the first
 	// reconciliation at or after that time.
 	UnreachableSince *time.Time `json:"unreachable_since,omitempty"`
-	Attempts         int        `json:"attempts,omitempty"`
-	NextTryAt        *time.Time `json:"next_try_at,omitempty"`
+	// Refused — the agent answers but does not let this controller in:
+	// source (the address the controller connects from is not admitted: the
+	// connection is closed before TLS, or 403 forbidden_source) or key (the
+	// controller's key is not registered: the handshake is rejected, or 403
+	// unauthenticated). Absent while it answers, when it cannot be reached at
+	// all, and with a join token (the controller registers itself).
+	Refused   string     `json:"refused,omitempty"`
+	Attempts  int        `json:"attempts,omitempty"`
+	NextTryAt *time.Time `json:"next_try_at,omitempty"`
 
 	// Agent verification: what it is verified with according
 	// to the configuration (ca | pin | ca+pin | none), the pinned
@@ -159,6 +166,10 @@ type AccountsInfo struct {
 	ClientCertNotAfter   *time.Time `json:"client_cert_not_after"`
 	ClientCertSelfSigned bool       `json:"client_cert_self_signed"`
 	ClientCertError      string     `json:"client_cert_error"`
+	// RegisterCommand — the command that registers this cluster at a bannin
+	// agent (on the VPN server, as root); <address> stands for the address
+	// the cluster connects from, which the controller cannot know.
+	RegisterCommand string `json:"register_command,omitempty"`
 	// AgentsCA — whether the agents' CA is set (tls.ca_file).
 	AgentsCA bool `json:"agents_ca"`
 	// ServerPinsFile — the agents' fingerprint file; null — not set.
@@ -220,6 +231,9 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.AgentsCA = acc.TLS.CAFile != ""
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
+		if v.cliCert.pin != "" && acc.Cluster != "" {
+			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster)
+		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
 			fi := &PinsFileInfo{Path: acc.TLS.ServerPinsFile, OK: pf.err == nil && pf.loaded, Loaded: pf.loaded,
 				Upstreams: sortedKeysOf(pf.byUp), Error: flatText(l, pf.err)}
@@ -250,6 +264,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	// Upstreams: the state of the agent.
 	type orphanIssue struct{ up, text, inst string }
 	var orphans, cleanups []orphanIssue
+	// agentIssue — an agent that does not answer or refuses this controller;
+	// added after the tunnels are known (escalation, see below).
+	// sev "" — only during an outage; outageSev — the severity then.
+	type agentIssue struct{ up, sev, kind, text, outageSev, outageText string }
+	var agentIssues []agentIssue
+	waiting := map[string]bool{} // upstreams whose usable instances wait for parameters
 	for i := range rep.Upstreams {
 		u := &rep.Upstreams[i]
 		srv, ok := agentOf(u.Name)
@@ -351,13 +371,33 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			ag.UnreachableSince, ag.Attempts, ag.NextTryAt = ptrTime(st.downSince), st.attempts, ptrTime(st.nextTry)
 		}
 		u.Agent = ag
-		if st.checked && !st.reachable {
+		switch {
+		case st.checked && !st.reachable && st.refusal != "" && srv.JoinTokenFile == "":
+			// The agent answers but does not let this controller in: say
+			// which of the two it is and what to run on the server. (With a
+			// join token the controller registers itself; see below.)
+			ag.Refused = st.refusal
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster)
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
+				outageSev: SeverityCritical, outageText: text})
+		case st.checked && !st.reachable:
+			retry := retryMsg(st.nextTry, now)
 			text := i18n.T(l, "accounts.issue.agent_unreachable", "upstream", u.Name, "agent", srv.Agent,
-				"error", errSummary(l, st.lastErr), "retry", retryMsg(st.nextTry, now))
+				"error", errSummary(l, st.lastErr), "retry", retry)
+			outage := i18n.T(l, "accounts.issue.agent_unreachable_waiting", "upstream", u.Name, "agent", srv.Agent,
+				"error", errSummary(l, st.lastErr), "retry", retry)
 			if st.join.waiting {
 				text += " " + i18n.T(l, "accounts.join.waiting")
+				outage += " " + i18n.T(l, "accounts.join.waiting")
 			}
-			rep.add(SeverityNote, IssueAgentUnreachable, text, nil, []string{u.Name})
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityNote, kind: IssueAgentUnreachable, text: text,
+				outageSev: SeverityCritical, outageText: outage})
+		case !st.checked && !acc.Decommission:
+			// Not asked yet (the controller has just started): which of the
+			// above it is is not known for a moment. While the instances wait
+			// for their slots, that is the state, not "no healthy tunnel".
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, kind: IssueAgentNotAskedYet, outageSev: SeverityUnknown,
+				outageText: i18n.T(l, "accounts.issue.agent_not_asked_yet", "upstream", u.Name, "agent", srv.Agent)})
 		}
 		if st.join.err != nil && !st.reachable {
 			rep.add(SeverityDegraded, IssueAgentJoinFailed, i18n.T(l, "accounts.issue.join_failed",
@@ -422,7 +462,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			reason = i18n.T(l, "accounts.reason.no_agent", "upstream", t.Upstream)
 		case !synced || !st.reachable:
 			reason = i18n.T(l, "accounts.reason.not_polled", "agent", srv.Agent)
-			if synced && st.lastErr != nil {
+			switch {
+			case synced && st.refusal == refusalKey && srv.JoinTokenFile == "":
+				reason = i18n.T(l, "accounts.reason.refused_key", "agent", srv.Agent)
+			case synced && st.refusal == refusalSource && srv.JoinTokenFile == "":
+				reason = i18n.T(l, "accounts.reason.refused_source", "agent", srv.Agent)
+			case synced && st.lastErr != nil:
 				reason = i18n.T(l, "accounts.reason.unreachable", "agent", srv.Agent, "error", errSummary(l, st.lastErr))
 			}
 		}
@@ -477,6 +522,9 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if ta.State == AccountActive {
 			info.TunnelsActive++
 		}
+		if ms.State != managed.StateReady && ms.State != managed.StateRejected {
+			waiting[t.Upstream] = true
+		}
 		if ms.State == managed.StateRejected {
 			rep.add(SeverityDegraded, IssueAccountRejected, i18n.T(l, "accounts.issue.rejected", "upstream", t.Upstream,
 				"instance", t.Instance, "error", oneline.SummaryIn(l, rejected)), []string{t.Instance}, []string{t.Upstream})
@@ -500,6 +548,21 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if ss.lastErr != nil {
 			rep.add(SeverityNote, IssueAccountError, i18n.T(l, "accounts.issue.error", "upstream", t.Upstream, "instance", t.Instance,
 				"op", accOpText(ss.lastOp), "error", errSummary(l, ss.lastErr)), []string{t.Instance}, []string{t.Upstream})
+		}
+	}
+	// An agent that does not let the controller in is the cause of an outage
+	// when no tunnel is healthy (the report's no_healthy_tunnels) and the
+	// instances of its upstream wait for their slots: it is critical then,
+	// and it comes before no_healthy_tunnels (added later, sorted stably),
+	// so it is the verdict's reason, the object's Ready reason and event.
+	sum := rep.Summary
+	outage := in.cycles > 0 && sum.InstancesReachable > 0 && (sum.InstancesReady == 0 || sum.TunnelsHealthy == 0)
+	for _, a := range agentIssues {
+		switch {
+		case outage && waiting[a.up]:
+			rep.add(a.outageSev, a.kind, a.outageText, nil, []string{a.up})
+		case a.sev != "":
+			rep.add(a.sev, a.kind, a.text, nil, []string{a.up})
 		}
 	}
 	for _, up := range sortedKeysOf(pending) {

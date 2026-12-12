@@ -113,11 +113,9 @@ What it assumes:
   with the operator.
 
 ```sh
-# 1. On the VPN server, after the agent quick start (steps 1–6, no clients yet),
-#    note the address of the AmneziaWG server (host:port), its public key
-#    (`awg show awg0 public-key` in the AmneziaWG container, or [Peer] PublicKey
-#    of a client config) and the agent fingerprint
-#    (`bannin fingerprint /etc/bannin/tls/agent.crt`).
+# 1. On the VPN server, after the agent quick start (steps 1–6, no clients yet):
+#    `bannin egress` prints the server's entry of spec.servers (the AmneziaWG
+#    address host:port, its public key, the agent URL and fingerprint).
 
 # 2. Operator in its own namespace (the CRD is installed by the same chart);
 #    it watches Egress objects in all namespaces
@@ -128,33 +126,45 @@ helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <versio
 #     --set image.repository=ghcr.io/ifzenelse-team/watari --set image.tag=v<version>
 
 # 3. Object in the namespace where the egress should live (here: watari):
-#    the example with the three values of step 1 filled in
+#    a header followed by the lines of `bannin egress` (examples/minimal.yaml
+#    is the same object with comments)
 kubectl create namespace watari
-curl -fsSLo egress.yaml https://raw.githubusercontent.com/ifZenElse-team/watari/v<version>/examples/minimal.yaml
-$EDITOR egress.yaml
+cat > egress.yaml <<'EOF'
+apiVersion: watari.ifzenelse.space/v1alpha1
+kind: Egress
+metadata:
+  name: watari
+spec:
+  copies:
+    count: 1
+  servers:
+EOF
+ssh root@vpn1.example.com bannin egress >> egress.yaml   # or: cat >> egress.yaml, paste the lines, Ctrl-D
 kubectl -n watari apply -f egress.yaml
 
-# 4. The controller's client fingerprint (the operator created the key pair)
-#    and the slot cluster (spec.peers.cluster; by default the operator makes it up) — give both to the agent:
-kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
-# sha256:…  watari-3fa9c1
-#    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different — copy the value from the status)
-#    on the VPN server (as root), with the two values just printed and the address the cluster connects from:
-#      bannin client add -name my-cluster -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
-#    (or by hand in the agent config: clients: [{name: my-cluster, public_key_sha256: ["sha256:…"], clusters: [watari-3fa9c1]}])
+# 4. Register the cluster at the agent: the status has the ready command with the
+#    controller's client fingerprint (the operator created the key pair) and the slot
+#    cluster (spec.peers.cluster; by default the operator makes it up)
+kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+# bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+#    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
+#    run it on the VPN server (as root) with <address> replaced by the address the
+#    cluster connects from (the controller cannot know it), for example:
+#      bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
 
-# 5. Done when the verdict is ok (about two minutes after step 4: the controller
-#    retries the agent with a backoff, then the instance gets a slot):
+# 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
+#    runs: the controller retries the agent with a backoff, then the instance gets a slot):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
 # watari      watari   ok        1/1     v1.8.0    done      2m
 
 # 6. Use it from a pod of the same namespace (other namespaces: spec.proxy.networkPolicy.from)
-#    (the retries: with some CNIs, k3s/k3d with kube-router among them, a new pod's
-#    first connection in its first second is refused until the NetworkPolicy
+#    (the retries: with some CNIs, k3s/k3d with kube-router among them, the connections
+#    of a new pod in its first seconds are refused or dropped until the NetworkPolicy
 #    controller has learned the pod's address)
 kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-  curl -sS --retry 5 --retry-connrefused --retry-delay 1 -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+  curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
 # from a pod of your own:
 #   curl -x http://watari.watari.svc:8888 https://example.com/
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
@@ -319,8 +329,9 @@ applied.
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
@@ -1302,12 +1313,15 @@ installation) shows `unknown` from the beginning.
 (JSON); the operator metrics `watari_operator_reconciles_total{result}`,
 `watari_operator_egresses`, `watari_operator_leader`, and everything the
 controller and the instances export (below).
-A client pod may be refused in its first second. Some CNIs (k3s and k3d with
-kube-router, for example) admit a new pod through the NetworkPolicy only once
-their policy controller has learned the pod's address, which takes about a
-second. A one-shot client that connects right after its start gets
-`connection refused`; retrying (`curl --retry-connrefused`) or a readiness
-delay is enough, and a long-running client never notices.
+A client pod may be refused or dropped in its first seconds. Some CNIs (k3s
+and k3d with kube-router, for example) admit a new pod through the
+NetworkPolicy only once their policy controller has learned the pod's
+address, which takes about a second. A one-shot client that connects right
+after its start gets `connection refused` or a connect timeout (both forms
+were seen); retrying every error with a short connect timeout (`curl
+--connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors`;
+`--retry-connrefused` alone does not retry a timeout) or a readiness delay
+is enough, and a long-running client never notices.
 If the cluster has another CRD of kind `Egress` (plural `egresses`) in a
 different API group, such as Antrea's `egresses.crd.antrea.io`, `kubectl`
 may take `egress` for that one: use the full name
@@ -1724,7 +1738,13 @@ uploads it as the artifact `e2e-diag`.
   network between the operator namespace and the object namespace must
   allow it (the controller NetworkPolicy the operator creates admits the
   operator pods; an additional default-deny policy of the namespace must
-  too).
+  too). It is refreshed at every reconciliation, at least every 15 s; while
+  the egress is not at its target (instances not all there and ready, a
+  rollout step or a planned change in progress, a verdict other than `ok`,
+  the controller restarting) every 5 s, so `kubectl get egress` lags the
+  controller by a few seconds. A state that stays away from its target with
+  no change of the status for 10 minutes is refreshed at the regular period
+  again.
 - The cluster identifier in the default peers cluster is 6 hex characters
   (24 bits) of a random UID: enough to keep the installations of one VPN
   server apart, not a guarantee of uniqueness — if two Kubernetes clusters
