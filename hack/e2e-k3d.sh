@@ -80,11 +80,47 @@ wait_for() {
 jp() { K -n "$1" get egress "$2" -o jsonpath="$3"; }
 has() { [[ " $STEPS " == *" $1 "* ]]; }
 GROUP=$(awk -F'"' '/^const Group/{print $2}' internal/apigroup/apigroup.go)
+# diag: the evidence of a failed run, collected before the cluster is deleted
+# into $WORK/diag (kept, also without E2E_KEEP; the workflow uploads it).
+# Best effort: nothing here may stop the cleanup.
+diag() {
+  local d=$WORK/diag ns pod
+  KD() { kubectl --context "k3d-$CL" --request-timeout=20s "$@"; }
+  mkdir -p "$d/pods"
+  echo "collecting diagnostics into $d" >&2
+  { KD get nodes -o wide; echo; KD describe nodes; } > "$d/nodes.txt" 2>&1
+  KD get pods -A -o wide > "$d/pods.txt" 2>&1
+  KD get deploy,rs,sts,ds,pdb,lease -A -o wide > "$d/workloads.txt" 2>&1
+  KD get events -A --sort-by=.metadata.creationTimestamp -o wide > "$d/events.txt" 2>&1
+  helm --kube-context "k3d-$CL" list -A > "$d/helm.txt" 2>&1
+  KD get egress -A -o yaml > "$d/egress.yaml" 2>&1
+  # Every pod outside kube-system: the operator, the controllers, the
+  # instances (and the test clients).
+  KD get pods -A --no-headers -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name 2>/dev/null |
+    while read -r ns pod; do
+      [ "$ns" = kube-system ] && continue
+      KD -n "$ns" describe pod "$pod" > "$d/pods/$ns.$pod.describe.txt" 2>&1
+      KD -n "$ns" logs "$pod" --all-containers --timestamps > "$d/pods/$ns.$pod.log" 2>&1
+      KD -n "$ns" logs "$pod" --all-containers --timestamps --previous > "$d/pods/$ns.$pod.previous.log" 2>&1
+    done
+  docker exec e2e-awg cat /var/log/peers.log > "$d/bannin-agent.log" 2>&1
+  docker exec e2e-awg awg show > "$d/awg-show.txt" 2>&1
+}
 cleanup() {
-  if [ "${E2E_KEEP:-}" = 1 ]; then echo "cluster kept: KUBECONFIG=$KUBECONFIG"; return; fi
-  docker rm -f e2e-awg >/dev/null 2>&1 || true
-  k3d cluster delete "$CL" >/dev/null 2>&1 || true
-  rm -rf "$WORK"
+  local rc=$?
+  set +e
+  if [ "$rc" != 0 ] && [ -n "${CL_UP:-}" ]; then diag; fi
+  if [ "${E2E_KEEP:-}" = 1 ]; then echo "cluster kept: KUBECONFIG=$KUBECONFIG"; fi
+  if [ "${E2E_KEEP:-}" != 1 ]; then
+    docker rm -f e2e-awg >/dev/null 2>&1
+    k3d cluster delete "$CL" >/dev/null 2>&1
+  fi
+  if [ -d "$WORK/diag" ]; then
+    [ "${E2E_KEEP:-}" = 1 ] || find "$WORK" -mindepth 1 -maxdepth 1 ! -name diag -exec rm -rf {} +
+    echo "FAILED (exit $rc); diagnostics: $WORK/diag" >&2
+  elif [ "${E2E_KEEP:-}" != 1 ]; then
+    rm -rf "$WORK"
+  fi
 }
 trap cleanup EXIT
 
@@ -108,6 +144,7 @@ k3d cluster delete "$CL" >/dev/null 2>&1 || true
 k3d cluster create "$CL" --image "$K3S_IMAGE" --agents 3 --no-lb --subnet "$SUBNET" \
   --k3s-arg '--disable=traefik@server:0' --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait >/dev/null
 k3d kubeconfig get "$CL" > "$KUBECONFIG"
+CL_UP=1 # from here on a failure collects diagnostics (diag)
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 k3d image import "${IMAGES[@]}" "$CURL_IMAGE" -c "$CL" >/dev/null
 K get nodes

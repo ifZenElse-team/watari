@@ -50,4 +50,15 @@ jobs:
           STEPS: ${{ inputs.steps }}
         run: |
           if [ -n "$STEPS" ]; then export E2E_STEPS="$STEPS"; fi
+          # The work directory (and diag/ in it on a failure) under a known path.
+          mkdir -p "$RUNNER_TEMP/e2e"
+          export TMPDIR="$RUNNER_TEMP/e2e"
           hack/e2e-k3d.sh
+      - name: Upload diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-diag
+          path: ${{ runner.temp }}/e2e/*/diag/
+          if-no-files-found: warn
+          retention-days: 14
