@@ -150,11 +150,11 @@ kubectl -n watari apply -f egress.yaml
 #    контроллера (оператор создал пару сам) и кластером мест (spec.peers.cluster; по
 #    умолчанию его составляет оператор)
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
 #    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
 #    выполнить на VPN-сервере (от root), заменив <address> адресом, с которого приходит
 #    кластер (контроллер узнать его не может), например:
-#      bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
 #    до этого объект говорит NotRegisteredAtAgent или AgentSourceNotAdmitted — с этой командой
 
 # 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
@@ -192,7 +192,7 @@ kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<нов
 ```sh
 # на VPN-сервере (от root): кластер из status.peers.cluster (шаг 4: у вас хвост другой)
 # и адрес, с которого приходит кластер
-bannin token create -cluster watari-3fa9c1 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (показывается один раз)
 
 # в кластере: токен в Secret и ссылка на него в объекте
@@ -276,7 +276,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `tunnels.dnsFromServer` | `false` | `true` при пустом `tunnels.dns`: управляемые туннели берут серверы DNS, которые сообщает агент bannin (его `server.dns`). Только при действующей NetworkPolicy объекта: тот, кто дошёл до служебного порта копий, сможет подменить DNS ([модель угроз](#модель-угроз-что-может-тот-кто-украл-токен)) |
 | `tunnels.mtu`, `endpointResolveInterval` | `0` (из параметров сервера или 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret с файлами ключей; обязателен, если есть `keySource: file` |
-| `peers.cluster` | `<имя>-<id>`, например `watari-3fa9c1` | кластер в имени места у агента (`[a-z0-9-]{1,40}`). Значение по умолчанию составляет оператор: имя объекта — `<namespace>-<имя>`, если namespace назван не так, как объект, — и идентификатор этого кластера Kubernetes из 6 знаков; с параметром оператора `clusterName` — `<clusterName>-<имя>`; работающий объект сохраняет значение, которое держит, когда меняется право читать идентификатор ([Кластер мест peers](#несколько-объектов), [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). Действующее значение — `status.peers.cluster`. У Egress, работающих с одним агентом, — разное ([Несколько объектов](#несколько-объектов)). Сам `spec.peers` можно не писать: у всех полей есть значения по умолчанию |
+| `peers.cluster` | `<namespace>-<имя>-<id>`, например `watari-watari-3fa9c1` | кластер в имени места у агента (`[a-z0-9-]{1,40}`). Значение по умолчанию составляет оператор: `<namespace>-<имя>` объекта и идентификатор этого кластера Kubernetes из 6 знаков; с параметром оператора `clusterName` — `<clusterName>-<namespace>-<имя>`; значение по умолчанию длиннее 40 символов не сокращается: объект не применяется (`InvalidSpec`), пока не задан `spec.peers.cluster`; работающий объект сохраняет значение, которое держит, когда меняется право читать идентификатор ([Кластер мест peers](#несколько-объектов), [Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)). Действующее значение — `status.peers.cluster`. У Egress, работающих с одним агентом, — разное ([Несколько объектов](#несколько-объектов)). Сам `spec.peers` можно не писать: у всех полей есть значения по умолчанию |
 | `peers.clientSecretName` | — | Secret `kubernetes.io/tls` с клиентской парой контроллера; пусто — оператор создаст самоподписанную (`X-peers-client`) |
 | `peers.caSecretRef` | — | центр, которым проверяются агенты (вместо или вместе с `pins`) |
 | `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | `interval` — ещё и первый шаг отступа повторов после ошибки агента; для его предела (`retry_max` контроллера, 5 мин) поля здесь нет — см. [Повторы после сбоя агента](reference.ru.md#повторы-после-сбоя-агента) |
@@ -404,13 +404,13 @@ namespace не мешают друг другу (на уровне класте�
 
 | | Значение по умолчанию | Пример: объект `watari` в namespace `watari` / в `team-a` |
 |---|---|---|
-| без `clusterName` (как в чарте по умолчанию) | `<основа>-<id>` | `watari-3fa9c1` / `team-a-watari-3fa9c1` |
-| параметр оператора `clusterName: east` | `<clusterName>-<основа>` | `east-watari` / `east-team-a-watari` |
-| без `clusterName`, и читать идентификатор оператору нельзя | `<основа>` | `watari` / `team-a-watari` |
+| без `clusterName` (как в чарте по умолчанию) | `<основа>-<id>` | `watari-watari-3fa9c1` / `team-a-watari-3fa9c1` |
+| параметр оператора `clusterName: east` | `<clusterName>-<основа>` | `east-watari-watari` / `east-team-a-watari` |
+| без `clusterName`, и читать идентификатор оператору нельзя | `<основа>` | `watari-watari` / `team-a-watari` |
 
-- `<основа>` — имя объекта, если его namespace назван так же (`watari` в
-  `watari` даёт `watari`, а не `watari-watari`), иначе `<namespace>-<имя>`;
-  строчные буквы, точки имени становятся дефисами;
+- `<основа>` — всегда `<namespace>-<имя>` (и когда namespace назван так же,
+  как объект: `watari` в `watari` даёт `watari-watari`), так что по значению
+  видно, чьё это место;
 - `<id>` — короткий идентификатор кластера Kubernetes: первые 6
   шестнадцатеричных знаков UID его namespace `kube-system`. Он не меняется,
   пока кластер жив, и у разных кластеров разный, поэтому две установки, в
@@ -427,9 +427,13 @@ namespace не мешают друг другу (на уровне класте�
   чтение запрещено: тогда значение по умолчанию — одна `<основа>`, оператор
   один раз пишет об этом в журнал («no cluster identifier»), а разделять
   кластеры Kubernetes остаётся через `clusterName` или `spec.peers.cluster`;
-- значение длиннее 40 символов сокращается в части `<основа>`, в её конце
-  появляется хэш; `clusterName` и `<id>` сохраняются всегда
-  (`a-very-long-namespace-na-1b2c3d-3fa9c1`).
+- агент допускает не больше 40 символов. Более длинное значение по
+  умолчанию не сокращается (обрезанное имя могло бы совпасть с чужим и уже
+  не говорило бы, чьё оно): объект не применяется, `Reconciled=False` с
+  причиной `InvalidSpec` и сообщением, которое называет значение и просит
+  задать `spec.peers.cluster`. С идентификатором на `<namespace>` и `<имя>`
+  вместе остаётся 32 символа (`team-payments-prod` + `egress-europe`
+  помещаются); с `clusterName` — 39 минус его длина.
 
 **Работающий объект сохраняет своё значение.** Значение, выданное без
 идентификатора, остаётся, если право читать его появилось позже, а значение
@@ -451,19 +455,19 @@ namespace не мешают друг другу (на уровне класте�
 Kubernetes не видит, поэтому различаться должны сами значения:
 
 - если ничего не задано, они уже различаются: значение по умолчанию
-  заканчивается идентификатором кластера Kubernetes (`watari-3fa9c1` здесь,
-  `watari-0b77e4` там; [Кластер мест peers](#несколько-объектов)). Не так в
+  заканчивается идентификатором кластера Kubernetes (`watari-watari-3fa9c1` здесь,
+  `watari-watari-0b77e4` там; [Кластер мест peers](#несколько-объектов)). Не так в
   двух случаях: оператор, которому нельзя читать
   идентификатор (`watch.mode: own` или `list` с `controllerNodeAccess:
   false`); явные `spec.peers.cluster`, выбранные одинаковыми;
 - чтобы значения читались, дайте каждому оператору имя его кластера
   Kubernetes: значение чарта `clusterName` (флаг `-cluster-name`, переменная
   `WATARI_CLUSTER_NAME`; `[a-z0-9-]{1,20}`, с другим значением оператор не
-  запускается). Значение по умолчанию становится `<clusterName>-<имя>` —
-  `east-watari` и `west-watari` (`<clusterName>-<namespace>-<имя>`, если
-  namespace назван не так, как объект) — строчные буквы, точки в дефисы,
-  значение длиннее 40 символов сокращается с хэшем, имя кластера сохраняется
-  всегда. Следить, чтобы имена были разными, — вам;
+  запускается). Значение по умолчанию становится
+  `<clusterName>-<namespace>-<имя>` — `east-watari-watari` и
+  `west-watari-watari` для объекта `watari` в namespace `watari`; значение
+  длиннее 40 символов не сокращается (объект просит `spec.peers.cluster`, см.
+  выше). Следить, чтобы имена были разными, — вам;
 - либо задайте `spec.peers.cluster` в каждом объекте. Явное значение берётся
   как есть: ни `clusterName`, ни идентификатор к нему не добавляются.
 
@@ -476,8 +480,9 @@ Kubernetes не видит, поэтому различаться должны �
 отдельным файлом, по файлу на кластер. Конфиг, где одно значение
 кластера записано у двух клиентов, агент не принимает — два контроллера
 одного кластера удаляли бы места друг друга, — поэтому совпадение имён,
-пропущенное на шаге 1 (в том числе `east` + `eu-watari` против `east-eu` +
-`watari`), проявится ошибкой конфига у агента, а не потерянными туннелями.
+пропущенное на шаге 1 (в том числе `east` + `eu-a`/`b` против `east-eu` +
+`a`/`b`: оба `east-eu-a-b`), проявится ошибкой конфига у агента, а не
+потерянными туннелями.
 
 **3. Предел мест на клиента.** `peers.max_slots` агента (32) — один предел
 на всех: без остального один кластер может занять все места, а другой
@@ -504,8 +509,8 @@ Egress этого кластера Kubernetes, который работает �
 
 ```sh
 # в кластере east: kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
-bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12
+bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12
 bannin client list
 ```
 
@@ -514,8 +519,8 @@ bannin client list
 адресом и кладёт его в Secret из `servers[].agent.joinTokenSecretRef`:
 
 ```sh
-bannin token create -name east -cluster east-watari -max-slots 12 -source 198.51.100.7/32
-bannin token create -name west -cluster west-watari -max-slots 12 -source 203.0.113.9/32
+bannin token create -name east -cluster east-watari-watari -max-slots 12 -source 198.51.100.7/32
+bannin token create -name west -cluster west-watari-watari -max-slots 12 -source 203.0.113.9/32
 bannin token list
 ```
 
@@ -534,17 +539,17 @@ peers:
 clients:
   - name: east
     public_key_sha256: ["sha256:…"]      # status.peers.clientKeyFingerprint в кластере east
-    clusters: [east-watari]       # status.peers.cluster в кластере east
+    clusters: [east-watari-watari]       # status.peers.cluster в кластере east
     max_slots: 12
   - name: west
     public_key_sha256: ["sha256:…"]
-    clusters: [west-watari]
+    clusters: [west-watari-watari]
     max_slots: 12
 ```
 
 **Задать `clusterName` на работающей установке** — значит поменять желаемый
-кластер мест каждого объекта без `spec.peers.cluster` (`watari-3fa9c1`
-становится `east-watari`): для оператора это то
+кластер мест каждого объекта без `spec.peers.cluster` (`watari-watari-3fa9c1`
+становится `east-watari-watari`): для оператора это то
 же, что правка `spec.peers.cluster` каждого из них (та же проверка
 конфликта, контроллер получает новый кластер в конфиге и перезапускается,
 `status.peers.cluster` меняется следом; объект, удаляемый в это время,
@@ -552,10 +557,10 @@ clients:
 `spec.peers.cluster` не затрагиваются. Порядок:
 
 1. у каждого агента добавьте новое значение рядом со старым в `clusters`
-   того же клиента (`clusters: [watari-3fa9c1, east-watari]`, где первое —
+   того же клиента (`clusters: [watari-watari-3fa9c1, east-watari-watari]`, где первое —
    нынешний `status.peers.cluster`; для
    клиента, зарегистрированного командой: `bannin client add -update -name
-   east -key sha256:… -cluster watari-3fa9c1 -cluster east-watari`) —
+   east -key sha256:… -cluster watari-watari-3fa9c1 -cluster east-watari-watari`) —
    до изменения, иначе контроллер получит `forbidden_cluster`;
 2. задайте `clusterName` (`helm upgrade`); проверьте `status.peers.cluster`;
 3. места заводятся заново под новыми именами, и сначала должны уйти старые:
@@ -563,7 +568,7 @@ clients:
    принимает (`public_key_in_use` в `issues[]`). Старые места больше никто
    не продлевает, поэтому агент удалит их по окончании аренды (24 ч), и
    тогда контроллер зарегистрирует новые. Чтобы сделать это в выбранное
-   время, на VPN-сервере: `bannin delete -cluster watari-3fa9c1 -yes` —
+   время, на VPN-сервере: `bannin delete -cluster watari-watari-3fa9c1 -yes` —
    контроллер зарегистрирует новые места при следующей попытке. В любом
    случае туннели к этому серверу пересоздаются: делайте по одному серверу;
 4. уберите старое значение из `clusters`.
@@ -688,7 +693,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `rbac.aggregate` | `true` | ClusterRole `<основа>-egress-edit` и `<основа>-egress-view`, ставятся вместе с CRD ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `controllerNodeAccess` | `true` | чтение нод контроллерами (daemonset и ёмкость): ClusterRole чтения нод и ClusterRoleBinding, список субъектов которого ведёт оператор |
 | `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): Egress, у которого `spec.copies.securityContext` / `podSecurityContext` просит `privileged`, добавленные capabilities и подобное, применяется как написан, а не отклоняется; право писать Egress тогда — доступ уровня ноды ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
-| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<имя>` (`<clusterName>-<namespace>-<имя>`, если namespace назван не так, как объект) вместо `<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
+| `clusterName` | `""` | имя этого кластера Kubernetes, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): кластер мест по умолчанию — `<clusterName>-<namespace>-<имя>` вместо `<namespace>-<имя>-<id>` с идентификатором, который оператор читает из кластера. Для нескольких кластеров Kubernetes на одном VPN-сервере не обязателен (идентификаторы и так разные), зато значения читаются; на работающей установке меняет кластер мест объектов без `spec.peers.cluster` ([Несколько кластеров Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)) |
 | `lang`, `logLevel` | `en`, `info` | язык оператора (условия, события, `status.message`) и `spec.language` по умолчанию для объектов, где он не задан |
 | `extraArgs`, `extraEnv` | `[]` | дополнительные флаги `watari operator` (например `-resync=30s`) и переменные окружения его контейнера |
 | `resources` | 10m/32Mi, предел 128Mi | `requests` и `limits` с `cpu`, `memory`, `ephemeral-storage` |

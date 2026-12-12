@@ -328,12 +328,12 @@ English: [README.md](README.md)
    сервере и команда, которая их регистрирует:
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
    ```
    Выполните её, заменив `<address>` адресом, с которого приходит кластер
    (контроллер узнать его не может):
    ```sh
-   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` становится собственным `allowed_sources` клиента: агент
    принимает соединения с этого адреса и только для этого ключа. Общий
@@ -342,13 +342,13 @@ English: [README.md](README.md)
    служба подхватывает новый файл за 10 с (`systemctl reload bannin` —
    сразу); перезапуск не нужен. Вместо переноса отпечатка можно выпустить
    одноразовый токен регистрации, по которому кластер зарегистрируется сам:
-   `bannin token create -cluster watari-3fa9c1 -source 198.51.100.7/32`
+   `bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32`
    ([Регистрация кластера по токену регистрации](#регистрация-кластера-по-токену-регистрации)).
 
    Контроллер повторяет обращения к агенту с нарастающей паузой, поэтому
    `VERDICT ok` объект получает через минуту-две после регистрации (в
    проверочных прогонах — 50–100 с). В приложении Amnezia копии видны как
-   `watari · watari-3fa9c1 · …`, записи людей не тронуты.
+   `watari · watari-watari-3fa9c1 · …`, записи людей не тронуты.
 
 Контроллеры, отличные от оператора watari, проходят те же шаги:
 `bannin keygen -client -cert ctl.crt -key ctl.key -name demo-controller`
@@ -520,13 +520,13 @@ VPN-сервере, как регистрируют раннер CI; YAML пра
 
 ```sh
 kubectl -n NS get egress NAME -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# sha256:…  east-watari
+# sha256:…  east-watari-watari
 ```
 
 На сервере, от root (каталог конфига принадлежит root):
 
 ```sh
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12 -source 198.51.100.7/32
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12 -source 198.51.100.7/32
 ```
 
 ```
@@ -536,7 +536,7 @@ bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12 
       public_key_sha256:
         - sha256:…
       clusters:
-        - east-watari
+        - east-watari-watari
       max_slots: 12
       allowed_sources:
         - 198.51.100.7/32
@@ -572,9 +572,9 @@ bannin client list            # -json для автоматики
 ```
 
 ```
-ИМЯ              КЛАСТЕРЫ     МЕСТА  ПРЕДЕЛ  ФАЙЛ                 КТО
-demo-controller  demo         3      -       config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
-east             east-watari  2      12      clients.d/east.yaml  sha256:…
+ИМЯ              КЛАСТЕРЫ            МЕСТА  ПРЕДЕЛ  ФАЙЛ                 КТО
+demo-controller  demo                3      -       config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+east             east-watari-watari  2      12      clients.d/east.yaml  sha256:…
 ```
 
 Все клиенты итогового конфига (основной файл и подключённые), где каждый
@@ -617,11 +617,11 @@ bannin client remove east -delete-slots -yes    # файл, затем мест�
 На сервере, от root:
 
 ```sh
-bannin token create -cluster east-watari -source 198.51.100.7/32 -name east -max-slots 12 -ttl 1h
+bannin token create -cluster east-watari-watari -source 198.51.100.7/32 -name east -max-slots 12 -ttl 1h
 ```
 
 ```
-токен регистрации 5d0c2a9e41b7f3a8 (показан один раз; храните как секрет): клиент east, кластеры east-watari, предел мест 12, принимается с 198.51.100.7/32 до 2026-12-11 15:04 UTC (1h0m0s); список: bannin token list
+токен регистрации 5d0c2a9e41b7f3a8 (показан один раз; храните как секрет): клиент east, кластеры east-watari-watari, предел мест 12, принимается с 198.51.100.7/32 до 2026-12-11 15:04 UTC (1h0m0s); список: bannin token list
 bnj_5d0c2a9e41b7f3a8.Qm9…
 ```
 
@@ -644,7 +644,7 @@ kubectl -n watari create secret generic vpn-1-join --from-literal=token="$TOKEN"
 токен для этого адреса, пропускает соединение только к `POST /v1/join`,
 проверяет токен и пишет `/etc/bannin/clients.d/east.yaml` — тот же файл и
 через ту же проверку, что и `bannin client add -name east -key <ключ
-соединения> -cluster east-watari -max-slots 12 -source
+соединения> -cluster east-watari-watari -max-slots 12 -source
 198.51.100.7/32` (адреса токена становятся собственным `allowed_sources`
 клиента). Токен помечается использованным, конфиг перечитывается, и
 контроллер в том же проходе регистрирует свои места.
@@ -652,7 +652,7 @@ kubectl -n watari create secret generic vpn-1-join --from-literal=token="$TOKEN"
 ```sh
 bannin token list
 # ID                NAME  CLUSTERS            SOURCES          EXPIRES           STATE  USED BY
-# 5d0c2a9e41b7f3a8  east  east-watari  198.51.100.7/32  2026-12-11 15:04  used   sha256:… 198.51.100.7
+# 5d0c2a9e41b7f3a8  east  east-watari-watari  198.51.100.7/32  2026-12-11 15:04  used   sha256:… 198.51.100.7
 bannin token revoke 5d0c2a9e41b7f3a8     # токен, который больше не нужен
 ```
 
@@ -703,10 +703,10 @@ bannin token revoke 5d0c2a9e41b7f3a8     # токен, который больш
   `clusters`. Кластер у двух записей, в одном файле или в двух, конфиг не
   принимает: два контроллера одного кластера удаляли бы места друг друга;
 - **значения должны различаться.** У оператора watari значение по умолчанию
-  заканчивается идентификатором кластера Kubernetes (`watari-3fa9c1`),
+  заканчивается идентификатором кластера Kubernetes (`<namespace>-<имя>-<id>`: `watari-watari-3fa9c1`),
   поэтому значения по умолчанию различаются сами; чтобы они читались, задайте
   оператору имя кластера (`clusterName` в чарте: значение по умолчанию станет
-  `<clusterName>-<имя>`, в здешних примерах — `east-watari`) или явный
+  `<clusterName>-<namespace>-<имя>`, в здешних примерах — `east-watari-watari`) или явный
   `spec.peers.cluster` (см. `docs/operator.ru.md`, «Несколько кластеров
   Kubernetes на одном VPN-сервере»);
 - **`clients[].max_slots`** ограничивает одного клиента: когда в кластерах
@@ -728,8 +728,8 @@ bannin token revoke 5d0c2a9e41b7f3a8     # токен, который больш
 ([Регистрация кластера](#регистрация-кластера-bannin-client)):
 
 ```sh
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12   # ключ контроллера кластера east
-bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12   # другой ключ
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12   # ключ контроллера кластера east
+bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12   # другой ключ
 ```
 
 ```
@@ -743,7 +743,7 @@ bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12 
 clients:
   - name: east
     public_key_sha256: ["sha256:…"]
-    clusters: [east-watari]
+    clusters: [east-watari-watari]
     max_slots: 12
 ```
 
@@ -765,8 +765,8 @@ bannin client remove east -delete-slots -yes      # от root: clients.d/east.ya
 вручную, затем
 
 ```sh
-runuser -u bannin -- bannin list -cluster east-watari       # что там есть
-runuser -u bannin -- bannin delete -cluster east-watari -yes
+runuser -u bannin -- bannin list -cluster east-watari-watari       # что там есть
+runuser -u bannin -- bannin delete -cluster east-watari-watari -yes
 ```
 
 `bannin delete -cluster` удаляет все места одного этого кластера (и ничего

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Changed
+
+- **The default peers cluster is always `<namespace>-<name>-<id>`.** An
+  object whose namespace had its own name got the name alone (`watari/watari`
+  → `watari-3fa9c1`, while `watari/second` → `watari-second-3fa9c1`): one
+  form for some objects, another for the rest, and a cluster that did not
+  say which object it belonged to. Now every object gets
+  `<namespace>-<name>-<id>` (`watari-watari-3fa9c1`); with the operator
+  option `clusterName` `<clusterName>-<namespace>-<name>`, without the
+  identifier `<namespace>-<name>`; an explicit `spec.peers.cluster` is taken
+  as is. A default longer than the 40 characters the agent allows is no
+  longer shortened with a hash (a name that is not the object's own): the
+  object is not applied, `Reconciled=False` with the reason `InvalidSpec`
+  and a message that names the value and asks for `spec.peers.cluster`.
+
 ## v1.8.0-rc.15 — 2026-12-12
 
 ### Fixed

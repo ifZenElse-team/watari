@@ -44,13 +44,14 @@ Next steps (<ns> is the namespace of your Egress object; its instances and contr
 
      kubectl -n <ns> get egress <name> -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}{"\n"}'
 {{ if .Values.clusterName }}
-   The slot cluster is spec.peers.cluster; by default "{{ .Values.clusterName }}-<name>" when the namespace is named
-   as the object, otherwise "{{ .Values.clusterName }}-<ns>-<name>" ({{ .Values.clusterName }} is the chart value clusterName).
+   The slot cluster is spec.peers.cluster; by default "{{ .Values.clusterName }}-<ns>-<name>" ({{ .Values.clusterName }}
+   is the chart value clusterName). A default longer than 40 characters is not applied (reason InvalidSpec):
+   set spec.peers.cluster.
 {{- else }}
-   The slot cluster is spec.peers.cluster; by default "<name>-<id>" when the namespace is named as the
-   object, otherwise "<ns>-<name>-<id>", where <id> (6 hex characters) identifies this Kubernetes cluster:
-   the same names in another cluster give another value. Always copy it from the status. An object
-   that already had its cluster before this version keeps it.
+   The slot cluster is spec.peers.cluster; by default "<ns>-<name>-<id>", where <id> (6 hex characters)
+   identifies this Kubernetes cluster: the same names in another cluster give another value. Always copy it
+   from the status. A default longer than 40 characters is not applied (reason InvalidSpec): set
+   spec.peers.cluster.
 {{- end }}
    Egress objects sharing an agent need different clusters (otherwise the newer one is not applied:
    reason PeersClusterConflict).

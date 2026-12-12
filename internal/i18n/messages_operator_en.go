@@ -24,6 +24,7 @@ func init() {
 		"op.spec.agent_unverified":        "servers[{server}]: the agent is not verified by anything; agent.pins or peers.caSecretRef is required",
 		"op.spec.unsafe_security_context": "{field}: {value} is not allowed: it would give the instance pods more than a proxy needs (the cluster administrator can permit it with the operator option {option})",
 		"op.spec.security_context_object": "{field}: must be an object",
+		"op.spec.cluster_too_long":        "spec.peers.cluster is required: the default peers cluster {cluster} ({length} characters, \"<namespace>-<name>\" with the cluster identifier or name) is longer than the agent allows ({max}); set spec.peers.cluster to a name of at most {max} characters (a-z, 0-9, \"-\") that no other Egress at the same agents uses",
 		"op.spec.language":                "{field}: unsupported language {lang} (supported: en, ru)",
 
 		// Events.

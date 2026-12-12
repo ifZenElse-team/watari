@@ -14,6 +14,7 @@ import (
 	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/kube"
 )
 
@@ -29,9 +30,10 @@ import (
 const maxCluster = 40
 
 // defaultPeersCluster is the cluster of an object without
-// spec.peers.cluster. Its base is "<name>" when the namespace has the same
-// name, otherwise "<namespace>-<name>" (dots of the name become dashes). The
-// base gets what tells Kubernetes clusters on one agent apart:
+// spec.peers.cluster. Its base is always "<namespace>-<name>" (dots of the
+// name become dashes): every object, in any namespace, gets the same form, so
+// the cluster tells at a glance which object holds a slot. The base gets what
+// tells Kubernetes clusters on one agent apart:
 //
 //   - clusterName (Options.ClusterName, the name the administrator gave the
 //     Kubernetes cluster): "<clusterName>-<base>", nothing else;
@@ -39,28 +41,30 @@ const maxCluster = 40
 //     itself, Operator.kubeID): "<base>-<kubeID>";
 //   - neither (the operator may not read the identifier): "<base>".
 //
-// A result longer than the agent allows is shortened in the base only, with a
-// hash suffix: the cluster name (at most 20 characters) and the identifier
-// always survive. Two objects whose defaults coincide ("a-b"/"c" and
-// "a"/"b-c", or "a"/"b" and "a-b"/"a-b") are caught by the conflict check.
+// The result is never shortened: a value longer than the agent allows
+// (maxCluster) is returned as is and rejected by validDefaultCluster, so the
+// object asks for spec.peers.cluster instead of getting a name that is not
+// its own. Two objects whose defaults coincide ("a-b"/"c" and "a"/"b-c") are
+// caught by the conflict check.
 func defaultPeersCluster(clusterName, kubeID, ns, name string) string {
-	base := strings.ToLower(strings.ReplaceAll(name, ".", "-"))
-	if ns != name {
-		base = strings.ToLower(ns) + "-" + base
-	}
-	id := ns + "/" + name
-	var prefix, suffix string
+	base := strings.ToLower(ns) + "-" + strings.ToLower(strings.ReplaceAll(name, ".", "-"))
 	switch {
 	case clusterName != "":
-		prefix, id = clusterName+"-", clusterName+"/"+id
+		return clusterName + "-" + base
 	case kubeID != "":
-		suffix = "-" + kubeID
+		return base + "-" + kubeID
 	}
-	if budget := maxCluster - len(prefix) - len(suffix); len(base) > budget {
-		h := sha256.Sum256([]byte(id))
-		base = strings.TrimRight(base[:budget-7], "-") + "-" + hex.EncodeToString(h[:3])
+	return base
+}
+
+// clusterTooLong is the spec error of an object whose default peers cluster
+// is longer than the agent allows; nil when it fits or spec.peers.cluster is
+// set.
+func clusterTooLong(eg *v1.Egress, cluster string) error {
+	if len(cluster) <= maxCluster || (eg.Spec.Peers != nil && eg.Spec.Peers.Cluster != "") {
+		return nil
 	}
-	return prefix + base + suffix
+	return i18n.Errorf("op.spec.cluster_too_long", "cluster", cluster, "length", len(cluster), "max", maxCluster)
 }
 
 // kubeIDLen is the length of the cluster identifier in the default peers

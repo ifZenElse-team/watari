@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -44,29 +43,19 @@ func reconcileAll(t *testing.T, op *Operator, api *fakeAPI, egs ...*v1.Egress) {
 }
 
 // The default peers cluster without a cluster name and without the cluster
-// identifier: <name> when the namespace has the same name, otherwise
-// <namespace>-<name>, within the agent's format, shortened with a hash when
-// it is too long; different long names stay different.
+// identifier: always <namespace>-<name> (also when the namespace has the
+// object's name), dots become dashes; a value longer than the agent allows is
+// kept whole (clusterTooLong rejects it), never shortened.
 func TestDefaultPeersCluster(t *testing.T) {
-	re := regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
-	if got := defaultPeersCluster("", "", "watari", "watari"); got != "watari" {
+	if got := defaultPeersCluster("", "", "watari", "watari"); got != "watari-watari" {
 		t.Fatalf("namespace == name: %q", got)
 	}
 	if got := defaultPeersCluster("", "", "team-a", "out.eu"); got != "team-a-out-eu" {
 		t.Fatalf("dots: %q", got)
 	}
-	long1 := defaultPeersCluster("", "", "a-very-long-namespace-name-for-the-team", "egress-europe-primary")
-	long2 := defaultPeersCluster("", "", "a-very-long-namespace-name-for-the-team", "egress-europe-secondary")
-	for _, v := range []string{long1, long2} {
-		if !re.MatchString(v) || len(v) != 40 {
-			t.Fatalf("long: %q (%d)", v, len(v))
-		}
-	}
-	if long1 == long2 {
-		t.Fatalf("different objects, same default: %q", long1)
-	}
-	if !strings.HasPrefix(long1, "a-very-long-namespace-name-for") {
-		t.Fatalf("readable prefix lost: %q", long1)
+	long := defaultPeersCluster("", "", "a-very-long-namespace-name-for-the-team", "egress-europe-primary")
+	if long != "a-very-long-namespace-name-for-the-team-egress-europe-primary" {
+		t.Fatalf("long: %q", long)
 	}
 }
 

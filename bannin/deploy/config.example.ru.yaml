@@ -90,8 +90,8 @@ include: [clients.d/*.yaml]
 # свой предел (пределы в сумме должны укладываться в peers.max_slots и в
 # свободные адреса). Файлы пишет команда
 #
-#   bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
-#   bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+#   bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12
+#   bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12
 #
 # (от root; bannin client list, bannin client remove), можно и вручную:
 #
@@ -99,7 +99,7 @@ include: [clients.d/*.yaml]
 #   clients:
 #     - name: east
 #       public_key_sha256: ["sha256:…"]
-#       clusters: [east-watari]
+#       clusters: [east-watari-watari]
 #       max_slots: 12
 #       allowed_sources: [198.51.100.7/32]   # необязательно: откуда подключается этот контроллер (его ключ работает только оттуда)
 

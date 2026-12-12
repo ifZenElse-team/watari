@@ -113,8 +113,8 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
-   #   (watari-3fa9c1: the end identifies your Kubernetes cluster, yours differs)
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
+   #   (watari-watari-3fa9c1: <namespace>-<name>-<id>; the end identifies your Kubernetes cluster, yours differs)
    ```
 
    Run it on the VPN server as root, with `<address>` replaced by the
@@ -122,7 +122,7 @@ The whole path from nothing to a working proxy. What it assumes:
    address of the nodes or of their NAT; the controller cannot know it):
 
    ```sh
-   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
    ```
 
    The agent then accepts that address for this key, and the common
@@ -134,7 +134,7 @@ The whole path from nothing to a working proxy. What it assumes:
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create
-   -cluster watari-3fa9c1 -source 198.51.100.7/32`); it goes into a Secret
+   -cluster watari-watari-3fa9c1 -source 198.51.100.7/32`); it goes into a Secret
    that the object names in `spec.servers[].agent.joinTokenSecretRef`, and
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).

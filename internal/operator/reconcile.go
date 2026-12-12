@@ -107,6 +107,13 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 			return cacheSyncRetry, nil
 		}
 		cluster := o.peersCluster(&work)
+		if err := clusterTooLong(&work, cluster); err != nil {
+			// Nothing is applied: the object needs spec.peers.cluster.
+			in := &renderInput{eg: &work, n: n, lang: o.opt.Lang}
+			rep, rerr := o.fetchReport(ctx, n)
+			o.setReport(n, rep, rerr)
+			return o.writeStatus(ctx, &eg, in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err))
+		}
 		if c := o.claimCluster(&eg, cluster); c != nil {
 			// Nothing is applied: the objects (and the controller, if it already
 			// runs with another cluster) stay as they are.
@@ -798,7 +805,7 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 			return cacheSyncRetry, nil // the conflict check needs the whole cache
 		}
 		cluster = o.peersCluster(&work)
-		if o.claimCluster(eg, cluster) != nil {
+		if clusterTooLong(&work, cluster) != nil || o.claimCluster(eg, cluster) != nil {
 			cluster = ""
 		}
 	}

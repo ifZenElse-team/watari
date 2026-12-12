@@ -102,12 +102,12 @@ controllerNodeAccess: true
 allowUnsafeSecurityContext: false
 
 # Name of this Kubernetes cluster, [a-z0-9-]{1,20}. The default peers cluster
-# of an Egress without spec.peers.cluster is then <clusterName>-<name> (or
-# <clusterName>-<namespace>-<name> when the namespace is not named as the
-# object). Empty: the operator ends the default with a short identifier of
-# the cluster instead (<name>-<id>: 6 hex characters from the UID of the
-# kube-system namespace), so defaults already differ between Kubernetes
-# clusters; set a name to have readable values at a shared VPN server
+# of an Egress without spec.peers.cluster is then
+# <clusterName>-<namespace>-<name>. Empty: the operator ends the default with
+# a short identifier of the cluster instead (<namespace>-<name>-<id>: 6 hex
+# characters from the UID of the kube-system namespace), so defaults already
+# differ between Kubernetes clusters; set a name to have readable values at
+# a shared VPN server
 # (docs/operator.md, "Several Kubernetes clusters on one VPN server").
 # Setting or changing it on a running installation changes the peers cluster
 # of the objects without spec.peers.cluster: allow the new values at the
@@ -268,4 +268,3 @@ uiHTTPRoute:
   egressName: ""        # required
   egressNamespace: ""   # required
   parentRefs: []        # required: [{name: gateway, namespace: gateway-system}]
-  hostnames: []

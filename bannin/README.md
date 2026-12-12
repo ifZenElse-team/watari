@@ -335,12 +335,12 @@ run on the VPN server as root.
    name of its slots on this server, and the command that registers them:
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
    ```
    Run it with `<address>` replaced by the address the cluster connects from
    (the controller cannot know it):
    ```sh
-   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
    ```
    `-source` becomes the client's own `allowed_sources`: the agent accepts
    connections from that address, for this key only. The common
@@ -349,14 +349,14 @@ run on the VPN server as root.
    running service picks up the new file within 10 s (`systemctl reload
    bannin` applies it at once); no restart is needed. Instead of carrying the
    fingerprint here, you can issue a one-time join token with which the
-   cluster registers itself: `bannin token create -cluster watari-3fa9c1
+   cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1
    -source 198.51.100.7/32`
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
    The controller retries the agent with a backoff, so the object reaches
    `VERDICT ok` a minute or two after the registration (50–100 s in test
    runs). In the Amnezia app the instances appear as
-   `watari · watari-3fa9c1 · …`, and people's entries are left intact.
+   `watari · watari-watari-3fa9c1 · …`, and people's entries are left intact.
 
 Controllers other than the watari operator follow the same steps.
 `bannin keygen -client -cert ctl.crt -key ctl.key -name demo-controller`
@@ -527,13 +527,13 @@ come from the status of the Egress object in that cluster:
 
 ```sh
 kubectl -n NS get egress NAME -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-# sha256:…  east-watari
+# sha256:…  east-watari-watari
 ```
 
 On the server, as root (the config directory belongs to root):
 
 ```sh
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12 -source 198.51.100.7/32
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12 -source 198.51.100.7/32
 ```
 
 ```
@@ -543,7 +543,7 @@ written /etc/bannin/clients.d/east.yaml:
       public_key_sha256:
         - sha256:…
       clusters:
-        - east-watari
+        - east-watari-watari
       max_slots: 12
       allowed_sources:
         - 198.51.100.7/32
@@ -579,9 +579,9 @@ bannin client list            # -json for automation
 ```
 
 ```
-NAME             CLUSTERS     SLOTS  MAX  FILE                 IDENTITY
-demo-controller  demo         3      -    config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
-east             east-watari  2      12   clients.d/east.yaml  sha256:…
+NAME             CLUSTERS            SLOTS  MAX  FILE                 IDENTITY
+demo-controller  demo                3      -    config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+east             east-watari-watari  2      12   clients.d/east.yaml  sha256:…
 ```
 
 Every client of the effective configuration (the main file and the included
@@ -625,11 +625,11 @@ the config (as in the example config).
 On the server, as root:
 
 ```sh
-bannin token create -cluster east-watari -source 198.51.100.7/32 -name east -max-slots 12 -ttl 1h
+bannin token create -cluster east-watari-watari -source 198.51.100.7/32 -name east -max-slots 12 -ttl 1h
 ```
 
 ```
-join token 5d0c2a9e41b7f3a8 (shown once; store it as a secret): client east, clusters east-watari, max slots 12, accepted from 198.51.100.7/32 until 2026-12-11 15:04 UTC (1h0m0s); see: bannin token list
+join token 5d0c2a9e41b7f3a8 (shown once; store it as a secret): client east, clusters east-watari-watari, max slots 12, accepted from 198.51.100.7/32 until 2026-12-11 15:04 UTC (1h0m0s); see: bannin token list
 bnj_5d0c2a9e41b7f3a8.Qm9…
 ```
 
@@ -654,7 +654,7 @@ an active token for that address, lets the connection through to
 `POST /v1/join` only, checks the token and writes
 `/etc/bannin/clients.d/east.yaml` — the same file, through the same
 validation, as `bannin client add -name east -key <the key of the connection>
--cluster east-watari -max-slots 12 -source 198.51.100.7/32` would (the
+-cluster east-watari-watari -max-slots 12 -source 198.51.100.7/32` would (the
 token's sources become the client's own `allowed_sources`). The
 token is marked used, the config is reloaded, and the controller goes on to
 register its slots in the same pass.
@@ -662,7 +662,7 @@ register its slots in the same pass.
 ```sh
 bannin token list
 # ID                NAME  CLUSTERS            SOURCES          EXPIRES           STATE  USED BY
-# 5d0c2a9e41b7f3a8  east  east-watari  198.51.100.7/32  2026-12-11 15:04  used   sha256:… 198.51.100.7
+# 5d0c2a9e41b7f3a8  east  east-watari-watari  198.51.100.7/32  2026-12-11 15:04  used   sha256:… 198.51.100.7
 bannin token revoke 5d0c2a9e41b7f3a8     # a token that is no longer needed
 ```
 
@@ -713,10 +713,10 @@ slot of its cluster as its own (it deletes the ones it does not know), so:
   file or in two: two controllers of one cluster would delete each other's
   slots;
 - **the values must differ.** The watari operator's default ends with an
-  identifier of the Kubernetes cluster (`watari-3fa9c1`), so defaults differ
+  identifier of the Kubernetes cluster (`<namespace>-<name>-<id>`: `watari-watari-3fa9c1`), so defaults differ
   by themselves; for readable values set the operator's cluster name
-  (`clusterName` in the chart: the default becomes `<clusterName>-<name>`,
-  `east-watari` in the examples here) or an explicit `spec.peers.cluster`
+  (`clusterName` in the chart: the default becomes `<clusterName>-<namespace>-<name>`,
+  `east-watari-watari` in the examples here) or an explicit `spec.peers.cluster`
   (see `docs/operator.md`, "Several Kubernetes clusters on one VPN server");
 - **`clients[].max_slots`** bounds one client: when the clusters of the
   client hold that many slots, a new slot is refused with `409 slot_limit`
@@ -738,8 +738,8 @@ One file per cluster, each written by one command
 ([Registering a cluster](#registering-a-cluster-bannin-client)):
 
 ```sh
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12   # the key of the controller in cluster east
-bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12   # another key
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12   # the key of the controller in cluster east
+bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12   # another key
 ```
 
 ```
@@ -753,7 +753,7 @@ bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12 
 clients:
   - name: east
     public_key_sha256: ["sha256:…"]
-    clusters: [east-watari]
+    clusters: [east-watari-watari]
     max_slots: 12
 ```
 
@@ -776,8 +776,8 @@ For a client that is written in the main config: delete it from `clients`
 by hand, then
 
 ```sh
-runuser -u bannin -- bannin list -cluster east-watari       # what is there
-runuser -u bannin -- bannin delete -cluster east-watari -yes
+runuser -u bannin -- bannin list -cluster east-watari-watari       # what is there
+runuser -u bannin -- bannin delete -cluster east-watari-watari -yes
 ```
 
 `bannin delete -cluster` deletes every slot of that one cluster (and nothing

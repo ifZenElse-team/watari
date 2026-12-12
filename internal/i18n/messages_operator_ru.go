@@ -22,6 +22,7 @@ func init() {
 		"op.spec.agent_unverified":        "servers[{server}]: агент не проверяется ничем — нужны agent.pins или peers.caSecretRef",
 		"op.spec.unsafe_security_context": "{field}: {value} не допускается: это дало бы подам копий больше, чем нужно прокси (администратор кластера может разрешить настройкой оператора {option})",
 		"op.spec.security_context_object": "{field}: должен быть объектом",
+		"op.spec.cluster_too_long":        "нужен spec.peers.cluster: кластер peers по умолчанию {cluster} ({length} символов, «<namespace>-<name>» с идентификатором или именем кластера) длиннее, чем допускает агент ({max}); задайте spec.peers.cluster — имя не длиннее {max} символов (a-z, 0-9, «-»), которое не занято другим Egress на тех же агентах",
 		"op.spec.language":                "{field}: язык {lang} не поддерживается (есть: en, ru)",
 
 		// Events.

@@ -112,8 +112,8 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
-   #   (watari-3fa9c1: хвост обозначает ваш кластер Kubernetes, у вас он другой)
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
+   #   (watari-watari-3fa9c1: <namespace>-<имя>-<id>; хвост обозначает ваш кластер Kubernetes, у вас он другой)
    ```
 
    Выполните её на VPN-сервере от root, заменив `<address>` адресом, с
@@ -121,7 +121,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    контроллер узнать его не может):
 
    ```sh
-   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
    ```
 
    Агент будет принимать этот адрес для этого ключа, общий
@@ -133,7 +133,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    Вместо того чтобы нести отпечаток на сервер, администратор сервера
    может выпустить одноразовый токен регистрации (`bannin token create
-   -cluster watari-3fa9c1 -source 198.51.100.7/32`); токен кладут в Secret,
+   -cluster watari-watari-3fa9c1 -source 198.51.100.7/32`); токен кладут в Secret,
    на который объект ссылается в `spec.servers[].agent.joinTokenSecretRef`,
    и кластер регистрируется сам:
    [docs/operator.ru.md](docs/operator.ru.md#быстрый-старт).
