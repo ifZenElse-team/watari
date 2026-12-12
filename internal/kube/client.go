@@ -30,6 +30,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 // Config says where and how to connect.
@@ -92,11 +94,10 @@ func (c *Client) client() (*http.Client, error) {
 	defer c.mu.Unlock()
 	stat := ""
 	if c.cfg.CAFile != "" {
-		fi, err := os.Stat(c.cfg.CAFile)
-		if err != nil {
+		if _, err := os.Stat(c.cfg.CAFile); err != nil {
 			return nil, fmt.Errorf("API server CA: %w", err)
 		}
-		stat = fmt.Sprint(fi.Size(), fi.ModTime().UnixNano())
+		stat = filestamp.Of(c.cfg.CAFile)
 	}
 	if c.hc != nil && stat == c.caStat {
 		return c.hc, nil

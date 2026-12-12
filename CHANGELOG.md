@@ -16,6 +16,17 @@
   no longer rely on the file system clock to notice a replaced key pair;
   `hack/e2e-k3d.sh` starts its 20 s bound on a count edit only once the
   StatefulSet has settled.
+- **A replaced file is noticed whatever the file system clock says.** The
+  agent (config and included files, certificate pair, client CA, join
+  tokens), the agent client (key pair, CA, pins file), the controller
+  (agent fingerprint file, own key pair, CA, API server CA) and the
+  operator's API client (CA) noticed a changed file by its size and
+  modification time only: a file of the same size written within one tick
+  of that clock (a few milliseconds on Linux) — a new key pair, a pins file
+  with another fingerprint — went unnoticed until it changed again. The
+  check now also compares the identity of the file (device and inode: a
+  rename into place) and, for files up to 1 MiB, a SHA-256 of the content (a
+  file rewritten in place); an unchanged file still causes no reload.
 
 ## v1.8.0-rc.14 — 2026-12-12
 

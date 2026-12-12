@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 // TLSOptions say where the client takes its own key pair from and what it
@@ -136,11 +138,11 @@ func (t *trust) reload(force bool) error {
 	t.checked = time.Now()
 	stamp := ""
 	if t.opts.CAFile != "" {
-		stamp += fileStamp(t.opts.CAFile)
+		stamp += filestamp.Of(t.opts.CAFile)
 	}
 	stamp += "|"
 	if t.opts.ServerPinsFile != "" {
-		stamp += fileStamp(t.opts.ServerPinsFile)
+		stamp += filestamp.Of(t.opts.ServerPinsFile)
 	}
 	if !force && stamp == t.stamp {
 		return nil
@@ -269,7 +271,7 @@ func (r *certReloader) get() (*tls.Certificate, error) {
 		return r.cert, nil
 	}
 	r.checked = time.Now()
-	stamp := fileStamp(r.certFile) + "|" + fileStamp(r.keyFile)
+	stamp := filestamp.Of(r.certFile) + "|" + filestamp.Of(r.keyFile)
 	if r.cert != nil && stamp == r.stamp {
 		return r.cert, nil
 	}
@@ -289,12 +291,4 @@ func (r *certReloader) get() (*tls.Certificate, error) {
 	}
 	r.cert, r.stamp = &c, stamp
 	return r.cert, nil
-}
-
-func fileStamp(p string) string {
-	st, err := os.Stat(p)
-	if err != nil {
-		return "-"
-	}
-	return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano())
 }

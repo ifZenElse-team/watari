@@ -358,6 +358,13 @@ Fixes after the code and security review:
   `tls: bad certificate`. It is now judged by the config of the moment the
   certificate arrives: a fingerprint added before is accepted, one removed
   before is refused.
+- **A replaced file is noticed whatever the file system clock says.** The
+  config and included files, the certificate pair, the client CA, the join
+  tokens file and, in package `client`, the key pair, CA and pins file were
+  compared by size and modification time only: a file of the same size
+  written within one clock tick went unnoticed. The identity of the file
+  (device and inode) and, for files up to 1 MiB, a SHA-256 of the content
+  are now compared too; an unchanged file causes no reload.
 
 ### Compatibility
 

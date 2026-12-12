@@ -4,7 +4,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 // certStore holds the server certificate, key and (in ca and mixed modes) the
@@ -53,12 +53,7 @@ func stampOf(paths ...string) string {
 			out += "|"
 			continue
 		}
-		st, err := os.Stat(p)
-		if err != nil {
-			out += "|-"
-			continue
-		}
-		out += fmt.Sprintf("|%d:%d", st.Size(), st.ModTime().UnixNano())
+		out += "|" + filestamp.Of(p)
 	}
 	return out
 }

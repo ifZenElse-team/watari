@@ -122,19 +122,25 @@ listen: {api: "127.0.0.1:0"}
 	return e
 }
 
-// laterMtime gives each file a modification time of its own, later than any
-// file of the test had before. The agent and the client notice a replaced
-// file by its size and mtime; a new key pair has the size of the old one, and
-// on a fast machine it may be written within one tick of the file system
-// clock (a few milliseconds on Linux): the change would then go unnoticed,
-// and the test would depend on the machine being slow enough.
-var mtimeTick atomic.Int64
-
-func laterMtime(t *testing.T, files ...string) {
+// mtimeOf is the modification time of a file (zero if it is missing).
+func mtimeOf(t *testing.T, p string) time.Time {
 	t.Helper()
-	for _, f := range files {
-		at := time.Now().Add(time.Hour + time.Duration(mtimeTick.Add(1))*time.Second)
-		if err := os.Chtimes(f, at, at); err != nil {
+	st, err := os.Stat(p)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
+}
+
+// sameMtime gives each new file the modification time of the file it will
+// replace: the worst case for noticing a replacement (the file system clock
+// did not move, and a new key pair has the size of the old one). The agent
+// and the client must notice it anyway (identity and content in the stamp).
+func sameMtime(t *testing.T, pairs ...[2]string) {
+	t.Helper()
+	for _, p := range pairs {
+		at := mtimeOf(t, p[0])
+		if err := os.Chtimes(p[1], at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -428,17 +434,23 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	}
 	pinsFile := e.path("agent.pins")
 	// writePins rewrites the client's pins file in place (as an editor
-	// would; a half-written file is not applied by the client).
+	// would; a half-written file is not applied by the client) and puts its
+	// previous modification time back.
 	writePins := func(pins ...client.Pin) {
 		t.Helper()
 		var b strings.Builder
 		for _, p := range pins {
 			b.WriteString(p.String() + "\n")
 		}
+		at := mtimeOf(t, pinsFile)
 		if err := os.WriteFile(pinsFile, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		laterMtime(t, pinsFile)
+		if !at.IsZero() {
+			if err := os.Chtimes(pinsFile, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	writePins(e.agentPin)
 	tc, err := client.NewTLSConfig(client.TLSOptions{CertFile: e.ctlPinned[0], KeyFile: e.ctlPinned[1], ServerPinsFile: pinsFile, CheckEvery: period})
@@ -505,7 +517,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	laterMtime(t, e.path("ctl-new.crt"), e.path("ctl-new.key"))
+	sameMtime(t, [2]string{e.ctlPinned[0], e.path("ctl-new.crt")}, [2]string{e.ctlPinned[1], e.path("ctl-new.key")})
 	if err := e.reload(tlsPinned, clientsPinned(e.ctlPin, newCtlPin), fast); err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +540,7 @@ func TestKeyRotationNoDowntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	laterMtime(t, e.path("pinned-new.crt"), e.path("pinned-new.key"))
+	sameMtime(t, [2]string{e.path("pinned.crt"), e.path("pinned-new.crt")}, [2]string{e.path("pinned.key"), e.path("pinned-new.key")})
 	writePins(e.agentPin, newAgentPin)
 	step()
 	// 2. the agent switches to the new pair (files are re-read automatically)
@@ -582,7 +594,7 @@ func TestHandshakeJudgedByCurrentConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	laterMtime(t, e.path("ctl-new.crt"), e.path("ctl-new.key"))
+	sameMtime(t, [2]string{e.ctlPinned[0], e.path("ctl-new.crt")}, [2]string{e.ctlPinned[1], e.path("ctl-new.key")})
 	// dial makes one request; during its handshake — after the agent has
 	// read the ClientHello, before the client sends its certificate — it
 	// calls between. sent is the key the client presented.

@@ -13,6 +13,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
 // Included files: the main config lists glob patterns in `include`; every
@@ -211,18 +212,13 @@ func (c *Config) clientRef(n, j int) i18n.Message {
 }
 
 // Stamp is a fingerprint of the configuration on disk: the main file and
-// every file its include patterns match (path, size, modification time). It
-// changes when any of them is changed, added or removed; the service polls
-// it to reload by itself. An unreadable main file gives a stamp of its own.
+// every file its include patterns match (path and filestamp.Of: identity,
+// size, modification time, content). It changes when any of them is
+// changed, added or removed; the service polls it to reload by itself. An unreadable main file gives a stamp of its own.
 func Stamp(path string) string {
 	var b strings.Builder
 	one := func(p string) {
-		st, err := os.Stat(p)
-		if err != nil {
-			fmt.Fprintf(&b, "%s|-\n", p)
-			return
-		}
-		fmt.Fprintf(&b, "%s|%d:%d\n", p, st.Size(), st.ModTime().UnixNano())
+		fmt.Fprintf(&b, "%s|%s\n", p, filestamp.Of(p))
 	}
 	one(path)
 	raw, err := os.ReadFile(path) // #nosec G304 -- the config path is set by the administrator
