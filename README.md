@@ -153,16 +153,17 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-     curl -sS --retry 5 --retry-connrefused --retry-delay 1 \
+     curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors \
        -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
    # … ip=<the address of the VPN server> …
    ```
 
-   The retries are there for a reason. On some clusters (k3s and k3d with
-   kube-router, for example) the NetworkPolicy controller learns the address
-   of a new pod about a second after the pod starts, so the very first
-   connection can be refused (`Could not connect to server`). A later one
-   gets through.
+   The retries are there for a reason: in the first seconds of a new pod the
+   cluster's NetworkPolicy controller (k3s and k3d with kube-router, for
+   example) may not know its address yet, and its connections are refused
+   (`Could not connect to server`) or dropped (a connect timeout). A later
+   attempt gets through; `--retry-all-errors` retries both forms, which
+   `--retry-connrefused` alone does not.
 
    The proxy is `http://watari.watari.svc:8888` (HTTP CONNECT) and
    `socks5://watari.watari.svc:1080`. A NetworkPolicy admits the pods of the

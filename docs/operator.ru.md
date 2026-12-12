@@ -164,11 +164,11 @@ kubectl get egress -A
 # watari      watari   ok        1/1     v1.8.0    done      2m
 
 # 6. Пользоваться: из пода того же namespace (другие namespace — spec.proxy.networkPolicy.from)
-#    (повторы: при некоторых CNI, в том числе k3s/k3d с kube-router, первое соединение
-#    нового пода в первую секунду получает отказ, пока контроллер NetworkPolicy не
-#    узнал адрес пода)
+#    (повторы: при некоторых CNI, в том числе k3s/k3d с kube-router, соединения нового
+#    пода в первые секунды получают отказ или теряются, пока контроллер NetworkPolicy
+#    не узнал адрес пода)
 kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-  curl -sS --retry 5 --retry-connrefused --retry-delay 1 -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+  curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
 # из своего пода:
 #   curl -x http://watari.watari.svc:8888 https://example.com/
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
@@ -1303,13 +1303,16 @@ Egress, потом namespace) (пока оператор работает; бе�
 (JSON); метрики оператора `watari_operator_reconciles_total{result}`,
 `watari_operator_egresses`, `watari_operator_leader` и всё, что отдают
 контроллер и копии (ниже).
-Под-клиент может получить отказ в первую секунду своей жизни. Некоторые CNI
-(например, k3s и k3d с kube-router) пропускают новый под через NetworkPolicy
-только после того, как их контроллер политик узнал адрес пода, а это
-занимает около секунды. Разовый клиент, который подключается сразу после
-запуска, получает `connection refused`; хватит повтора
-(`curl --retry-connrefused`) или задержки готовности, а долгоживущий клиент
-этого не замечает.
+Под-клиент в первые секунды своей жизни может получить отказ или потерять
+соединение. Некоторые CNI (например, k3s и k3d с kube-router) пропускают
+новый под через NetworkPolicy только после того, как их контроллер политик
+узнал адрес пода, а это занимает около секунды. Разовый клиент, который
+подключается сразу после запуска, получает `connection refused` или
+истечение времени подключения (встречались оба случая); хватит повтора
+любой ошибки с коротким временем подключения (`curl --connect-timeout 3
+--retry 5 --retry-delay 1 --retry-all-errors`; один `--retry-connrefused`
+не повторяет истечение времени) или задержки готовности, а долгоживущий
+клиент этого не замечает.
 Если в кластере есть другой CRD вида `Egress` (во множественном числе
 `egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea,
 `kubectl` может понять `egress` как его: тогда пишите в командах этого

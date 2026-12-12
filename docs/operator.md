@@ -160,11 +160,11 @@ kubectl get egress -A
 # watari      watari   ok        1/1     v1.8.0    done      2m
 
 # 6. Use it from a pod of the same namespace (other namespaces: spec.proxy.networkPolicy.from)
-#    (the retries: with some CNIs, k3s/k3d with kube-router among them, a new pod's
-#    first connection in its first second is refused until the NetworkPolicy
+#    (the retries: with some CNIs, k3s/k3d with kube-router among them, the connections
+#    of a new pod in its first seconds are refused or dropped until the NetworkPolicy
 #    controller has learned the pod's address)
 kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-  curl -sS --retry 5 --retry-connrefused --retry-delay 1 -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
+  curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
 # from a pod of your own:
 #   curl -x http://watari.watari.svc:8888 https://example.com/
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
@@ -1313,12 +1313,15 @@ installation) shows `unknown` from the beginning.
 (JSON); the operator metrics `watari_operator_reconciles_total{result}`,
 `watari_operator_egresses`, `watari_operator_leader`, and everything the
 controller and the instances export (below).
-A client pod may be refused in its first second. Some CNIs (k3s and k3d with
-kube-router, for example) admit a new pod through the NetworkPolicy only once
-their policy controller has learned the pod's address, which takes about a
-second. A one-shot client that connects right after its start gets
-`connection refused`; retrying (`curl --retry-connrefused`) or a readiness
-delay is enough, and a long-running client never notices.
+A client pod may be refused or dropped in its first seconds. Some CNIs (k3s
+and k3d with kube-router, for example) admit a new pod through the
+NetworkPolicy only once their policy controller has learned the pod's
+address, which takes about a second. A one-shot client that connects right
+after its start gets `connection refused` or a connect timeout (both forms
+were seen); retrying every error with a short connect timeout (`curl
+--connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors`;
+`--retry-connrefused` alone does not retry a timeout) or a readiness delay
+is enough, and a long-running client never notices.
 If the cluster has another CRD of kind `Egress` (plural `egresses`) in a
 different API group, such as Antrea's `egresses.crd.antrea.io`, `kubectl`
 may take `egress` for that one: use the full name

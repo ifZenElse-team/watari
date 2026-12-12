@@ -152,15 +152,17 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    ```sh
    kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
-     curl -sS --retry 5 --retry-connrefused --retry-delay 1 \
+     curl -sS --connect-timeout 3 --retry 5 --retry-delay 1 --retry-all-errors \
        -x http://watari:8888 https://www.cloudflare.com/cdn-cgi/trace
    # … ip=<адрес VPN-сервера> …
    ```
 
-   Повторы здесь нужны. В некоторых кластерах (например, k3s и k3d с
-   kube-router) контроллер NetworkPolicy узнаёт адрес нового пода примерно
-   через секунду после его запуска, поэтому самое первое соединение может
-   получить отказ (`Could not connect to server`). Следующее проходит.
+   Повторы здесь нужны: в первые секунды нового пода контроллер
+   NetworkPolicy кластера (например, k3s и k3d с kube-router) может ещё не
+   знать его адрес, и его соединения получают отказ (`Could not connect to
+   server`) или теряются (истекает время подключения). Следующая попытка
+   проходит; `--retry-all-errors` повторяет оба случая, а один
+   `--retry-connrefused` — нет.
 
    Прокси — `http://watari.watari.svc:8888` (HTTP CONNECT) и
    `socks5://watari.watari.svc:1080`. NetworkPolicy пускает поды своего

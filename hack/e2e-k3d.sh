@@ -226,9 +226,19 @@ client() {
   K -n "$1" get pod e2e-client >/dev/null 2>&1 || K -n "$1" run e2e-client --image="$CURL_IMAGE" --restart=Never --command -- sleep 7200 >/dev/null
   wait_for 120 "client pod in $1" K -n "$1" wait --for=condition=Ready pod/e2e-client --timeout=5s
 }
+# THROUGH: curl options for a request a fresh client pod makes through the
+# proxy. For about the first second of a new pod the cluster's NetworkPolicy
+# controller does not know its address yet, and its connections are refused
+# or dropped (k3s/k3d with kube-router: either form was seen). Each attempt
+# gets 3 s to connect; every error is retried (--retry-connrefused alone does
+# not retry a dropped connect) up to 6 times, a second apart. -m caps one
+# attempt (curl resets it on every retry), so a long wait needs a proxy that
+# connects and then stalls. Negative checks (a pod that must not get in) do
+# not use it.
+THROUGH=(--connect-timeout 3 --retry 6 --retry-delay 1 --retry-all-errors -m 20)
 # through <ns> <egress>: HTTPS through the proxy of the Egress from its namespace.
 through() {
-  K -n "$1" exec e2e-client -- curl -sS -m 20 -x "http://$2.$1.svc:8888" -o /dev/null -w "  $1/$2: HTTP CONNECT %{http_code}\n" https://www.gstatic.com/generate_204 || fail "HTTP CONNECT through $1/$2"
+  K -n "$1" exec e2e-client -- curl -sS "${THROUGH[@]}" -x "http://$2.$1.svc:8888" -o /dev/null -w "  $1/$2: HTTP CONNECT %{http_code}\n" https://www.gstatic.com/generate_204 || fail "HTTP CONNECT through $1/$2"
 }
 reason_is() { [ "$(K -n "$1" get egress "$2" -o jsonpath='{.status.conditions[?(@.type=="Reconciled")].reason}')" = "$3" ]; }
 gone() { ! K "$@" >/dev/null 2>&1; }
@@ -261,8 +271,8 @@ if has managed; then
   [ "$(slots "$CA")" -ge 2 ] || fail "fewer than two slots"
   log "HTTPS through the proxy (HTTP CONNECT and SOCKS5) from a pod in the Egress namespace"
   client $NS
-  K -n $NS exec e2e-client -- curl -sS -m 20 -x "http://e2e.$NS.svc:8888" https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)=' | sed 's/^ip=.*/ip=<exit address>/' || fail "HTTP CONNECT through the proxy"
-  K -n $NS exec e2e-client -- curl -sS -m 20 --socks5-hostname "e2e.$NS.svc:1080" -o /dev/null -w '  SOCKS5: HTTP %{http_code}\n' https://www.gstatic.com/generate_204 || fail "SOCKS5 through the proxy"
+  K -n $NS exec e2e-client -- curl -sS "${THROUGH[@]}" -x "http://e2e.$NS.svc:8888" https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(ip|loc)=' | sed 's/^ip=.*/ip=<exit address>/' || fail "HTTP CONNECT through the proxy"
+  K -n $NS exec e2e-client -- curl -sS "${THROUGH[@]}" --socks5-hostname "e2e.$NS.svc:1080" -o /dev/null -w '  SOCKS5: HTTP %{http_code}\n' https://www.gstatic.com/generate_204 || fail "SOCKS5 through the proxy"
   log "controller NetworkPolicy: the operator pods of $OPNS get in (status above), other pods do not"
   [ -z "$(jp $NS e2e '{.status.controller.pollError}')" ] || fail "the operator cannot reach the controller: $(jp $NS e2e '{.status.controller.pollError}')"
   K -n $OPNS run np-probe --image="$CURL_IMAGE" --restart=Never --command -- curl -sS -m 5 "http://e2e-controller.$NS.svc:9090/healthz" >/dev/null
