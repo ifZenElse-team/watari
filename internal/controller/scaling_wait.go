@@ -25,14 +25,14 @@ func waitingWhy(sc *Scaling, code string) i18n.Message {
 		return i18n.M("scaling.waiting.config_wait", "wait", i18n.Age(sc.ConfigWait.D()))
 	case BlockRollout:
 		return i18n.M("scaling.waiting.rollout")
+	case BlockUpdateStrategy:
+		return i18n.M("scaling.waiting.update_strategy")
 	case BlockConverging:
 		return i18n.M("scaling.waiting.converging")
 	case BlockVerdict:
 		return i18n.M("scaling.waiting.verdict")
 	case BlockNotReady:
 		return i18n.M("scaling.waiting.not_ready")
-	case BlockNoGain:
-		return i18n.M("scaling.waiting.no_gain")
 	case BlockDryRun:
 		return i18n.M("scaling.waiting.dry_run", "setting", sc.setting("manage"))
 	case BlockFollower:
@@ -45,10 +45,6 @@ func waitingWhy(sc *Scaling, code string) i18n.Message {
 		return i18n.M("scaling.waiting.forbidden")
 	case BlockNoStatefulSet:
 		return i18n.M("scaling.waiting.statefulset_not_found", "name", sc.StatefulSet)
-	case BlockNodesUnknown:
-		return i18n.M("scaling.waiting.nodes_unknown")
-	case BlockNodesStale:
-		return i18n.M("scaling.waiting.nodes_stale")
 	case BlockAffinity:
 		return i18n.M("scaling.waiting.affinity_conflict")
 	case BlockSwitchWait:

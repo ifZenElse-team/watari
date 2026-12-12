@@ -31,7 +31,8 @@ spec:
   # the version (the image in the template below), the controller recreates
   # instances one at a time: canary, verification, promotion
   # (rollout.promote), the rest. OnDelete: Kubernetes does not restart pods by
-  # itself. partition is no longer needed.
+  # itself. Required: with any other strategy the controller runs no rollout
+  # and reports statefulset_update_strategy.
   updateStrategy:
     type: OnDelete
   selector:

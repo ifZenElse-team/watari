@@ -8,21 +8,23 @@ func init() {
 		"rollout.mode.unknown":          "not known yet: the controller has not read the instances' StatefulSet from the Kubernetes API (it has just started, or the API is unavailable)",
 		"rollout.mode.no_statefulset":   "StatefulSet not read — no rollout is run",
 		"rollout.mode.controller_short": "the controller runs the rollout",
-		"rollout.mode.partition":        "legacy scheme: StatefulSet RollingUpdate — Kubernetes updates the instances by partition (deploy-canary / deploy-all); the controller only reports",
 		"rollout.mode.controller":       "the controller runs the rollout: canary, verification, gate, then the rest one by one",
 
 		// Rollout phase (rollout.phase_text).
-		"rollout.phase.mode_switch":      "mode switch in progress — the rollout starts after it",
-		"rollout.phase.partition":        "rollout via partition: {detail}",
-		"rollout.phase.sts_converging":   "the StatefulSet controller has not processed the new template yet",
-		"rollout.phase.ds_converging":    "the DaemonSet is being updated to the StatefulSet template",
-		"rollout.phase.stopped":          "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or a revert in git",
-		"rollout.phase.stopped_egress":   "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or by returning the previous one",
-		"rollout.phase.verify_canary":    "rollout {version}: canary {instance} — {check}",
-		"rollout.phase.verify_promoting": "rollout {version}: promoting, {updated} of {total} updated; verifying {instance} — {check}",
-		"rollout.phase.verify":           "rollout {version}: verifying {instance} — {check}",
-		"rollout.phase.blocked":          "rollout {version}: {updated} of {total} updated; waiting for: {why}",
-		"rollout.phase.waiting":          "rollout {version}: canary {canary} healthy for {for}, awaiting promotion — rollout.promote: {promote} in the controller configuration",
+		"rollout.phase.mode_switch":     "mode switch in progress — the rollout starts after it",
+		"rollout.phase.update_strategy": "the StatefulSet has updateStrategy {type}: the controller runs rollouts only with OnDelete — set updateStrategy.type: OnDelete in its manifest",
+		// The StatefulSet's update strategy is not OnDelete (issues[] statefulset_update_strategy).
+		"rollout.issue.update_strategy":           "StatefulSet {name}: updateStrategy {type} is not supported: the controller runs the rollout (canary, verification, promotion) only with OnDelete and does not start one now, while Kubernetes updates the instances by itself on every template change; in the manifest set updateStrategy.type: OnDelete and remove rollingUpdate",
+		"rollout.issue.update_strategy_partition": "StatefulSet {name}: updateStrategy {type} with partition {partition} is not supported: the previous rollout scheme was removed, the controller does not follow partition and runs the rollout (canary, verification, promotion) only with OnDelete; in the manifest set updateStrategy.type: OnDelete and remove rollingUpdate.partition",
+		"rollout.phase.sts_converging":            "the StatefulSet controller has not processed the new template yet",
+		"rollout.phase.ds_converging":             "the DaemonSet is being updated to the StatefulSet template",
+		"rollout.phase.stopped":                   "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or a revert in git",
+		"rollout.phase.stopped_egress":            "rollout {version} stopped: {reason}. The other instances run the previous version; fix it with a new version or by returning the previous one",
+		"rollout.phase.verify_canary":             "rollout {version}: canary {instance} — {check}",
+		"rollout.phase.verify_promoting":          "rollout {version}: promoting, {updated} of {total} updated; verifying {instance} — {check}",
+		"rollout.phase.verify":                    "rollout {version}: verifying {instance} — {check}",
+		"rollout.phase.blocked":                   "rollout {version}: {updated} of {total} updated; waiting for: {why}",
+		"rollout.phase.waiting":                   "rollout {version}: canary {canary} healthy for {for}, awaiting promotion — rollout.promote: {promote} in the controller configuration",
 		// Under the operator the person promotes on the Egress object: by the
 		// annotation, or by spec.rollout.promote while the annotation is not set.
 		"rollout.phase.waiting_egress":            "rollout {version}: canary {canary} healthy for {for}, awaiting promotion: annotate the Egress object with {annotation}={tag} (or set spec.rollout.promote: {promote})",
@@ -89,10 +91,9 @@ func init() {
 		"rollout.promote_hint_egress": "check the canary {canary} and promote the rollout: annotate the Egress object with {annotation}={version}; the other instances run the previous version",
 
 		// Status line of the text view.
-		"rollout.status.idle":           "rollout: all instances on {version}",
-		"rollout.status.idle_partition": "rollout: all instances on {version} (legacy scheme: partition)",
-		"rollout.status.phase":          "rollout: {text}",
-		"rollout.status.trim":           "rollout ",
+		"rollout.status.idle":  "rollout: all instances on {version}",
+		"rollout.status.phase": "rollout: {text}",
+		"rollout.status.trim":  "rollout ",
 
 		// Promotion gate in words (rollout.promote_text).
 		"rollout.promote.manual":        "after the canary — wait for promotion (rollout.promote: <version> in git)",
@@ -111,7 +112,6 @@ func init() {
 		// controller -check.
 		"rollout.check.daemonset": "daemonset mode: the instances are DaemonSet {daemonset} (created and managed by the controller; " +
 			"needs permissions on daemonsets and list nodes, docs/reference.md, \"Controller permissions\"), StatefulSet {statefulset} — 0 instances",
-		"rollout.check.per_node_deprecated": "scaling.mode: per-node is deprecated and will be removed in the next version — switch to daemonset (docs/reference.md, \"Moving from per-node to daemonset\")",
 		"rollout.check.rollout": "rollout: run by the controller if the StatefulSet has updateStrategy OnDelete (always for a DaemonSet); " +
 			"{promote}; soak {soak}, pause {pause}, verify_timeout {verify_timeout}",
 		"rollout.check.auto_warning": "rollout.promote: auto — after the canary the rollout continues without a human",
@@ -127,13 +127,10 @@ func init() {
 
 		// Causes of a planned change (planned.changes[].cause).
 		"planned.cause.mode_switch_from_ds": "mode switch from daemonset to {mode} ({setting})",
-		"planned.cause.list":                "{list}",
-		"planned.cause.clamped":             "scaling.min / max limits",
 		"planned.cause.node_fits":           "a node can take an instance: {capacity} (requested {requested})",
 		"planned.cause.fewer_nodes":         "fewer nodes than instances: {capacity} (requested {requested})",
 		"planned.cause.count":               "{setting} setting: {count} (controller configuration)",
 		"planned.cause.count_egress":        "{setting} setting: {count} (Egress object)",
-		"planned.cause.node_free":           "node {node} is suitable and free",
 		"planned.cause.manual_replicas":     "StatefulSet spec.replicas changed outside the controller: {replicas}",
 		"planned.cause.replicas":            "StatefulSet spec.replicas: {replicas}",
 		"planned.cause.rollout_detail":      "rollout: {detail}",
@@ -150,10 +147,7 @@ func init() {
 		"planned.cause.ds_node_fits":        "node {node} is suitable for an instance",
 
 		// A node in words.
-		"planned.node.gone":        "node {node} disappeared from the cluster",
 		"planned.node.maintenance": "node {node} is under maintenance",
-		"planned.node.not_ready":   "node {node} is not ready",
-		"planned.node.unsuitable":  "node {node} is no longer suitable",
 
 		"planned.note.stale_api": "StatefulSet or pod data from the Kubernetes API is stale or missing — planned changes are not recognized, states are shown as they are",
 		"planned.note.disabled":  "scaling is off (no scaling block): planned changes are not recognized",

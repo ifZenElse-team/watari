@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### Removed
+
+- **`scaling.mode: per-node`** (#28), deprecated in 1.8.0. It is reachable
+  only through the controller configuration of an installation without the
+  operator (the `Egress` API offers `fixed` and `daemonset`). A
+  configuration that still says `per-node` is refused: `-check` fails, the
+  controller does not start with it, and a running controller that meets
+  it on reload keeps its previous configuration (`controller.config_error`
+  says why). With it go the warning `scaling_mode_deprecated` and the
+  `blocked_by` codes `nodes_unknown`, `nodes_stale`, `no_gain`, the issues
+  `scaling_clamped`, `scaling_nodes_stale`. The `/status` fields
+  `scaling.deprecated` and `scaling.clamped` stay (fields are only added)
+  and are always `""`. **How to move:** set `scaling.mode: daemonset` (one
+  instance on every suitable node, a real DaemonSet derived from the
+  StatefulSet template and run by the controller); `min` and
+  `node_selector` keep their meaning, remove `max`. The switch happens
+  without an interruption (`docs/reference.md`, "Switching modes"); an
+  installation under the operator is not affected.
+- **The previous rollout scheme** (#29): a StatefulSet with
+  `updateStrategy: RollingUpdate` and `partition`, rolled out by
+  Kubernetes step by step while the controller only reported it. The
+  controller-run rollout (`OnDelete`: canary, verification, promotion gate,
+  the rest one by one) is the only scheme; the operator has always rendered
+  `OnDelete`, so only a hand-written StatefulSet of an installation without
+  the operator can still have another strategy. The controller now treats
+  that as a configuration problem: `rollout.phase: blocked`,
+  `rollout.blocked_by: update_strategy` and the warning
+  `statefulset_update_strategy` saying how to fix the manifest. It does not
+  follow `partition`, evicts nothing and no longer holds scaling back with
+  `blocked_by: rollout` for it; Kubernetes keeps updating such instances by
+  itself. Gone: `rollout.mode` and `rollout.phase` `partition`.
+  `scaling.actual.partition` stays in `/status` as information (the value
+  read, or 0). `/check` keeps `version=` and `converged=1` (they look at
+  the versions the instances report, under any scheme) and now answers an
+  unknown parameter with 400 and the list of the known ones instead of
+  ignoring it. **How to move:** in the StatefulSet manifest set
+  `updateStrategy: {type: OnDelete}` and remove `rollingUpdate`; release
+  versions by changing the image in git and promoting the canary
+  (`rollout.promote`, `/check?rollout=canary|done&release=…`) instead of
+  `deploy-canary` / `deploy-all` with `partition`.
+
 ## v1.8.0 — 2026-12-12
 
 **Upgrading.** 1.8.0 is installed from scratch: there is no upgrade path

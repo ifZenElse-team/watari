@@ -251,7 +251,15 @@ func TestWire(t *testing.T) {
 	for _, c := range []struct {
 		code   string
 		params map[string]any
-	}{{"", nil}, {"test.from_the_future", nil}, {"test.inner", map[string]any{"other": 1}}} {
+	}{{"", nil}, {"test.from_the_future", nil}, {"test.inner", map[string]any{"other": 1}},
+		// A nested message whose code this binary does not have (a producer
+		// of another version), in a parameter, in a list, as the cause, or
+		// one whose parameters do not fit: the whole text as sent, not a
+		// text with an empty piece.
+		{"test.outer", map[string]any{"server": "vpn-1", "inner": map[string]any{"code": "test.removed", "params": map[string]any{}}}},
+		{"test.outer", map[string]any{"server": "vpn-1", "inner": []any{"a", WireMessage{Code: "test.removed"}}}},
+		{"test.outer", map[string]any{"server": "vpn-1", "inner": &WireMessage{Code: "test.inner"}}},
+		{"test.inner", map[string]any{"max": 4, causeParam: map[string]any{"code": "test.removed"}}}} {
 		if got := Decode(c.code, c.params, "как прислали").In(EN); got != "как прислали" {
 			t.Errorf("%q: %q", c.code, got)
 		}

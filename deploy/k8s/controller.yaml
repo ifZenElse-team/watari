@@ -161,7 +161,7 @@ data:
       # StatefulSet pod template and runs it itself (it is not in git); the
       # StatefulSet then has 0 instances. Switching fixed <-> daemonset is a
       # single edit of mode, without interruption (docs/reference.md,
-      # "Scaling"). per-node is deprecated.
+      # "Scaling").
       # mode: daemonset
       # node_selector: {node-role: edge}   # labels of an eligible node (in addition to the pod template)
       # daemonset: watari-node             # DaemonSet name
@@ -169,7 +169,7 @@ data:
       manage: false            # false: dry run, only shows in /status what it would do
       statefulset: watari      # = accounts.instance_prefix
       change_interval: 2m      # at most one change per this interval
-      node_grace: 2m           # per-node: delay for "node gone/appeared/NotReady/cordoned"
+      node_grace: 2m           # delay for "node gone/appeared/NotReady/cordoned"
       kubernetes:              # default: from inside the cluster (the ServiceAccount token is reloaded)
         stale_after: 90s       # API data older than this is "stale": do not scale down
         request_timeout: 10s
@@ -387,9 +387,10 @@ metadata:
   labels:
     app.kubernetes.io/name: watari-controller
 rules:
-  # The instances' StatefulSet: spec.replicas, rolling update (revisions,
-  # partition), the pod template (nodeSelector, nodeAffinity, tolerations for
-  # per-node), managedFields (the time of its own last change). Only this
+  # The instances' StatefulSet: spec.replicas, the rollout (revisions, the
+  # update strategy), the pod template (nodeSelector, nodeAffinity,
+  # tolerations: node eligibility, the DaemonSet derived from it),
+  # managedFields (the time of its own last change). Only this
   # StatefulSet: list/watch with fieldSelector metadata.name, so that
   # resourceNames applies to them too.
   - apiGroups: ["apps"]
@@ -398,7 +399,7 @@ rules:
     verbs: ["list", "watch"]
   # Changing the number of instances: GET (resourceVersion for optimistic
   # locking) and PUT of the scale subresource. The pod template, the image and
-  # partition cannot be changed through scale: only spec.replicas.
+  # the update strategy cannot be changed through scale: only spec.replicas.
   - apiGroups: ["apps"]
     resources: ["statefulsets/scale"]
     resourceNames: ["watari"]

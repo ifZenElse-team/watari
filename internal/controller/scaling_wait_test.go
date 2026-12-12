@@ -143,7 +143,7 @@ func TestWaitingTextForEveryBlockedBy(t *testing.T) {
 			codes = append(codes, m[2])
 		}
 	}
-	if len(codes) < 21 || !slices.Contains(codes, BlockPDB) || !slices.Contains(codes, BlockAffinity) {
+	if len(codes) < 18 || !slices.Contains(codes, BlockPDB) || !slices.Contains(codes, BlockAffinity) {
 		t.Fatalf("blocked_by codes found: %v", codes)
 	}
 	for _, egress := range []bool{false, true} {
