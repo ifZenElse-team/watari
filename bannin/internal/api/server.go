@@ -26,6 +26,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/lograte"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 )
@@ -44,6 +45,8 @@ type Server struct {
 	join atomic.Pointer[joiner]
 	// rejects is the bounded log of connections closed by the source filter.
 	rejects *rejectLog
+	// repeats limits the log of repeated refusals of a client (lograte).
+	repeats *lograte.Limiter
 	// recent remembers the refused source addresses for `bannin rejected`
 	// (nil: not kept, see RecordRejected).
 	recent atomic.Pointer[rejected.Recorder]
@@ -69,7 +72,7 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log)}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New()}
 	srv.rejects.admitted = func(a netip.Addr) bool { return srv.conf().SourceAllowed(a) || srv.joinAdmits(a) }
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)
@@ -264,7 +267,13 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// accepted from the addresses of another.
 	if !cfg.ClientSourceAllowed(cl, ap.Addr()) {
 		srv.m.Rejected("client_source")
-		srv.log.Warn("rejected: source address not allowed for this client", "actor", actor, "remote", ap.Addr().String())
+		if ok, skipped := srv.repeats.Allow("client_source|" + actor + "|" + ap.Addr().String()); ok {
+			args := []any{"actor", actor, "remote", ap.Addr().String()}
+			if skipped > 0 {
+				args = append(args, "repeated", skipped)
+			}
+			srv.log.Warn("rejected: source address not allowed for this client", args...)
+		}
 		srv.rejectedFrom(ap.Addr(), rejected.ReasonClientSource, cmp.Or(cl.Name, cl.Identity()))
 		w.Header().Set("Connection", "close")
 		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
@@ -354,8 +363,14 @@ func (srv *Server) slotFrom(w http.ResponseWriter, cluster, instance string, inf
 	}
 	if !slices.Contains(info.client.Clusters, slot.Cluster) {
 		srv.m.Rejected("cluster")
-		srv.log.Warn("audit", "op", "access", "actor", info.actor.Identity, "remote", info.actor.Remote,
-			"slot", slot.String(), "result", "error", "code", client.CodeForbiddenCluster)
+		if ok, skipped := srv.repeats.Allow("cluster|" + info.actor.Identity + "|" + slot.Cluster); ok {
+			args := []any{"op", "access", "actor", info.actor.Identity, "remote", info.actor.Remote,
+				"slot", slot.String(), "result", "error", "code", client.CodeForbiddenCluster}
+			if skipped > 0 {
+				args = append(args, "repeated", skipped)
+			}
+			srv.log.Warn("audit", args...)
+		}
 		writeErr(w, info.lang, http.StatusForbidden, client.CodeForbiddenCluster, i18n.M("api.forbidden_cluster", "cluster", slot.Cluster))
 		return client.Slot{}, false
 	}

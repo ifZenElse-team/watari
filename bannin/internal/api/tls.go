@@ -201,10 +201,23 @@ func (srv *Server) tlsConfig() *tls.Config {
 // reject records a handshake rejection: metric and log. The client key
 // fingerprint is not a secret (a hash of the public key): it tells the
 // operator which key was presented.
+//
+// The same key refused again (a controller asks a refusing agent every few
+// seconds while it awaits its registration) is logged once a minute, with
+// the number of refusals left out since (lograte).
 func (srv *Server) reject(reason string, leaf *x509.Certificate) {
 	srv.m.Rejected(reason)
-	srv.log.Warn("rejected: client not allowed", "reason", reason, "mode", srv.conf().TLS.Mode,
-		"public_key_sha256", client.PinOf(leaf).String(), "cn", leaf.Subject.CommonName, "uris", uriStrings(leaf))
+	pin := client.PinOf(leaf).String()
+	ok, skipped := srv.repeats.Allow("handshake|" + reason + "|" + pin)
+	if !ok {
+		return
+	}
+	args := []any{"reason", reason, "mode", srv.conf().TLS.Mode,
+		"public_key_sha256", pin, "cn", leaf.Subject.CommonName, "uris", uriStrings(leaf)}
+	if skipped > 0 {
+		args = append(args, "repeated", skipped)
+	}
+	srv.log.Warn("rejected: client not allowed", args...)
 }
 
 // authenticate decides who the client is. It returns the rule, the name for

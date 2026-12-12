@@ -17,6 +17,19 @@ version.
   client certificate from a CA (`tls.mode: ca`) with the agent's own key
   pinned by the cluster. A certificate issued by a CA gets no pins outside
   `pinned` mode and the hint about `spec.peers.caSecretRef`.
+- **Repeated refusals of a client are logged once a minute.** A watari
+  controller of 1.9.0-rc.2 asks an agent that refuses it every 10 s while a
+  person registers it (or fixes a limit). `rejected: client not allowed`
+  for the same key, `rejected: source address not allowed for this client`
+  for the same client and address, and the audit record of a slot refused
+  for `slot_limit`, `read_only`, `address_exhausted` or `forbidden_cluster`
+  for the same client and slot are now one record a minute, the next one
+  with `repeated`: how many were left out. An address whose connections were
+  closed before TLS in the previous minute too gets no record of its own
+  again, only the minute's summary: a steady stream is one line a minute.
+  The metrics count every refusal as before; `bannin rejected` counts every
+  connection (its hint says that a waiting controller connects about every
+  10 s).
 
 ### Added
 

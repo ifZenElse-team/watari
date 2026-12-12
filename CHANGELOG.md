@@ -4,6 +4,28 @@
 
 ### Fixed
 
+- **Silence after `bannin client add`**: the slots came 31–110 s after the
+  registration, because the controller backed off from an agent that
+  refused it (30 s, 1 min, 2 min, … up to `retry_max`), so the longer the
+  object had waited, the longer the person who had just run the command
+  saw nothing. An agent that answers and refuses for a cause fixed on the
+  server — the cluster not registered (`awaiting_registration`,
+  `not_registered_at_agent`), its address not admitted, or a slot refused
+  for a slot limit, a full server, a cluster not allowed, exhausted
+  addresses or read-only mode — is now asked every 10 s (or
+  `accounts.interval` if shorter) for as long as it refuses, between the
+  regular reconciliations and only that agent: the slots follow the fix
+  within seconds. An agent that does not answer keeps the backoff. The
+  controller logs such a refusal as one WARN, then an INFO a minute (a
+  refusal no longer reads as a new error when the transport says EOF one
+  time and a reset the next), a refused slot as a WARN at most once a
+  minute, and tells the waiting instances once per interval. The agent of
+  this version rate-limits its log of these refusals (see
+  `bannin/CHANGELOG.md`); a 1.8.0 agent logs every refused handshake
+  (`rejected: client not allowed`), six a minute per controller replica
+  while the cluster waits. The e2e `ca` step registers after the object
+  has waited 3 minutes and asserts the slot within 20 s.
+
 - **A starting instance of a rollout read as broken** for a few seconds
   (verdict `degraded`, READY 1/2, a Warning `InstanceNotReady: … no
   healthy tunnels`): seen during the operator upgrade on a real server,

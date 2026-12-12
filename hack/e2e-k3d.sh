@@ -50,8 +50,10 @@
 #               throw-away CA made with openssl, URI SAN), the agent in mixed
 #               mode with that CA: before the registration the object says
 #               AwaitingRegistration (no Warning event), registerCommand
-#               identifies it by -uri (not -key) and works as printed; the
-#               certificate reissued with a new key: the object stays ok;
+#               identifies it by -uri (not -key) and works as printed, run
+#               after the object has waited E2E_REGISTER_AFTER (180) s: the
+#               slot within 20 s of it; the certificate reissued with a new
+#               key: the object stays ok;
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
@@ -113,6 +115,7 @@ CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
 AWG2_IP=${SUBNET%.*.*}.0.201 # the second VPN server (addserver)
+REGISTER_AFTER=${E2E_REGISTER_AFTER:-180} # the ca step: how long the object waits before its registration
 K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
@@ -1064,6 +1067,7 @@ if has ca; then
   agent_client_ca "$CADIR/ca.crt" # mixed mode with the client CA
   K -n $NS create secret tls ca-client --cert="$CADIR/c1.crt" --key="$CADIR/c1.key" >/dev/null
   egress_yaml $NS ca fixed 1 "clientSecretName: ca-client" | K apply -f -
+  CA_T0=$SECONDS
   wait_for 240 "$NS/ca: Ready reason AwaitingRegistration" reason_now $NS ca AwaitingRegistration
   [ "$(jp $NS ca '{.status.peers.clientIdentityKind} {.status.peers.clientIdentity}')" = "uri $CA_URI" ] ||
     fail "status.peers identity: $(jp $NS ca '{.status.peers}')"
@@ -1072,12 +1076,23 @@ if has ca; then
   [[ "$CCMD" == *" -uri $CA_URI -cluster "* && "$CCMD" != *" -key "* ]] || fail "registerCommand does not identify the client by -uri: $CCMD"
   [[ "$(jp $NS ca '{.status.message}')" == *"-uri $CA_URI"* ]] || fail "status.message: $(jp $NS ca '{.status.message}')"
   [ -z "$(warnings $NS ca)" ] || fail "Warning events before the registration: $(warnings $NS ca)"
+  CL_CA=$(pc $NS ca)
+  # The person registers late: the object has waited REGISTER_AFTER seconds
+  # (a backoff would have grown to minutes by then); the controller asks a
+  # refusing agent every 10 s, so the slot follows the registration within
+  # 20 s.
+  left=$((REGISTER_AFTER - (SECONDS - CA_T0)))
+  if [ "$left" -gt 0 ]; then
+    echo "  waiting ${left}s more before the registration (the object waits ${REGISTER_AFTER}s in all)"
+    sleep "$left"
+  fi
+  [ "$(ready_reason $NS ca)" = AwaitingRegistration ] || fail "$NS/ca before the late registration: $(ready_reason $NS ca)"
   # As printed, on the VPN server; the common allowed_sources admit the
   # cluster's address here, so -source is left out.
   docker exec e2e-awg sh -c "${CCMD% -source *} -config /etc/bannin/config.yaml"
+  slots_are() { [ "$(slots "$1")" = "$2" ]; }
+  wait_for 20 "$CL_CA: the slot within 20 s of a registration made after $((SECONDS - CA_T0))s of waiting" slots_are "$CL_CA" 1
   wait_ok $NS ca 1/1
-  CL_CA=$(pc $NS ca)
-  [ "$(slots "$CL_CA")" = 1 ] || fail "$CL_CA: $(slots "$CL_CA") slots, expected 1"
   OLD_PIN=$(jp $NS ca '{.status.peers.clientKeyFingerprint}')
   log "the client certificate reissued with a new key: $NS/ca stays ok, no new registration"
   issue_client 2

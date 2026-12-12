@@ -454,6 +454,22 @@ reconciliation at or after `next_try_at`, and reconciliations run every
 the server (a firewall rule, a restarted service) the controller reconnects
 by itself within that time; nothing has to be restarted.
 
+An agent that **answers and refuses** for a cause a person fixes on the VPN
+server is not backed off (since 1.9.0-rc.2): the cluster is not registered
+there (`awaiting_registration`, `not_registered_at_agent`) or its address is
+not admitted (`agent_source_not_admitted`), or the agent refuses a slot with
+a slot limit, a full server, a cluster not allowed, exhausted addresses or
+read-only mode. It is asked again every 10 s (or every `accounts.interval`
+if that is shorter) for as long as it refuses, between the regular
+reconciliations and only that agent, so the slots come within seconds of
+`bannin client add` (or of the fix) however long the object has waited. An
+attempt is one TLS connection; the agent writes one log line per refused
+client and minute (1.9.0-rc.2 and later; an older agent logs every refused
+handshake). The controller logs such a refusal as one `WARN`, then an
+`INFO` a minute; a refused slot as a `WARN` at most once a minute. The
+leader repeats the word to the waiting instances (`awaiting_registration`)
+once per `accounts.interval`.
+
 Where the retries are visible while the agent is unreachable:
 
 - `/status`: `upstreams[].agent.unreachable_since` (the first failed

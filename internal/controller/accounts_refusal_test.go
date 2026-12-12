@@ -111,7 +111,7 @@ func newRefusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthy
 }
 
 // newRefusalEnvFake is newRefusalEnv that also returns the instance.
-func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile, held bool) (*testCtl, *peerstest.Agent, *fakeInstance) {
+func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile, held bool, opts ...Options) (*testCtl, *peerstest.Agent, *fakeInstance) {
 	t.Helper()
 	agent := peerstest.New(t)
 	ups := map[string]bool{"vpn-1": false}
@@ -136,7 +136,11 @@ func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, hea
 	if agentURL != nil {
 		cfg = strings.Replace(cfg, agent.URL(), agentURL(agent), 1)
 	}
-	return newCtlOpts(t, cfg, Options{}).realTime(), agent, f
+	o := Options{}
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return newCtlOpts(t, cfg, o).realTime(), agent, f
 }
 
 // retry — the next round after the backoff of a failed attempt.

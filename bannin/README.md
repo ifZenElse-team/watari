@@ -1044,9 +1044,16 @@ a record `rejected: source address not allowed` (at most 10 addresses a
 minute), the rest is one summary record at the end of the minute,
 `rejected: source address not allowed: further connections in this period,
 not logged one by one`, with the counts `connections` and `sources` and the
-period it covers, `from` and `to`. Connections from an address the config
-admits by then (a cluster registered in the meantime) are left out of the
-summary. The metric counts every connection.
+period it covers, `from` and `to`. An address refused in the previous minute
+too (a cluster awaiting its registration asks every 10 s) gets no record of
+its own again, only the summary: a steady stream is one record a minute.
+Connections from an address the config admits by then (a cluster registered
+in the meantime) are left out of the summary. A repeated refusal of a client
+— `rejected: client not allowed` for the same key, a request from outside
+the client's own `allowed_sources`, a slot refused for a slot limit,
+read-only mode, exhausted addresses or a cluster not allowed — is one record
+a minute per client (and slot), the next one with `repeated`: how many were
+left out. The metric counts every connection and refusal.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,

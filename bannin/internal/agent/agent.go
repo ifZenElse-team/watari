@@ -33,6 +33,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/lograte"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 )
@@ -50,6 +51,8 @@ type Agent struct {
 	// Now is the clock (replaced in tests).
 	Now     func() time.Time
 	started time.Time
+	// repeats limits the audit records of repeated refusals (lograte).
+	repeats *lograte.Limiter
 
 	mu sync.Mutex // all mutating operations and reconciliation
 
@@ -94,6 +97,7 @@ func New(o Options) *Agent {
 		a.m = metrics.New()
 	}
 	a.started = a.Now()
+	a.repeats = &lograte.Limiter{Now: func() time.Time { return a.Now() }}
 	a.m.SetReadOnly(a.ReadOnly())
 	a.m.SetVersion(a.version)
 	a.m.SetMaxSlots(a.conf().Peers.MaxSlots)
@@ -687,8 +691,29 @@ func (a *Agent) audit(op string, actor Actor, slot client.Slot, res any, err err
 	}
 	if err != nil {
 		attrs = append(attrs, "result", "error", "code", code, "error", err.Error())
+		if repeatedRefusal(code) {
+			// A controller asks again every few seconds while a person fixes
+			// it here: once a minute per client, slot and code (lograte).
+			ok, skipped := a.repeats.Allow(op + "|" + actor.Identity + "|" + slot.String() + "|" + code)
+			if !ok {
+				return
+			}
+			if skipped > 0 {
+				attrs = append(attrs, "repeated", skipped)
+			}
+		}
 		a.log.Warn("audit", attrs...)
 		return
 	}
 	a.log.Info("audit", attrs...)
+}
+
+// repeatedRefusal reports whether an error code is a refusal a person fixes
+// on this server (its audit records are rate-limited).
+func repeatedRefusal(code string) bool {
+	switch code {
+	case client.CodeSlotLimit, client.CodeReadOnly, client.CodeAddressExhausted, client.CodeForbiddenCluster:
+		return true
+	}
+	return false
 }
