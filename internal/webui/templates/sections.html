@@ -118,7 +118,7 @@ labels. Texts come from the catalog (t "ui.…") in the page language. */}}
     <dt>{{t "ui.scaling.limits"}}</dt><dd>{{if $s.Max}}{{t "ui.scaling.limits_text" "min" $s.Min "max" (opt $s.Max)}}{{else}}{{t "ui.scaling.limits_nomax" "min" $s.Min}}{{end}}</dd>
     <dt>{{t "ui.scaling.actual"}}</dt><dd>{{with $s.Actual}}{{t "ui.scaling.actual_text" "spec" .Spec "current" .Current "ready" .Ready "min_ready" .MinReadySeconds "available" .Available "updated" .Updated}}{{else}}{{t "ui.scaling.sts_unread"}}{{end}}</dd>
     <dt>{{t "ui.scaling.expected"}}</dt><dd>{{$s.ExpectedInstances}} <span class="sub">{{t "ui.scaling.from" "src" (dash $s.ExpectedSource)}}</span></dd>
-    <dt>{{t "ui.scaling.rolling"}}</dt><dd>{{if $s.Rollout.InProgress}}{{$s.Rollout.Text}}{{else}}{{t "ui.common.no"}}{{end}}{{with $s.Actual}} <span class="sub">· {{t "ui.scaling.revisions" "current" (dash .CurrentRevision) "update" (dash .UpdateRevision)}}{{if .Partition}} · partition {{.Partition}}{{end}}</span>{{end}}</dd>
+    <dt>{{t "ui.scaling.rolling"}}</dt><dd>{{if $s.Rollout.InProgress}}{{$s.Rollout.Text}}{{else}}{{t "ui.common.no"}}{{end}}{{with $s.Actual}} <span class="sub">· {{t "ui.scaling.revisions" "current" (dash .CurrentRevision) "update" (dash .UpdateRevision)}}</span>{{end}}</dd>
     <dt>{{t "ui.scaling.this_replica"}}</dt><dd>{{if $s.Leader}}{{t "ui.scaling.leader_changes"}}{{else}}{{t "ui.scaling.not_changes"}}{{end}}{{if $s.LeaderNote}} <span class="sub">· {{$s.LeaderNote}}</span>{{end}}</dd>
   </dl>
 </article>

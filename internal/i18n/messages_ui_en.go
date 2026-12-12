@@ -304,7 +304,6 @@ func init() {
 		"ui.scaling.count_differs":     "differs from the desired number",
 		"ui.scaling.count_not_ready":   "not all instances are ready",
 		"ui.mode.fixed":                "fixed — exactly the given number",
-		"ui.mode.per_node":             "per-node — one instance per eligible node (deprecated: switch to daemonset)",
 		"ui.mode.daemonset":            "daemonset — one instance on every eligible node (the controller manages DaemonSet {name})",
 		"ui.plan.none":                 "nothing to do",
 		"ui.plan.would":                "would act, but does not",
@@ -334,14 +333,11 @@ func init() {
 		"ui.blocked.api":               "Kubernetes API unreachable",
 		"ui.blocked.forbidden":         "no permissions in the Kubernetes API",
 		"ui.blocked.no_statefulset":    "StatefulSet not found",
-		"ui.blocked.nodes_unknown":     "no node list yet",
-		"ui.blocked.nodes_stale":       "node data is stale",
 		"ui.blocked.rollout":           "rolling update in progress",
 		"ui.blocked.converging":        "the previous change has not converged yet",
 		"ui.blocked.interval":          "change_interval has not passed",
 		"ui.blocked.verdict":           "verdict is critical or unknown",
 		"ui.blocked.not_ready":         "the remaining instances are not ready",
-		"ui.blocked.no_gain":           "replacement brings no gain",
 		"ui.blocked.config_wait":       "waiting for the second controller replica",
 		"ui.blocked.switch_wait":       "waiting for the new instances to become healthy",
 		"ui.blocked.ds_foreign":        "DaemonSet not created by the controller",
@@ -349,6 +345,7 @@ func init() {
 		"ui.blocked.ds_error":          "DaemonSet cannot be derived from the template",
 		"ui.blocked.affinity":          "the template's anti-affinity blocks the switch",
 		"ui.blocked.pdb":               "PDB did not allow the eviction",
+		"ui.blocked.update_strategy":   "the StatefulSet's update strategy is not OnDelete",
 
 		// DaemonSet card.
 		"ui.ds.title":            "Instance DaemonSet",
@@ -460,7 +457,6 @@ func init() {
 		"ui.rollout.phase.promoting":   "promotion: the other instances one at a time",
 		"ui.rollout.phase.stopped":     "stopped: the new version did not become healthy",
 		"ui.rollout.phase.blocked":     "waiting (mode switch)",
-		"ui.rollout.phase.partition":   "old scheme: partition",
 		"ui.rollout.phase.unknown":     "not known yet (the controller has just started)",
 		"ui.rollout.phase.off":         "the controller does not run rollouts",
 

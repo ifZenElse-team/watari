@@ -10,8 +10,7 @@ import (
 
 // The report: DaemonSet, mode switch, rollout.
 
-// applyFleet fills scaling.daemonset, scaling.switch, scaling.deprecated,
-// the DaemonSet instances in scaling.pods and the issues[] entries (called
+// applyFleet fills scaling.daemonset, scaling.switch, the DaemonSet instances in scaling.pods and the issues[] entries (called
 // from applyScaling), with the texts in in.lang.
 func applyFleet(rep *Report, in buildInput) {
 	sc := in.cfg.Scaling
@@ -20,9 +19,6 @@ func applyFleet(rep *Report, in buildInput) {
 	l := in.lang
 	info := &rep.Scaling
 	info.Switch = ScalingSwitch{NotReady: []string{}}
-	if sc.Mode == ScalePerNode {
-		info.Deprecated = i18n.T(l, "fleet.deprecated.per_node")
-	}
 	if v.dsSt == nil {
 		return
 	}
@@ -98,9 +94,6 @@ func applyFleet(rep *Report, in buildInput) {
 		rep.add(SeverityDegraded, IssueModeSwitchStalled, i18n.T(l, "fleet.issue.switch_stalled", "from", info.Switch.From, "to", info.Switch.To,
 			"grace", i18n.Age(sc.SwitchGrace.D()), "why", cmpOr(why, info.Switch.Text)), info.Switch.NotReady, nil)
 	}
-	if info.Deprecated != "" {
-		rep.add(SeverityWarning, IssueScalingDeprecated, scalingIssue(l, info.Deprecated), nil, nil)
-	}
 }
 
 // rolloutNotKnown is the rollout block of a controller that has not
@@ -154,5 +147,15 @@ func applyRollout(rep *Report, in buildInput) {
 	}
 	if ri.Total == 1 && ri.Updated < ri.Total && ri.Mode == "controller" {
 		rep.add(SeverityWarning, IssueRolloutSingleCopy, i18n.T(l, "fleet.issue.rollout_single"), nil, nil)
+	}
+	// A configuration problem of this replica's own view of the StatefulSet
+	// (the same API data on both replicas).
+	if sts := v.plan.StatefulSet; sts != nil && v.plan.RO.Blocked == BlockUpdateStrategy {
+		typ := cmpOr(sts.Spec.UpdateStrategy.Type, "RollingUpdate")
+		text := i18n.T(l, "rollout.issue.update_strategy", "name", sts.Metadata.Name, "type", typ)
+		if part := sts.partition(); part > 0 {
+			text = i18n.T(l, "rollout.issue.update_strategy_partition", "name", sts.Metadata.Name, "type", typ, "partition", part)
+		}
+		rep.add(SeverityWarning, IssueUpdateStrategy, text, nil, nil)
 	}
 }

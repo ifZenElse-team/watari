@@ -30,11 +30,9 @@ func scenario(t testing.TB, name string) controller.Report {
 		withScaling(&rep)
 	case "scaling-dry":
 		scalingDry(&rep)
-	case "scaling-pernode":
-		scalingPerNode(&rep)
 	case "scaling-rollout":
 		scalingRollout(&rep)
-	case "planned-down", "planned-up", "capacity", "maint-fixed", "maint-wait", "config-wait", "planned-pernode":
+	case "planned-down", "planned-up", "capacity", "maint-fixed", "maint-wait", "config-wait":
 		plannedScenario(&rep, name)
 	case "follower":
 		followerView(&rep, true)
@@ -61,7 +59,7 @@ func scenario(t testing.TB, name string) controller.Report {
 // fleetScenarios are reports of the real controller (fake Kubernetes API):
 // daemonset mode, mode switch, rollout (testdata/fleet, written by
 // TestDumpFleetScenarios in internal/controller).
-var fleetScenarios = []string{"switch-to-daemonset", "switch-blocked", "daemonset-maintenance", "per-node-deprecated",
+var fleetScenarios = []string{"switch-to-daemonset", "switch-blocked", "daemonset-maintenance",
 	"rollout-verify", "rollout-waiting", "rollout-promoting", "rollout-stopped"}
 
 // loadFleet is a report from testdata/fleet in language l with its times
@@ -218,9 +216,9 @@ func makeCritical(rep *controller.Report) {
 // TestDevServer is not a test but a stand for checking by eye: the UI over
 // an example at the address WATARI_WEBUI_DEV (password testPassword). The
 // state is WATARI_WEBUI_SCENARIO (ok, degraded, critical, unknown, empty,
-// scaling-dry, scaling-pernode, scaling-rollout, follower, follower-unknown,
-// planned-down, planned-up, capacity, maint-fixed, maint-wait, config-wait,
-// planned-pernode, fleet-<name> (see fleetScenarios), cycle — round robin
+// scaling-dry, scaling-rollout, follower, follower-unknown, planned-down,
+// planned-up, capacity, maint-fixed, maint-wait, config-wait,
+// fleet-<name> (see fleetScenarios), cycle — round robin
 // every 20 s); latencies change every 5 s, as with polling. The report is
 // served in the page language: English, or Russian (?lang=ru, the switch in
 // the header).

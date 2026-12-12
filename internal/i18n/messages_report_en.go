@@ -100,6 +100,7 @@ func init() {
 		"check.http.bad_converged":           "converged: 1 or 0",
 		"check.http.bad_rollout":             "rollout: canary or done",
 		"check.http.bad_settled":             "settled: 1 or 0",
+		"check.http.unknown_param":           "unknown parameter {name}; /check takes: {known}",
 		"check.http.bad_wait":                "wait: a duration like 30s, 5m",
 		"check.http.too_many_waiters":        "too many concurrent /check?wait= waits (check.max_waiters limit {max}); try again later",
 		"check.http.healthz_stalled":         "the poll cycle has not completed for {age} (poll.unknown_after threshold {limit})",

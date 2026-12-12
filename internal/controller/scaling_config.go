@@ -17,11 +17,10 @@ import (
 const (
 	ScaleFixed     = "fixed"     // exactly count instances (StatefulSet)
 	ScaleDaemonSet = "daemonset" // one instance on every eligible node: a real DaemonSet
-	// ScalePerNode is the former imitation of "one instance per node" with a
-	// StatefulSet. Deprecated: it works as before, -check warns about it; it
-	// is removed in the next version (docs/reference.md, "Moving from per-node
-	// to daemonset").
-	ScalePerNode = "per-node"
+	// scaleRemovedPerNode is the former imitation of "one instance per node"
+	// with a StatefulSet, removed in 1.9.0 (CHANGELOG.md): a configuration
+	// that still names it is refused with a message pointing to daemonset.
+	scaleRemovedPerNode = "per-node"
 )
 
 // Paths of the in-cluster ServiceAccount credentials (standard).
@@ -36,17 +35,17 @@ const (
 // (docs/reference.md, "Scaling"). Without the block the controller does not
 // deal with the number of instances, as before.
 type Scaling struct {
-	// Mode is fixed (exactly count, StatefulSet), daemonset (one instance per
-	// eligible node, the DaemonSet is run by the controller) or the deprecated
-	// per-node.
+	// Mode is fixed (exactly count, StatefulSet) or daemonset (one instance
+	// per eligible node, the DaemonSet is run by the controller).
 	Mode string `yaml:"mode"`
 	// Count is the number of instances in fixed mode.
 	Count int `yaml:"count"`
-	// Min, Max are the limits (per-node; in fixed, count must be within
-	// them). Max 0 means no limit.
+	// Min, Max are the limits (in fixed, count must be within them; in
+	// daemonset, min is the number of nodes below which capacity is
+	// reported). Max 0 means no limit.
 	Min int `yaml:"min"`
 	Max int `yaml:"max"`
-	// NodeSelector (per-node): labels an eligible node must have (in
+	// NodeSelector (daemonset): labels an eligible node must have (in
 	// addition to the nodeSelector and nodeAffinity of the pod template).
 	NodeSelector map[string]string `yaml:"node_selector"`
 	// Manage: false only computes and shows what would be done (dry run);
@@ -66,8 +65,8 @@ type Scaling struct {
 	// ChangeInterval: at most one change of the number of instances per this
 	// interval.
 	ChangeInterval Duration `yaml:"change_interval"`
-	// NodeGrace (per-node): a change of node eligibility (gone, appeared,
-	// NotReady, cordon, taint) counts only if it lasts this long.
+	// NodeGrace: a change of node eligibility (gone, appeared, NotReady,
+	// cordon, taint) counts only if it lasts this long.
 	NodeGrace Duration `yaml:"node_grace"`
 	// RespectCapacity (fixed): do not create instances that cannot be
 	// placed. If the pod template requires "one instance per node" (required
@@ -215,14 +214,16 @@ func (s *Scaling) validate(expected int, expectedSet bool, acc *Accounts) []erro
 		if expectedSet && expected != s.Count {
 			errs = append(errs, i18n.Errorf("scaling.config.expected_vs_count", "expected", expected, "count", s.Count))
 		}
-	case ScalePerNode, ScaleDaemonSet:
+	case scaleRemovedPerNode:
+		errs = append(errs, i18n.Errorf("scaling.config.per_node_removed"))
+	case ScaleDaemonSet:
 		if s.Count != 0 {
 			errs = append(errs, i18n.Errorf("scaling.config.count_mode", "mode", s.Mode))
 		}
 		if expectedSet {
 			errs = append(errs, i18n.Errorf("scaling.config.expected_vs_mode", "expected", expected, "mode", s.Mode))
 		}
-		if s.Mode == ScaleDaemonSet && s.Max > 0 {
+		if s.Max > 0 {
 			errs = append(errs, i18n.Errorf("scaling.config.max_daemonset"))
 		}
 	default:
@@ -318,11 +319,6 @@ func (s *Scaling) describe() string {
 		fmt.Fprintf(&b, " %d", s.Count)
 	case ScaleDaemonSet:
 		fmt.Fprintf(&b, " (DaemonSet %s)", s.DaemonSet)
-	default:
-		fmt.Fprintf(&b, ", min %d", s.Min)
-		if s.Max > 0 {
-			fmt.Fprintf(&b, ", max %d", s.Max)
-		}
 	}
 	if s.Manage {
 		b.WriteString(", manage on")
