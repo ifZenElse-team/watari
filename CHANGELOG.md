@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.17 — 2026-12-12
+
 ### Changed
 
 - **A running object keeps its peers cluster, whatever the default formula
