@@ -284,58 +284,18 @@ func causeOf(in scaleInput, p *scalePlan) (i18n.Message, string) {
 	if p.DS.Obj != nil && p.DS.Ours && sc.Mode != ScaleDaemonSet && p.Action == ScaleUp {
 		return i18n.M("planned.cause.mode_switch_from_ds", "mode", sc.Mode, "setting", sc.setting("mode")), InitConfig
 	}
-	if !p.clamped().IsZero() {
-		return i18n.M("planned.cause.clamped"), InitConfig
-	}
-	if sc.Mode == ScaleFixed {
-		if p.CapacityKnown && p.Desired < p.Requested {
-			if p.Action == ScaleUp {
-				return i18n.M("planned.cause.node_fits", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
-			}
-			return i18n.M("planned.cause.fewer_nodes", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
+	// fixed (daemonset does not change spec.replicas this way).
+	if p.CapacityKnown && p.Desired < p.Requested {
+		if p.Action == ScaleUp {
+			return i18n.M("planned.cause.node_fits", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
 		}
-		p.ByCount = true
-		if sc.fromEgress() {
-			return i18n.M("planned.cause.count_egress", "setting", sc.setting("count"), "count", sc.Count), InitConfig
-		}
-		return i18n.M("planned.cause.count", "setting", sc.setting("count"), "count", sc.Count), InitConfig
+		return i18n.M("planned.cause.fewer_nodes", "capacity", capacityText(p.CapacityNodes), "requested", p.Requested), InitNode
 	}
-	// per-node: which nodes changed.
-	var parts joinedMessages
-	for _, n := range p.Nodes {
-		tr := in.tracks[n.Name]
-		switch {
-		case p.Action == ScaleDown && !n.Eligible && len(n.Instances) > 0:
-			parts = append(parts, nodeGoneText(n.Name, tr))
-		case p.Action == ScaleUp && n.Eligible && len(n.Instances) == 0:
-			parts = append(parts, i18n.M("planned.cause.node_free", "node", n.Name))
-		}
+	p.ByCount = true
+	if sc.fromEgress() {
+		return i18n.M("planned.cause.count_egress", "setting", sc.setting("count"), "count", sc.Count), InitConfig
 	}
-	switch len(parts) {
-	case 0:
-		return p.desired(), InitNode
-	case 1:
-		return parts[0], InitNode
-	}
-	return i18n.M("planned.cause.list", "list", parts), InitNode
-}
-
-// joinedMessages renders messages joined with "; ".
-type joinedMessages []i18n.Message
-
-// Localize implements i18n.Localizer.
-func (j joinedMessages) Localize(l i18n.Lang) string { return i18n.Join(l, j, "; ") }
-
-func nodeGoneText(name string, tr nodeTrack) i18n.Message {
-	switch {
-	case !tr.present:
-		return i18n.M("planned.node.gone", "node", name)
-	case tr.maint:
-		return i18n.M("planned.node.maintenance", "node", name)
-	case !tr.ready:
-		return i18n.M("planned.node.not_ready", "node", name)
-	}
-	return i18n.M("planned.node.unsuitable", "node", name)
+	return i18n.M("planned.cause.count", "setting", sc.setting("count"), "count", sc.Count), InitConfig
 }
 
 // ---- tracking planned transitions (in the scaler, under s.mu) ----

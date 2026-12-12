@@ -1,4 +1,12 @@
 {{- if .Values.networkPolicy.enabled }}
+# Ingress only: the service port (metrics and the kubelet probes) from
+# networkPolicy.metricsFrom (empty: from everyone), nothing else. Egress is
+# deliberately not restricted: the operator must reach the API server, and
+# whether a NetworkPolicy sees the kubernetes Service address (443) or the
+# endpoint behind it (often a host-network address on port 6443) depends on
+# the CNI (Cilium does not match the API server by ipBlock at all), so an
+# egress rule that is right everywhere cannot be written here
+# (docs/operator.md, "The operator NetworkPolicy").
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,6 +32,11 @@ spec:
 watari.vapPodTemplate: the validations of a pod template that both admission
 policies share (the operator's StatefulSets and Deployments, the
 controller's DaemonSets). They need the variable t = object.spec.template.spec.
+The security context rules mirror the operator's own check of
+spec.copies.securityContext / podSecurityContext, so with
+allowUnsafeSecurityContext (which lifts that check) they are left out: the
+policies must never refuse what the operator was told to apply. What the
+operator never writes (host namespaces, hostPath, init containers) stays.
 */ -}}
 {{- define "watari.vapPodTemplate" }}
     - expression: >-
@@ -31,9 +44,12 @@ controller's DaemonSets). They need the variable t = object.spec.template.spec.
         !(has(variables.t.hostPID) && variables.t.hostPID) &&
         !(has(variables.t.hostIPC) && variables.t.hostIPC) &&
         (!has(variables.t.volumes) || variables.t.volumes.all(v, !has(v.hostPath))) &&
-        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) &&
         (!has(variables.t.initContainers) || size(variables.t.initContainers) == 0)
-      message: watari pod templates may not use host namespaces, hostPath volumes, privileged or init containers
+      message: watari pod templates may not use host namespaces, hostPath volumes or init containers
+    {{- if not .Values.allowUnsafeSecurityContext }}
+    - expression: >-
+        variables.t.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)
+      message: watari pod templates may not have privileged containers
     - expression: >-
         variables.t.containers.all(c, !has(c.securityContext) || (
         !(has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation) &&
@@ -49,6 +65,14 @@ controller's DaemonSets). They need the variable t = object.spec.template.spec.
         (!has(object.spec.template.metadata.annotations) || !object.spec.template.metadata.annotations.exists(k,
         k.startsWith('container.apparmor.security.beta.kubernetes.io/') && object.spec.template.metadata.annotations[k] == 'unconfined'))
       message: watari pods may not use Unconfined seccomp or AppArmor profiles
+    {{- end }}
+{{- end }}
+{{- define "watari.vapActions" -}}
+{{- $a := .Values.admissionPolicy.validationActions -}}
+{{- if and (has "Deny" $a) (has "Warn" $a) -}}
+{{- fail "admissionPolicy.validationActions: Deny and Warn exclude each other (Deny already reports the failure to the client)" -}}
+{{- end -}}
+{{- toJson $a -}}
 {{- end }}
 {{- if .Values.admissionPolicy.enabled }}
 {{- $group := include "watari.apiGroup" . }}
@@ -107,7 +131,7 @@ metadata:
     {{- include "watari.labels" . | nindent 4 }}
 spec:
   policyName: {{ include "watari.operator" . }}-controller-daemonsets
-  validationActions: [Deny]
+  validationActions: {{ include "watari.vapActions" . }}
 ---
 # The operator (its ServiceAccount only) may create, change and delete only
 # its own objects, and not in admissionPolicy.deniedNamespaces (and, with
@@ -168,11 +192,17 @@ spec:
         has(namespaceObject.metadata.labels) && namespaceObject.metadata.labels[?'{{ first $kv }}'].orValue('') == '{{ last $kv }}'
         {{- end }}
       message: the watari operator may not manage objects in this namespace (admissionPolicy.deniedNamespaces, admissionPolicy.namespaceLabel)
+    # The label is not required of Services: spec.proxy.service.labels of
+    # the object are written onto the proxy Service after the operator's
+    # own labels and may replace app.kubernetes.io/managed-by. The owner,
+    # which ties the object to an Egress and to the garbage collector, is
+    # required of every kind.
     - expression: >-
-        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator' &&
+        (request.resource.resource == 'services' ||
+        has(variables.o.metadata.labels) && variables.o.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'watari-operator') &&
         has(variables.o.metadata.ownerReferences) &&
         variables.o.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == '{{ include "watari.apiGroup" $ }}/v1alpha1' && has(r.controller) && r.controller)
-      message: the watari operator may only manage objects it owns (label app.kubernetes.io/managed-by=watari-operator and an Egress owner)
+      message: the watari operator may only manage objects it owns (an Egress owner, and the label app.kubernetes.io/managed-by=watari-operator except on Services)
   {{- else if eq $p.name "pods" }}
   variables:
     - name: t
@@ -210,7 +240,7 @@ metadata:
     {{- include "watari.labels" $ | nindent 4 }}
 spec:
   policyName: {{ $op }}-operator-{{ $p.name }}
-  validationActions: [Deny]
+  validationActions: {{ include "watari.vapActions" $ }}
 ---
 {{- end }}
 {{- end }}

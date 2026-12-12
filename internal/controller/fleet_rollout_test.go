@@ -257,16 +257,57 @@ func TestRolloutDaemonSet(t *testing.T) {
 	}
 }
 
-// The former scheme (RollingUpdate + partition): the controller only shows.
-func TestRolloutLegacyPartition(t *testing.T) {
-	e := newRolloutEnv(t, "")
-	e.kube.updateSTS(func(s *kStatefulSet) { s.Spec.UpdateStrategy.Type = "RollingUpdate" })
+// A hand-written StatefulSet with the previous scheme (RollingUpdate,
+// partition): a configuration problem. The controller does not run the
+// rollout, does not follow partition (no blocked_by rollout for scaling)
+// and evicts nothing; the issue says how to fix the manifest, and
+// scaling.actual.partition reports the value read.
+func TestRolloutRefusesRollingUpdate(t *testing.T) {
+	e := newRolloutEnv(t, "rollout: {promote: auto}\n")
+	e.kube.updateSTS(func(s *kStatefulSet) {
+		p := int32(2)
+		s.Spec.UpdateStrategy.Type = "RollingUpdate"
+		s.Spec.UpdateStrategy.RollingUpdate = &struct {
+			Partition *int32 `json:"partition,omitempty"`
+		}{Partition: &p}
+	})
 	e.setVersion("v2", fixAntiAffinity)
-	e.kube.updateSTS(func(s *kStatefulSet) { s.Status.CurrentRevision = "egress-r1" })
 	e.tc.clk.Add(time.Minute)
+	e.step()
 	r := e.step()
-	if r.Rollout.Mode != RolloutPartition || r.Rollout.Enabled || len(e.kube.evictLog()) != 0 {
-		t.Fatalf("former scheme: %+v %v", r.Rollout, e.kube.evictLog())
+	ro := r.Rollout
+	if ro.Mode != "controller" || ro.Phase != RolloutBlocked || ro.BlockedBy != BlockUpdateStrategy ||
+		!strings.Contains(ro.BlockedText, "updateStrategy RollingUpdate") || len(e.kube.evictLog()) != 0 {
+		t.Fatalf("RollingUpdate: %+v %v", ro, e.kube.evictLog())
+	}
+	is := hasIssue(r, IssueUpdateStrategy)
+	want := "StatefulSet egress: updateStrategy RollingUpdate with partition 2 is not supported: the previous rollout scheme was removed, " +
+		"the controller does not follow partition and runs the rollout (canary, verification, promotion) only with OnDelete; " +
+		"in the manifest set updateStrategy.type: OnDelete and remove rollingUpdate.partition"
+	if is == nil || is.Severity != SeverityWarning || is.Text != want {
+		t.Fatalf("issue: %+v", is)
+	}
+	if r.Verdict != VerdictOK || r.Scaling.Actual == nil || r.Scaling.Actual.Partition != 2 || r.Scaling.Rollout.InProgress ||
+		r.Scaling.Plan.BlockedBy == BlockRollout {
+		t.Fatalf("scaling: %s %+v %+v", r.Verdict, r.Scaling.Actual, r.Scaling.Plan)
+	}
+	if ru := e.tc.ReportIn(i18n.RU); hasIssue(ru, IssueUpdateStrategy).Text != i18n.T(i18n.RU, "rollout.issue.update_strategy_partition",
+		"name", "egress", "type", "RollingUpdate", "partition", 2) {
+		t.Fatalf("ru: %+v", hasIssue(ru, IssueUpdateStrategy))
+	}
+	// Without a partition: the shorter text.
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Spec.UpdateStrategy.RollingUpdate = nil })
+	r = e.step()
+	if is := hasIssue(r, IssueUpdateStrategy); is == nil || !strings.HasSuffix(is.Text, "set updateStrategy.type: OnDelete and remove rollingUpdate") ||
+		strings.Contains(is.Text, "partition") || r.Scaling.Actual.Partition != 0 {
+		t.Fatalf("issue without partition: %+v", is)
+	}
+	// The manifest is fixed: the controller runs the rollout.
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Spec.UpdateStrategy.Type = "OnDelete" })
+	e.step()
+	r = e.step()
+	if hasIssue(r, IssueUpdateStrategy) != nil || r.Rollout.BlockedBy == BlockUpdateStrategy || len(e.kube.evictLog()) == 0 {
+		t.Fatalf("after the fix: %+v %v", r.Rollout, e.kube.evictLog())
 	}
 }
 

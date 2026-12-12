@@ -65,6 +65,20 @@ func TestCheckBadParams(t *testing.T) {
 	if code, _ := get(t, srv.URL+"/status?format=xml"); code != 400 {
 		t.Errorf("format=xml: %d", code)
 	}
+	// An unknown parameter (a typo, or one of another version) is refused
+	// with the list of the known ones, not ignored.
+	code, body := get(t, srv.URL+"/check?level=degraded&partition=2")
+	if want := `unknown parameter "partition"; /check takes: level, wait, instance, upstream, version, converged, settled, rollout, release, lang`; code != 400 || !strings.Contains(body, want) {
+		t.Errorf("unknown parameter: %d %s", code, body)
+	}
+	if code, body, _, _ := getLang(t, srv.URL+"/check?levle=ok&lang=ru", ""); code != 400 ||
+		!strings.Contains(body, i18n.T(i18n.RU, "check.http.unknown_param", "name", `"levle"`, "known", strings.Join(checkParams, ", "))) {
+		t.Errorf("unknown parameter, ru: %d %s", code, body)
+	}
+	// The known ones, lang included, pass the parameter check.
+	if code, body := get(t, srv.URL+"/check?level=degraded&wait=0s&instance=&upstream=&version=&converged=0&settled=0&rollout=&release=&lang=en"); code == 400 {
+		t.Errorf("known parameters: %d %s", code, body)
+	}
 }
 
 func TestCheckWaitUntilHealthy(t *testing.T) {

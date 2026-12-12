@@ -132,6 +132,7 @@ reject() {
 }
 reject "watch.mode: list requires watch.namespaces" --set watch.mode=list
 reject "serviceAccount.create: false requires serviceAccount.name" --set serviceAccount.create=false
+reject "Deny and Warn exclude each other" --set 'admissionPolicy.validationActions={Deny,Warn}'
 # The web UI is exposed only with everything named: the object, its namespace, the host, TLS.
 ui="--set uiIngress.enabled=true"
 reject "uiIngress.egressName" $ui
@@ -158,6 +159,7 @@ reject "parentRefs" --set 'uiHTTPRoute.parentRefs[0].nmae=gateway'
 reject "podselector" --set 'networkPolicy.metricsFrom[0].podselector.matchLabels.a=b'
 reject "anotations" --set serviceAccount.anotations.a=b
 reject "enable" --set pdb.enable=false
+reject "validationActions" --set 'admissionPolicy.validationActions={Block}'
 
 # As a subchart: the root schema accepts the values a parent shares, and
 # global.imageRegistry and global.imagePullSecrets reach the operator pods.
@@ -195,6 +197,14 @@ if notes "examples/minimal.yaml"; then
   notes "namespaces: team-a,team-b" -f "$CH/ci/list-values.yaml"
   notes "https://watari.example.com/" -f "$CH/ci/full-values.yaml"
   notes "cluster-a-<ns>-<name>" -f "$CH/ci/full-values.yaml"
+  # Hardening: a line when the policies only report, or either part is off.
+  notes "the admission policies report violations (Warn, Audit)"
+  notes "the admission policies are off" --set admissionPolicy.enabled=false
+  notes "the operator NetworkPolicy is off" --set networkPolicy.enabled=false
+  if out=$(helm install watari "$CH" -n watari-system --dry-run=client --kubeconfig /dev/null -f "$CH/ci/no-nodes-values.yaml" 2>&1) &&
+    grep -q "admission policies" <<<"$(sed -n '/^NOTES:/,$p' <<<"$out")"; then
+    echo "NOTES: a hardening line about the admission policies although they deny"; fail=1
+  fi
 fi
 
 helm package "$CH" -d "$tmp/dist" >/dev/null

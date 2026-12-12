@@ -34,7 +34,9 @@ type engineReport struct {
 		State            string `json:"state"`
 		HealthyInstances int    `json:"healthy_instances"`
 		TotalInstances   int    `json:"total_instances"`
-		Exit             struct {
+		// Introducing: the server is being added (a 1.9.0 controller).
+		Introducing bool `json:"introducing"`
+		Exit        struct {
 			IP      string `json:"ip"`
 			Country string `json:"country"`
 		} `json:"exit"`
@@ -66,10 +68,15 @@ type engineReport struct {
 		} `json:"agent"`
 	} `json:"upstreams"`
 	Accounts struct {
-		Enabled               bool   `json:"enabled"`
-		Servers               int    `json:"servers"`
-		ServersReachable      int    `json:"servers_reachable"`
-		ClientKeyFingerprint  string `json:"client_key_fingerprint"`
+		Enabled              bool   `json:"enabled"`
+		Servers              int    `json:"servers"`
+		ServersReachable     int    `json:"servers_reachable"`
+		ClientKeyFingerprint string `json:"client_key_fingerprint"`
+		// ClientIdentityKind, ClientIdentity: how the agents recognise the
+		// controller (key | uri | cn) and the URI SAN or CN; empty from a
+		// controller older than 1.9.0 (then: by the key).
+		ClientIdentityKind    string `json:"client_identity_kind"`
+		ClientIdentity        string `json:"client_identity"`
 		RegisterSlots         int    `json:"register_slots"`
 		Decommission          bool   `json:"decommission"`
 		Decommissioned        bool   `json:"decommissioned"`
@@ -291,7 +298,8 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		}
 	}
 	for _, u := range r.Upstreams {
-		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances)}
+		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),
+			Introducing: u.Introducing}
 		ss.ExitIP, ss.ExitCountry = u.Exit.IP, u.Exit.Country
 		if u.Agent != nil && r.Accounts.Enabled {
 			ok := u.Agent.Reachable
@@ -309,6 +317,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		st.Peers.Servers, st.Peers.ServersReachable = int32(r.Accounts.Servers), int32(r.Accounts.ServersReachable)
 		if r.Accounts.ClientKeyFingerprint != "" {
 			st.Peers.ClientKeyFingerprint = r.Accounts.ClientKeyFingerprint
+			st.Peers.ClientIdentityKind, st.Peers.ClientIdentity = r.Accounts.ClientIdentityKind, r.Accounts.ClientIdentity
 		}
 		for _, u := range r.Upstreams {
 			if u.Agent != nil && u.Agent.Refused != "" {
@@ -366,12 +375,18 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 			reason = ReasonVerdictDegraded
 		}
 		st.Reason, st.Message = reason, text
-		status := "False"
-		if r.Verdict == "unknown" {
-			status = "Unknown"
+		status, degraded := "False", "True"
+		switch {
+		case waitingReasons[reason]:
+			// Waiting for a person (the registration at an agent): not
+			// ready, but nothing is broken — not degraded, and the event
+			// is Normal (transitionEvents).
+			degraded = "False"
+		case r.Verdict == "unknown":
+			status, degraded = "Unknown", "Unknown"
 		}
 		set(v1.CondReady, status, reason, i18n.Plain(text))
-		set(v1.CondDegraded, map[bool]string{true: "Unknown", false: "True"}[r.Verdict == "unknown"], reason, i18n.Plain(text))
+		set(v1.CondDegraded, degraded, reason, i18n.Plain(text))
 	}
 	// CapacityLimited: a warning of the controller that does not change the
 	// verdict (the egress works with fewer instances than requested), so
@@ -409,6 +424,11 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	return st
 }
 
+// waitingReasons are the Ready reasons of an object that waits for a
+// person, not of a failure: Ready False, Degraded False, Normal events
+// (controller issue kinds through camel; a test keeps them equal).
+var waitingReasons = map[string]bool{ReasonAwaitingRegistration: true}
+
 // blockedDryRun is the controller's blocked_by of a change that is not made
 // because spec.copies.manage is false (controller.BlockDryRun; a test keeps
 // them equal): it does not wait for anything.
@@ -430,16 +450,22 @@ func pendingOf(r *engineReport) *v1.PendingChange {
 	return nil
 }
 
-// registerCommand fills status.peers.registerCommand from the fingerprint
-// and the cluster, whoever told them (the controller or the last status),
-// and the slot limit (0: none known).
+// registerCommand fills status.peers.registerCommand from the fingerprint,
+// the identity and the cluster, whoever told them (the controller or the
+// last status), and the slot limit (0: none known). A controller older than
+// 1.9.0 does not tell the identity: the command registers the key, as
+// before.
 func registerCommand(p *v1.PeersStatus, slots int) {
 	if p == nil {
 		return
 	}
 	p.RegisterCommand = ""
 	if p.ClientKeyFingerprint != "" && p.Cluster != "" {
-		p.RegisterCommand = controller.RegisterCommand(p.ClientKeyFingerprint, p.Cluster, slots)
+		id := controller.ClientIdentity{Kind: controller.IdentityKey, Pin: p.ClientKeyFingerprint}
+		if (p.ClientIdentityKind == controller.IdentityURI || p.ClientIdentityKind == controller.IdentityCN) && p.ClientIdentity != "" {
+			id.Kind, id.Value = p.ClientIdentityKind, p.ClientIdentity
+		}
+		p.RegisterCommand = controller.RegisterCommandFor(id, p.Cluster, slots)
 	}
 }
 
@@ -475,6 +501,7 @@ func keepPeers(st, prev *v1.PeersStatus) {
 		return
 	}
 	st.Servers, st.ServersReachable, st.ClientKeyFingerprint = prev.Servers, prev.ServersReachable, prev.ClientKeyFingerprint
+	st.ClientIdentityKind, st.ClientIdentity = prev.ClientIdentityKind, prev.ClientIdentity
 	st.Unregistered = slices.Clone(prev.Unregistered)
 	st.Refused = slices.Clone(prev.Refused)
 	st.LimitWarnings = slices.Clone(prev.LimitWarnings)

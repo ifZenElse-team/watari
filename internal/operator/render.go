@@ -410,9 +410,13 @@ func controllerConfig(in *renderInput) (string, error) {
 			if sv.Agent.JoinTokenSecretRef != nil {
 				srv["join_token_file"] = ctlPeersJoinDir + "/" + sv.Name
 			}
-			// On deletion the controller waits for an agent that does not
-			// answer only where slots of the cluster were seen.
-			if in.decommission && in.eg.Status != nil && in.eg.Status.Peers != nil && slices.Contains(in.eg.Status.Peers.SlotsHeldAt, sv.Name) {
+			// Where slots of the cluster were seen (status.peers.slotsHeldAt):
+			// on deletion the controller waits only for such an agent that
+			// does not answer; while the object works, a refusal there is a
+			// lost registration, and at any other agent one not made yet
+			// (awaiting_registration). Written once, when the first slot is
+			// seen: the status is the memory across controller restarts.
+			if in.eg.Status != nil && in.eg.Status.Peers != nil && slices.Contains(in.eg.Status.Peers.SlotsHeldAt, sv.Name) {
 				srv["held"] = true
 			}
 			servers = append(servers, srv)

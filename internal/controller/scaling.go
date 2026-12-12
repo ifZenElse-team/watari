@@ -22,11 +22,11 @@ import (
 // docs/reference.md, "Scaling").
 //
 // The controller keeps the instances' StatefulSet at the desired size: fixed
-// means exactly count, per-node one instance on every eligible node. It only
-// changes spec.replicas through the scale subresource; instances are created
-// and deleted, as always, by the Kubernetes StatefulSet controller (rollout
-// via partition, PDB, preStop: unchanged). Observation: list + watch of the
-// StatefulSet, its pods and (per-node) the nodes.
+// means exactly count (daemonset: the DaemonSet, fleet.go). It only changes
+// spec.replicas through the scale subresource; instances are created and
+// deleted, as always, by the Kubernetes StatefulSet controller (PDB,
+// preStop: unchanged; the rollout is the controller's own, rollout.go).
+// Observation: list + watch of the StatefulSet, its pods and the nodes.
 //
 // Safety rules: only the leader controller replica changes anything (and only
 // if it is sure it is the leader: a DNS error on the replicas means no
@@ -39,9 +39,9 @@ import (
 // converged. No block, no API access, manage: false: the number does not
 // change, the instances keep working.
 //
-// change_interval damps changes that nobody asked for one by one: the node
-// count (per-node), the capacity of the nodes (fixed with respect_capacity)
-// and the steps of a scale-down. A person who edits the count in fixed mode
+// change_interval damps changes that nobody asked for one by one: the
+// capacity of the nodes (fixed with respect_capacity) and the steps of a
+// scale-down. A person who edits the count in fixed mode
 // has asked for exactly that change: its first step does not wait for the
 // interval (the remaining steps of a scale-down do).
 
@@ -60,14 +60,11 @@ const (
 	BlockAPI           = "api_unavailable"       // the Kubernetes API is unavailable or the data is stale
 	BlockForbidden     = "forbidden"             // no permission (401/403)
 	BlockNoStatefulSet = "statefulset_not_found" // StatefulSet not found
-	BlockNodesUnknown  = "nodes_unknown"         // per-node: the node list is not received yet
-	BlockNodesStale    = "nodes_stale"           // per-node: node data is stale, no scaling down
-	BlockRollout       = "rollout"               // a rolling update is in progress (updateRevision != currentRevision)
+	BlockRollout       = "rollout"               // the controller's rollout is in progress (instances not on updateRevision)
 	BlockConverging    = "converging"            // the previous change has not converged yet
 	BlockInterval      = "interval"              // change_interval has not passed
 	BlockVerdict       = "verdict"               // verdict critical/unknown: no scaling down
 	BlockNotReady      = "not_ready"             // the remaining instances are not ready
-	BlockNoGain        = "no_gain"               // scaling down would reshuffle instances for nothing
 	BlockConfigWait    = "config_wait"           // the new configuration has not reached all controller replicas: waiting
 )
 
@@ -311,8 +308,9 @@ func (s *scaler) ensure(sc *Scaling) {
 			go s.pods.run(ctx)
 		}
 	}
-	// Nodes, in all modes: per-node computes the desired number from them,
-	// fixed the capacity (respect_capacity) and the nodes under maintenance.
+	// Nodes, in all modes: daemonset places the instances on them, fixed
+	// computes the capacity (respect_capacity) and the nodes under
+	// maintenance.
 	// In fixed without the list nodes permission everything works as before:
 	// capacity and maintenance are unknown.
 	if s.nodes == nil {
@@ -391,14 +389,13 @@ type scaleInput struct {
 // done. Human-readable texts are Messages: the report renders them in the
 // reader's language.
 type scalePlan struct {
-	Desired       int
+	Desired int
+	// DesiredKnown: the plan has been evaluated (the zero plan has not).
 	DesiredKnown  bool
-	DesiredSource string // count | nodes
-	// DesiredMsg — how the desired count was obtained; ClampedMsg — how
-	// min/max limited it (zero: not limited). Set them with setDesired and
-	// setClamped, read them with desired() and clamped().
+	DesiredSource string // count | daemonset
+	// DesiredMsg — how the desired count was obtained. Set it with
+	// setDesired, read it with desired().
 	DesiredMsg i18n.Message
-	ClampedMsg i18n.Message
 	Eligible   []string
 	// eligibleN — the nodes that could take an instance now, in every mode
 	// (fixed mode does not use Eligible); eligibleKnown — the nodes are
@@ -449,7 +446,6 @@ type scalePlan struct {
 
 	APIError  error
 	Forbidden bool
-	NodesErr  error
 	NodesOK   bool
 
 	// DaemonSet and mode switch (fleet.go), rollout (rollout.go).
@@ -462,16 +458,13 @@ type scalePlan struct {
 	RO            rolloutPlan
 }
 
-// setDesired, setClamped, setCapacity and setRollout set the texts of the
-// plan; desired, clamped, capacity and rolloutText read them (the zero
-// Message: not set).
+// setDesired, setCapacity and setRollout set the texts of the plan;
+// desired, capacity and rolloutText read them (the zero Message: not set).
 func (p *scalePlan) setDesired(m i18n.Message)  { p.DesiredMsg = m }
-func (p *scalePlan) setClamped(m i18n.Message)  { p.ClampedMsg = m }
 func (p *scalePlan) setCapacity(m i18n.Message) { p.CapacityMsg = m }
 func (p *scalePlan) setRollout(m i18n.Message)  { p.RolloutMsg = m }
 
 func (p *scalePlan) desired() i18n.Message     { return p.DesiredMsg }
-func (p *scalePlan) clamped() i18n.Message     { return p.ClampedMsg }
 func (p *scalePlan) capacity() i18n.Message    { return p.CapacityMsg }
 func (p *scalePlan) rolloutText() i18n.Message { return p.RolloutMsg }
 
@@ -544,10 +537,6 @@ func decide(in scaleInput) (p scalePlan) {
 	// reconnecting must not hide that pods may not be read (the plan would
 	// go ahead and the refusal would not be shown).
 	lists := []refState{in.stsSt, in.podsSt}
-	if sc.Mode == ScalePerNode {
-		p.NodesErr = in.nodesSt.err
-		lists = append(lists, in.nodesSt)
-	}
 	if in.kcErr != nil {
 		p.APIError = in.kcErr
 	} else {
@@ -587,27 +576,6 @@ func decide(in scaleInput) (p scalePlan) {
 		p.NodesOK = in.nodesSt.synced
 		if in.nodesSt.synced {
 			p.Nodes, _ = nodesView(in)
-		}
-	case ScalePerNode:
-		p.NodesOK = in.nodesSt.synced
-		if p.NodesOK {
-			p.Nodes, p.Eligible = nodesView(in)
-			e := len(p.Eligible)
-			p.eligibleN, p.eligibleKnown = e, true
-			d := e
-			if d < sc.Min {
-				d = sc.Min
-				p.setClamped(i18n.M("scaling.clamped.min", "eligible", e, "min", sc.Min, "desired", d))
-			}
-			if sc.Max > 0 && d > sc.Max {
-				d = sc.Max
-				p.setClamped(i18n.M("scaling.clamped.max", "eligible", e, "max", sc.Max, "desired", d))
-			}
-			p.Desired, p.DesiredKnown, p.DesiredSource = d, true, "nodes"
-			p.setDesired(i18n.M("scaling.desired.nodes", "eligible", e))
-			if e > 0 {
-				p.setDesired(i18n.M("scaling.desired.nodes_list", "eligible", e, "nodes", strings.Join(p.Eligible, ", ")))
-			}
 		}
 	}
 
@@ -668,11 +636,6 @@ func decide(in scaleInput) (p scalePlan) {
 	case !in.stsSt.fresh(in.now, stale):
 		p.block(BlockAPI, i18n.M("scaling.block.sts_stale", "err", errSuffixMsg(in.stsSt.err)))
 	}
-	if !p.DesiredKnown {
-		p.block(BlockNodesUnknown, i18n.M("scaling.block.nodes_unknown", "err", errSuffixMsg(in.nodesSt.err)))
-		p.Reason = i18n.M("scaling.reason.desired_unknown")
-		return p
-	}
 	if sts == nil {
 		p.Reason = i18n.M("scaling.reason.current_unknown")
 		return p
@@ -701,9 +664,6 @@ func decide(in scaleInput) (p scalePlan) {
 		// interval and a readiness check of the remaining ones.
 		p.Action, p.To = ScaleDown, p.Current-1
 		p.Reason = i18n.M("scaling.reason.down", "from", p.Current, "to", p.To, "desired", p.Desired, "desired_text", p.desired())
-	}
-	if c := p.clamped(); !c.IsZero() {
-		p.Reason = i18n.M("scaling.reason.with_clamped", "reason", p.Reason, "clamped", c)
 	}
 	p.Cause, p.Initiator = causeOf(in, &p)
 
@@ -768,15 +728,8 @@ func decideDown(p *scalePlan, in scaleInput, podsFresh bool) {
 		p.block(BlockVerdict, i18n.M("scaling.block.verdict_down", "verdict", cmp.Or(in.verdict, VerdictUnknown)))
 	case !podsFresh:
 		p.block(BlockAPI, i18n.M("scaling.block.pods_stale_down", "err", errSuffixMsg(in.podsSt.err)))
-	case sc.Mode == ScalePerNode && !in.nodesSt.fresh(in.now, sc.Kubernetes.StaleAfter.D()):
-		p.block(BlockNodesStale, i18n.M("scaling.block.nodes_stale_down", "err", errSuffixMsg(in.nodesSt.err)))
 	}
-	eligible := map[string]bool{}
-	perNode := sc.Mode == ScalePerNode
-	for _, n := range p.Nodes {
-		eligible[n.Name] = n.Eligible
-	}
-	var bad, misplaced []i18n.Message
+	var bad []i18n.Message
 	var waiting []string
 	readyLeft := 0
 	byOrd := map[int]ScalingPod{}
@@ -791,9 +744,6 @@ func decideDown(p *scalePlan, in scaleInput, podsFresh bool) {
 			bad = append(bad, i18n.M("scaling.remaining.missing", "name", name))
 		case pd.State == PodReady && pd.Available:
 			readyLeft++
-			if perNode && !eligible[pd.Node] {
-				misplaced = append(misplaced, i18n.M("scaling.remaining.misplaced", "name", name, "node", pd.Node))
-			}
 		case pd.State == PodUnschedulable:
 			waiting = append(waiting, name)
 		default:
@@ -801,14 +751,12 @@ func decideDown(p *scalePlan, in scaleInput, podsFresh bool) {
 		}
 	}
 	removed := byOrd[p.To]
-	removedUseful := removed.State == PodReady && (!perNode || eligible[removed.Node])
+	removedUseful := removed.State == PodReady
 	switch {
 	case len(bad) > 0:
 		p.block(BlockNotReady, i18n.M("scaling.block.not_ready", "list", msgList{"; ", bad}))
 	case readyLeft == 0:
 		p.block(BlockNotReady, i18n.M("scaling.block.none_ready_left"))
-	case len(misplaced) > 0 && removedUseful:
-		p.block(BlockNoGain, i18n.M("scaling.block.no_gain", "misplaced", msgList{", ", misplaced}, "removed", removed.Name))
 	case len(waiting) > 0:
 		p.Replacement = removedUseful
 		if removedUseful {
@@ -818,41 +766,31 @@ func decideDown(p *scalePlan, in scaleInput, podsFresh bool) {
 	}
 }
 
-// rolloutOf tells whether a rolling update of the StatefulSet is in
-// progress. RollingUpdate (the former scheme with partition): the template
-// update is not finished (updateRevision != currentRevision); this includes
-// the canary between deploy-canary and deploy-all (partition > 0): scaling
-// at that time would change the experiment. OnDelete (the controller runs
-// the rollout): there are instances not on updateRevision (Kubernetes does
-// not advance currentRevision with OnDelete).
+// rolloutOf tells whether the controller's rollout of the StatefulSet is in
+// progress: there are instances not on updateRevision (Kubernetes does not
+// advance currentRevision with OnDelete). Only with OnDelete: the
+// controller does not run rollouts with any other update strategy (the
+// previous scheme with RollingUpdate and partition was removed; that is a
+// configuration problem, rollout.go), so nothing waits for one.
 func rolloutOf(s *kStatefulSet, pods []ScalingPod) (bool, i18n.Message) {
 	st := s.Status
-	if s.Spec.UpdateStrategy.Type == "OnDelete" {
-		if st.UpdateRevision == "" {
-			return false, i18n.Message{}
-		}
-		old, n := 0, 0
-		for _, pd := range pods {
-			if pd.State == PodMissing {
-				continue
-			}
-			n++
-			if pd.Revision != st.UpdateRevision {
-				old++
-			}
-		}
-		if old == 0 {
-			return false, i18n.Message{}
-		}
-		return true, i18n.M("scaling.rollout.updated", "updated", n-old, "total", n)
-	}
-	if st.UpdateRevision == "" || st.CurrentRevision == "" || st.UpdateRevision == st.CurrentRevision {
+	if s.Spec.UpdateStrategy.Type != "OnDelete" || st.UpdateRevision == "" {
 		return false, i18n.Message{}
 	}
-	if part := s.partition(); part > 0 {
-		return true, i18n.M("scaling.rollout.canary", "partition", part, "updated", st.UpdatedReplicas, "total", s.replicas())
+	old, n := 0, 0
+	for _, pd := range pods {
+		if pd.State == PodMissing {
+			continue
+		}
+		n++
+		if pd.Revision != st.UpdateRevision {
+			old++
+		}
 	}
-	return true, i18n.M("scaling.rollout.updated", "updated", st.UpdatedReplicas, "total", s.replicas())
+	if old == 0 {
+		return false, i18n.Message{}
+	}
+	return true, i18n.M("scaling.rollout.updated", "updated", n-old, "total", n)
 }
 
 // nodesView returns the nodes with the eligibility taken into account (after

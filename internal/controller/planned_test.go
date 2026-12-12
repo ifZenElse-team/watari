@@ -496,7 +496,8 @@ func TestPlannedMaintenanceFreeNode(t *testing.T) {
 	}
 }
 
-// Rollout: the StatefulSet recreates an instance — a planned change, ok.
+// Rollout: an instance is being recreated for the new template (the
+// controller's canary) — a planned change, ok.
 func TestPlannedRollout(t *testing.T) {
 	e := newPlannedEnv(t, 3, "  mode: fixed\n  count: 3\n  manage: true\n", "node-a", "node-b", "node-c")
 	e.step()
@@ -509,7 +510,7 @@ func TestPlannedRollout(t *testing.T) {
 	}
 	noneOf(t, r, IssueInstanceStopping)
 	ch := changeOf(r, PlanKindRollout)
-	if ch == nil || ch.Initiator != InitRollout || !strings.Contains(ch.Text, "rollout: egress-2 stopping for the update") {
+	if ch == nil || ch.Initiator != InitRollout || !strings.Contains(ch.Text, "canary egress-2") {
 		t.Fatalf("change: %+v", ch)
 	}
 	e.kube.finalize("egress-2")
@@ -670,45 +671,6 @@ func TestPlannedConfigWait(t *testing.T) {
 	}
 }
 
-// A (per-node). The node of the instance with the highest ordinal is taken
-// out for maintenance: after the grace period the instance stops — a planned
-// change initiated by the node.
-func TestPlannedPerNodeCordon(t *testing.T) {
-	e := newPlannedEnv(t, 3, "  mode: per-node\n  manage: true\n", "node-a", "node-b", "node-c")
-	e.step()
-	node := ""
-	for _, p := range e.tc.Report().Scaling.Pods {
-		if p.Name == "egress-2" {
-			node = p.Node
-		}
-	}
-	e.kube.updateNode(node, func(n *kNode) { n.Spec.Unschedulable = true })
-	r := e.step()
-	if r.Verdict != VerdictOK || hasIssue(r, IssueNodeMaintenance) == nil {
-		t.Fatalf("cordon: %s", dump(r))
-	}
-	for _, n := range r.Scaling.Nodes {
-		if n.Name == node && n.State != NodeMaintenance {
-			t.Fatalf("node: %+v", n)
-		}
-	}
-	e.tc.clk.Add(2*time.Minute + time.Second)
-	e.step()
-	if got := e.kube.scalePuts(); !slices.Equal(got, []int{2}) {
-		t.Fatalf("PUT scale: %v", got)
-	}
-	e.kube.reconcile()
-	r = e.step()
-	ch := changeOf(r, PlanKindScaleDown)
-	// The cause comes from the scaling action (plain text, English).
-	if r.Verdict != VerdictOK || ch == nil || ch.Initiator != InitNode || !strings.Contains(ch.Cause, "node "+node+" is under maintenance") {
-		t.Fatalf("stopping: %+v\n%s", ch, dump(r))
-	}
-	if r.Scaling.LastAction == nil || r.Scaling.LastAction.Initiator != InitNode {
-		t.Fatalf("action: %+v", r.Scaling.LastAction)
-	}
-}
-
 // The text of an instance in a planned transition follows the language of
 // the reader.
 func TestPlannedTextLanguages(t *testing.T) {
@@ -815,10 +777,10 @@ func TestRolloutConfigErrorsLanguages(t *testing.T) {
 	if len(ru) != 5 || ru[2] != i18n.T(i18n.RU, "rollout.config.range", "name", "soak", "min", i18n.Age(10*time.Second), "max", i18n.Age(24*time.Hour)) {
 		t.Errorf("ru:\n%s", strings.Join(ru, "\n"))
 	}
-	cfg := &Config{Scaling: &Scaling{Mode: ScalePerNode}, Rollout: &Rollout{Promote: PromoteAuto, Soak: Duration(2 * time.Minute)}}
+	cfg := &Config{Scaling: &Scaling{Mode: ScaleFixed}, Rollout: &Rollout{Promote: PromoteAuto, Soak: Duration(2 * time.Minute)}}
 	lines, warns := ScalingCheckLinesIn(cfg, i18n.RU)
-	if len(lines) != 1 || !strings.Contains(lines[0], i18n.T(i18n.RU, "rollout.promote.auto", "soak", i18n.Age(2*time.Minute))) || len(warns) != 2 ||
-		warns[0] != i18n.T(i18n.RU, "rollout.check.per_node_deprecated") {
+	if len(lines) != 1 || !strings.Contains(lines[0], i18n.T(i18n.RU, "rollout.promote.auto", "soak", i18n.Age(2*time.Minute))) || len(warns) != 1 ||
+		warns[0] != i18n.T(i18n.RU, "rollout.check.auto_warning") {
 		t.Errorf("-check ru: %v %v", lines, warns)
 	}
 	if lines, _ := ScalingCheckLinesIn(cfg, i18n.EN); len(lines) != 1 || !strings.Contains(lines[0], "continue automatically once it has been healthy for 2m") {

@@ -297,6 +297,7 @@ type clientCertInfo struct {
 	pin      string
 	notAfter *time.Time
 	selfSign bool
+	uri, cn  string // the first URI SAN and the Common Name (identityOf)
 	err      error
 }
 
@@ -324,6 +325,10 @@ func readClientCert(path string) clientCertInfo {
 	// key (CheckSignatureFrom does not fit: a leaf certificate has no right to
 	// sign).
 	ci.selfSign = bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature) == nil
+	if len(c.URIs) > 0 {
+		ci.uri = c.URIs[0].String()
+	}
+	ci.cn = c.Subject.CommonName
 	return ci
 }
 
@@ -348,6 +353,8 @@ func AccountsCheckLinesIn(cfg *Config, l i18n.Lang) (lines, warnings []string) {
 		}
 		lines = append(lines, i18n.T(l, "accounts.check.own_pair", "file", acc.TLS.CertFile, "kind", kind,
 			"not_after", ci.notAfter.Format("2006-01-02 15:04 UTC"), "pin", ci.pin))
+		lines = append(lines, i18n.T(l, "accounts.check.identity", "how", identityText(identityOf(ci)),
+			"command", RegisterCommandFor(identityOf(ci), acc.Cluster, 0)))
 	case filestamp.Of(acc.TLS.CertFile) == filestamp.Missing:
 		lines = append(lines, i18n.T(l, "accounts.check.own_pair_absent", "file", acc.TLS.CertFile))
 	default:

@@ -523,7 +523,7 @@ func dsPlace(n *kNode, tmpl kPodSpecLite, selector map[string]string, excluded [
 	return p
 }
 
-// Reasons that per-node does not have.
+// Reasons of the DaemonSet only.
 const (
 	reasonExcluded = "excluded"
 	reasonName     = "name"

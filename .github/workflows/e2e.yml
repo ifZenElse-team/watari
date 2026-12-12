@@ -7,9 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: Steps to run (E2E_STEPS of hack/e2e-k3d.sh); empty runs all of them
+        description: Steps to run (E2E_STEPS of hack/e2e-k3d.sh); empty runs all of them (with old_agent - install managed)
         required: false
-        default: install managed multi rollout daemonset conflict security delete nsdelete modes
+        default: ""
+      from_version:
+        description: Released version the upgrade step starts from (E2E_FROM_VERSION)
+        required: false
+        default: "1.8.0"
+      upgrade_modes:
+        description: Objects of the upgrade step (E2E_UPGRADE_MODES)
+        required: false
+        default: fixed daemonset
+      old_agent:
+        description: Run the released agent of from_version with this tree's controller (E2E_OLD_AGENT; the steps then default to install managed)
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +40,7 @@ env:
 jobs:
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +61,13 @@ jobs:
       - name: Run
         env:
           STEPS: ${{ inputs.steps }}
+          E2E_FROM_VERSION: ${{ inputs.from_version }}
+          E2E_UPGRADE_MODES: ${{ inputs.upgrade_modes }}
+          OLD_AGENT: ${{ inputs.old_agent }}
         run: |
+          # Without explicit steps the script runs all of them (with
+          # E2E_OLD_AGENT: the mixed-version basics, install managed).
+          if [ "$OLD_AGENT" = true ]; then export E2E_OLD_AGENT=1; fi
           if [ -n "$STEPS" ]; then export E2E_STEPS="$STEPS"; fi
           # The work directory (and diag/ in it on a failure) under a known path.
           mkdir -p "$RUNNER_TEMP/e2e"

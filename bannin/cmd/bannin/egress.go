@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,6 +66,10 @@ func (c *cli) egress(args []string) int {
 		return 1
 	}
 	pin, err := client.FingerprintFile(e.cfg.TLS.CertFile)
+	var cert *x509.Certificate
+	if err == nil {
+		cert, err = readCert(e.cfg.TLS.CertFile)
+	}
 	if err != nil {
 		c.say(c.stderr, "egress.no_cert", "path", e.cfg.TLS.CertFile, "error", c.errText(err))
 		return 1
@@ -123,9 +128,14 @@ func (c *cli) egress(args []string) int {
 		ServerPublicKey: info.PublicKey,
 		Agent:           egressAgent{URL: url},
 	}
-	// In ca mode the controller trusts the agent through the CA
-	// (peers.caSecretRef): a pin would break with the next certificate.
-	if e.cfg.TLS.Mode != config.ModeCA {
+	// The certificate decides (see certkind.go): a self-signed one is pinned
+	// whatever tls.mode is (the recommended setup: a client certificate
+	// from a CA, tls.mode ca, the agent's own key from bannin keygen); one
+	// issued by a CA is trusted through the CA (spec.peers.caSecretRef) — a
+	// pin would break with its next reissue — except in pinned mode, where
+	// it is pinned as before.
+	own := selfSigned(cert)
+	if own || e.cfg.TLS.Mode == config.ModePinned {
 		out.Agent.Pins = []string{pin.String()}
 	}
 	if *asJSON {
@@ -136,8 +146,11 @@ func (c *cli) egress(args []string) int {
 		return 0
 	}
 	fmt.Fprint(c.stdout, out.yaml())
-	if out.Agent.Pins == nil {
-		c.say(c.stderr, "egress.ca_mode")
+	switch {
+	case !own && out.Agent.Pins == nil:
+		c.say(c.stderr, "egress.ca_issued", "issuer", cert.Issuer.String())
+	case !own:
+		c.say(c.stderr, "egress.ca_issued_pinned", "issuer", cert.Issuer.String())
 	}
 	return 0
 }

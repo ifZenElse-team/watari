@@ -276,6 +276,11 @@ type UpstreamReport struct {
 	TunnelRxBytes     uint64         `json:"tunnel_rx_bytes"`
 	TunnelTxBytes     uint64         `json:"tunnel_tx_bytes"`
 	Discrepancies     []Issue        `json:"discrepancies"`
+	// Introducing: the server is being added to a working egress (never
+	// healthy on all its instances yet, within the start grace or while its
+	// agent awaits the registration): its own problems are not raised
+	// (introduce.go). Absent otherwise.
+	Introducing bool `json:"introducing,omitempty"`
 	// Agent is the server's bannin agent (null: it is not in accounts.servers).
 	Agent *UpstreamAgent `json:"agent"`
 
@@ -646,7 +651,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
 		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
-		lang: l, regSlots: regSlots,
+		lang: l, regSlots: regSlots, intro: c.intro.view(),
 	})
 	rep.Controller.Version = c.opt.Version
 	rep.Controller.StartedAt = c.started.UTC()
@@ -673,6 +678,7 @@ type buildInput struct {
 	// regSlots — the slot limit this egress suggests at an agent
 	// (Controller.registerSlots); 0 — compute it from cfg and the plan.
 	regSlots int
+	intro    introView // the servers being introduced (introduce.go)
 }
 
 // registerSlots is the slot limit suggested now: RegisterSlots held by
@@ -1390,6 +1396,7 @@ func build(in buildInput) Report {
 	} else {
 		applyPlanned(&rep, buildInput{scale: scalingView{planned: plannedSnap{enabled: ps.enabled}}, lang: l}, nil, nil, nil)
 	}
+	applyIntroduce(&rep, in)
 	rep.Changing = rep.Planned.Changing
 	finishIssues(&rep)
 

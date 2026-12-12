@@ -93,7 +93,7 @@ The same path as in [README.md](../README.md#quick-start), with the details.
 What it assumes:
 
 - **Kubernetes ≥ 1.30.** The instances use the `preStop` `sleep` hook (on by
-  default since 1.30), and the optional admission policies are
+  default since 1.30), and the admission policies are
   `ValidatingAdmissionPolicy` `v1`. Helm ≥ 3.8 (OCI registries).
 - **A CNI that enforces NetworkPolicy.** The operator creates the policies
   either way; with a CNI that ignores them the proxy and the service ports
@@ -157,7 +157,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
 #      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
-#    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
+#    until then the object says AwaitingRegistration (Ready False, not Degraded, a Normal
+#    event), with this command; `bannin rejected` on the server lists the address it refused
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
 #    runs: the controller retries the agent with a backoff, then the instance gets a slot):
@@ -226,7 +227,7 @@ Which objects the operator sees is the chart value `watch.mode`:
 | `watch.mode` | Objects | Operator permissions | Needs at install |
 |---|---|---|---|
 | `all` (default) | in every namespace | ClusterRole + ClusterRoleBinding | cluster-admin (ClusterRoles, the CRD) |
-| `own` | only in the release namespace | Role in the release namespace | rights in that namespace; with `controllerNodeAccess: false` and `crds.enabled: false` — no cluster-wide objects at all (the default peers cluster then has no cluster identifier: [The peers cluster](#multiple-objects)) |
+| `own` | only in the release namespace | Role in the release namespace | rights in that namespace; with `controllerNodeAccess: false`, `crds.enabled: false` and `admissionPolicy.enabled: false` — no cluster-wide objects at all (the default peers cluster then has no cluster identifier: [The peers cluster](#multiple-objects)) |
 | `list` | in `watch.namespaces` | Role + RoleBinding in each of them (the chart creates them; the namespaces must exist) | rights in those namespaces (+ cluster rights for the node-reader objects and the CRD, unless turned off) |
 
 In `own` and `list` modes the controller role is also a Role in each
@@ -334,15 +335,16 @@ applied.
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | a change of the number of instances that is accepted but waits: the step (`to`; a scale-down goes one instance at a time), the controller's code of the reason (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.md`, `plan.blocked_by`), the earliest time when it is known in advance, and in words: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)". Absent when nothing waits. With verdict `ok`, `message` names it too; `Progressing` is True with reason `ScalingPostponed` (not for `dry_run`: `spec.copies.manage: false` waits for nothing) |
 | `version` | instance version from the template |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command. While a controller that has just started (an operator upgrade replaces it) has not read the StatefulSet yet, the last known phase stays; an object without one shows `unknown` — never `off`, which means "no rollouts" |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
-| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`. `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
+| `peers.clientIdentityKind`, `peers.clientIdentity` | how the agents are to recognise the cluster, decided by the controller's certificate: `key` (by `clientKeyFingerprint`: a self-signed certificate, the pair the operator creates or a pinned pair in `spec.peers.clientSecretName`) or `uri` / `cn` (by `clientIdentity`, the URI SAN or the Common Name of a certificate issued by a CA: it survives a reissue, the fingerprint does not). Empty from a controller older than 1.9.0 |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (with a certificate from a CA: `-uri <URI SAN>` or `-cn <CN>` instead of `-key`, as `clientIdentityKind` says; the agent trusts that CA). `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
 | `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
 | `peers.refused[]` | the servers whose agent lets the cluster in but refuses slots of some instances, one entry per server and cause: `server`, `reason` (as the `Ready` reason: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (the agent's error code), `instances`, `message` (what is wrong and the command for the server, e.g. `bannin client add -update … -max-slots 8`). Empty: no agent refuses a slot |
 | `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
@@ -358,7 +360,7 @@ was created a moment ago, the controller has just started), `NoAnswerYet`,
 `AgentNotAskedYet`, `NoHealthyTunnels` and the like while the instances and
 their tunnels come up (also right after the registration at an agent) —
 writes an event only if it lasts 3 minutes. So a first installation shows
-the registration state (`NotRegisteredAtAgent`, `AgentSourceNotAdmitted`,
+the registration state (`AwaitingRegistration`, a Normal event, or
 `AgentUnreachable`) and then `AllHealthy`; the status and the conditions
 still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
@@ -545,6 +547,59 @@ registered for the old one) and release only the new name on deletion. The
 value moves only when you ask for it with `spec.peers.cluster`, by the
 procedure in "Moving a running object to another cluster" below. Removing
 `spec.peers.cluster` again keeps the value it gave.
+
+### Client certificate from a CA
+
+The recommended setup for production ([reference](reference.md#recommended-setup)):
+the controller presents a short-lived client certificate from your CA
+(reissued daily, for example by cert-manager or Vault), the agent verifies it
+by the CA (`tls.mode: ca`) and keeps its own self-signed key, which the object
+pins by fingerprint. The agent side, step by step: bannin README, "Quick start:
+client certificate from a CA" (`bannin/README.md`).
+
+1. The client certificate, in a `kubernetes.io/tls` Secret in the namespace of
+   the object, with a URI SAN (or only a CN) and `clientAuth`; for example with
+   cert-manager and an issuer `bannin-client-ca` whose CA certificate is the
+   agents' `client-ca.crt`:
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: watari-peers-client, namespace: watari}
+   spec:
+     secretName: watari-peers-client
+     duration: 24h
+     renewBefore: 8h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     usages: [client auth, digital signature]
+     uris: ["spiffe://example.com/watari/east"]
+     issuerRef: {name: bannin-client-ca, kind: ClusterIssuer}
+   ```
+2. The object names that Secret instead of letting the operator make a pair,
+   and pins every agent by the fingerprint `bannin egress` prints
+   (`agent.pins`: the agent certificate is self-signed, so no
+   `peers.caSecretRef` is needed):
+   ```yaml
+   spec:
+     peers:
+       clientSecretName: watari-peers-client
+     servers:
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
+         serverPublicKey: "…"
+         agent:
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:…"]                  # from bannin egress on that server
+   ```
+3. Register the cluster at every agent by the identity of the certificate, not
+   by its key: `status.peers.registerCommand` carries `-uri` (or `-cn`) when the
+   controller's certificate is issued by a CA. On the VPN server, as root, with
+   the address from `bannin rejected`:
+   ```sh
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   The controller picks up every reissued certificate by itself; the agents
+   accept the new key with no new registration. A registration with `-key`
+   would stop working at the next reissue.
 
 ### Several Kubernetes clusters on one VPN server
 
@@ -849,8 +904,8 @@ validates the values: a mistyped key is an error.
 | `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, release namespace, `30s` | the operator's metrics; requires the Prometheus Operator CRDs ([Metrics](#metrics)) |
 | `metrics.podMonitor.*` (the same keys) | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
-| `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
-| `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
+| `networkPolicy.enabled`, `metricsFrom` | `true`, `[]` | NetworkPolicy for the operator pods: ingress only to the service port 9090 (metrics, probes), from `metricsFrom` (empty: everyone); egress is not restricted ([The operator NetworkPolicy](#the-operator-networkpolicy)) |
+| `admissionPolicy.enabled`, `validationActions`, `deniedNamespaces`, `namespaceLabel` | `true`, `[Warn, Audit]`, `kube-system`/`kube-public`/`kube-node-lease`, `""` | ValidatingAdmissionPolicies for the controllers and the operator; `validationActions: [Deny]` enforces them ([Admission policies](#admission-policies)) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS. Further objects: an Ingress by hand per object ([Several exit points](#several-exit-points)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
@@ -971,7 +1026,11 @@ plus the values you set before. Do not use `--reuse-values`: Helm then
 renders the new chart with the defaults of the chart the release was
 installed with, so a value added in the new chart is missing and a changed
 default keeps its old value. A kept value that the new chart does not know
-fails the upgrade (`values.schema.json`).
+fails the upgrade (`values.schema.json`). A changed default applies on
+upgrade: since 1.9.0 the admission policies (`Warn`, `Audit`) and the
+operator NetworkPolicy are on by default, so a release installed with the
+old defaults gets them; to keep them off set `admissionPolicy.enabled=false`
+and `networkPolicy.enabled=false`.
 
 What happens, in order:
 
@@ -1250,8 +1309,8 @@ to it, because the annotation overrides the field:
 
 The price of the default layout is that the operator has its permissions in
 every namespace. They are kept to what it does, and everything that RBAC
-cannot narrow is listed below together with what the optional admission
-policies add.
+cannot narrow is listed below together with what the admission policies
+add.
 
 ### Operator
 
@@ -1456,26 +1515,51 @@ default pods of an Egress pass that level.
   controller replicas; a replica that was unreachable or started later still
   accepts a copied cookie until `ui.sessionTTL`.
 
-### Admission policies (optional)
+### Admission policies
 
-`admissionPolicy.enabled: true` (Kubernetes ≥ 1.30) installs two
-ValidatingAdmissionPolicies with bindings in `Deny` mode; they close most of
-what RBAC cannot:
+`admissionPolicy.enabled` (on by default; Kubernetes ≥ 1.30) installs
+ValidatingAdmissionPolicies with their bindings; they close most of what
+RBAC cannot. What a violation does is `admissionPolicy.validationActions`:
+
+- `[Warn, Audit]` (the default): the request passes; the client gets a
+  warning, and the operator logs it (`"msg":"Kubernetes API warning"` with
+  the policy and the rule), the audit log gets an annotation, the API
+  server counts it (`apiserver_validating_admission_policy_check_total`,
+  `enforcement_action="warn"`). Nothing is refused, so no rule can stop the
+  reconciliation of a running egress — not on an upgrade that turns the
+  policies on, not with another admission component (a mutating webhook or
+  a policy engine) that rewrites pod templates, not for an object in a
+  namespace the policies exclude (`deniedNamespaces`).
+- `[Deny]` (or `[Deny, Audit]`): a violation is refused; this is what stops
+  a stolen token. Set it once the operator log has shown no `Kubernetes API
+  warning` for a while (every object is written at least on each resync):
+  `--set 'admissionPolicy.validationActions={Deny}'`. The end-to-end run
+  runs every step under `Deny`.
+
+`Deny` and `Warn` exclude each other (Kubernetes refuses the pair).
+`failurePolicy` is `Fail`: an error in evaluating a rule counts as a
+violation and gets the same action. Off: `admissionPolicy.enabled: false` —
+for an install with namespace rights only (the policies are cluster-wide
+objects) or where another policy engine enforces the same.
+
+The rules:
 
 - **Operator** (requests of the operator ServiceAccount only). Nothing in
   `admissionPolicy.deniedNamespaces` (`kube-system`, `kube-public`,
   `kube-node-lease`); with `admissionPolicy.namespaceLabel: key=value` only
   in namespaces with that label (label the namespaces that hold Egress
   objects — then a stolen token reaches no other namespace). Every object it
-  creates, changes or deletes must carry `app.kubernetes.io/managed-by:
-  watari-operator` and a controlling Egress owner (an object claiming a
-  non-existent owner is also removed by the garbage collector within
-  seconds). Pod templates: no `hostNetwork`/`hostPID`/`hostIPC`,
-  no `hostPath` volumes, no privileged or init containers, no
-  `allowPrivilegeEscalation: true`, nothing in `capabilities.add`, no
-  `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
-  profile (so with the policies on, such a `spec.copies.securityContext` is
-  denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
+  creates, changes or deletes must have a controlling Egress owner (an
+  object claiming a non-existent owner is also removed by the garbage
+  collector within seconds) and, except Services, the label
+  `app.kubernetes.io/managed-by: watari-operator` (`spec.proxy.service.labels`
+  of an object may replace that label on its proxy Service). Pod templates:
+  no `hostNetwork`/`hostPID`/`hostIPC`, no `hostPath` volumes, no init
+  containers, and — unless the operator runs with
+  `allowUnsafeSecurityContext`, which lifts the same check in the operator —
+  no privileged containers, no `allowPrivilegeEscalation: true`, nothing in
+  `capabilities.add`, no `procMount` other than `Default`, no `Unconfined`
+  seccomp or AppArmor profile (also as the pod annotation); the controller
   Deployment runs as its own ServiceAccount `<name>-controller` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
@@ -1518,13 +1602,36 @@ Secret, a Secret without the label, a RoleBinding of `default`, a
 RoleBinding to `admin`, deleting `kube-dns`, deleting a foreign Service in
 an Egress namespace, a privileged `hostNetwork` Deployment with a correct
 owner, a Deployment under another ServiceAccount — all denied; and every
-other step of the run works with the policies on). The policies are off by default
-because the chart then changes nothing in the cluster beyond its own
-objects; Pod Security Admission (`restricted`) on the Egress namespaces is a
-good addition.
+other step of the run works with the policies in `Deny`; the `upgrade`
+step checks that the objects of the released version pass them as they
+are, and that the defaults never refuse or warn during the upgrade). Pod
+Security Admission (`restricted`) on the Egress namespaces is a good
+addition.
 
-Other measures: the operator NetworkPolicy (`networkPolicy.enabled`);
-`watch.mode: own` or `list` when cluster-wide management is not needed.
+### The operator NetworkPolicy
+
+`networkPolicy.enabled` (on by default) puts a NetworkPolicy on the
+operator pods: **ingress only**, to the service port 9090 (metrics and the
+kubelet's probes), from `networkPolicy.metricsFrom` (empty: from
+everyone); every other port is closed. Without a CNI that enforces
+NetworkPolicy it has no effect.
+
+Egress is **not** restricted, on purpose. The operator talks to the API
+server, to DNS and to the `/status` port of every controller; the API
+server is the hard part. Whether a policy sees the `kubernetes` Service
+address (port 443) or the endpoint behind it (usually a host-network
+address, port 6443 on kubeadm and k3s) depends on the CNI and its mode
+(kube-proxy or eBPF service handling); Cilium does not match the API server
+by `ipBlock` at all (it needs its own `toEntities: kube-apiserver`), and a
+managed control plane changes its addresses. A rule that is wrong in one of
+these cuts the operator off the API server — every object then stops being
+reconciled — so the chart leaves egress open rather than guess. Restrict it
+with a policy of your own for your CNI (Calico: the endpoint address and
+6443; Cilium: `toEntities: [kube-apiserver]`), keeping DNS (53) and the
+controllers' port 9090 in the namespaces of the Egress objects.
+
+Other measures: `watch.mode: own` or `list` when cluster-wide management is
+not needed.
 
 ## Operations
 
@@ -1765,7 +1872,8 @@ reconciled, while the proxies keep working.
 
 **From 1.8.0 on, a version is upgraded in place**: `helm upgrade` to a
 newer chart ([Upgrade](#upgrade)) by the rules below, and the agent on a VPN
-server by `install.sh -v <new version>` (`bannin/README.md`, "Operations").
+server by `sh install.sh -S -v <new version>` (`bannin/README.md`,
+"Everyday operations": `-S` also checks the signature of the release).
 **1.8.0 itself is installed from scratch.** There is no upgrade path to it
 from 1.7 or earlier (another API group and other names: install 1.8.0
 beside the old version, as [Upgrade](#upgrade) describes for another API
@@ -1830,6 +1938,7 @@ upgraded by hand.
 | operator N and controller N, instances N−1 | the whole rollout, including the wait for promotion | the old instances read the configuration of their generation; the controller's contract with the instances (`/status`, `PUT /v1/tunnels/…`) only gains fields |
 | operator N, instances pinned by `spec.image` to an older version (1.8.0 or later) | indefinitely | the instances skip the keys they do not know (`config_unknown_keys` names them); what those keys turn on does not work on them |
 | operator N−1 (`helm rollback`), pods N | until the rollout back finishes | the same rules mirrored, see below |
+| agent on a VPN server N−1 (1.8.0 or later), operator and controller N | until the agent is updated by hand (`sh install.sh -S -v <version>`) | the controller speaks the agent API of its version; what the agent does not report yet is left out (with a 1.8.0 agent the `-update` commands repeat the controller's own identification instead of the one the agent registered; `bannin rejected` needs the newer agent). `E2E_OLD_AGENT=1` of the end-to-end run tests this pair |
 
 **What an upgrade does, step by step**
 
@@ -2036,15 +2145,18 @@ module, so the build needs no private module and no token.
 `hack/e2e-k3d.sh` runs on a clean k3d cluster without external services
 (except internet access for probes; k3s enforces NetworkPolicy): it builds
 the image, runs `helm install` into `watari-system` (watching all namespaces,
-the admission policies on), brings up a VPN server (an
+the admission policies in `Deny`), brings up a VPN server (an
 `amneziavpn/amneziawg-go` container in the cluster network, NAT) with a real
 bannin agent inside (pinned mode), creates Egress objects in other
 namespaces and checks:
 
 | Step | What is proven |
 |---|---|
+| `upgrade` | the upgrade in place from a released version, as production runs it (first, on the cluster without a release): the **published** chart `E2E_FROM_VERSION` (1.8.0) installed with no values (its image from ghcr.io), an Egress in `e2e-up-fixed` (fixed, 2 instances; as a production installation in CA mode: a client certificate from a throw-away CA with a URI SAN in `spec.peers.clientSecretName`, the agent in mixed mode, registered by hand with `-uri` because 1.8.0 prints `-key`; `E2E_UPGRADE_CA=0` keeps it and the agent pinned) and one in `e2e-up-ds` (daemonset, the pinned key the operator creates), registered, ok; their objects as they are pass the admission policies of this tree (a server-side dry-run update as the operator and as the controller, under copies of the policies in `Deny`); a probe through each proxy once a second; `helm upgrade --reset-then-reuse-values` to the chart and image of this tree with its default values; the canary waits for promotion (exactly one instance on the new version), the command of `status.rollout.hint` promotes, the rollout ends `done`. No failed probe request (slower answers are counted, not failed: `--max-time 60`); `VERDICT` ok or degraded and at most one instance not ready at every sample (every 5 s); the peers cluster, the controller's client key, the agent's client configuration and the slot names unchanged (no new registration), and the object in CA mode now reports `clientIdentityKind: uri` and a `registerCommand` with `-uri`; the ConfigMaps of the old generation deleted; no Warning event but probe failures of starting or draining pods and EndpointSlice retries; the admission policies of the release never refused or warned (the API server's `apiserver_validating_admission_policy_check_total`), the operator got no API warnings; the operator reaches the controllers. The release is then removed (the CRD stays) and the agent returns to pinned mode. When the chart or the image of that version cannot be pulled (5 attempts, 15 s apart) the step is skipped with a line saying so, and the final line names it ("passed except the skipped: upgrade"); `E2E_REQUIRE_UPGRADE=1` makes that a failure. `E2E_UPGRADE_MODES` picks the objects |
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
 | `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
+| `ca` | an Egress `ca` in `e2e-a` with a client certificate from a throw-away CA (openssl, a URI SAN) in `spec.peers.clientSecretName`, the agent in mixed mode with that CA: before the registration the `Ready` reason is `AwaitingRegistration` with no Warning event; `status.peers.clientIdentityKind` is `uri`, `registerCommand` identifies the client by `-uri` (not `-key`) and works as printed; the certificate reissued with a new key: the object stays ok, the command does not change |
+| `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest |
 | `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); back to fixed |
@@ -2054,9 +2166,13 @@ namespaces and checks:
 | `nsdelete` | deleting a namespace with a working Egress inside: the namespace goes away (the finalizer waits only the 30 s grace, `SlotsReleaseAbandoned`), the node-reader entry is removed; the slots stay at the agent until its lease expires |
 | `modes` | after the all-namespaces release is removed (the CRD stays): `watch.mode: own` and `watch.mode: list` — an object in a watched namespace works, one outside is untouched; the permissions follow the mode (`auth can-i`); the default peers cluster has the cluster identifier there too (`controllerNodeAccess` is on in both) |
 
-Requires docker, k3d, kubectl, helm, git (and go, unless a prebuilt agent
+Requires docker, k3d, kubectl, helm, git, openssl (and go, unless a prebuilt agent
 binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
-`E2E_STEPS` selects steps. The
+`E2E_STEPS` selects steps. `E2E_OLD_AGENT=1` runs the **released** agent of
+`E2E_FROM_VERSION` (`bannin-linux-amd64` of the GitHub release, checked
+against its `SHA256SUMS`) with the operator and controller of this tree; the
+steps then default to `install managed` (the mixed-version case of an agent
+updated later than the cluster). The
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
 hand, `.github/workflows/e2e.yml`.
@@ -2066,7 +2182,9 @@ deleted into `diag/` of its work directory (printed at the end and kept
 even without `E2E_KEEP`): nodes and pods of all namespaces, `describe` and
 logs (current and previous) of the operator, controller and instance pods,
 the events of all namespaces by time, `helm list -A`, the `Egress` objects as
-YAML and the bannin agent log of the VPN server container. The workflow
+YAML and the bannin agent log of the VPN server container; for the `upgrade`
+step also its status samples, probe results, policy checks and `helm
+history`. The workflow
 uploads it as the artifact `e2e-diag`.
 
 ## Limitations

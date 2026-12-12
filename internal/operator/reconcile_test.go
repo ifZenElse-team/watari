@@ -228,6 +228,14 @@ func TestFinalizeRemembersWhereSlotsWere(t *testing.T) {
 	if got := eg.Status.Peers.SlotsHeldAt; !slices.Equal(got, []string{"vpn-1"}) {
 		t.Fatalf("status.peers.slotsHeldAt: %v", got)
 	}
+	// While the object works the controller is told too: a refusal there
+	// is a lost registration, not one awaited (#32).
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	if cm := api.get(path("", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string); !strings.Contains(cm, "held: true") {
+		t.Fatalf("controller config of a working object:\n%s", cm)
+	}
 	ts := op.now().Add(-6 * time.Minute).Format(time.RFC3339)
 	eg.Metadata.DeletionTimestamp = &ts
 	api.setEgress(t, eg)
@@ -266,6 +274,35 @@ func TestRegisterCommandSlotLimit(t *testing.T) {
 	}
 	if got := registerSlots(nil, st); got != 6 {
 		t.Fatalf("limit kept from the last status: %d", got)
+	}
+}
+
+// A controller whose certificate is issued by a CA (1.9.0+) tells its
+// identity: status.peers gets the kind and the URI SAN, and the register
+// command identifies the cluster by -uri, not by the fingerprint of today's
+// key; while the controller is silent the identity stays. A controller of
+// 1.8.0 (engineOK, TestRegisterCommandSlotLimit) tells none: -key, as before.
+func TestRegisterCommandIdentity(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	api.setEgress(t, sampleEgress())
+	eng.set(strings.Replace(engineOK, `"client_key_fingerprint":"sha256:abc"`,
+		`"client_key_fingerprint":"sha256:abc","register_slots":8,"client_identity_kind":"uri","client_identity":"spiffe://example.com/ns/egress/watari"`, 1))
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	st := api.egress(t, "egress", "egress").Status
+	want := "bannin client add -name demo -uri spiffe://example.com/ns/egress/watari -cluster demo -max-slots 8 -source <address>"
+	if st.Peers.RegisterCommand != want || st.Peers.ClientIdentityKind != "uri" || st.Peers.ClientIdentity != "spiffe://example.com/ns/egress/watari" ||
+		st.Peers.ClientKeyFingerprint != "sha256:abc" {
+		t.Fatalf("peers: %+v", st.Peers)
+	}
+	p := &v1.PeersStatus{}
+	keepPeers(p, st.Peers)
+	p.Cluster = "demo"
+	registerCommand(p, 8)
+	if p.RegisterCommand != want {
+		t.Fatalf("kept while the controller is silent: %+v", p)
 	}
 }
 
