@@ -223,8 +223,12 @@ subjects:
 {{- /*
 Controller permissions (docs/operator.md, "Permissions and threat model"): the
 number of StatefulSet instances (scale subresource), the instances'
-DaemonSet, eviction during a rollout. It reads no Secrets or ConfigMaps and
-creates no pods. The operator binds the controller of every Egress to this
+DaemonSet, eviction during a rollout, its own configuration (ConfigMaps
+list/watch: the controller watches the one it mounts, by name, so that a
+change of the object applies within seconds; the name depends on the Egress,
+so resourceNames is impossible, and a controller token can already mount any
+ConfigMap of the namespace into a DaemonSet it creates). It reads no Secrets
+and creates no pods. The operator binds the controller of every Egress to this
 role with a RoleBinding in the object's namespace (watch.mode all: a
 ClusterRole; own/list: a Role in each namespace).
 */}}
@@ -244,6 +248,9 @@ ClusterRole; own/list: a Role in each namespace).
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, watch]
 {{- end }}
 {{- if $all }}
 ---

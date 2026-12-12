@@ -1,0 +1,116 @@
+package operator
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+)
+
+// refused is a controller report while the agent does not admit the
+// cluster's address (upstreams[].agent.refused: source).
+const refused = `{"verdict":"critical","reason":"vpn-1: the bannin agent does not admit the address",
+ "issues":[{"severity":"critical","kind":"agent_source_not_admitted","text":"vpn-1: the bannin agent does not admit the address"},
+           {"severity":"critical","kind":"no_healthy_tunnels","text":"no healthy tunnel on any instance"}],
+ "summary":{"instances_expected":1,"instances_visible":1,"instances_ready":0},
+ "upstreams":[{"name":"vpn-1","state":"down","agent":{"reachable":false,"refused":"source"}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":0,"client_key_fingerprint":"sha256:abc"},
+ "scaling":{"mode":"fixed","requested":1}}`
+
+// registered: the agent admits the cluster, the tunnels are coming up.
+const registered = `{"verdict":"critical","reason":"no healthy tunnel on any instance",
+ "issues":[{"severity":"critical","kind":"no_healthy_tunnels","text":"no healthy tunnel on any instance"}],
+ "summary":{"instances_expected":1,"instances_visible":1,"instances_ready":0},
+ "upstreams":[{"name":"vpn-1","state":"down","agent":{"reachable":true}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":1,"client_key_fingerprint":"sha256:abc"},
+ "scaling":{"mode":"fixed","requested":1}}`
+
+// healthy: everything is up.
+const healthy = `{"verdict":"ok","reason":"1 of 1 instances ready","issues":[],
+ "summary":{"instances_expected":1,"instances_visible":1,"instances_ready":1},
+ "upstreams":[{"name":"vpn-1","state":"healthy","healthy_instances":1,"total_instances":1,"agent":{"reachable":true}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":1,"client_key_fingerprint":"sha256:abc"},
+ "scaling":{"mode":"fixed","requested":1}}`
+
+// A first installation: the controller Service does not resolve yet, the
+// controller starts, the agents are not asked yet, the cluster is not
+// admitted, it is registered and the tunnels come up, all healthy. The
+// events tell only the registration state and then AllHealthy; the status
+// tells every step. status.peers.unregistered names the server while it
+// refuses and is empty once nothing is missing; registerCommand stays for
+// a server added later.
+func TestFirstInstallEventsTellRegistrationThenHealthy(t *testing.T) {
+	e := newStartEnv(t)
+	steps := []struct{ report, reason string }{
+		{"", ReasonControllerUnreachable},
+		{startNoAnswer, "NoAnswerYet"},
+		{notAskedYet, "AgentNotAskedYet"},
+		{refused, "AgentSourceNotAdmitted"},
+		{registered, "NoHealthyTunnels"},
+		{healthy, ReasonAllHealthy},
+	}
+	var st *v1.EgressStatus
+	for _, s := range steps {
+		e.add(10 * time.Second)
+		st = e.step(s.report)
+		if c := condition(st, v1.CondReady); c == nil || c.Reason != s.reason {
+			t.Fatalf("Ready: %+v, want reason %s", c, s.reason)
+		}
+		switch s.reason {
+		case "AgentSourceNotAdmitted":
+			if !slices.Equal(st.Peers.Unregistered, []string{"vpn-1"}) || st.FirstReadyTime != "" {
+				t.Fatalf("refused: unregistered %v, firstReadyTime %q", st.Peers.Unregistered, st.FirstReadyTime)
+			}
+		case ReasonAllHealthy:
+			if len(st.Peers.Unregistered) != 0 || !strings.HasPrefix(st.Peers.RegisterCommand, "bannin client add ") || st.FirstReadyTime == "" {
+				t.Fatalf("healthy: unregistered %v, registerCommand %q, firstReadyTime %q",
+					st.Peers.Unregistered, st.Peers.RegisterCommand, st.FirstReadyTime)
+			}
+		}
+	}
+	if got, want := e.events(), []string{"Warning/AgentSourceNotAdmitted", "Normal/AllHealthy"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	// Once ready, the same states are news again.
+	e.add(10 * time.Second)
+	e.step(registered)
+	if ev := e.events(); ev[len(ev)-1] != "Warning/NoHealthyTunnels" {
+		t.Fatalf("after the first ready: %v", ev)
+	}
+	first := st.FirstReadyTime
+	e.add(10 * time.Second)
+	if st = e.step(healthy); st.FirstReadyTime != first {
+		t.Fatalf("firstReadyTime moved: %q, was %q", st.FirstReadyTime, first)
+	}
+}
+
+// A start that does not finish is not hidden: a start reason that lasts
+// startQuietFor is written once, also when the status no longer changes;
+// from then on the events are as usual.
+func TestStartEventsHeldNotForever(t *testing.T) {
+	e := newStartEnv(t)
+	e.step("")
+	e.add(10 * time.Second)
+	e.step(registered)
+	e.add(startQuietFor - 20*time.Second)
+	e.step(registered)
+	if ev := e.events(); len(ev) != 0 {
+		t.Fatalf("events within the start: %v", ev)
+	}
+	e.add(20 * time.Second)
+	e.step(registered)
+	e.add(5 * time.Second)
+	e.step(registered)
+	if got, want := e.events(), []string{"Warning/NoHealthyTunnels"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+	e.add(5 * time.Second)
+	e.step(startCritical) // another reason, still never ready: written as usual
+	e.add(5 * time.Second)
+	e.step(healthy)
+	if got := e.events(); !slices.Equal(got, []string{"Warning/NoHealthyTunnels", "Warning/NoInstancesReachable", "Normal/AllHealthy"}) {
+		t.Fatalf("after the start: %v", got)
+	}
+}

@@ -244,9 +244,13 @@ run on the VPN server as root.
 2. **Agent key:**
    ```sh
    bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
-     -name vpn1 -host vpn1.example.com          # prints sha256:… — the agent fingerprint
-   # key: /etc/bannin/tls/agent.key (secret, root:bannin 0640: readable by the service), …
+     -name vpn1 -host vpn1.example.com
+   # key: /etc/bannin/tls/agent.key (secret, root:bannin 0640: readable by the service), …   (standard error)
+   # sha256:…                                                                                 (standard output: the agent fingerprint)
    ```
+   Standard output carries the fingerprint and nothing else, so
+   `PIN=$(bannin keygen …)` captures it; the explanation goes to standard
+   error and comes first, so on a terminal the fingerprint is the last line.
    Run as root on a server where `install.sh` created the `bannin` account,
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client
@@ -258,7 +262,7 @@ run on the VPN server as root.
    ```sh
    NAME=vpn1 HOST=vpn1.example.com
    install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
-   sed -i -e "s/^  name: vpn1 /  name: $NAME /" -e "s/^  endpoint: vpn1\.example\.com /  endpoint: '$HOST' /" /etc/bannin/config.yaml
+   sed -i -e "s/^  name: vpn1$/  name: $NAME/" -e "s/^  endpoint: vpn1\.example\.com$/  endpoint: '$HOST'/" /etc/bannin/config.yaml
    grep -E '^  (name|endpoint):' /etc/bannin/config.yaml   # your two values
    ```
    Use `install`, not `cp`. The service runs as `bannin` and must be able to
@@ -299,8 +303,10 @@ run on the VPN server as root.
            url: "https://vpn1.example.com:7443" # server.endpoint and the port of listen.api
            pins: ["sha256:…"]                   # the agent fingerprint (step 2)
    ```
-   Copy the lines as they are: they are indented to replace the entry under
-   `servers:` of the example object. `bannin egress -json` prints the same
+   Copy the lines as they are and do not re-indent them: they already start
+   with the four spaces an entry under `servers:` needs (the block above
+   looks indented further only because it sits inside this list), so they
+   replace the entry of the example object or follow `servers:` as printed. `bannin egress -json` prints the same
    as JSON. If the container is not running, the command says so and how to
    start it.
 5. **First run, read-only:**

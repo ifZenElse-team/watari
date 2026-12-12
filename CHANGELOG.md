@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+## v1.8.0-rc.13 — 2026-12-12
+
+### Changed
+
+- **A change of the Egress object reaches the controller within seconds**,
+  not a minute or more later: the controller watches its own ConfigMap
+  through the Kubernetes API (named by the new `WATARI_CONFIGMAP`, which
+  the operator renders) instead of waiting for the kubelet to refresh the
+  mounted file (60–80 s were measured for `spec.copies.count` and for the
+  promote annotation). The file stays the start-up source and the fallback
+  while the API is unreachable; the same parsing and "a refused
+  configuration keeps the previous one" rules apply, nothing is applied
+  twice, and a lagging file never steps the configuration back. Both
+  controller replicas watch on their own. The controller role of the chart
+  gets `configmaps` list/watch (its namespace only; no `resourceNames`
+  possible, as the name depends on the Egress), the file-based
+  `deploy/k8s/controller.yaml` the same restricted to its ConfigMap's name.
+  The instances have no API access by design: their settings still arrive
+  with the kubelet's refresh (up to about 90 s); `docs/operator.md` ("How
+  soon a change of the object applies") lists which change takes how long.
+  `hack/e2e-k3d.sh` now changes the count 2 → 3 → 2 and requires the new
+  count within 20 s and a promotion acted on within 20 s.
+- **A first installation writes only the events that matter: the
+  registration state, then `AllHealthy`.** Until an object has been ready
+  once (new `status.firstReadyTime`), a `Ready` reason of an object coming
+  up — `ControllerUnreachable` (the controller Service was created a moment
+  ago: "no such host"), `ControllerStarting`, `NoAnswerYet`,
+  `AgentNotAskedYet`, `NoHealthyTunnels` between the registration and the
+  first healthy tunnel, and the like — writes an event only if it lasts 3
+  minutes (then once, also when the status no longer changes). The status
+  and the conditions still show every step.
+- **`status.peers.unregistered`** lists the servers whose agent answers but
+  does not let the cluster in yet; empty when nothing is missing.
+  `status.peers.registerCommand` stays (it is also the command for a server
+  added later); `status.message` names it only while a server refuses.
+
+### Added
+
+- **A walk-through of the web UI** in `docs/operator.md` ("Web UI", pointer
+  from the README): the Secret with the password or its bcrypt hash
+  (`watari controller ui-password`, also run in the controller pod; a
+  trailing newline is ignored), `spec.ui`, `kubectl port-forward
+  svc/<name>-controller-ui 8080`, `trustedProxies`/`secureCookies` behind an
+  Ingress or Gateway, the two replicas and signing out. The reference no
+  longer says a logout stays on one replica (it is passed to the others),
+  and the CRD names the UI Service correctly
+  (`<name>-controller-ui`).
+
+### Fixed
+
+- **"Planned changes → Recent" no longer comes out empty after a completed
+  change.** On a follower the list was the leader's alone, so a change the
+  leader had not seen (it restarted or took over after it) was hidden
+  behind its empty list; now the follower completes it with what it saw
+  itself (the same change from both is listed once). A new instance that
+  is already ready the first time the controller sees it (it started
+  between two computations) now completes the scale-up with its
+  "started and ready" line instead of none. The texts say that the list is
+  kept in the memory of the controller replicas (it starts empty after they
+  restart) and that on a follower it comes from the leader and this
+  replica; `docs/reference.md` says what counts: one line per instance.
+- **The negative NetworkPolicy checks of `hack/e2e-k3d.sh` can no longer
+  pass vacuously.** A brand-new pod is refused or dropped for about its
+  first second anyway, so a single refused request proved nothing. Each
+  check now first reaches a target the pod is allowed to reach (the API
+  server for the probe pod in the operator namespace, the proxy for the
+  client pod), then tries the controller port five times over about ten
+  seconds, and every attempt must fail; a pod that never reaches its
+  allowed target fails the run as inconclusive.
+- **Quick start wording from a run on a real server.** The root README
+  says to append the lines of `bannin egress` as they are, without
+  re-indenting them (the example looks indented further only because it is
+  inside a list). The agent's example config has no trailing comment on
+  `server.name` and `server.endpoint`, so after the quick start's `sed`
+  lines nothing is shifted. `bannin keygen` prints its explanation (standard
+  error) before the fingerprint (standard output, unchanged), and the agent
+  README says which stream carries what.
+
 ## v1.8.0-rc.12 — 2026-12-12
 
 ### Changed

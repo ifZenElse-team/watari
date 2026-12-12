@@ -934,7 +934,7 @@ spec:
                         - never
                       default: auto
                     service:
-                      description: Service of the UI (<name>-ui).
+                      description: Service of the UI (<name>-controller-ui, port 8080).
                       type: object
                       properties:
                         type:
@@ -1157,8 +1157,13 @@ spec:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
                     registerCommand:
-                      description: 'The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it).'
+                      description: 'The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
                       type: string
+                    unregistered:
+                      description: 'Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.'
+                      type: array
+                      items:
+                        type: string
                     serversReachable:
                       description: Agents reachable.
                       type: integer
@@ -1184,6 +1189,9 @@ spec:
                     pollError:
                       description: Error receiving the state.
                       type: string
+                firstReadyTime:
+                  description: 'When the object was first ready (verdict ok), RFC 3339; empty: never yet. Until then the start of the object (the controller starting, instances and tunnels coming up) writes no events of its own.'
+                  type: string
                 conditions:
                   description: 'Conditions: Reconciled, Ready, Progressing, Degraded.'
                   type: array
@@ -1366,6 +1374,9 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [list, watch]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1

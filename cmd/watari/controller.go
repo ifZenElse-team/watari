@@ -64,7 +64,10 @@ func runController(args []string, global string, stdin *os.File, stdout, stderr 
 	c.lang = commandLang(langFlag, *cfgPath, true)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	if err := runControllerWithUI(ctx, controller.Options{ConfigPath: *cfgPath, Version: app.Version, Lang: explicit}); err != nil {
+	// WATARI_CONFIGMAP: the ConfigMap the file is mounted from (the operator
+	// sets it), watched through the API so that a change applies at once.
+	o := controller.Options{ConfigPath: *cfgPath, Version: app.Version, Lang: explicit, ConfigMap: os.Getenv("WATARI_CONFIGMAP")}
+	if err := runControllerWithUI(ctx, o); err != nil {
 		_, _ = io.WriteString(stderr, "watari controller: "+c.text(err)+"\n")
 		return 1
 	}

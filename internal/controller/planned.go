@@ -126,6 +126,31 @@ func localizeEvents(es []PlannedEvent, l i18n.Lang) []PlannedEvent {
 	return out
 }
 
+// sameEventWindow: two replicas record the same completed change a poll or
+// two apart; events of the same kind and instance closer than this are one.
+const sameEventWindow = 2 * time.Minute
+
+// mergeEvents returns the events of lead completed with those of own that
+// lead does not have (same kind and instance within sameEventWindow), newest
+// first, at most maxPlannedEvents. A new slice, never nil.
+func mergeEvents(lead, own []PlannedEvent) []PlannedEvent {
+	out := slices.Clone(lead)
+	for _, e := range own {
+		dup := slices.ContainsFunc(lead, func(x PlannedEvent) bool {
+			d := x.At.Sub(e.At)
+			return x.Kind == e.Kind && x.Instance == e.Instance && d < sameEventWindow && d > -sameEventWindow
+		})
+		if !dup {
+			out = append(out, e)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b PlannedEvent) int { return b.At.Compare(a.At) })
+	if len(out) > maxPlannedEvents {
+		out = out[:maxPlannedEvents]
+	}
+	return nonNilEvents(out)
+}
+
 // Kinds of completed changes.
 const (
 	EventInstanceStopped = "instance_stopped"
@@ -682,8 +707,16 @@ func (t *plannedTracker) update(in scaleInput, p scalePlan, actions []ScalingAct
 			} else if was && !now.After(prev.deadline) && !in.health.judge(name, pod, now).ok {
 				r, ok = prev, true // once ready and healthy the transition is over: a failure is no longer covered
 			} else if !was && scaledUp {
+				// Already ready the first time it is seen (it started between
+				// two computations): the scale-up completed all the same.
 				r, ok = upRec(i18n.M("planned.phase.checking")), true
 				r.podReady = true
+				since := r.since // when the new count was seen; the change itself may be older
+				if a := actionFor(actions, ScaleUp, i); a != nil && a.At.Before(since) {
+					since = a.At
+				}
+				t.addEvent(PlannedEvent{At: now.UTC(), Kind: EventInstanceStarted, Instance: name, Initiator: r.initiator},
+					i18n.M("planned.event.started", "instance", name, "from", r.from, "to", r.to, "cause", r.causeText(), "took", i18n.Age(now.Sub(since))))
 			}
 		default: // starting, not ready yet
 			created := now
@@ -929,7 +962,12 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 	pi.StartGraceSeconds, pi.StopGraceSeconds, pi.RecentKeepSeconds = secp(ps.startGrace), secp(ps.stopGrace), secp(ps.keep)
 	pi.Recent = localizeEvents(ps.events, l)
 	if src := in.leadSource(); src == SourceLeader {
-		pi.Recent, pi.RecentSource = localizeEvents(in.lead.state.Scaling.Recent, l), SourceLeader
+		// The leader's list first (only it removes slots), completed with
+		// what this replica saw itself: a leader that started or took over
+		// after a change has not seen it, and the follower's own record must
+		// not be hidden behind its empty list.
+		pi.Recent = mergeEvents(localizeEvents(in.lead.state.Scaling.Recent, l), pi.Recent)
+		pi.RecentSource = SourceLeader
 	} else if src == SourceUnknown {
 		pi.RecentSource = SourceSelf // the leader did not answer — our own (without slot removal)
 	}

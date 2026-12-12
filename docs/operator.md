@@ -11,7 +11,7 @@ no Ingress, no Redis, no Telegram — all of these are optional integrations.
 
 Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
 [Layout and watch modes](#layout-and-watch-modes) ·
-[Egress reference](#egress-reference) · [Helm chart](#helm-chart)
+[Egress reference](#egress-reference) · [Web UI](#web-ui) · [Helm chart](#helm-chart)
 ([Signatures and mirrors](#verifying-signatures-air-gapped-install) · [Upgrade](#upgrade) ·
 [Uninstall](#uninstall) · [GitOps](#gitops)) ·
 [Permissions and threat model](#permissions-and-threat-model) · [Operations](#operations) ·
@@ -50,8 +50,9 @@ Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
   controller`, `docs/reference.md`): polling instances, instance count and
   fixed/daemonset mode, rollout with a canary and gates, managed connections
   at bannin agents, verdict, `/status`, `/check`, web UI. The operator writes
-  its configuration into a ConfigMap, and the controller reloads it on the
-  fly. Each object gets its own controller (its own pods): objects are
+  its configuration into a ConfigMap, and the controller applies a change
+  within seconds (it watches that ConfigMap through the API; see "How soon
+  a change of the object applies" in [Operations](#operations)). Each object gets its own controller (its own pods): objects are
   independent, and a failure of one does not affect the others.
 - **Instances** — proxies with in-process AmneziaWG tunnels (no tun, no
   privileges, no root); see `docs/reference.md`.
@@ -295,7 +296,7 @@ API server (CRD schema) and by the operator, identically.
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (the controller alert, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | language of the instances' Telegram notifications and the controller alert; written to `notify.telegram.language` and `alert.language` |
 | `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS to Redis and Sentinel (the block present means on): `caSecretRef` (PEM of the CA; empty — the system roots), `serverName`, `insecureSkipVerify` (`false`). Without `tls` the password and the notification texts cross the cluster network in the clear |
-| `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash |
+| `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash. Walk-through: [Web UI](#web-ui) |
 | `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | created, object name, `12h` | |
 | `ui.trustedProxies` | — | addresses or networks of the Ingress/Gateway pods whose `X-Forwarded-For`/`-Proto`/`-Host` are trusted. **Set it whenever the UI is published through a TLS-terminating Ingress or Gateway** (chart values `uiIngress`, `uiHTTPRoute`): without it the session cookie has no `Secure` attribute and the login attempt limit counts all clients as the proxy's one address (four wrong passwords lock everyone out). The controller logs a warning naming the proxy address at the first such login |
 | `ui.secureCookies` | `auto` | `Secure` on the UI cookies: `auto` — when the request is HTTPS according to a trusted proxy; `always` — on every request (a gateway whose addresses are not known in advance; a login over plain `http://localhost`, as with `kubectl port-forward`, then works in Chrome and Firefox but not in Safari); `never` |
@@ -329,7 +330,9 @@ applied.
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
-| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it) |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
+| `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
+| `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
 | `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
@@ -339,7 +342,16 @@ out of the requested number: with `spec.copies.count: 4` and three nodes
 that can take an instance it shows `ok` and `3/4` (the egress works, one
 instance has no node; the reason is in the `CapacityLimited` condition). Events (`kubectl describe
 egress`): changes of the `Ready`/`Reconciled`/`CapacityLimited` reason, created Secrets,
-slot release on deletion;
+slot release on deletion. The start of a new object is not news: until it
+has been ready once (`firstReadyTime`), a `Ready` reason of an object coming
+up — `ControllerUnreachable` / `ControllerStarting` (the controller Service
+was created a moment ago, the controller has just started), `NoAnswerYet`,
+`AgentNotAskedYet`, `NoHealthyTunnels` and the like while the instances and
+their tunnels come up (also right after the registration at an agent) —
+writes an event only if it lasts 3 minutes. So a first installation shows
+the registration state (`NotRegisteredAtAgent`, `AgentSourceNotAdmitted`,
+`AgentUnreachable`) and then `AllHealthy`; the status and the conditions
+still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 
@@ -561,6 +573,91 @@ count against the limits meanwhile. To free them at once, on the VPN server:
 clusters, then its file. For a client written in the main config: remove it
 from `clients`, then `bannin delete -cluster <value> -yes`
 (`bannin list -cluster <value>` shows what is there).
+
+### Web UI
+
+The controller can serve a read-only page: the verdict, instances,
+tunnels, rollout, planned changes and the effective configuration without
+secrets, updated live. It changes nothing (the only actions are signing in
+and out). Off by default; four steps for the object `watari` in the
+namespace `watari` of the quick start:
+
+1. **A Secret with the password.** One password, no user names. Either the
+   password itself (at least 12 characters):
+
+   ```sh
+   kubectl -n watari create secret generic watari-ui --from-literal=password='a long passphrase here'
+   ```
+
+   or, better, its bcrypt hash, so the Secret never holds the password.
+   `watari controller ui-password` asks for it twice without echo and
+   prints the hash; run it in a running controller pod (the operator's
+   image has the command) or from the image:
+
+   ```sh
+   kubectl -n watari exec -it deploy/watari-controller -- /watari controller ui-password
+   # or: docker run --rm -it ghcr.io/ifzenelse-team/watari:v<version> controller ui-password
+   kubectl -n watari create secret generic watari-ui --from-literal=password='<the printed $2a$… hash>'
+   ```
+
+   The single quotes keep the shell away from the `$` of the hash. The
+   controller reads the first line of the value: a trailing newline (a
+   Secret made with `--from-file` from a file ending in one) is ignored. A
+   first line that is a bcrypt hash is a hash, anything else is the
+   password.
+
+2. **Turn it on** in the object:
+
+   ```yaml
+   spec:
+     ui:
+       enabled: true
+       passwordSecretRef: {name: watari-ui, key: password}
+   ```
+
+   The operator adds the UI port (8080) to the controller pods, creates the
+   Service `watari-controller-ui` (`<name>-controller-ui`, port 8080) and
+   the Secret `watari-controller-ui-session` with the session signing key
+   (unless `ui.sessionSecretRef` names one of yours), and opens the port in
+   the controller NetworkPolicy. A new password in the Secret reaches the
+   pods within about a minute (the kubelet refreshes the mounted file) and
+   signs everybody out.
+
+3. **Open it**:
+
+   ```sh
+   kubectl -n watari port-forward svc/watari-controller-ui 8080
+   ```
+
+   and go to <http://localhost:8080>. Over plain HTTP on localhost the
+   default `ui.secureCookies: auto` works in every browser.
+
+4. **Behind an Ingress or a Gateway** (the chart values `uiIngress`,
+   `uiHTTPRoute`; the UI itself speaks only HTTP, so expose it only with
+   TLS): set `ui.trustedProxies` to the addresses or networks of the
+   Ingress controller or Gateway pods. The UI then trusts their
+   `X-Forwarded-For`/`-Proto`/`-Host`: the session cookie gets `Secure`
+   (the request was HTTPS), and the login attempt limit counts every client
+   by its own address instead of all of them as the proxy's one (four wrong
+   passwords would lock everyone out). Where the proxy addresses are not
+   known in advance, `ui.secureCookies: always` sets `Secure` regardless
+   (a login over plain `http://localhost` then fails in Safari).
+
+**Two replicas.** The controller runs two replicas behind the Service, and
+a request may land on either. A session is a signed cookie both accept, so
+a login holds on both; the header names the replica that answered and
+whether it is the leader (the follower shows what only the leader knows, such as
+recent planned changes and the alert, from the leader). **Sign out** with
+the button in the header: it ends the session in the browser and on both
+replicas; a cookie copied before that is still accepted by a replica that
+was unreachable at the time until `ui.sessionTTL` (12 h by default), so on
+suspected theft change the password or delete the session Secret (the
+operator creates a new key, which ends every session).
+
+`ui.title` (the object name by default), `ui.sessionTTL` and `ui.service`
+(type, labels, annotations) are in the [spec](#spec) table; the full
+description — login limits, cookies, headers, languages — is in
+[reference.md](reference.md#web-ui).
 
 ## Helm chart
 
@@ -1018,14 +1115,22 @@ RoleBinding to the controller role `<release>-operator-controller`
 controller acts only in its own namespace even though the role is a
 ClusterRole: `statefulsets` list/watch, `statefulsets/scale` get/update,
 `daemonsets` list/watch/create/update/delete, `pods` list/watch,
-`pods/eviction` create — the same as in a file-based installation
-(`docs/reference.md`, "Controller permissions"), without `resourceNames`
-(names depend on the Egress name). With `controllerNodeAccess`: `nodes`
+`pods/eviction` create, `configmaps` list/watch — the same as in a
+file-based installation (`docs/reference.md`, "Controller permissions"),
+without `resourceNames` (names depend on the Egress name). The controller
+uses `configmaps` only for its own configuration: it watches the ConfigMap
+it mounts (named in `WATARI_CONFIGMAP`, by `fieldSelector`) so that a change
+of the object applies within seconds rather than when the kubelet refreshes
+the file. Without `resourceNames` the right covers every ConfigMap of the
+namespace; that adds nothing a controller token could not already get, as
+it may create a DaemonSet there that mounts any ConfigMap (and is narrower
+than that: no Secrets, no writes). With `controllerNodeAccess`: `nodes`
 list/watch through the node-reader ClusterRoleBinding. A join token
 (`agent.joinTokenSecretRef`) is a file mounted by the kubelet, like the other
-secrets of the controller. No Secrets,
-ConfigMaps, exec or pod creation (checked with `kubectl auth can-i` in the
-end-to-end run: `update daemonsets` in another namespace — no).
+secrets of the controller. No Secrets, no ConfigMap writes, exec or pod
+creation (checked with `kubectl auth can-i` in the end-to-end run: `update
+daemonsets` in another namespace — no; `watch configmaps` in its own
+namespace — yes, in another — no).
 
 ### Who may create and change Egress objects
 
@@ -1095,7 +1200,8 @@ default pods of an Egress pass that level.
   choice when one namespace is enough.
 - **Controller token.** Creating a DaemonSet with an arbitrary template in
   its own namespace (a pod on every node), evicting pods, changing the
-  instance count there; reading the node list.
+  instance count there; reading the node list and the ConfigMaps of its
+  namespace.
 - **Service ports without authentication.** Port 9090 of the instance
   (`/status`, `/metrics`, `PUT /v1/tunnels/{upstream}`) and of the controller
   (`/status`, `/v1/replica`) are closed by the NetworkPolicy the operator
@@ -1251,6 +1357,27 @@ managed by the controller (`scale`): the operator does not apply the
 manager). The instance PDB has `minAvailable` = instances − 1 (recomputed
 from the controller state; while the controller is unreachable or has just
 started, the last number it told is kept).
+
+**How soon a change of the object applies.** The operator writes a change
+of `spec` (or of the promote annotation) into the ConfigMaps at once; who
+reads it, and how, decides when it is acted on:
+
+| Change | Read by | Applied |
+|---|---|---|
+| `copies` (count, mode, min, grace periods), `rollout` and the promote annotation, `peers` and `servers[].agent`, `controller.degradeOn`, `notifications.telegram` alert settings, `logLevel`/`language` of the controller | the controller, through the API (it watches its own ConfigMap) | within seconds (in the end-to-end run: the new instance count within 20 s of the edit, a promotion acted on within 20 s); then the object status follows within 2 s |
+| `tunnels`, `health`, `exitDetection`, `proxy` limits and lists (`maxConnections`, timeouts, `allowedClients`, `connectPorts`, `allowedDestinations`, `selection`), server `endpoint`/`title`/location, a new or removed server for the instances, `notifications` of the instances, `logLevel`/`language` of the instances | the instances, from the mounted file | when the kubelet refreshes the file: typically within a minute, up to about 90 s (its sync period plus jitter; 60–80 s were measured), then within the instance's 5 s re-read. No restart |
+| anything in the pod template (`image`, resources, ports, placement, security context, `terminationGracePeriodSeconds`) | new pods | through a rollout (canary, promotion gate) — see above |
+| `notifications.queue` (the instances' Redis) | the instances, from the mounted file | read like the row above, but used only after an instance restarts (its `/status` says `restart_needed`) |
+| the content of a Secret (UI password, join token, bot token) | a file mounted by the kubelet | within about a minute (the same refresh as for a ConfigMap) |
+
+The instances have no access to the Kubernetes API by design, so their
+settings cannot take the fast path: the controller could tell them "your
+configuration changed", but they would still read the same stale file, and
+delivering the configuration itself over their service port would open an
+unauthenticated write path. So a change for the instances takes up to
+about a minute and a half. The controller keeps the mounted file as the
+start-up source and as the fallback while the API is unreachable (then its
+own changes take as long as the instances').
 
 **Node maintenance** works as described in `docs/reference.md` ("Planned
 operations"): cordon/drain do not make the verdict degraded within the time

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,10 @@ type engineReport struct {
 		} `json:"exit"`
 		Agent *struct {
 			Reachable bool `json:"reachable"`
-			Join      *struct {
+			// Refused: the agent answers but does not let this cluster in
+			// (key | source); "" otherwise.
+			Refused string `json:"refused"`
+			Join    *struct {
 				State string `json:"state"`
 				Error string `json:"error"`
 			} `json:"join"`
@@ -170,6 +174,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	if in.prev != nil {
 		prevConds = in.prev.Conditions
 		st.Controller.LastPollTime = in.prev.Controller.LastPollTime
+		st.FirstReadyTime = in.prev.FirstReadyTime
 	}
 	conds := prevConds
 	set := func(typ, status, reason string, m i18n.Message) {
@@ -266,6 +271,11 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		if r.Accounts.ClientKeyFingerprint != "" {
 			st.Peers.ClientKeyFingerprint = r.Accounts.ClientKeyFingerprint
 		}
+		for _, u := range r.Upstreams {
+			if u.Agent != nil && u.Agent.Refused != "" {
+				st.Peers.Unregistered = append(st.Peers.Unregistered, u.Name)
+			}
+		}
 	}
 	// Ready / Degraded follow the verdict; the reason is the most important
 	// issue. Its text comes from the controller, already in the operator
@@ -287,6 +297,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 			m = i18n.M("op.all_healthy_requested", "ready", st.Copies.Ready, "desired", st.Copies.Desired, "requested", st.Copies.Requested)
 		}
 		st.Reason, st.Message = ReasonAllHealthy, m.In(in.lang)
+		if st.FirstReadyTime == "" {
+			st.FirstReadyTime = in.now.UTC().Format(time.RFC3339)
+		}
 		set(v1.CondReady, "True", ReasonAllHealthy, m)
 		set(v1.CondDegraded, "False", ReasonAllHealthy, m)
 	default:
@@ -357,6 +370,7 @@ func keepPeers(st, prev *v1.PeersStatus) {
 		return
 	}
 	st.Servers, st.ServersReachable, st.ClientKeyFingerprint = prev.Servers, prev.ServersReachable, prev.ClientKeyFingerprint
+	st.Unregistered = slices.Clone(prev.Unregistered)
 }
 
 // quietReason is the reason and the message for a controller that does not

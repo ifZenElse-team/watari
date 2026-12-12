@@ -203,6 +203,7 @@ func init() {
 		"ctlconfig.verdict.degrade_on":     "verdict.degrade_on: {value} is an unknown kind of discrepancy; allowed: {kinds}",
 		"ctlconfig.verdict.degrade_on_dup": "verdict.degrade_on: {value} is repeated",
 		"ctlconfig.reload.interval":        "reload.interval: at least 10ms",
+		"ctlconfig.configmap_ref":          "the configuration ConfigMap {ref}: expected namespace/name or name (WATARI_CONFIGMAP)",
 		"ctlconfig.replicas.port":          "replicas.port: outside 1…65535",
 
 		"ctlconfig.accounts.cluster":             "accounts.cluster: {value}; required, [a-z0-9-] up to 40 characters (part of the slot name at the agent)",

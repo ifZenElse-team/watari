@@ -234,9 +234,14 @@ English: [README.md](README.md)
 2. **Ключ агента:**
    ```sh
    bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key \
-     -name vpn1 -host vpn1.example.com          # печатает sha256:… — отпечаток агента
-   # ключ: /etc/bannin/tls/agent.key (секрет, root:bannin 0640: его читает служба), …
+     -name vpn1 -host vpn1.example.com
+   # ключ: /etc/bannin/tls/agent.key (секрет, root:bannin 0640: его читает служба), …   (стандартный поток ошибок)
+   # sha256:…                                                                            (стандартный вывод: отпечаток агента)
    ```
+   В стандартном выводе — отпечаток и ничего больше, поэтому
+   `PIN=$(bannin keygen …)` получает именно его; пояснение идёт в
+   стандартный поток ошибок и печатается первым, так что в терминале
+   отпечаток — последняя строка.
    От root на сервере, где `install.sh` создал учётную запись `bannin`,
    `keygen` отдаёт пару агента `root:bannin`, ключ получает права `0640`:
    служба его читает, больше никто. В остальных случаях и для пары клиента
@@ -248,7 +253,7 @@ English: [README.md](README.md)
    ```sh
    NAME=vpn1 HOST=vpn1.example.com
    install -o root -g bannin -m 0640 /etc/bannin/config.example.ru.yaml /etc/bannin/config.yaml
-   sed -i -e "s/^  name: vpn1 /  name: $NAME /" -e "s/^  endpoint: vpn1\.example\.com /  endpoint: '$HOST' /" /etc/bannin/config.yaml
+   sed -i -e "s/^  name: vpn1$/  name: $NAME/" -e "s/^  endpoint: vpn1\.example\.com$/  endpoint: '$HOST'/" /etc/bannin/config.yaml
    grep -E '^  (name|endpoint):' /etc/bannin/config.yaml   # ваши два значения
    ```
    Именно `install`, а не `cp`: служба работает от `bannin` и должна читать
@@ -291,8 +296,11 @@ English: [README.md](README.md)
            url: "https://vpn1.example.com:7443" # server.endpoint и порт listen.api
            pins: ["sha256:…"]                   # отпечаток агента (шаг 2)
    ```
-   Скопируйте строки как есть: отступ рассчитан на то, чтобы заменить ими
-   элемент под `servers:` в примере объекта. `bannin egress -json` печатает
+   Скопируйте строки как есть, не меняя отступ: они уже начинаются с
+   четырёх пробелов, нужных элементу под `servers:` (блок выше кажется
+   сдвинутым сильнее только потому, что стоит внутри этого списка), поэтому
+   они заменяют элемент примера объекта или идут за `servers:` как
+   напечатаны. `bannin egress -json` печатает
    то же в JSON. Если контейнер не запущен, команда так и скажет и подскажет,
    как его запустить.
 5. **Первый запуск — только чтение:**

@@ -64,8 +64,11 @@ The whole path from nothing to a working proxy. What it assumes:
    ```
 
 3. **The object**, in the namespace where the egress should live: the lines
-   below, followed by the lines `bannin egress` prints on the server (they
-   are the server's entry of `spec.servers`, indented to fit):
+   below, followed by the lines `bannin egress` prints on the server (the
+   server's entry of `spec.servers`). Append those lines as they are and do
+   not re-indent them: they already start with the four spaces the file
+   needs under `servers:` (the example below looks indented further only
+   because it sits inside this list):
 
    ```sh
    kubectl create namespace watari
@@ -181,6 +184,9 @@ The whole path from nothing to a working proxy. What it assumes:
    (the ready command is in `status.rollout.hint`; `spec.rollout.promote:
    auto` removes the wait).
 
+A read-only web page of the egress (verdict, instances, tunnels, rollout)
+is one Secret and two lines of `spec.ui` away: [Web UI](docs/operator.md#web-ui).
+
 To remove everything, delete the objects before the operator: `kubectl
 delete egress --all -A --wait`, then `helm uninstall watari -n watari-system`
 ([Uninstall](docs/operator.md#uninstall)).
@@ -202,7 +208,7 @@ Details: [docs/operator.md](docs/operator.md); the chart and its values:
 
 | Document | Contents |
 |---|---|
-| [docs/operator.md](docs/operator.md) | the operator: architecture, quick start, layout and watch modes, `Egress` reference, Helm chart (upgrade, uninstall, GitOps, signatures), permissions and threat model, operations, upgrades and version skew, design decisions, languages |
+| [docs/operator.md](docs/operator.md) | the operator: architecture, quick start, layout and watch modes, `Egress` reference, web UI, Helm chart (upgrade, uninstall, GitOps, signatures), permissions and threat model, operations, upgrades and version skew, design decisions, languages |
 | [docs/reference.md](docs/reference.md) | instances and the controller: configuration, managed connections, tunnel selection, `/status` and `/check`, notifications, scaling, rollout, web UI; installation without the operator (file-based) |
 | [docs/glossary.md](docs/glossary.md) | glossary: one word per concept in both languages |
 | [charts/watari/](charts/watari/README.md) | the operator chart: prerequisites, install, verifying signatures, air-gapped install, upgrade, uninstall, values |

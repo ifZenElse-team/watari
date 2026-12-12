@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -218,6 +219,13 @@ type Options struct {
 	// Lang — the language from the -lang flag or WATARI_LANG ("" — not set:
 	// "language" in the config decides).
 	Lang i18n.Lang
+	// ConfigMap — the ConfigMap the configuration file is mounted from,
+	// "namespace/name" or "name" (the namespace of scaling.kubernetes, else
+	// the ServiceAccount's); its key is the file's base name. Set: the
+	// controller also watches it through the Kubernetes API and applies a
+	// change within seconds instead of waiting for the kubelet to refresh
+	// the file (configsource.go). "" — the file only.
+	ConfigMap string
 }
 
 // Controller is a running controller.
@@ -228,10 +236,28 @@ type Controller struct {
 	now   func() time.Time
 
 	cfg        atomic.Pointer[Config]
-	cfgHash    [32]byte
 	cfgApplied atomic.Pointer[appliedCfg] // hash and time of the active configuration
+	// cfgMu serializes applying a configuration from its two sources (the
+	// mounted file and the ConfigMap through the API) and guards the fields
+	// below.
+	cfgMu      sync.Mutex
+	cfgHash    [32]byte // the content last applied or refused, from either source
+	fileHash   [32]byte // the content last read from the file
 	cfgReadErr string
-	replica    string // the name of this replica (pod)
+	// apiSeen: recent contents the API has delivered (newest last). The
+	// mounted file lags behind the API by up to a kubelet sync period, so
+	// when the API stops answering, a file content the API has already
+	// delivered is old news (or the active one) and is not applied again
+	// from the file: that would step the configuration back until the file
+	// catches up. (A content the watch never showed — two writes coalesced
+	// by a relist — cannot be told from a new one; with the API down, such
+	// a file is applied until the file catches up.)
+	apiSeen [][32]byte
+	// cfgKick wakes the poll loop after a configuration from the API was
+	// applied (intervals, an immediate poll cycle).
+	cfgKick    chan struct{}
+	cfgSrc     *configSource // nil: no ConfigMap to watch
+	replica    string        // the name of this replica (pod)
 	reloadMu   sync.Mutex
 	reloadErr  error    // why the last changed configuration was not applied; nil — applied
 	cfgUnknown []string // keys of the active configuration this version does not know (under reloadMu)
@@ -316,10 +342,12 @@ func New(o Options) (*Controller, error) {
 		now:     o.Now,
 		cfgHash: sha256.Sum256(data),
 		targets: map[string]*target{},
+		cfgKick: make(chan struct{}, 1),
 		changed: make(chan struct{}),
 
 		startupRetries: []time.Duration{time.Second, 2 * time.Second},
 	}
+	c.fileHash = c.cfgHash
 	c.cfg.Store(cfg)
 	c.cfgApplied.Store(&appliedCfg{hash: hashText(c.cfgHash), at: o.Now()})
 	c.setUnknownKeys(unknown)
@@ -337,6 +365,13 @@ func New(o Options) (*Controller, error) {
 	c.metrics = newMetrics(c)
 	c.acc.registerMetrics(c.metrics.reg)
 	c.scale.registerMetrics(c.metrics.reg)
+	if o.ConfigMap != "" {
+		src, err := newConfigSource(c, o.ConfigMap, filepath.Base(o.ConfigPath), cfg)
+		if err != nil {
+			return nil, err
+		}
+		c.cfgSrc = src
+	}
 	return c, nil
 }
 
@@ -414,6 +449,13 @@ func (c *Controller) Start() error {
 		defer close(replicasDone)
 		c.replicas.run(ctx)
 	}()
+	srcDone := make(chan struct{})
+	go func() {
+		defer close(srcDone)
+		if c.cfgSrc != nil {
+			c.cfgSrc.run(ctx)
+		}
+	}()
 	go func() {
 		defer close(c.loopDone)
 		c.loop(ctx)
@@ -421,6 +463,7 @@ func (c *Controller) Start() error {
 		<-accDone
 		<-scaleDone
 		<-replicasDone
+		<-srcDone
 	}()
 	return nil
 }
@@ -513,7 +556,8 @@ func (c *Controller) awaitingFirstAnswer() bool {
 }
 
 // loop polls at once and every poll.interval; reloads the configuration
-// every reload.interval.
+// file every reload.interval; polls at once after a configuration from the
+// API was applied.
 //
 // Right after the start the first poll may fail for every instance although
 // they are fine (the network has not admitted the new controller pod yet,
@@ -549,6 +593,8 @@ func (c *Controller) loop(ctx context.Context) {
 			c.cycle(ctx)
 		case <-reloadT.C:
 			c.reloadOnce()
+		case <-c.cfgKick:
+			c.cycle(ctx)
 		}
 		cfg = c.cfg.Load()
 		if iv := cfg.Poll.Interval.D(); iv != pollEvery {
@@ -856,8 +902,18 @@ func truncate(s string, n int) string {
 }
 
 // reloadOnce re-reads the configuration file; an invalid one is not applied.
+// While the API delivers the ConfigMap, the file is not read at all: it only
+// lags behind the API (the kubelet refreshes it a minute or more later and
+// may show a content the API has already superseded). Otherwise a content
+// of the file that the API has already delivered is not applied again (see
+// apiSeen).
 func (c *Controller) reloadOnce() {
+	if c.cfgSrc != nil && c.cfgSrc.serving() {
+		return
+	}
 	data, err := os.ReadFile(c.opt.ConfigPath)
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
 	if err != nil {
 		if err.Error() != c.cfgReadErr {
 			c.cfgReadErr = err.Error()
@@ -865,15 +921,66 @@ func (c *Controller) reloadOnce() {
 		}
 		return
 	}
+	c.cfgReadErr = ""
 	h := sha256.Sum256(data)
-	if h == c.cfgHash {
+	if h == c.fileHash {
 		return
 	}
-	c.cfgHash, c.cfgReadErr = h, ""
+	c.fileHash = h
+	if slices.Contains(c.apiSeen, h) {
+		return
+	}
+	c.applyLocked(data, h, cfgSourceFile)
+}
+
+// Where an applied configuration came from (the log field "source").
+const (
+	cfgSourceFile = "file"
+	cfgSourceAPI  = "api"
+)
+
+// apiSeenMax is how many recent contents from the API are remembered.
+const apiSeenMax = 16
+
+// applyFromAPI applies the configuration the API has delivered (the content
+// of the ConfigMap key). The same rules as for the file: an unchanged
+// content is not parsed again, an invalid one is refused and the previous
+// configuration stays in effect.
+func (c *Controller) applyFromAPI(data []byte) {
+	h := sha256.Sum256(data)
+	c.cfgMu.Lock()
+	if i := slices.Index(c.apiSeen, h); i >= 0 {
+		c.apiSeen = slices.Delete(c.apiSeen, i, i+1)
+	}
+	c.apiSeen = append(c.apiSeen, h)
+	if len(c.apiSeen) > apiSeenMax {
+		c.apiSeen = slices.Delete(c.apiSeen, 0, len(c.apiSeen)-apiSeenMax)
+	}
+	applied := c.applyLocked(data, h, cfgSourceAPI)
+	c.cfgMu.Unlock()
+	if applied {
+		// Act on it now rather than at the next tick of every loop.
+		select {
+		case c.cfgKick <- struct{}{}:
+		default:
+		}
+		c.scale.poke()
+		c.acc.poke()
+	}
+}
+
+// applyLocked parses and applies a configuration whose content differs from
+// the last one applied or refused (under cfgMu). It reports whether the
+// active configuration was replaced.
+func (c *Controller) applyLocked(data []byte, h [32]byte, source string) bool {
+	if h == c.cfgHash {
+		return false
+	}
+	c.cfgHash = h
 	next, unknown, err := ParseConfigTolerant(data)
 	if err != nil {
 		c.recordReload(err)
-		return
+		return false
 	}
 	c.setUnknownKeys(unknown)
 	cur := c.cfg.Load()
@@ -887,7 +994,9 @@ func (c *Controller) reloadOnce() {
 	c.cfgApplied.Store(&appliedCfg{hash: hashText(h), at: c.now()})
 	c.level.Set(parseLevel(next.LogLevel))
 	c.recordReload(nil)
-	c.log.Info("configuration applied", "expected_instances", next.ExpectedInstances, "discovery", discoveryMode(next), "scaling", scalingMode(next))
+	c.log.Info("configuration applied", "source", source, "hash", hashText(h), "expected_instances", next.ExpectedInstances,
+		"discovery", discoveryMode(next), "scaling", scalingMode(next))
+	return true
 }
 
 // setUnknownKeys remembers the keys of the active configuration that this

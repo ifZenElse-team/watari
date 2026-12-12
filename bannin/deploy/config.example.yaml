@@ -13,8 +13,12 @@
 # keeps working; the error is in the log).
 
 server:
-  name: vpn1                                    # server name in API responses and the log (required)
-  endpoint: vpn1.example.com                    # address for replicas (host[:port]); no port — the interface ListenPort
+  # name: the server name in API responses and the log (required);
+  # endpoint: the address for replicas (host[:port]; no port — the interface
+  # ListenPort). Both lines carry no comment of their own, so the quick
+  # start's sed lines replace them without shifting anything.
+  name: vpn1
+  endpoint: vpn1.example.com
   dns: [1.1.1.1, 1.0.0.1]                       # DNS for the replica config
   mtu: 0                                        # 0 — from the interface config (if set there), otherwise omitted
   client_allowed_ips: "0.0.0.0/0, ::/0"         # AllowedIPs for the replica config
