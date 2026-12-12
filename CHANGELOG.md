@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.12 — 2026-12-12
+
 ### Changed
 
 - **Before the cluster is registered at a bannin agent, the Egress object
