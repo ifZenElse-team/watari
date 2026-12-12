@@ -26,6 +26,8 @@ type EgressStatus struct {
 	Peers *PeersStatus `json:"peers,omitempty"`
 	// Controller.
 	Controller ControllerStatus `json:"controller,omitempty"`
+	// When the object was first ready (verdict ok), RFC 3339; empty: never yet. Until then the start of the object (the controller starting, instances and tunnels coming up) writes no events of its own.
+	FirstReadyTime string `json:"firstReadyTime,omitempty"`
 	// Conditions: Reconciled, Ready, Progressing, Degraded.
 	Conditions []Condition `json:"conditions,omitempty" egress:"listMapKey=type"`
 }
@@ -92,8 +94,10 @@ type PeersStatus struct {
 	ClientSecretName string `json:"clientSecretName,omitempty"`
 	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
 	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
-	// The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it).
+	// The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
 	RegisterCommand string `json:"registerCommand,omitempty"`
+	// Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.
+	Unregistered []string `json:"unregistered,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.

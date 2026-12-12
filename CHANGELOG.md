@@ -22,6 +22,19 @@
   soon a change of the object applies") lists which change takes how long.
   `hack/e2e-k3d.sh` now changes the count 2 → 3 → 2 and requires the new
   count within 20 s and a promotion acted on within 20 s.
+- **A first installation writes only the events that matter: the
+  registration state, then `AllHealthy`.** Until an object has been ready
+  once (new `status.firstReadyTime`), a `Ready` reason of an object coming
+  up — `ControllerUnreachable` (the controller Service was created a moment
+  ago: "no such host"), `ControllerStarting`, `NoAnswerYet`,
+  `AgentNotAskedYet`, `NoHealthyTunnels` between the registration and the
+  first healthy tunnel, and the like — writes an event only if it lasts 3
+  minutes (then once, also when the status no longer changes). The status
+  and the conditions still show every step.
+- **`status.peers.unregistered`** lists the servers whose agent answers but
+  does not let the cluster in yet; empty when nothing is missing.
+  `status.peers.registerCommand` stays (it is also the command for a server
+  added later); `status.message` names it only while a server refuses.
 
 ### Fixed
 

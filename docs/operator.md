@@ -330,7 +330,9 @@ applied.
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
-| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it) |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`; replace `<address>` with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
+| `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
+| `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
 | `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
@@ -340,7 +342,16 @@ out of the requested number: with `spec.copies.count: 4` and three nodes
 that can take an instance it shows `ok` and `3/4` (the egress works, one
 instance has no node; the reason is in the `CapacityLimited` condition). Events (`kubectl describe
 egress`): changes of the `Ready`/`Reconciled`/`CapacityLimited` reason, created Secrets,
-slot release on deletion;
+slot release on deletion. The start of a new object is not news: until it
+has been ready once (`firstReadyTime`), a `Ready` reason of an object coming
+up — `ControllerUnreachable` / `ControllerStarting` (the controller Service
+was created a moment ago, the controller has just started), `NoAnswerYet`,
+`AgentNotAskedYet`, `NoHealthyTunnels` and the like while the instances and
+their tunnels come up (also right after the registration at an agent) —
+writes an event only if it lasts 3 minutes. So a first installation shows
+the registration state (`NotRegisteredAtAgent`, `AgentSourceNotAdmitted`,
+`AgentUnreachable`) and then `AllHealthy`; the status and the conditions
+still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 

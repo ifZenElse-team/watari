@@ -331,7 +331,9 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | выпуск; `hint` — команда подтверждения |
 | `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | выходы по всем копиям; `agentJoin` — что работающий контроллер видел по токену регистрации (`joined`, `failed`; пусто — не понадобился или ещё не предъявлен) |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | связь с агентами: кластер, выданный контроллеру (появляется после применения; не меняется, пока объект заблокирован), и отпечаток — оба прописать агенту |
-| `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -source <address>`; `<address>` заменить адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер) |
+| `peers.registerCommand` | готовая команда, которая регистрирует кластер у агента bannin, — на VPN-сервере от root: `bannin client add -name <кластер> -key <отпечаток> -cluster <кластер> -source <address>`; `<address>` заменить адресом, с которого подключается кластер (контроллер не может его знать: это внешний адрес нод или их NAT, каким его видит сервер). Остаётся, и когда все агенты принимают кластер: это и команда для сервера, добавленного позже. Нужна ли она сейчас, говорят `peers.unregistered` и причина `Ready`; `status.message` называет команду, только пока какой-то сервер отказывает |
+| `peers.unregistered` | серверы, чей агент отвечает, но пока не пускает кластер (ключ там не зарегистрирован или адрес не допущен): на них выполнить `registerCommand`. Пусто — регистрировать нечего |
+| `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
 | `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента, причина говорит, почему агент не пускает контроллер, — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
@@ -341,7 +343,16 @@ ROLLOUT, AGE; с `-o wide` — ещё MODE и REASON. READY — готовые �
 принять копию, там `ok` и `3/4` (выход работает, одной копии негде встать;
 причина — в условии `CapacityLimited`). События (`kubectl describe
 egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, созданные Secret,
-снятие мест при удалении; `reason` — тот же
+снятие мест при удалении. Запуск нового объекта — не новость: пока объект
+ни разу не был готов (`firstReadyTime`), причина `Ready` поднимающегося
+объекта — `ControllerUnreachable` / `ControllerStarting` (Service
+контроллера создан только что, контроллер только запустился),
+`NoAnswerYet`, `AgentNotAskedYet`, `NoHealthyTunnels` и подобные, пока
+поднимаются копии и их туннели (в том числе сразу после регистрации у
+агента), — пишет событие, только если держится 3 минуты. Поэтому первая
+установка показывает состояние регистрации (`NotRegisteredAtAgent`,
+`AgentSourceNotAdmitted`, `AgentUnreachable`), а затем `AllHealthy`; статус
+и условия по-прежнему говорят о каждом шаге; `reason` — тот же
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
 

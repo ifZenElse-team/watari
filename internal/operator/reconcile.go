@@ -586,6 +586,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	changed := eg.Status == nil || !sameStatus(eg.Status, st)
 	follow := o.followAfter(in.n, st, changed)
 	if !changed {
+		o.flushStartEvent(ctx, eg, in.n, st, msgs)
 		return follow, nil
 	}
 	upd := *eg
@@ -599,7 +600,8 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	// The events tell a change of the status, so they are written once it
 	// is stored: a write that failed (409: the object changed meanwhile) is
 	// repeated, and the events would be repeated with it.
-	o.transitionEvents(ctx, eg, st, msgs)
+	o.transitionEvents(ctx, eg, in.n, st, msgs)
+	o.flushStartEvent(ctx, eg, in.n, st, msgs)
 	o.joinEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
@@ -619,10 +621,19 @@ func sameStatus(a, b *v1.EgressStatus) bool {
 // Reconciled or CapacityLimited condition changes. The event message is the
 // condition message (in the operator language); the log line gets the same
 // message in English (texts that came from the controller stay as received).
-func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus, msgs map[string]i18n.Message) {
+//
+// The start of a new object is not news: until it has been ready once
+// (status.firstReadyTime), a Ready reason of an object coming up
+// (startReasons: the controller starting, instances and tunnels coming up)
+// writes no event unless it lasts startQuietFor; the registration state
+// and then AllHealthy are what the events tell.
+func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names, st *v1.EgressStatus, msgs map[string]i18n.Message) {
 	for _, typ := range []string{v1.CondReconciled, v1.CondReady, v1.CondCapacityLimited} {
 		now, prev := condition(st, typ), condition(eg.Status, typ)
 		if now == nil || (prev != nil && prev.Reason == now.Reason && prev.Status == now.Status) {
+			continue
+		}
+		if typ == v1.CondReady && o.holdStartEvent(n, st, now.Reason) {
 			continue
 		}
 		// For CapacityLimited the bad state is True, and "fits" is news only
@@ -644,6 +655,80 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, st *v1.E
 		}
 		o.eventText(ctx, eg, kind, now.Reason, now.Message, logText)
 	}
+}
+
+// startReasons are the Ready reasons of an object that is coming up: the
+// controller is not reachable yet (its Service was created a moment ago) or
+// has just started, the agents have not been asked yet, the instances and
+// their tunnels are not up yet (also right after the registration at an
+// agent). Controller issue kinds through camel.
+var startReasons = map[string]bool{
+	ReasonControllerUnreachable: true, ReasonControllerStarting: true,
+	"NoPollYet": true, "NoAnswerYet": true, "AgentNotAskedYet": true,
+	"NoInstances": true, "NoInstancesReachable": true, "NoHealthyTunnels": true,
+	"InstancesMissing": true, "InstanceNotReady": true, "InstanceNeverAnswered": true,
+	"UpstreamDown": true, "UpstreamPartial": true,
+}
+
+// startQuietFor is how long a start reason of a never-ready object is held
+// back from the events: the instances are up within a minute or two of the
+// start or of the registration (50–100 s were measured), so a state that
+// lasts longer is a problem worth an event.
+const startQuietFor = 3 * time.Minute
+
+// holdStartEvent reports whether the Ready event with this reason is held
+// back: the object has never been ready and the reason is a start reason,
+// for less than startQuietFor since the held run began. A reason outside
+// startReasons ends the run (the next start reason begins a new one); once
+// a run has outlasted startQuietFor, the events are written as usual until
+// the object is ready.
+func (o *Operator) holdStartEvent(n names, st *v1.EgressStatus, reason string) bool {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if st.FirstReadyTime != "" || s.startLoud || !startReasons[reason] {
+		s.startHeld = time.Time{}
+		return false
+	}
+	if s.startHeld.IsZero() {
+		s.startHeld = now
+	}
+	if now.Sub(s.startHeld) < startQuietFor {
+		return true
+	}
+	s.startHeld, s.startLoud = time.Time{}, true
+	return false
+}
+
+// flushStartEvent writes the held Ready event once its run has outlasted
+// startQuietFor while the reason stays the same (no transition would write
+// it then).
+func (o *Operator) flushStartEvent(ctx context.Context, eg *v1.Egress, n names, st *v1.EgressStatus, msgs map[string]i18n.Message) {
+	c := condition(st, v1.CondReady)
+	if c == nil {
+		return
+	}
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	due := !s.startHeld.IsZero() && now.Sub(s.startHeld) >= startQuietFor && st.FirstReadyTime == "" && !s.startLoud && startReasons[c.Reason]
+	if due {
+		s.startHeld, s.startLoud = time.Time{}, true
+	}
+	o.mu.Unlock()
+	if !due {
+		return
+	}
+	kind := "Normal"
+	if c.Status == "False" {
+		kind = "Warning"
+	}
+	logText := c.Message
+	if m, ok := msgs[v1.CondReady]; ok {
+		logText = m.In(i18n.EN)
+	}
+	o.eventText(ctx, eg, kind, c.Reason, c.Message, logText)
 }
 
 // joinEvents writes a Kubernetes event when the controller reports a new
