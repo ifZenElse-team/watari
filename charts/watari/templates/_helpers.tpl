@@ -91,5 +91,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if eq $m "own" -}}{{ .Release.Namespace }}{{- else if eq $m "list" -}}{{ join "," (uniq .Values.watch.namespaces) }}{{- end -}}
 {{- end -}}
 
-{{/* Prefix of the controller ServiceAccounts (internal/operator.ControllerSAPrefix). */}}
-{{- define "watari.controllerSAPrefix" -}}watari-controller-{{- end -}}
+{{/* Suffix of the controller ServiceAccounts, "<Egress>-controller" (internal/operator.ControllerSASuffix). */}}
+{{- define "watari.controllerSASuffix" -}}-controller{{- end -}}
+
+{{/* The marker verb of the controller role on egresses: a permission no API
+server acts on, held only by the controllers (and by subjects with every
+verb). The admission policies recognize a controller by it. */}}
+{{- define "watari.controllerMarkerVerb" -}}watari-controller{{- end -}}

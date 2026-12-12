@@ -3107,6 +3107,7 @@ ServiceAccount `watari-controller`, только namespace `watari` (Role) и ч
 | `pods/eviction` (Role) | create | выпуск версии: пересоздать копию выселением. Eviction, а не DELETE: соблюдает PDB — даже ошибка контроллера не уронит больше копий, чем разрешает бюджет (429 — повтор через 15 с, причина — в `rollout.blocked_by: pdb`). По имени не ограничить (имена подов DaemonSet случайные); выселить можно любой под namespace — в том числе контроллера (худшее — его перезапуск) |
 | `nodes` (ClusterRole) | list, watch | daemonset — где должна быть копия, ноды на обслуживании; fixed — ёмкость (`respect_capacity`) и обслуживание. В `fixed` без ClusterRole всё работает, как раньше |
 | `configmaps`, `resourceNames: [watari-controller-config]` (Role) | list, watch | своя конфигурация (`WATARI_CONFIGMAP`): изменение применяется за секунды, а не когда kubelet обновит смонтированный файл. Список — с `fieldSelector=metadata.name=…`, поэтому ограничение по имени действует. Без права (или без переменной) работает только файл |
+| `watari.ifzenelse.space/egresses` (Role) | `watari-controller` | метка, а не право: на этот глагол не действует ни один API-сервер. Политики допуска чарта (`admissionPolicy.enabled`) узнают контроллер по имени ServiceAccount (`<объект>-controller`) вместе с этим глаголом и держат его DaemonSet в правилах копий |
 
 **PDB копий — `minAvailable` целым числом**, не `maxUnavailable`: PDB
 выбирает и копии DaemonSet, а для `maxUnavailable` (и процентов) Kubernetes

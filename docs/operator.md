@@ -73,12 +73,12 @@ Object names for an `Egress` named `X`:
 | Instance / controller NetworkPolicy | `X-clients` / `X-controller` | operator (by default) |
 | Secret with the peers client key pair | `X-peers-client` | created by the operator unless `peers.clientSecretName` is set; if it is deleted, created again within a minute (a new key pair, event `ClientKeyGenerated`) |
 | Secret with the web UI session key | `X-controller-ui-session` | created by the operator unless `ui.sessionSecretRef` is set; if it is deleted, created again within a minute |
-| Controller ServiceAccount and its RoleBinding to the controller role | `watari-controller-X` | created once by the operator (never changed) |
+| Controller ServiceAccount and its RoleBinding to the controller role | `X-controller` | created once by the operator (never changed) |
 
 All of them are in the namespace of the Egress and have `ownerReferences`
 pointing to it: delete the object and Kubernetes removes everything. The
 only cluster-wide trace of an object is its controller's entry in the
-node-reader ClusterRoleBinding of the chart (a subject `<namespace>/watari-controller-X`);
+node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
 the operator adds it with the object and removes it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
 name is at most 40 characters (a CRD rule).
@@ -362,7 +362,7 @@ and in the events carry the object's namespace (`kubectl -n <ns> …`).
 Objects are independent (their own instances, controller, ServiceAccount,
 names), in one namespace or in different ones; two objects with the same
 name in different namespaces do not clash (the only cluster-wide entry is
-the subject `<namespace>/watari-controller-<name>` in the node-reader
+the subject `<namespace>/<name>-controller` in the node-reader
 binding). Restrictions: names of derived objects must not clash with
 someone else's or with objects that belong to nothing, such as a
 file-based installation (then `OwnedByOther`, nothing is touched).
@@ -1091,7 +1091,7 @@ policies add.
 | `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch | instances, controller, PDB, all by server-side apply (`patch`); no `update`. No delete: the garbage collector removes them |
 | `secrets` | **create** | create only: the peers client key pair and the web UI session key. The operator cannot read Secrets — the key pair fingerprint is reported by the controller |
 | `events` | create | events on objects |
-| `serviceaccounts` | get, create | the controller's ServiceAccount `watari-controller-<name>` (owned by the Egress) |
+| `serviceaccounts` | get, create | the controller's ServiceAccount `<name>-controller` (owned by the Egress) |
 | `rolebindings` | get, create | its RoleBinding to the controller role. Never update or delete: an existing binding is not changed |
 | `clusterroles` (`all`) / `roles` (`own`, `list`) | **bind** by name | only the controller role `<release>-operator-controller` can be bound: the API server refuses a binding to any other role whose permissions the operator does not hold itself (RBAC escalation check) |
 
@@ -1133,7 +1133,7 @@ authorizer does not even know the name); RBAC does not look at labels,
 owners or object contents. The operator needs no permissions on CRDs — the
 chart installs the CRD.
 
-### Controller (ServiceAccount `watari-controller-<name>`, one per Egress)
+### Controller (ServiceAccount `<name>-controller`, one per Egress)
 
 The operator creates it in the object's namespace together with a
 RoleBinding to the controller role `<release>-operator-controller`
@@ -1141,7 +1141,9 @@ RoleBinding to the controller role `<release>-operator-controller`
 controller acts only in its own namespace even though the role is a
 ClusterRole: `statefulsets` list/watch, `statefulsets/scale` get/update,
 `daemonsets` list/watch/create/update/delete, `pods` list/watch,
-`pods/eviction` create, `configmaps` list/watch — the same as in a
+`pods/eviction` create, `configmaps` list/watch, and the marker verb
+`watari-controller` on `egresses` (no API server acts on it; the admission
+policies recognize a controller by it) — the same as in a
 file-based installation (`docs/reference.md`, "Controller permissions"),
 without `resourceNames` (names depend on the Egress name). The controller
 uses `configmaps` only for its own configuration: it watches the ConfigMap
@@ -1298,13 +1300,17 @@ what RBAC cannot:
   `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
   profile (so with the policies on, such a `spec.copies.securityContext` is
   denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
-  Deployment runs as its own ServiceAccount `watari-controller-<name>` only;
+  Deployment runs as its own ServiceAccount `<name>-controller` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
-  only `watari-controller-<x>` binding the ServiceAccount of the same name in
+  only `<x>-controller` binding the ServiceAccount of the same name in
   the same namespace to the controller role.
-- **Controller** (ServiceAccounts named `watari-controller-*`, and
-  `watari-controller` of a file-based installation): only the instance
+- **Controller** (a ServiceAccount named `<name>-controller` —
+  `watari-controller` of a file-based installation too — that holds the
+  marker verb `watari-controller` on `egresses`, which only the controller
+  role grants, and may not delete namespaces: the name alone is common,
+  other software has `*-controller` accounts, and the marker alone is held
+  by every administrator with all verbs): only the instance
   DaemonSets (owner annotation, set label, name `*-node`), and their pod
   template is held to the same rules as the operator's pod templates above,
   without a ServiceAccount token (`automountServiceAccountToken: false`, no
@@ -1319,7 +1325,7 @@ dropped during the end-to-end run. What remains with the policies on:
 in an allowed namespace (without `namespaceLabel`: any but the denied
 ones), a stolen operator token can still run a non-privileged pod
 (briefly, until the garbage collector removes it, if no Egress owns it)
-under a ServiceAccount named `watari-controller-…`, with any image and any
+under a ServiceAccount named `…-controller`, with any image and any
 Secret of that namespace mounted, and change or delete the egress objects
 there. A stolen controller token can still run a non-privileged pod
 without a ServiceAccount token on every node of its namespace's reach (a

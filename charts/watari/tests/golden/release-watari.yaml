@@ -130,6 +130,11 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [list, watch]
+  # Marker: a verb no API server acts on; the admission policies recognize
+  # a watari controller by it (extras.yaml).
+  - apiGroups: [watari.ifzenelse.space]
+    resources: [egresses]
+    verbs: [watari-controller]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -171,7 +176,7 @@ subjects:
 ---
 # Source: watari/templates/rbac.yaml
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount watari-controller-<name> in the object's
+# objects it sees (ServiceAccount <name>-controller in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side

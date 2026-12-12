@@ -16,6 +16,19 @@
   longer shortened with a hash (a name that is not the object's own): the
   object is not applied, `Reconciled=False` with the reason `InvalidSpec`
   and a message that names the value and asks for `spec.peers.cluster`.
+- **The controller's ServiceAccount and RoleBinding are `<object>-controller`.**
+  They were `watari-controller-<object>` while every other derived name is
+  `<object>-…` (the controller's Deployment, Service, PDB and NetworkPolicy
+  are `<object>-controller`; different kinds share a name without a clash).
+  The node-reader ClusterRoleBinding lists `<namespace>/<object>-controller`.
+  The chart's admission policies follow: the controller Deployment must run
+  as `<Egress>-controller`, a controller RoleBinding is `*-controller`. As
+  the name alone is no longer distinctive (other software has `*-controller`
+  accounts), the controller role carries a marker verb, `watari-controller`
+  on `egresses`, that no API server acts on: the DaemonSet policy applies to
+  a ServiceAccount named `*-controller` that holds the marker and may not
+  delete namespaces (administrators with every verb are not mistaken for a
+  controller). `deploy/k8s` has the marker too.
 
 ### Fixed
 

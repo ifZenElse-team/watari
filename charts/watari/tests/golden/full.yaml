@@ -1440,6 +1440,11 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [list, watch]
+  # Marker: a verb no API server acts on; the admission policies recognize
+  # a watari controller by it (extras.yaml).
+  - apiGroups: [watari.ifzenelse.space]
+    resources: [egresses]
+    verbs: [watari-controller]
 ---
 # Source: watari/templates/rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -1483,7 +1488,7 @@ subjects:
 ---
 # Source: watari/templates/rbac.yaml
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount watari-controller-<name> in the object's
+# objects it sees (ServiceAccount <name>-controller in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side
@@ -1874,9 +1879,12 @@ spec:
 # the same rules as the instances' StatefulSet: no host namespaces, hostPath,
 # privileged or init containers, no privilege escalation, added
 # capabilities, procMount or Unconfined profiles, no ServiceAccount token
-# (docs/operator.md, "Permissions and threat model"). Controllers are
-# recognized by their ServiceAccount name (watari-controller-<Egress>;
-# watari-controller of a file-based installation).
+# (docs/operator.md, "Permissions and threat model"). A controller is a
+# ServiceAccount named <Egress>-controller (watari-controller of a
+# file-based installation) that holds the marker verb of the controller role
+# on egresses and may not delete namespaces: the name alone is common
+# (other software has *-controller accounts), the marker alone is held by
+# every administrator with all verbs.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -1900,7 +1908,9 @@ spec:
   matchConditions:
     - name: from-watari-controller
       expression: >-
-        request.userInfo.username.matches('^system:serviceaccount:[^:]+:watari-controller(-[^:]+)?$')
+        request.userInfo.username.matches('^system:serviceaccount:[^:]+:[^:]+-controller$') &&
+        authorizer.group('watari.ifzenelse.space').resource('egresses').namespace(request.namespace).check('watari-controller').allowed() &&
+        !authorizer.group('').resource('namespaces').check('delete').allowed()
   variables:
     - name: t
       expression: object.spec.template.spec
@@ -2063,8 +2073,8 @@ spec:
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
-        variables.t.serviceAccountName == 'watari-controller-' + object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-'))
-      message: the egress controller Deployment must run as its own ServiceAccount (watari-controller-<Egress>)
+        variables.t.serviceAccountName == object.metadata.labels[?'watari.ifzenelse.space/egress'].orValue('-') + '-controller')
+      message: the egress controller Deployment must run as its own ServiceAccount (<Egress>-controller)
     - expression: >-
         request.resource.resource != 'statefulsets' ||
         (has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
@@ -2127,7 +2137,7 @@ spec:
         request.userInfo.username == 'system:serviceaccount:watari-system:watari-operator'
   validations:
     - expression: >-
-        object.roleRef.name == 'watari-operator-controller' && object.metadata.name.startsWith('watari-controller-') &&
+        object.roleRef.name == 'watari-operator-controller' && object.metadata.name.endsWith('-controller') &&
         size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
         object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == object.metadata.namespace
       message: the watari operator may only bind a controller ServiceAccount of the same name to the controller role

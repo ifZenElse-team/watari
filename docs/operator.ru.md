@@ -73,12 +73,12 @@ Telegram — всё это необязательные интеграции.
 | NetworkPolicy копий / контроллера | `X-clients` / `X-controller` | оператор (по умолчанию) |
 | Secret клиентской пары peers | `X-peers-client` | оператор создаёт, если не задан `peers.clientSecretName`; удалённый создаётся заново в течение минуты (новая пара ключей, событие `ClientKeyGenerated`) |
 | Secret ключа сессий интерфейса | `X-controller-ui-session` | оператор создаёт, если не задан `ui.sessionSecretRef`; удалённый создаётся заново в течение минуты |
-| ServiceAccount контроллера и его RoleBinding к роли контроллера | `watari-controller-X` | оператор создаёт один раз (и не меняет) |
+| ServiceAccount контроллера и его RoleBinding к роли контроллера | `X-controller` | оператор создаёт один раз (и не меняет) |
 
 Все они — в namespace объекта Egress, у всех `ownerReferences` на него:
 удалили объект — Kubernetes убирает всё. Единственный след объекта на
 уровне кластера — строка его контроллера в ClusterRoleBinding чтения нод
-из чарта (субъект `<namespace>/watari-controller-X`); оператор добавляет её
+из чарта (субъект `<namespace>/X-controller`); оператор добавляет её
 вместе с объектом и убирает, когда объекта не стало. Объекты с одинаковым
 именем в разных namespace не мешают друг другу. Имя объекта — не длиннее
 40 символов (правило CRD).
@@ -363,7 +363,7 @@ namespace объекта (`kubectl -n <ns> …`).
 Объекты независимы (свои копии, контроллер, ServiceAccount, имена) — в
 одном namespace или в разных; два объекта с одним именем в разных
 namespace не мешают друг другу (на уровне кластера — только субъект
-`<namespace>/watari-controller-<имя>` в привязке чтения нод). Ограничения:
+`<namespace>/<имя>-controller` в привязке чтения нод). Ограничения:
 имена производных объектов не должны совпадать с чужими или ничьими,
 например с объектами файловой установки (тогда `OwnedByOther`, ничего не
 трогается).
@@ -1080,7 +1080,7 @@ spec:
 | `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch | копии, контроллер, PDB, всё через server-side apply (`patch`); `update` нет. Удалять не может: убирает сборщик мусора |
 | `secrets` | **create** | только создать: клиентскую пару peers и ключ сессий интерфейса. Читать секреты оператор не может — отпечаток пары сообщает контроллер |
 | `events` | create | события по объектам |
-| `serviceaccounts` | get, create | ServiceAccount контроллера `watari-controller-<имя>` (владелец — Egress) |
+| `serviceaccounts` | get, create | ServiceAccount контроллера `<имя>-controller` (владелец — Egress) |
 | `rolebindings` | get, create | его RoleBinding к роли контроллера. Ни update, ни delete: существующая привязка не меняется |
 | `clusterroles` (`all`) / `roles` (`own`, `list`) | **bind** по имени | привязывать можно только роль контроллера `<релиз>-operator-controller`: привязку к любой другой роли, прав которой у оператора нет, API-сервер отклонит (проверка повышения прав RBAC) |
 
@@ -1123,7 +1123,7 @@ Egress), поэтому `resourceNames` невозможен ни для чег�
 даже не знает); RBAC не смотрит на метки, владельцев и содержимое объектов.
 Права на CRD оператору не нужны — CRD ставит чарт.
 
-### Контроллер копий (ServiceAccount `watari-controller-<имя>`, по одному на Egress)
+### Контроллер копий (ServiceAccount `<имя>-controller`, по одному на Egress)
 
 Его создаёт оператор в namespace объекта вместе с RoleBinding к роли
 контроллера `<релиз>-operator-controller` (ClusterRole в режиме `all`,
@@ -1131,7 +1131,9 @@ Egress), поэтому `resourceNames` невозможен ни для чег�
 своём namespace, даже когда роль — ClusterRole: `statefulsets`
 list/watch, `statefulsets/scale` get/update, `daemonsets`
 list/watch/create/update/delete, `pods` list/watch, `pods/eviction` create,
-`configmaps` list/watch — те же права, что в файловой установке
+`configmaps` list/watch и глагол-метка `watari-controller` на `egresses`
+(на него не действует ни один API-сервер; по нему политики допуска узнают
+контроллер) — те же права, что в файловой установке
 (`docs/reference.ru.md`, «Права контроллера»), без `resourceNames` (имена
 зависят от имени Egress). `configmaps` контроллер использует только для
 своей конфигурации: следит за ConfigMap, который монтирует (имя — в
@@ -1284,13 +1286,17 @@ ValidatingAdmissionPolicy с привязками в режиме `Deny`; они
   профилей seccomp и AppArmor `Unconfined` (поэтому при включённых политиках
   такой `spec.copies.securityContext` отклоняется, даже если оператор
   запущен с `allowUnsafeSecurityContext`); Deployment контроллера — только под
-  своим ServiceAccount `watari-controller-<имя>`; StatefulSet копий — без
+  своим ServiceAccount `<имя>-controller`; StatefulSet копий — без
   токена ServiceAccount. Secret — только `kubernetes.io/tls` и `Opaque` (не
-  токены ServiceAccount). RoleBinding — только `watari-controller-<x>`,
+  токены ServiceAccount). RoleBinding — только `<x>-controller`,
   привязывающий ServiceAccount с тем же именем из того же namespace к роли
   контроллера.
-- **Контроллер копий** (ServiceAccount с именем `watari-controller-*` и
-  `watari-controller` файловой установки): только DaemonSet копий
+- **Контроллер копий** (ServiceAccount с именем `<имя>-controller` — в том
+  числе `watari-controller` файловой установки, — у которого есть
+  глагол-метка `watari-controller` на `egresses` (его даёт только роль
+  контроллера) и нет права удалять namespace: одно имя — частое, у другого
+  ПО тоже бывают учётки `*-controller`, а одну метку имеет любой
+  администратор со всеми глаголами): только DaemonSet копий
   (аннотация владельца, метка набора, имя `*-node`), и шаблон их пода
   подчинён тем же правилам, что шаблоны подов оператора выше, и без токена
   ServiceAccount (`automountServiceAccountToken: false`, без своего
@@ -1305,7 +1311,7 @@ Egress» (`parameterNotFoundAction: Deny`) отклоняла бы запрос�
 namespace (без `namespaceLabel` — в любом, кроме запрещённых) украденный
 токен оператора всё ещё может запустить непривилегированный под (ненадолго,
 пока его не уберёт сборщик мусора, если у него нет настоящего владельца
-Egress) под ServiceAccount с именем `watari-controller-…`, с любым образом и
+Egress) под ServiceAccount с именем `…-controller`, с любым образом и
 любым Secret этого namespace, а также менять и удалять объекты egress там.
 Украденный токен контроллера всё ещё может запустить непривилегированный
 под без токена ServiceAccount на каждой ноде, до которой дотянется его

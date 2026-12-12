@@ -894,6 +894,8 @@ func TestDeployRBACMinimal(t *testing.T) {
 		"Role apps/daemonsets@":                     {"create"},
 		"Role /configmaps@watari-controller-config": {"list", "watch"},
 		"ClusterRole /nodes@":                       {"list", "watch"},
+		// the marker the chart's admission policies recognize a controller by
+		"Role watari.ifzenelse.space/egresses@": {"watari-controller"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("rules: %v", got)

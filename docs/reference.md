@@ -3323,6 +3323,7 @@ reading nodes (ClusterRole). Each right serves a single purpose:
 | `pods/eviction` (Role) | create | rollout: recreate an instance by eviction. Eviction rather than DELETE: it respects the PDB, so even a controller bug cannot bring down more instances than the budget allows (429 means a retry after 15 s, with the reason in `rollout.blocked_by: pdb`). It cannot be restricted by name (DaemonSet pod names are random); any pod in the namespace can be evicted, including the controller's (the worst case is its restart) |
 | `nodes` (ClusterRole) | list, watch | daemonset: where an instance must be, nodes under maintenance; fixed: capacity (`respect_capacity`) and maintenance. In `fixed` everything works as before without the ClusterRole |
 | `configmaps`, `resourceNames: [watari-controller-config]` (Role) | list, watch | its own configuration (`WATARI_CONFIGMAP`): a change applies within seconds, not when the kubelet refreshes the mounted file. The list uses `fieldSelector=metadata.name=…`, so the name restriction applies. Without the right (or the variable) the file alone is used |
+| `watari.ifzenelse.space/egresses` (Role) | `watari-controller` | a marker, not a right: no API server acts on this verb. The chart's admission policies (`admissionPolicy.enabled`) recognize a controller by its ServiceAccount name (`<object>-controller`) together with this verb, and hold its DaemonSets to the instance rules |
 
 **The instances' PDB uses `minAvailable` as an integer**, not
 `maxUnavailable`: the PDB also selects DaemonSet instances, and for
