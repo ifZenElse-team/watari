@@ -934,7 +934,7 @@ spec:
                         - never
                       default: auto
                     service:
-                      description: Service of the UI (<name>-ui).
+                      description: Service of the UI (<name>-controller-ui, port 8080).
                       type: object
                       properties:
                         type:

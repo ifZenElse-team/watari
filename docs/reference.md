@@ -2718,9 +2718,11 @@ if the request came over HTTPS (or a trusted proxy sent
 Logout deletes the cookie, revokes the identifier on this replica (in
 memory, until expiry) and closes this replica's WebSocket connections of
 that session; other tabs go to the login page at once (BroadcastChannel) or
-within a minute. **Limitation:** a token copied before logout is accepted
-by the other replica until it expires (revocation is not shared between
-replicas); if theft is suspected, change the password or `session-secret`:
+within a minute. The logout is passed to the other replicas (an HMAC-signed
+`POST /internal/revoke` on their UI port, three attempts). **Limitation:**
+a replica that was unreachable for all the attempts, or started after the
+logout, accepts a token copied before it until it expires; if theft is
+suspected, change the password or `session-secret`:
 that invalidates everything. Without `session_secret_file` the key is
 derived from the password alone: acceptable for `password_file` in a secret
 (a warning), an error for `password_hash` in a ConfigMap (anyone who reads

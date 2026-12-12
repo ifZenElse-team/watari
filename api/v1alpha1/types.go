@@ -430,7 +430,7 @@ type UISpec struct {
 	TrustedProxies []string `json:"trustedProxies,omitempty" egress:"maxItems=16"`
 	// Secure attribute of the UI cookies: auto, when the request is HTTPS according to a trusted proxy (trustedProxies); always, on every request (a login over plain HTTP, such as kubectl port-forward, then works only in browsers that treat localhost as secure); never.
 	SecureCookies string `json:"secureCookies,omitempty" egress:"enum=auto|always|never;default=\"auto\""`
-	// Service of the UI (<name>-ui).
+	// Service of the UI (<name>-controller-ui, port 8080).
 	Service ServiceSpec `json:"service,omitempty"`
 }
 

@@ -36,6 +36,18 @@
   `status.peers.registerCommand` stays (it is also the command for a server
   added later); `status.message` names it only while a server refuses.
 
+### Added
+
+- **A walk-through of the web UI** in `docs/operator.md` ("Web UI", pointer
+  from the README): the Secret with the password or its bcrypt hash
+  (`watari controller ui-password`, also run in the controller pod; a
+  trailing newline is ignored), `spec.ui`, `kubectl port-forward
+  svc/<name>-controller-ui 8080`, `trustedProxies`/`secureCookies` behind an
+  Ingress or Gateway, the two replicas and signing out. The reference no
+  longer says a logout stays on one replica (it is passed to the others),
+  and the CRD names the UI Service correctly
+  (`<name>-controller-ui`).
+
 ### Fixed
 
 - **"Planned changes → Recent" no longer comes out empty after a completed

@@ -11,7 +11,7 @@ no Ingress, no Redis, no Telegram — all of these are optional integrations.
 
 Contents: [Architecture](#architecture) · [Quick start](#quick-start) ·
 [Layout and watch modes](#layout-and-watch-modes) ·
-[Egress reference](#egress-reference) · [Helm chart](#helm-chart)
+[Egress reference](#egress-reference) · [Web UI](#web-ui) · [Helm chart](#helm-chart)
 ([Signatures and mirrors](#verifying-signatures-air-gapped-install) · [Upgrade](#upgrade) ·
 [Uninstall](#uninstall) · [GitOps](#gitops)) ·
 [Permissions and threat model](#permissions-and-threat-model) · [Operations](#operations) ·
@@ -296,7 +296,7 @@ API server (CRD schema) and by the operator, identically.
 | `notifications.telegram` | — | `tokenSecretRef`, `chatID`, `threadID`, `prefix`, `hold`, `minInterval`; `alert` (the controller alert, `true`), `alertHold`, `alertRepeat` |
 | `notifications.language` | `spec.language` | language of the instances' Telegram notifications and the controller alert; written to `notify.telegram.language` and `alert.language` |
 | `notifications.queue.store`, `redis` | `memory` | `redis`: `addr` or `sentinelAddrs`+`masterName`, `username`, `passwordSecretRef`, `db`, `keyPrefix`; `tls` — TLS to Redis and Sentinel (the block present means on): `caSecretRef` (PEM of the CA; empty — the system roots), `serverName`, `insecureSkipVerify` (`false`). Without `tls` the password and the notification texts cross the cluster network in the clear |
-| `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash |
+| `ui.enabled`, `passwordSecretRef` | `false` | the controller web UI (read-only); the password is plain text or a bcrypt hash. Walk-through: [Web UI](#web-ui) |
 | `ui.sessionSecretRef`, `title`, `sessionTTL`, `service` | created, object name, `12h` | |
 | `ui.trustedProxies` | — | addresses or networks of the Ingress/Gateway pods whose `X-Forwarded-For`/`-Proto`/`-Host` are trusted. **Set it whenever the UI is published through a TLS-terminating Ingress or Gateway** (chart values `uiIngress`, `uiHTTPRoute`): without it the session cookie has no `Secure` attribute and the login attempt limit counts all clients as the proxy's one address (four wrong passwords lock everyone out). The controller logs a warning naming the proxy address at the first such login |
 | `ui.secureCookies` | `auto` | `Secure` on the UI cookies: `auto` — when the request is HTTPS according to a trusted proxy; `always` — on every request (a gateway whose addresses are not known in advance; a login over plain `http://localhost`, as with `kubectl port-forward`, then works in Chrome and Firefox but not in Safari); `never` |
@@ -573,6 +573,91 @@ count against the limits meanwhile. To free them at once, on the VPN server:
 clusters, then its file. For a client written in the main config: remove it
 from `clients`, then `bannin delete -cluster <value> -yes`
 (`bannin list -cluster <value>` shows what is there).
+
+### Web UI
+
+The controller can serve a read-only page: the verdict, instances,
+tunnels, rollout, planned changes and the effective configuration without
+secrets, updated live. It changes nothing (the only actions are signing in
+and out). Off by default; four steps for the object `watari` in the
+namespace `watari` of the quick start:
+
+1. **A Secret with the password.** One password, no user names. Either the
+   password itself (at least 12 characters):
+
+   ```sh
+   kubectl -n watari create secret generic watari-ui --from-literal=password='a long passphrase here'
+   ```
+
+   or, better, its bcrypt hash, so the Secret never holds the password.
+   `watari controller ui-password` asks for it twice without echo and
+   prints the hash; run it in a running controller pod (the operator's
+   image has the command) or from the image:
+
+   ```sh
+   kubectl -n watari exec -it deploy/watari-controller -- /watari controller ui-password
+   # or: docker run --rm -it ghcr.io/ifzenelse-team/watari:v<version> controller ui-password
+   kubectl -n watari create secret generic watari-ui --from-literal=password='<the printed $2a$… hash>'
+   ```
+
+   The single quotes keep the shell away from the `$` of the hash. The
+   controller reads the first line of the value: a trailing newline (a
+   Secret made with `--from-file` from a file ending in one) is ignored. A
+   first line that is a bcrypt hash is a hash, anything else is the
+   password.
+
+2. **Turn it on** in the object:
+
+   ```yaml
+   spec:
+     ui:
+       enabled: true
+       passwordSecretRef: {name: watari-ui, key: password}
+   ```
+
+   The operator adds the UI port (8080) to the controller pods, creates the
+   Service `watari-controller-ui` (`<name>-controller-ui`, port 8080) and
+   the Secret `watari-controller-ui-session` with the session signing key
+   (unless `ui.sessionSecretRef` names one of yours), and opens the port in
+   the controller NetworkPolicy. A new password in the Secret reaches the
+   pods within about a minute (the kubelet refreshes the mounted file) and
+   signs everybody out.
+
+3. **Open it**:
+
+   ```sh
+   kubectl -n watari port-forward svc/watari-controller-ui 8080
+   ```
+
+   and go to <http://localhost:8080>. Over plain HTTP on localhost the
+   default `ui.secureCookies: auto` works in every browser.
+
+4. **Behind an Ingress or a Gateway** (the chart values `uiIngress`,
+   `uiHTTPRoute`; the UI itself speaks only HTTP, so expose it only with
+   TLS): set `ui.trustedProxies` to the addresses or networks of the
+   Ingress controller or Gateway pods. The UI then trusts their
+   `X-Forwarded-For`/`-Proto`/`-Host`: the session cookie gets `Secure`
+   (the request was HTTPS), and the login attempt limit counts every client
+   by its own address instead of all of them as the proxy's one (four wrong
+   passwords would lock everyone out). Where the proxy addresses are not
+   known in advance, `ui.secureCookies: always` sets `Secure` regardless
+   (a login over plain `http://localhost` then fails in Safari).
+
+**Two replicas.** The controller runs two replicas behind the Service, and
+a request may land on either. A session is a signed cookie both accept, so
+a login holds on both; the header names the replica that answered and
+whether it is the leader (the follower shows what only the leader knows, such as
+recent planned changes and the alert, from the leader). **Sign out** with
+the button in the header: it ends the session in the browser and on both
+replicas; a cookie copied before that is still accepted by a replica that
+was unreachable at the time until `ui.sessionTTL` (12 h by default), so on
+suspected theft change the password or delete the session Secret (the
+operator creates a new key, which ends every session).
+
+`ui.title` (the object name by default), `ui.sessionTTL` and `ui.service`
+(type, labels, annotations) are in the [spec](#spec) table; the full
+description — login limits, cookies, headers, languages — is in
+[reference.md](reference.md#web-ui).
 
 ## Helm chart
 
