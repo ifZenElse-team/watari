@@ -15,8 +15,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/oneline"
 )
 
-// SchemaVersion is the version of the controller's GET /status contract. 3:
-// the unknown verdict, machine-readable issues[], no deprecated v2 fields
+// SchemaVersion is the version of the controller's GET /status contract
 // (see docs/reference.md, "The GET /status contract").
 const SchemaVersion = 3
 

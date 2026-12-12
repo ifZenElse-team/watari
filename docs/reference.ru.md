@@ -2081,32 +2081,6 @@ static, `port` — `null` при static, `port_name`, `addresses`, `last_error`,
 текстового вида — строка «ответила копия контроллера … (роль) · конфигурация …»
 с ⚠️ при разной конфигурации или неизвестных сведениях ведущей.
 
-#### Что изменилось по сравнению с v2
-
-Потребителей v2, кроме людей, не было, поэтому несовместимые изменения
-сделаны сразу:
-
-- новое: вердикт `unknown`; `issues[]` (и `selection.issues`);
-  `instances[].name_source`; `controller.unknown_after_seconds`,
-  `last_poll_age_seconds`, `degrade_on`, `discovery.port_name`, `srv_error`;
-- удалено: `upstreams[].country`, `upstreams[].exit_ip` (есть
-  `expected_country`, `exit.ip`/`exit.ips`); в ячейках `matrix` — `hosting`,
-  `city`, `country`, `exit_ip`, `location`, `problem`; расхождение
-  `exit_ip_mismatch` (держалось только на удалённом `exit_ip` в конфигурации
-  контроллера); `instances[].name_known` (→ `name_source`);
-- переименовано: `instances[].healthy_upstreams`/`total_upstreams` →
-  `tunnels_healthy`/`tunnels_total` (как в `summary` и `selection`), и
-  `tunnels_total` теперь учитывает выходы из списка контроллера, которых у
-  экземпляра нет;
-- `upstreams[].location` — только «хостинг / город / страна» (без адреса
-  выхода и без перекрытия); `title`, `hosting`, `city` — только из
-  экземпляров;
-- единообразие: `selection.instance`/`upstream` и
-  `controller.discovery.dns`/`port` присутствуют всегда; неизвестный порт
-  сервера — `null` (было `0`); `tunnels[].server`/`exit` — `null`, когда
-  экземпляр о них не сообщил (было — объект с пустыми полями);
-  `instances[].poll_error_at` — `null` после удачного опроса.
-
 ### `GET /check` — да/нет для автоматики
 
 200 — условие выполнено, 503 — нет (в том числе при `unknown`), 400 —

@@ -2189,32 +2189,6 @@ end of the text view there is a line "answered by controller replica …
 (role) · config …" with ⚠️ when the configs differ or the leader's information
 is unknown.
 
-#### What changed compared to v2
-
-There were no v2 consumers other than people, so incompatible changes were
-made at once:
-
-- new: the `unknown` verdict; `issues[]` (and `selection.issues`);
-  `instances[].name_source`; `controller.unknown_after_seconds`,
-  `last_poll_age_seconds`, `degrade_on`, `discovery.port_name`, `srv_error`;
-- removed: `upstreams[].country`, `upstreams[].exit_ip` (there are
-  `expected_country`, `exit.ip`/`exit.ips`); in `matrix` cells — `hosting`,
-  `city`, `country`, `exit_ip`, `location`, `problem`; the `exit_ip_mismatch`
-  discrepancy (it relied only on the removed `exit_ip` in the controller
-  config); `instances[].name_known` (→ `name_source`);
-- renamed: `instances[].healthy_upstreams`/`total_upstreams` →
-  `tunnels_healthy`/`tunnels_total` (as in `summary` and `selection`), and
-  `tunnels_total` now counts upstreams from the controller's list that the
-  instance does not have;
-- `upstreams[].location` is only "hosting / city / country" (without the exit
-  address and without an override); `title`, `hosting`, `city` come only from
-  the instances;
-- uniformity: `selection.instance`/`upstream` and
-  `controller.discovery.dns`/`port` are always present; an unknown server port
-  is `null` (was `0`); `tunnels[].server`/`exit` are `null` when the instance
-  did not report them (was an object with empty fields);
-  `instances[].poll_error_at` is `null` after a successful poll.
-
 ### `GET /check`: yes/no for automation
 
 200: the condition is met; 503: it is not (including `unknown`); 400: an
