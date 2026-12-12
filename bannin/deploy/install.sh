@@ -339,10 +339,11 @@ No config yet: the service is not started. Next (README, "Quick start"):
      bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name NAME -host HOST
   2. the config, readable by the service (no clients needed yet; Russian comments: config.example.ru.yaml):
      install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
-     then set server.name and server.endpoint; it starts with read_only: true
-  3. runuser -u bannin -- bannin check
-  4. systemctl enable --now bannin
-  5. register a cluster: bannin client add -name N -key sha256:... -cluster C -source CIDR (or bannin token create)
+     then set server.name and server.endpoint (the README gives two sed lines); it starts with read_only: true
+  3. bannin egress     (the entry of this server for spec.servers of the Egress object)
+  4. runuser -u bannin -- bannin check
+  5. systemctl enable --now bannin
+  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -source CIDR (or bannin token create)
 EOF
   exit 0
 fi

@@ -8,6 +8,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 
   bannin serve     [-config F] [-read-only]   служба (API mTLS, сверка, аренда)
   bannin check     [-config F]                проверка конфига и окружения
+  bannin egress    [-config F] [-json]        этот сервер как элемент spec.servers объекта Egress watari
   bannin list      [-config F] [-json] [-no-live] [-cluster C]
   bannin reconcile [-config F] [-dry-run] [-json]
   bannin delete    [-config F] (-all -yes | -cluster C -yes | кластер/экземпляр …)
@@ -161,11 +162,20 @@ bannin client remove [-config F] [-delete-slots -yes] N`,
 	"client.remove.slots_stay":     "кластер {cluster}: мест на сервере — {n}, они останутся до конца аренды ({ttl} без продления); удалить сейчас: bannin delete -cluster {cluster} -yes",
 
 	// bannin keygen, bannin fingerprint.
-	"keygen.need_files":   "нужны -cert и -key",
-	"keygen.failed":       "keygen: {error}",
-	"keygen.done":         "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток выше — передать другой стороне",
-	"keygen.done_service": "ключ: {key} (секрет, root:{group} 0640: его читает служба), сертификат: {cert} (root:{group}, без срока); отпечаток выше — передать другой стороне",
-	"fingerprint.usage":   "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
+	"keygen.need_files":     "нужны -cert и -key",
+	"keygen.failed":         "keygen: {error}",
+	"keygen.done":           "ключ: {key} (секрет, 0600), сертификат: {cert} (без срока); отпечаток выше — передать другой стороне",
+	"keygen.done_service":   "ключ: {key} (секрет, root:{group} 0640: его читает служба), сертификат: {cert} (root:{group}, без срока); отпечаток выше — передать другой стороне",
+	"egress.usage":          "bannin egress [-config F] [-json] (без аргументов)",
+	"egress.no_endpoint":    "в {path} не задан server.endpoint: укажите публичное имя или адрес этого сервера (к нему подключается кластер) и запустите команду снова",
+	"egress.no_cert":        "сертификат агента {path}: {error} (сначала создайте пару агента: bannin keygen)",
+	"egress.bad_listen":     "listen.api {value}: не host:port",
+	"egress.no_container":   "нет запущенного контейнера AmneziaWG по шаблону {pattern} ({error}). Запустите его (docker ps -a показывает остановленные; приложение Amnezia перезапускает его) или задайте amnezia.container",
+	"egress.container_down": "контейнер AmneziaWG {container} не запущен ({error}). Запустите: docker start {container}",
+	"egress.server_failed":  "не удалось прочитать сервер AmneziaWG: {error} (подробнее — bannin check)",
+	"egress.problem":        "WARN  {problem}",
+	"egress.ca_mode":        "tls.mode — ca: кластер доверяет агенту через УЦ (spec.peers.caSecretRef), поэтому в элементе нет pins",
+	"fingerprint.usage":     "bannin fingerprint ФАЙЛ … (сертификат, открытый или закрытый ключ PEM)",
 
 	// Ошибки конфига.
 	"config.error":                       "конфиг: {problems}",

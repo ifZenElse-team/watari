@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ifZenElse-team/watari/bannin/client"
@@ -53,7 +54,8 @@ func (a *Agent) setServer(s *snapshot) {
 		if _, _, err := net.SplitHostPort(ep); err == nil {
 			info.Endpoint = ep
 		} else {
-			info.Endpoint = net.JoinHostPort(ep, strconv.Itoa(s.info.ListenPort))
+			// "[2001:db8::1]" without a port: JoinHostPort adds the brackets.
+			info.Endpoint = net.JoinHostPort(strings.Trim(ep, "[]"), strconv.Itoa(s.info.ListenPort))
 		}
 	}
 	info.Fingerprint = fingerprint(info)

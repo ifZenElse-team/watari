@@ -2,6 +2,7 @@
 //
 //	bannin serve     [-config F] [-read-only]
 //	bannin check     [-config F]
+//	bannin egress    [-config F] [-json]
 //	bannin list      [-config F] [-json] [-no-live]
 //	bannin reconcile [-config F] [-dry-run] [-json]
 //	bannin delete    [-config F] (-all -yes | -cluster C -yes | cluster/instance…)
@@ -112,7 +113,7 @@ func flagArgs(cmd string, args []string) []string {
 
 func usesConfig(cmd string) bool {
 	switch cmd {
-	case "serve", "check", "list", "reconcile", "delete", "client", "token":
+	case "serve", "check", "egress", "list", "reconcile", "delete", "client", "token":
 		return true
 	}
 	return false
@@ -175,6 +176,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return c.serve(rest)
 	case "check":
 		return c.check(rest)
+	case "egress":
+		return c.egress(rest)
 	case "list":
 		return c.list(rest)
 	case "reconcile":
