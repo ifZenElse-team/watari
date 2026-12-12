@@ -1072,7 +1072,10 @@ metadata: {name: watari, namespace: watari-system}
 spec:
   interval: 1h
   url: oci://ghcr.io/ifzenelse-team/charts/watari
-  ref: {semver: "1.8.x"}
+  ref: {tag: <version>}                   # an exact version, see below
+  layerSelector:                          # a Helm chart: hand the chart archive to the HelmRelease as it is
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
   verify:                                 # optional: the cosign signature of the chart
     provider: cosign
     matchOIDCIdentity:
@@ -1086,7 +1089,8 @@ spec:
   interval: 1h
   chartRef: {kind: OCIRepository, name: watari}
   values:
-    clusterName: prod
+    image:
+      digest: sha256:<image digest>       # after cosign verify of the image by hand (Verifying signatures)
 ---
 # in the repository of the cluster: two Kustomizations
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -1109,6 +1113,22 @@ spec:
   prune: true                             # removing an object from git deletes it and releases its slots
   sourceRef: {kind: GitRepository, name: cluster}
 ```
+
+- **An exact version** in `ref.tag`, not a range such as `semver: "1.8.x"`:
+  every new chart starts a rollout of every egress (and waits for
+  promotion), so an upgrade is a change you make on purpose — edit the tag
+  in git.
+- **`layerSelector`** is needed for a Helm chart in an OCI repository: the
+  default selector looks for a Flux artifact layer and extracts it, while
+  the HelmRelease needs the chart archive (`.tgz`) as it is.
+- **`verify` covers the chart only.** The image is not verified by Flux:
+  verify it with `cosign verify` by hand ([Verifying signatures, air-gapped
+  install](#verifying-signatures-air-gapped-install)) and pin the verified
+  digest with `image.digest`; update the tag and the digest together.
+- No `clusterName` here: it is not required (the default peers clusters
+  already differ between Kubernetes clusters); set it only for readable
+  values at a VPN server shared by several Kubernetes clusters ([Several
+  Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)).
 
 To remove the installation, delete `watari-objects` first and wait for the
 objects to go, then `watari-operator`.

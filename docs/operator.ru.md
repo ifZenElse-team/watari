@@ -1061,7 +1061,10 @@ metadata: {name: watari, namespace: watari-system}
 spec:
   interval: 1h
   url: oci://ghcr.io/ifzenelse-team/charts/watari
-  ref: {semver: "1.8.x"}
+  ref: {tag: <версия>}                    # точная версия, см. ниже
+  layerSelector:                          # чарт Helm: отдать HelmRelease архив чарта как есть
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
   verify:                                 # по желанию: подпись cosign чарта
     provider: cosign
     matchOIDCIdentity:
@@ -1075,7 +1078,8 @@ spec:
   interval: 1h
   chartRef: {kind: OCIRepository, name: watari}
   values:
-    clusterName: prod
+    image:
+      digest: sha256:<дайджест образа>    # после ручной cosign verify образа (Проверка подписей)
 ---
 # в репозитории кластера: две Kustomization
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -1098,6 +1102,24 @@ spec:
   prune: true                             # убрали объект из git — он удаляется и освобождает места
   sourceRef: {kind: GitRepository, name: cluster}
 ```
+
+- **Точная версия** в `ref.tag`, а не диапазон вроде `semver: "1.8.x"`:
+  каждый новый чарт запускает выпуск версии в каждом выходе (и ждёт
+  подтверждения), поэтому обновление — изменение, которое делают
+  намеренно: правкой тега в git.
+- **`layerSelector`** нужен для чарта Helm в OCI-репозитории: выбор по
+  умолчанию ищет слой артефакта Flux и распаковывает его, а HelmRelease
+  нужен архив чарта (`.tgz`) как есть.
+- **`verify` проверяет только чарт.** Образ Flux не проверяет: проверьте
+  его `cosign verify` руками ([Проверка подписей, установка без доступа в
+  интернет](#проверка-подписей-установка-без-доступа-в-интернет)) и
+  закрепите проверенный дайджест в `image.digest`; тег и дайджест меняйте
+  вместе.
+- `clusterName` здесь нет: он не обязателен (кластеры мест по умолчанию и
+  так различаются между кластерами Kubernetes); задавайте его, только чтобы
+  значения читались на VPN-сервере, общем для нескольких кластеров
+  Kubernetes ([Несколько кластеров Kubernetes на одном
+  VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)).
 
 Чтобы убрать установку, сначала удалите `watari-objects` и дождитесь, пока
 объекты исчезнут, затем `watari-operator`.

@@ -92,6 +92,14 @@
   signature with cosign and `install.sh` against `SHA256SUMS`, runs it with
   `-S`, and says what `-S` covers (the release files, not the running
   script) and what is checked without cosign.
+- **The Flux example works with a Helm chart in OCI.** The `OCIRepository`
+  had no `layerSelector` (`application/vnd.cncf.helm.chart.content.v1.tar+gzip`,
+  `operation: copy`), which a HelmRelease `chartRef` needs for a Helm chart;
+  it followed `semver: "1.8.x"` (every new chart starts a rollout of every
+  egress: now an exact `tag`); it set `clusterName: prod`, which the docs
+  call not required (removed, with when to set it). The docs now say that
+  Flux `verify` covers the chart only and the image is pinned by
+  `image.digest` after `cosign verify` by hand.
 
 ## v1.8.0-rc.15 — 2026-12-12
 
