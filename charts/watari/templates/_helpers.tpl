@@ -1,63 +1,3 @@
-{{- /*
-Values of a chart before 1.8.0. "helm upgrade --reuse-values" renders this
-chart with the values.yaml of the chart the release was installed with
-instead of this one, so the values added since 1.6.0 are missing there (and
-the removed ones are present: see "watari.watchMode"). watari.fillValues adds the
-missing ones with the defaults of values.yaml; a key the values have is never
-changed. It runs only for values without serviceAccount, which every
-values.yaml since 1.8.0 has and the templates cannot do without.
-hack/chart-test.sh renders the chart with the values of earlier charts
-(charts/watari/tests/previous) and compares the result with the defaults:
-a value added to values.yaml must be added here too.
-*/ -}}
-{{- define "watari.addedValues" -}}
-global: {imageRegistry: "", imagePullSecrets: []}
-nameOverride: ""
-fullnameOverride: ""
-commonLabels: {}
-watch: {mode: all, namespaces: []}
-clusterName: ""
-admissionPolicy: {deniedNamespaces: [kube-system, kube-public, kube-node-lease], namespaceLabel: ""}
-serviceAccount: {create: true, name: "", annotations: {}}
-rbac: {aggregate: true}
-allowUnsafeSecurityContext: false
-extraArgs: []
-extraEnv: []
-topologySpreadConstraints: []
-terminationGracePeriodSeconds: 10
-strategy: {}
-podSecurityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
-securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, privileged: false, capabilities: {drop: [ALL]}}
-pdb: {enabled: true}
-service: {annotations: {}}
-metrics:
-  serviceMonitor: {enabled: false, namespace: "", interval: 30s, scrapeTimeout: "", labels: {}, relabelings: [], metricRelabelings: []}
-  podMonitor: {enabled: false, namespace: "", interval: 30s, scrapeTimeout: "", labels: {}, relabelings: [], metricRelabelings: []}
-  prometheusRule:
-    enabled: false
-    namespace: ""
-    labels: {}
-    for: {verdict: 5m, promotion: 1h, leader: 5m}
-    severity: {verdict: critical, promotion: warning, leader: critical}
-uiIngress: {egressNamespace: ""}
-uiHTTPRoute: {egressNamespace: ""}
-{{- end -}}
-{{- define "watari.fillMissing" -}}
-{{- $dst := .dst -}}
-{{- range $k, $v := .src -}}
-{{- if not (hasKey $dst $k) -}}
-{{- $_ := set $dst $k $v -}}
-{{- else if and (kindIs "map" $v) (kindIs "map" (get $dst $k)) -}}
-{{- include "watari.fillMissing" (dict "dst" (get $dst $k) "src" $v) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- define "watari.fillValues" -}}
-{{- if not (hasKey .Values "serviceAccount") -}}
-{{- include "watari.fillMissing" (dict "dst" .Values "src" (fromYaml (include "watari.addedValues" .))) -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "watari.name" -}}{{ .Values.nameOverride | default "watari" }}{{- end -}}
 
 {{/* Base of the object names: fullnameOverride; otherwise the release name when it
@@ -72,7 +12,6 @@ uiHTTPRoute: {egressNamespace: ""}
 
 {{/* commonLabels cannot replace the labels the chart and the operator rely on. */}}
 {{- define "watari.labels" -}}
-{{- include "watari.fillValues" . -}}
 app.kubernetes.io/name: watari-operator
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/part-of: watari
@@ -137,35 +76,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "watari.controllerRole" -}}{{ include "watari.operator" . }}-controller{{- end -}}
 {{- define "watari.nodesRole" -}}{{ include "watari.operator" . }}-controller-nodes{{- end -}}
 
-{{- /*
-Watch mode: all | own | list.
-
-Values removed from earlier charts fail with a message only when they ask for
-something this chart does not do. "helm upgrade --reuse-values" takes the
-values.yaml of the chart the release was installed with, so the defaults of
-an earlier chart reach these templates: clusterWide: false (1.6) and the
-egress block with create: false and an empty spec (1.7 to 1.8.0-rc.7). Such
-leftovers are ignored:
-  - clusterWide is ignored when it agrees with watch.mode (true: all,
-    false: own);
-  - egress.* is ignored unless egress.create is true or egress.spec is not
-    empty (the chart no longer creates the object).
-*/ -}}
+{{/* Watch mode: all | own | list. */}}
 {{- define "watari.watchMode" -}}
 {{- $m := (.Values.watch | default dict).mode | default "all" -}}
-{{- $cw := .Values.clusterWide -}}
-{{- if not (kindIs "invalid" $cw) -}}
-{{- $want := ternary "all" "own" (eq (toString $cw) "true") -}}
-{{- if ne $m $want -}}
-{{- fail (printf "clusterWide is no longer supported (1.7.0): use watch.mode instead: %s. See docs/operator.md, \"Layout and watch modes\"" (ternary "watch.mode: all (now the default), so just remove clusterWide" "watch.mode: own" (eq $want "all"))) -}}
-{{- end -}}
-{{- end -}}
-{{- $legacy := .Values.egress -}}
-{{- if not (kindIs "invalid" $legacy) -}}
-{{- if or (not (kindIs "map" $legacy)) (dig "create" false $legacy) (dig "spec" dict $legacy) -}}
-{{- fail "egress.* is no longer supported (1.8.0): the chart does not create Egress objects. Remove the egress values and apply the object separately (kubectl apply -f egress.yaml, or a GitOps unit that depends on this release); uiIngress and uiHTTPRoute now name the object with egressName and egressNamespace. If this release created the object (egress.create: true), FIRST run: kubectl -n <namespace> annotate egress <name> helm.sh/resource-policy=keep - otherwise the upgrade deletes the object with its instances. See docs/operator.md, \"Helm chart\"" -}}
-{{- end -}}
-{{- end -}}
 {{- if and (eq $m "list") (not (.Values.watch | default dict).namespaces) -}}
 {{- fail "watch.mode: list requires watch.namespaces" -}}
 {{- end -}}

@@ -60,9 +60,6 @@ watch:
   mode: all
   # Namespaces for mode: list (ignored in the other modes). The release namespace is not added implicitly.
   namespaces: []
-# clusterWide was replaced by watch.mode in 1.7.0: a value that disagrees
-# with watch.mode fails the install with a message (true: watch.mode all;
-# false: watch.mode own); one that agrees is ignored.
 
 serviceAccount:
   # Create the operator ServiceAccount. false: name an existing one in
@@ -241,13 +238,9 @@ admissionPolicy:
   # except deniedNamespaces.
   namespaceLabel: ""
 
-# The chart does not create Egress objects (egress.create was removed in
-# 1.8.0: egress.create: true or a non-empty egress.spec fails the install
-# with a message; the rest of the old egress block, as the defaults of an
-# earlier chart leave it under helm upgrade --reuse-values, is ignored;
-# docs/operator.md, "Upgrade"). The CRD is part
-# of the same release, so an object in it could not be applied on the first
-# install and was deleted together with the operator on uninstall. Apply your
+# The chart does not create Egress objects: the CRD is part of the same
+# release, so an object in it could not be applied on the first install and
+# would be deleted together with the operator on uninstall. Apply your
 # objects separately (kubectl apply, or a separate GitOps unit that depends
 # on this release); see examples/ and docs/operator.md, "GitOps".
 

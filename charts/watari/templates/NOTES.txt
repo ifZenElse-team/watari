@@ -1,4 +1,3 @@
-{{- include "watari.fillValues" . -}}
 {{- $mode := include "watari.watchMode" . -}}
 {{- $ref := ternary "main" .Chart.AppVersion (eq .Chart.AppVersion "dev") -}}
 {{- $raw := printf "https://raw.githubusercontent.com/ifZenElse-team/watari/%s" $ref -}}

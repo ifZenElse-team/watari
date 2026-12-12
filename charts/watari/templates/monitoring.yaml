@@ -1,4 +1,3 @@
-{{- include "watari.fillValues" . -}}
 {{- $op := include "watari.operator" . -}}
 {{- define "watari.scrapeEndpoint" -}}
 - port: metrics

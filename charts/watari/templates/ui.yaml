@@ -1,4 +1,3 @@
-{{- include "watari.fillValues" . -}}
 {{- /*
 External access to the controller web UI of one Egress object. The object is
 named explicitly (egressName, egressNamespace): the chart does not create

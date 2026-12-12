@@ -1,4 +1,3 @@
-{{- include "watari.fillValues" . -}}
 {{- /*
 Egress objects for the built-in roles (aggregation): without these only a
 cluster-admin can create an Egress. Rendered with the CRD, since the roles

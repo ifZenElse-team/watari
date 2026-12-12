@@ -105,16 +105,12 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
   --reset-then-reuse-values
 ```
 
-- Values: give yours again (`-f values.yaml`) or reuse those of the release.
-  `--reset-then-reuse-values` (Helm ≥ 3.14) is recommended: the new
-  defaults plus the values you set. `--reuse-values` works too: it renders
-  the new chart with the values *and defaults* of the chart the release was
-  installed with; the chart fills in the values that chart lacked and
-  ignores leftovers that ask for nothing (the `egress` block of the defaults
-  before 1.8.0), but a changed default keeps its old value. The upgrade
-  fails with a message when a kept value asks for something the chart no
-  longer does (`egress.create: true`, an `egress.spec`, a `uiIngress` or
-  `uiHTTPRoute` without the values 1.8.0 requires).
+- Values: give yours again (`-f values.yaml`) or reuse those of the release
+  with `--reset-then-reuse-values` (Helm ≥ 3.14): the new defaults plus the
+  values you set. Do not use `--reuse-values`: it renders the new chart with
+  the *defaults* of the chart the release was installed with, so a value
+  added in the new chart is missing and a changed default keeps its old
+  value.
 - The CRD is a template of the chart and is upgraded with it (with
   `crds.enabled: false` apply `deploy/crd/egresses.yaml` of the new version
   first).
@@ -212,12 +208,6 @@ finalizer:
 | `uiIngress.className`, `annotations` | | |
 | `uiHTTPRoute.enabled` | `false` | HTTPRoute for the web UI; requires `egressName`, `egressNamespace` and `parentRefs`. As with `uiIngress`, set `spec.ui.trustedProxies` (the Gateway pods) or `spec.ui.secureCookies: always` in the object |
 | `uiHTTPRoute.hostnames` | `[]` | |
-
-Removed values fail the install with an explanation when they ask for
-something: `clusterWide` (1.7.0) when it disagrees with `watch.mode`, and
-`egress.create: true` or a non-empty `egress.spec` (1.8.0, apply the object
-separately). The rest of these blocks, as the defaults of an earlier chart
-leave them, is ignored.
 
 `values.schema.json` validates the values; a mistyped key is an error, not
 a silently ignored setting.
