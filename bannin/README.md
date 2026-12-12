@@ -230,11 +230,10 @@ registers. So the agent is installed and started first, **without any
 client**, and the cluster is registered at the end. Every command below is
 run on the VPN server as root.
 
-1. **Install** ([Installation details](#installation-details)). `<version>`
-   is a release without `v`, the same as the watari chart (`1.8.0`, or a
-   release candidate such as `1.8.0-rc.12`):
+1. **Install** ([Installation details](#installation-details)). `V` is the
+   release without `v`, the same as the watari chart:
    ```sh
-   V=<version>
+   V=1.8.0
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
@@ -242,7 +241,7 @@ run on the VPN server as root.
      --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
-   # a release candidate: add -p
+   # a release candidate (X.Y.Z-rc.N): add -p
    sh install.sh -S -v $V
    rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json   # no longer needed
    ```

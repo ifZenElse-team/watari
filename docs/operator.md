@@ -538,8 +538,7 @@ is always taken as is):
 memory: once an object has a cluster, it keeps it until the object is
 recreated, whatever the default would give now — the permission to read the
 identifier appearing or being taken away, `clusterName` set later, an
-operator upgrade with another default form (upgrading a release candidate
-in place turned `watari-3fa9c1` into `watari-watari-3fa9c1`). A cluster that
+operator upgrade with another default form. A cluster that
 moved under a working controller would leave its slots at the agents under
 the old name, get no new ones under the new name (the agent client is
 registered for the old one) and release only the new name on deletion. The
@@ -1763,6 +1762,16 @@ object. The third needs the operator's metrics; without a leader nothing is
 reconciled, while the proxies keep working.
 
 ## Upgrades and version skew
+
+**From 1.8.0 on, a version is upgraded in place**: `helm upgrade` to a
+newer chart ([Upgrade](#upgrade)) by the rules below, and the agent on a VPN
+server by `install.sh -v <new version>` (`bannin/README.md`, "Operations").
+**1.8.0 itself is installed from scratch.** There is no upgrade path to it
+from 1.7 or earlier (another API group and other names: install 1.8.0
+beside the old version, as [Upgrade](#upgrade) describes for another API
+group) nor from a 1.8.0 release candidate (delete its objects while its
+operator runs, uninstall it ([Uninstall](#uninstall)), remove its agents,
+then install 1.8.0 and its agents anew).
 
 One image holds three programs: the operator, the controller (`watari
 controller`) and the instance. `helm upgrade` replaces the operator at once,
