@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.11 — 2026-12-12
+
 ### Changed
 
 - **The bannin agent starts without any client, and its quick start follows
