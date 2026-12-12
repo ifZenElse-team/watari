@@ -148,4 +148,14 @@ func applyRollout(rep *Report, in buildInput) {
 	if ri.Total == 1 && ri.Updated < ri.Total && ri.Mode == "controller" {
 		rep.add(SeverityWarning, IssueRolloutSingleCopy, i18n.T(l, "fleet.issue.rollout_single"), nil, nil)
 	}
+	// A configuration problem of this replica's own view of the StatefulSet
+	// (the same API data on both replicas).
+	if sts := v.plan.StatefulSet; sts != nil && v.plan.RO.Blocked == BlockUpdateStrategy {
+		typ := cmpOr(sts.Spec.UpdateStrategy.Type, "RollingUpdate")
+		text := i18n.T(l, "rollout.issue.update_strategy", "name", sts.Metadata.Name, "type", typ)
+		if part := sts.partition(); part > 0 {
+			text = i18n.T(l, "rollout.issue.update_strategy_partition", "name", sts.Metadata.Name, "type", typ, "partition", part)
+		}
+		rep.add(SeverityWarning, IssueUpdateStrategy, text, nil, nil)
+	}
 }

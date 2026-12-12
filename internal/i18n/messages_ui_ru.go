@@ -340,6 +340,7 @@ func init() {
 		"ui.blocked.ds_error":          "DaemonSet не выводится из шаблона",
 		"ui.blocked.affinity":          "anti-affinity шаблона мешает переходу",
 		"ui.blocked.pdb":               "PDB не разрешил выселение",
+		"ui.blocked.update_strategy":   "стратегия обновления StatefulSet не OnDelete",
 
 		// DaemonSet card.
 		"ui.ds.title":            "DaemonSet копий",
@@ -451,7 +452,6 @@ func init() {
 		"ui.rollout.phase.promoting":   "продвижение: остальные копии по одной",
 		"ui.rollout.phase.stopped":     "остановлен: новая версия не стала исправной",
 		"ui.rollout.phase.blocked":     "ждёт (переключение режима)",
-		"ui.rollout.phase.partition":   "прежняя схема: partition",
 		"ui.rollout.phase.unknown":     "пока неизвестно (контроллер только что запущен)",
 		"ui.rollout.phase.off":         "контроллер выпуск не ведёт",
 

@@ -68,7 +68,7 @@ var enWants = map[string][]string{
 	"empty":   {"UNKNOWN", "No instances or servers visible", "No servers in the report", "No tunnels in the report", "Disabled in the configuration", "Scaling is disabled"},
 	"scaling-dry": {"dry run — only shows", "of 2 desired", "would act, but does not", "scale down 3 → 2", "dry run (manage: false)",
 		"dry_run", "scaling_pending"},
-	"scaling-rollout": {"rolling update in progress", "updated 1 of 3 (partition 2)", "scale up 3 → 4", "egress-7c9a1e2f5", "partition 2"},
+	"scaling-rollout": {"rolling update in progress", "1 of 3 updated", "scale up 3 → 4", "egress-7c9a1e2f5", "the number of instances does not change until it ends"},
 	"planned-down": {"OK", "planned change in progress", "Planned changes", "egress-2 is stopping gracefully", "initiated by: configuration in git",
 		"egress-3 stopped gracefully", "connections of egress-3 removed from vpn-1, vpn-2, vpn-3", "planned_change"},
 	"planned-up": {"starting", "s-info", "egress-2 is starting, 25s of 3m", "not counted as a problem yet: instance_not_ready", ", 1 in a planned change"},
@@ -481,6 +481,12 @@ func TestRenderScalingPartial(t *testing.T) {
 			r.Scaling.Plan = controller.ScalingPlan{Action: controller.ScaleDown, From: ip(3), To: ip(2), Reason: "scale down 3 → 2",
 				Blocked: true, BlockedBy: "no_gain", BlockedText: "a replacement with no gain"}
 		},
+		// ... or the removed rollout scheme of 1.8.0: mode and phase "partition".
+		"partition leader of 1.8.0": func(r *controller.Report) {
+			r.Rollout = controller.RolloutInfo{Mode: "partition", Phase: "partition", ModeText: "legacy scheme", PhaseText: "rollout via partition: canary",
+				Set: "statefulset", Source: controller.SourceLeader, Checks: []controller.RolloutCheck{}, Copies: []controller.RolloutCopyInfo{},
+				History: []controller.RolloutEvent{}}
+		},
 		"older controller": func(r *controller.Report) {
 			r.Controller = controller.ControllerInfo{Version: "v1.2.0"}
 			for i := range r.Upstreams {
@@ -504,7 +510,11 @@ func TestRenderScalingPartial(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				all := strings.Join([]string{secs["head"], secs["summary"], secs["scaling"], secs["servers"], secs["ctl"]}, "")
+				all := strings.Join([]string{secs["head"], secs["summary"], secs["scaling"], secs["servers"], secs["ctl"], secs["rollout"]}, "")
+				if name == "partition leader of 1.8.0" && (!strings.Contains(secs["rollout"], "rollout via partition: canary") ||
+					!strings.Contains(secs["rollout"], "</span> partition</span>")) {
+					t.Errorf("the 1.8.0 leader's rollout:\n%s", secs["rollout"])
+				}
 				for _, bad := range []string{"<no value>", "%!", "ZgotmplZ"} {
 					if strings.Contains(all, bad) {
 						t.Errorf("%q in the HTML", bad)

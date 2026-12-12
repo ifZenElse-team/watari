@@ -39,7 +39,6 @@ import (
 const (
 	RolloutOff       = "off"               // the controller does not run rollouts (no scaling block, no StatefulSet)
 	RolloutUnknown   = "unknown"           // not known yet: the controller has not read the StatefulSet (just started, API unavailable)
-	RolloutPartition = "partition"         // legacy scheme: StatefulSet RollingUpdate + partition (run by Kubernetes)
 	RolloutIdle      = "idle"              // all instances are on the version from git
 	RolloutDone      = "done"              // the rollout of this version is complete
 	RolloutCanary    = "canary"            // the canary is being recreated
@@ -47,7 +46,7 @@ const (
 	RolloutWaiting   = "waiting_promotion" // the canary is healthy and awaits promotion
 	RolloutPromoting = "promoting"         // the other instances one by one
 	RolloutStopped   = "stopped"           // an updated instance did not become healthy in time
-	RolloutBlocked   = "blocked"           // a rollout is needed but is not running now (mode switch)
+	RolloutBlocked   = "blocked"           // a rollout is needed but is not running now (mode switch, update strategy)
 )
 
 // Rollout codes of issues[].
@@ -58,7 +57,19 @@ const (
 	IssueModeSwitchStalled = "mode_switch_stalled" // degraded: the mode switch did not finish within switch_grace
 	IssueDaemonSetForeign  = "daemonset_foreign"   // degraded (manage) / note: a DaemonSet with this name belongs to someone else
 	IssueDaemonSetNodeName = "daemonset_node_name" // warning: a node name is not usable as an instance name
+	// IssueUpdateStrategy: warning: the StatefulSet's updateStrategy is not
+	// OnDelete (a hand-written manifest with RollingUpdate, maybe with a
+	// partition): the controller does not run the rollout, and Kubernetes
+	// updates the instances by itself, without a canary or verification.
+	IssueUpdateStrategy = "statefulset_update_strategy"
 )
+
+// BlockUpdateStrategy: the StatefulSet's updateStrategy is not OnDelete:
+// the controller does not run the rollout (rollout.blocked_by). The
+// previous scheme, where the StatefulSet ran the rollout by itself with
+// RollingUpdate and partition, was removed in 1.9.0; partition is not
+// followed.
+const BlockUpdateStrategy = "update_strategy"
 
 // BlockPDB: the eviction was rejected by a PodDisruptionBudget (429).
 const BlockPDB = "pdb"
@@ -81,7 +92,7 @@ type rolloutCopy struct {
 type rolloutPlan struct {
 	Phase     string
 	PhaseText i18n.Message
-	Mode      string // controller | partition | off
+	Mode      string // controller | off | unknown
 	ModeText  i18n.Message
 	Set       string
 	Key       string // set|hash
@@ -195,17 +206,16 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		set = SetDaemonSet
 	}
 	r.Set = set
+	r.Mode, r.ModeText = "controller", i18n.M("rollout.mode.controller")
 	if set == SetStatefulSet && sts.Spec.UpdateStrategy.Type != "OnDelete" {
-		r.Mode = RolloutPartition
-		r.ModeText = i18n.M("rollout.mode.partition")
-		if p.Rollout {
-			r.Phase, r.PhaseText = RolloutPartition, i18n.M("rollout.phase.partition", "detail", p.rolloutText())
-		} else {
-			r.Phase = RolloutIdle
-		}
+		// A hand-written StatefulSet with RollingUpdate: the controller runs
+		// rollouts only with OnDelete. It neither follows partition nor
+		// evicts anything; the configuration problem is an issue
+		// (applyRollout).
+		r.Phase, r.PhaseText = RolloutBlocked, i18n.M("rollout.phase.update_strategy", "type", cmpOr(sts.Spec.UpdateStrategy.Type, "RollingUpdate"))
+		r.block(BlockUpdateStrategy, r.PhaseText)
 		return r
 	}
-	r.Mode, r.ModeText = "controller", i18n.M("rollout.mode.controller")
 	r.Key = set + "|" + r.Hash
 	podsFresh := in.podsOn && in.podsSt.fresh(in.now, in.sc.Kubernetes.StaleAfter.D())
 
@@ -768,11 +778,11 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 // text in their own language. Use In to get the texts in a language.
 type RolloutInfo struct {
 	Enabled        bool           `json:"enabled"` // the controller runs the rollout (OnDelete / DaemonSet)
-	Mode           string         `json:"mode"`    // controller | partition | off
+	Mode           string         `json:"mode"`    // controller | off | unknown
 	ModeText       string         `json:"mode_text"`
 	ModeTextCode   string         `json:"mode_text_code,omitempty"`
 	ModeTextParams map[string]any `json:"mode_text_params,omitempty"`
-	Phase          string         `json:"phase"` // off | partition | idle | canary | verify | waiting_promotion | promoting | done | stopped | blocked
+	Phase          string         `json:"phase"` // off | unknown | idle | canary | verify | waiting_promotion | promoting | done | stopped | blocked
 	PhaseText      string         `json:"phase_text"`
 	PhaseTextCode  string         `json:"phase_text_code,omitempty"`
 	// PhaseTextParams: parameters of PhaseTextCode.
@@ -1021,9 +1031,6 @@ func rolloutStatusLine(ri RolloutInfo) string {
 	case RolloutOff, RolloutUnknown, "":
 		return ""
 	case RolloutIdle, RolloutDone:
-		if ri.Mode == RolloutPartition {
-			return i18n.T(l, "rollout.status.idle_partition", "version", ri.Target.Version)
-		}
 		return i18n.T(l, "rollout.status.idle", "version", ri.Target.Version)
 	}
 	return i18n.T(l, "rollout.status.phase", "text", strings.TrimPrefix(ri.PhaseText, i18n.T(l, "rollout.status.trim")))

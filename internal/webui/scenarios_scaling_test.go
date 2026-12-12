@@ -98,16 +98,17 @@ func scalingDry(rep *controller.Report) {
 	rep.Notes = append(rep.Notes, rep.Issues[len(rep.Issues)-1].Text)
 }
 
-// scalingRollout: a rolling update is in progress (canary): scaling up waits for deploy-all.
+// scalingRollout: the controller's rollout is in progress (the canary is
+// updated): scaling up waits for it to end.
 func scalingRollout(rep *controller.Report) {
 	withScaling(rep)
 	s := &rep.Scaling
 	s.Desired, s.DesiredText = ip(4), "scaling.count 4"
-	s.Actual.UpdateRevision, s.Actual.Updated, s.Actual.Partition = "egress-7c9a1e2f5", 1, 2
+	s.Actual.UpdateRevision, s.Actual.Updated = "egress-7c9a1e2f5", 1
 	s.Pods[2].Revision = "egress-7c9a1e2f5"
-	s.Rollout = controller.ScalingRollout{InProgress: true, Text: "updated 1 of 3 (partition 2): canary until deploy-all"}
+	s.Rollout = controller.ScalingRollout{InProgress: true, Text: "1 of 3 updated"}
 	s.Plan = controller.ScalingPlan{Action: controller.ScaleUp, From: ip(3), To: ip(4), Reason: "scale up 3 → 4 (desired 4: scaling.count 4)",
-		Blocked: true, BlockedBy: controller.BlockRollout, BlockedText: "rolling update in progress (canary): not changing the number of instances until deploy-all or a rollback",
+		Blocked: true, BlockedBy: controller.BlockRollout, BlockedText: "a rolling update is in progress: 1 of 3 updated; the number of instances does not change until it ends",
 		LastChange: s.Plan.LastChange}
 }
 

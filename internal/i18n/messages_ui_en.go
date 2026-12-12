@@ -345,6 +345,7 @@ func init() {
 		"ui.blocked.ds_error":          "DaemonSet cannot be derived from the template",
 		"ui.blocked.affinity":          "the template's anti-affinity blocks the switch",
 		"ui.blocked.pdb":               "PDB did not allow the eviction",
+		"ui.blocked.update_strategy":   "the StatefulSet's update strategy is not OnDelete",
 
 		// DaemonSet card.
 		"ui.ds.title":            "Instance DaemonSet",
@@ -456,7 +457,6 @@ func init() {
 		"ui.rollout.phase.promoting":   "promotion: the other instances one at a time",
 		"ui.rollout.phase.stopped":     "stopped: the new version did not become healthy",
 		"ui.rollout.phase.blocked":     "waiting (mode switch)",
-		"ui.rollout.phase.partition":   "old scheme: partition",
 		"ui.rollout.phase.unknown":     "not known yet (the controller has just started)",
 		"ui.rollout.phase.off":         "the controller does not run rollouts",
 

@@ -496,7 +496,8 @@ func TestPlannedMaintenanceFreeNode(t *testing.T) {
 	}
 }
 
-// Rollout: the StatefulSet recreates an instance — a planned change, ok.
+// Rollout: an instance is being recreated for the new template (the
+// controller's canary) — a planned change, ok.
 func TestPlannedRollout(t *testing.T) {
 	e := newPlannedEnv(t, 3, "  mode: fixed\n  count: 3\n  manage: true\n", "node-a", "node-b", "node-c")
 	e.step()
@@ -509,7 +510,7 @@ func TestPlannedRollout(t *testing.T) {
 	}
 	noneOf(t, r, IssueInstanceStopping)
 	ch := changeOf(r, PlanKindRollout)
-	if ch == nil || ch.Initiator != InitRollout || !strings.Contains(ch.Text, "rollout: egress-2 stopping for the update") {
+	if ch == nil || ch.Initiator != InitRollout || !strings.Contains(ch.Text, "canary egress-2") {
 		t.Fatalf("change: %+v", ch)
 	}
 	e.kube.finalize("egress-2")

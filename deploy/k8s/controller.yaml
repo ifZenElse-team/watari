@@ -399,7 +399,7 @@ rules:
     verbs: ["list", "watch"]
   # Changing the number of instances: GET (resourceVersion for optimistic
   # locking) and PUT of the scale subresource. The pod template, the image and
-  # partition cannot be changed through scale: only spec.replicas.
+  # the update strategy cannot be changed through scale: only spec.replicas.
   - apiGroups: ["apps"]
     resources: ["statefulsets/scale"]
     resourceNames: ["watari"]

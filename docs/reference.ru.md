@@ -1827,6 +1827,7 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `rollout_waiting` | note | выпуск версии: пробная копия исправна, ждёт подтверждения человеком (`rollout.promote`); вердикт `ok`, без срока |
 | `rollout_failed` | degraded | выпуск версии остановлен: обновлённая копия не стала исправной за `rollout.verify_timeout` (в тексте — что именно: образ не скачивается, копия падает, туннели, подключения); остальные копии на прежней версии |
 | `rollout_single_copy` | **warning** | выпуск версии при одной копии: её обновление даст перерыв |
+| `statefulset_update_strategy` | **warning** | у StatefulSet копий стратегия обновления не `OnDelete` (`RollingUpdate`, возможно с `partition`: написанный вручную манифест) — выпуск версии контроллер не ведёт (`rollout.blocked_by: update_strategy`) и `partition` не следует, а Kubernetes обновляет копии сам; задайте `updateStrategy.type: OnDelete` и уберите `rollingUpdate` |
 
 Новый код может появиться в следующих версиях: неизвестный `kind`
 показывайте по `severity` и `text`. Неизвестную `severity` показывайте как
@@ -2170,8 +2171,9 @@ curl -fsS "$C/check?level=degraded"
 curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 ```
 
-Прежняя схема (`partition`, StatefulSet RollingUpdate) — по-прежнему
-`instance=watari-2&version=<сборка>` и `version=<сборка>&converged=1`.
+`version=` и `converged=1` смотрят на то, что сообщают сами копии (их
+сборку), кто бы их ни заменял. Любой другой параметр — ответ 400 со списком
+известных: опечатка в условии не проходит молча.
 
 Через `kubectl get --raw` длинное `wait` упрётся в срок запроса API-сервера
 (обычно 60 с) — для долгого ожидания вызывайте изнутри кластера.
@@ -3051,17 +3053,18 @@ fixed → daemonset                              daemonset → fixed
 - Каждое изменение — запись в журнал (`было → стало`, причина, перестановка
   ли) и в `scaling.actions` / `scaling.last_action`.
 
-**Критерий «идёт выкатка»** — `status.updateRevision ≠ status.currentRevision`
-(при `observedGeneration` = `generation`). Сюда входит и пробная копия между
-`deploy-canary` и `deploy-all` (`partition` > 0): Kubernetes переводит
-`currentRevision` на новую ревизию, только когда обновлены все копии. В это
-время масштабирование **запрещено**, даже если пробная копия живёт часами:
-новая копия с номером ≥ `partition` получила бы новую версию (две пробные
-вместо одной), уменьшение убрало бы саму пробную копию (опыт пропал бы), а
-`partition = replicas-1` в манифесте разошёлся бы с числом копий. Желаемое
-изменение ждёт `deploy-all` (или отката) и видно как `blocked_by: rollout`.
-`partition` > 0 при одинаковых ревизиях (откат пробной копии без смены
-`partition`) выкаткой не считается.
+**Критерий «идёт выкатка»** (`scaling.rollout`) — есть копии не на
+`status.updateRevision` (при `updateStrategy: OnDelete` Kubernetes
+`currentRevision` не сдвигает). Пока идёт выпуск версии контроллером, число
+копий не меняется: желаемое изменение ждёт его окончания (или revert в git)
+и видно как `blocked_by: rollout`. StatefulSet с другой стратегией
+обновления (`RollingUpdate`, с `partition` или без; такая бывает только в
+написанном вручную манифесте установки без оператора) — проблема
+конфигурации: выпуск версии контроллер там не ведёт
+(`rollout.blocked_by: update_strategy`), `partition` не следует и
+масштабирование из-за неё не задерживает; предупреждение
+`statefulset_update_strategy` говорит, как исправить манифест (см. «Выпуск
+версии»).
 
 #### Уменьшение: зависшие и ждущие копии
 
@@ -3278,9 +3281,10 @@ node-b, node-c, нода control plane cp-1 с taint); из `pods` и `nodes`
 | `eligible_nodes` | [строка] | daemonset: подходящие сейчас ноды (с учётом выдержки); в `fixed` — `[]` |
 | `expected_instances`, `expected_source` | число, строка | ожидаемое для вердикта (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | объект / null | StatefulSet по API: `spec`, `current` (подов), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` — не прочитан |
+| `actual.partition` | число | справочно: `rollingUpdate.partition`, как прочитан из StatefulSet, `0` — если его нет. Контроллер ему не следует: выпуск версии ведёт только при `updateStrategy: OnDelete` (другая стратегия — предупреждение `statefulset_update_strategy`) |
 | `pods[]` | объект | копии по API (и недостающие по `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (дольше `minReadySeconds`), `revision`, `scheduler_message` (сырой текст планировщика у Pending), `planned` (копия в плановом переходе) |
 | `nodes[]` | объект | ноды (в обоих режимах; в `fixed` без права list nodes — `[]`): `name`, `eligible` (учитывается), `eligible_now` (по текущим данным), `change_at` (когда `eligible` догонит `eligible_now`; `null` — совпадают), `reasons` (почему не подходит), `present`, `ready`, `schedulable`, `instances` (копии на ноде), `state`/`status_text` («подходит», «на обслуживании» или, с тем же `state: maintenance`, «закрыта по taint», «не готова», «не для копий», «нет в кластере»), `capable` (примет копию, когда обслуживание пройдёт) |
-| `rollout` | объект | `in_progress`, `text` — идёт выкатка версии (критерий выше) |
+| `rollout` | объект | `in_progress`, `text` — идёт выпуск версии контроллером (критерий выше) |
 | `plan` | объект | что сделал бы сейчас: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null`, когда он не действует), `last_change_at`, `manual` (число изменено после прошлого изменения: без `change_interval`), `waiting` (почему изменение ждёт — для людей: по фразе на каждый код `blocked_by`, настройка названа так, как её знает человек), `not_before` (самое раннее время, когда оно возможно, если известно заранее: `interval`; иначе `null`) |
 | `last_action`, `actions[]` | объект / null, [объект] | изменения этой копии контроллера (новые первыми, до 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (под контроллера), `result` (`ok`/`error`), `error` |
 | `api` | объект | `ok`, `error`, `forbidden`; по спискам `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (list после 410), `forbidden` |
@@ -3298,7 +3302,9 @@ node-b, node-c, нода control plane cp-1 с taint); из `pods` и `nodes`
 уменьшать), `not_ready` (остающиеся копии не готовы), `config_wait`, `pdb` (у `rollout.blocked_by`: PDB отклонил выселение), `switch_wait` (переключение режима: ждём, пока новые копии
 будут исправны), `daemonset_foreign`, `daemonset_error` (DaemonSet не
 выводится из шаблона), `affinity_conflict` (anti-affinity шаблона выбирает
-копии DaemonSet), `mode_switch` (у `rollout.blocked_by`: идёт переключение).
+копии DaemonSet), `mode_switch` (у `rollout.blocked_by`: идёт переключение),
+`update_strategy` (у `rollout.blocked_by`: стратегия обновления StatefulSet
+не `OnDelete`).
 При `action: none` и `blocked: true` — посчитать нельзя (нет данных). У
 каждого кода своя фраза в `plan.waiting` (и в `planned.waiting[].text`); на
 ведомой план — ведущей, поэтому видна причина ведущей, а не `follower`.
@@ -3348,7 +3354,6 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 | копия **остановлена** | пода нет | — | строка в `planned.recent` «watari-2 остановлена штатно: …» на `recent_keep`; места на VPN-серверах снимаются сразу («Уборка подключений») |
 | новая копия **запускается** | после увеличения `spec.replicas` (контроллером или вручную) | `start_grace` (3 мин) от изменения | строка копии со спокойным «запускается»; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` по ней не выставляются; в сводку выходов не входит; готова и все туннели исправны — переход закончен (`planned.recent` «watari-2 запущена и готова … за 34 с») |
 | **выпуск версии** (ведёт контроллер) | копия выселена контроллером, пересоздаётся и проверяется («Выпуск версии») | `rollout.verify_timeout` (10 мин) от выселения | одна строка `rollout` на весь выпуск — этап словами: «выпуск v1.5.0: пробная копия node-c — исправна 40 с из 2 мин», «… ждёт подтверждения» (**без срока**: ожидание человека — не авария), «продвижение, обновлено 2 из 3»; копия в переходе — «обновляется». Не стала исправной в срок — `overdue`, `rollout_failed` (degraded) |
-| **выпуск версии** (прежняя схема, `partition`) | идёт выкатка (`updateRevision ≠ currentRevision`): копия на старой ревизии завершается, пересоздаётся, запускается на новой | `stop_grace` + `start_grace` | `rollout` «выпуск версии: обновляется watari-1 …» |
 | **переключение режима** (fixed ↔ daemonset) | идёт переход («Переключение режимов») | `scaling.switch_grace` (20 мин) от начала | одна строка `mode_switch` «переключение на daemonset: поднимаются копии DaemonSet (исправны 2 из 3), затем StatefulSet уменьшается по одной»; новые копии — «⇄ переключение режима», уходящие — сразу из отчёта, как при уменьшении; дольше срока — `mode_switch_stalled` (degraded) |
 | **копия DaemonSet**: новая нода / нода удалена или перестала подходить | нода создана недавно (или стала подходить на памяти контроллера) / пода на ноде вне ожидаемого набора | `start_grace` / `stop_grace` | `scale_up` «новая копия DaemonSet (нода … подходит для копии)»; `scale_down` «копия DaemonSet node-c уходит (нода node-c удалена из кластера)», затем `planned.recent` и снятие мест |
 | нода **на обслуживании и не отвечает** (daemonset) | cordon / taint обслуживания и NotReady | `maintenance_grace` (30 мин) | `maintenance` «нода не отвечает (на обслуживании) — копия вернётся вместе с нодой»; просто на обслуживании (нода жива) — не плановое изменение, а заметка `node_maintenance` «копия работает до выключения ноды» |
@@ -3465,6 +3470,7 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 | `scaling_capacity` | fixed: `count` больше, чем нод может принять копию («запрошено 5, размещается 3: подходящих нод 3 (node-a, node-b, node-c)») | уменьшить запрошенное число (`spec.copies.count` объекта Egress; без оператора — `scaling.count`) до числа нод или добавить рабочую ноду |
 | `daemonset_node_name` | daemonset: имя подходящей ноды не годится для имени копии | переименовать ноду или исключить её меткой (`node_selector`) |
 | `rollout_single_copy` | выпуск при одной копии — перерыв неизбежен | добавить копию или ноду |
+| `statefulset_update_strategy` | стратегия обновления StatefulSet не `OnDelete` | задать в его манифесте `updateStrategy.type: OnDelete` и убрать `rollingUpdate` (и `partition`) |
 
 ### Что дальше (в этой версии не делается)
 
@@ -3569,7 +3575,8 @@ cordon (заметка, не degraded), cordon и выключенная нод�
 (ImagePullBackOff → `rollout_failed` с причиной, остальные не тронуты) и
 откат revert без ворот; сбой на третьей копии; новый выпуск поверх
 незавершённого; смена ведущей посреди продвижения; блокировки числа копий и
-режима во время выпуска; прежняя схема partition (только показывает); отказ
+режима во время выпуска; StatefulSet с `RollingUpdate` (предупреждение,
+выпуска нет, ничего не выселяется); отказ
 PDB; `/check?rollout=…&release=…`; ведомая показывает выпуск ведущей;
 проверка конфигурации и строк `-check`. Отчёты этих прогонов — стенд
 интерфейса (`fleet-*`).
@@ -3676,8 +3683,7 @@ gVisor (по умолчанию ~1 МБ): 1 МБ / 0,24 с ≈ 35 Мбит/с �
 **git объявляет версию, выпуск проводит контроллер**, одинаково в режимах
 fixed и daemonset. Источник версии — шаблон пода StatefulSet `watari` в
 gitops-repo (образ с digest); у StatefulSet `updateStrategy: OnDelete` —
-Kubernetes сам поды не перезапускает. Ни `partition`, ни числа копий в CI
-больше не нужно.
+Kubernetes сам поды не перезапускает. Числа копий в CI не нужно.
 
 ```
  тег vX.Y.Z ─► deploy (CI, сам) ─► gitops-repo: образ в statefulset.yaml ─► Flux ─► шаблон пода изменился
@@ -3763,9 +3769,15 @@ Kubernetes сам поды не перезапускает. Ни `partition`, н
   контроллера; изменение числа копий. Любая правка **шаблона** пода — не
   только образ, но и переменные, ресурсы, пробы, anti-affinity — выпуск, тем
   же порядком.
-- **Прежняя схема** (StatefulSet `RollingUpdate` + `partition`): контроллер её
-  только показывает (`rollout.mode: partition`), копии обновляет Kubernetes —
-  так, как раньше. Так работают выпуски до перехода («Переход с прежней схемы»).
+- **Другая стратегия обновления** (написанный вручную StatefulSet с
+  `RollingUpdate`, возможно с `partition`; оператор всегда задаёт
+  `OnDelete`) — проблема конфигурации: `rollout.phase: blocked`,
+  `blocked_by: update_strategy`, предупреждение
+  `statefulset_update_strategy` называет StatefulSet, стратегию и partition.
+  Контроллер ничего не выселяет и `partition` не следует; Kubernetes сам
+  обновляет копии при каждом изменении шаблона — без пробной копии и
+  проверки. Исправьте манифест: `updateStrategy: {type: OnDelete}`, без
+  `rollingUpdate`.
 
 **Контроллер и копии разных версий.** Deployment контроллера обновляет
 Flux/CI, как раньше, — задание `promote` записывает его образ вместе с
@@ -3781,8 +3793,8 @@ Flux/CI, как раньше, — задание `promote` записывает 
 
 | Поле | Тип | Что |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), прежняя схема (`partition`), не ведётся (`off`: нет блока scaling, нет StatefulSet) или пока неизвестно (`unknown`: контроллер только что запущен и ещё не прочитал StatefulSet из API или API недоступен) |
-| `phase`, `phase_text` | строка | `off`, `unknown` (как в `mode`: пока неизвестно; не показывается как `off`), `partition`, `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима); словами |
+| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), не ведётся (`off`: нет блока scaling, нет StatefulSet) или пока неизвестно (`unknown`: контроллер только что запущен и ещё не прочитал StatefulSet из API или API недоступен). Ведомая показывает блок ведущей как получила: ведущая 1.8.0 может ещё прислать там `partition` |
+| `phase`, `phase_text` | строка | `off`, `unknown` (как в `mode`: пока неизвестно; не показывается как `off`), `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима или стратегия обновления StatefulSet не `OnDelete`: `blocked_by: update_strategy`); словами |
 | `set` | строка | `statefulset` / `daemonset` |
 | `target` | объект | версия из git: `version` (тег образа или начало digest), `image`, `template_hash`, `revision` |
 | `from` | строка | с какой версии (по памяти ведущей или сборка копий) |

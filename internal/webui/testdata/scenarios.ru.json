@@ -70,7 +70,6 @@
   "ready": "готова",
   "ready; runs on node node-c, which is under maintenance (stays until evicted)": "готова; работает на ноде node-c, выведенной на обслуживание (останется до выселения)",
   "replica of an older version: no /v1/replica": "копия прежней версии: нет /v1/replica",
-  "rolling update in progress (canary): not changing the number of instances until deploy-all or a rollback": "идёт выкатка версии (пробная копия): число копий не меняю до deploy-all или отката",
   "running, not ready (ContainersNotReady)": "работает, не готова (ContainersNotReady)",
   "scale down 3 → 2 (desired 2: scaling.count 2)": "уменьшить 3 → 2 (желаемое 2: scaling.count 2)",
   "scale up 2 → 3 (desired 3: scaling.count 3)": "увеличить 2 → 3 (желаемое 3: scaling.count 3)",
@@ -88,10 +87,11 @@
   "the server key does not match the pinned one": "ключ сервера не равен закреплённому",
   "under maintenance": "на обслуживании",
   "unhealthy: probe failed 3 times in a row": "неисправен: проба не прошла 3 раза подряд",
-  "updated 1 of 3 (partition 2): canary until deploy-all": "обновлено 1 из 3 (partition 2): пробная копия до deploy-all",
   "vpn-1 unhealthy on all instances": "vpn-1 не исправен у всех экземпляров",
   "vpn-2: slot demo/egress-3 is unused, will be deleted in 20m": "vpn-2: место demo/egress-3 не используется, удалится через 20 мин",
   "vpn-3: actual exit country DE, expected FR": "vpn-3: фактическая страна выхода DE, ожидается FR",
-  "waiting for a node: node-c under maintenance, no free eligible nodes": "ждёт ноду: node-c на обслуживании, свободных подходящих нод нет"
+  "waiting for a node: node-c under maintenance, no free eligible nodes": "ждёт ноду: node-c на обслуживании, свободных подходящих нод нет",
+  "1 of 3 updated": "обновлено 1 из 3",
+  "a rolling update is in progress: 1 of 3 updated; the number of instances does not change until it ends": "идёт выкатка версии: обновлено 1 из 3 — число копий не меняю до её окончания"
  }
 }

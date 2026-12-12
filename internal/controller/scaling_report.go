@@ -159,13 +159,16 @@ type ScalingSwitch struct {
 
 // ScalingReplicas is the StatefulSet by the API data.
 type ScalingReplicas struct {
-	Spec                int    `json:"spec"`      // spec.replicas
-	Current             int    `json:"current"`   // status.replicas: pods created
-	Ready               int    `json:"ready"`     // ready
-	Available           int    `json:"available"` // ready longer than minReadySeconds
-	Updated             int    `json:"updated"`   // on updateRevision
-	CurrentRevision     string `json:"current_revision"`
-	UpdateRevision      string `json:"update_revision"`
+	Spec            int    `json:"spec"`      // spec.replicas
+	Current         int    `json:"current"`   // status.replicas: pods created
+	Ready           int    `json:"ready"`     // ready
+	Available       int    `json:"available"` // ready longer than minReadySeconds
+	Updated         int    `json:"updated"`   // on updateRevision
+	CurrentRevision string `json:"current_revision"`
+	UpdateRevision  string `json:"update_revision"`
+	// Partition is informational: rollingUpdate.partition as read from the
+	// StatefulSet (0 without one). The controller does not follow it: it
+	// runs rollouts only with updateStrategy OnDelete.
 	Partition           int    `json:"partition"`
 	Generation          int64  `json:"generation"`
 	ObservedGeneration  int64  `json:"observed_generation"`

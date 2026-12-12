@@ -114,7 +114,6 @@ func init() {
 
 		// Rolling update of the StatefulSet (scaling.rollout.text).
 		"scaling.rollout.updated": "обновлено {updated} из {total}",
-		"scaling.rollout.canary":  "пробная копия (partition {partition}), обновлено {updated} из {total}",
 
 		// Node states (scaling.nodes[].status_text).
 		"scaling.node.state.maintenance": "на обслуживании",
@@ -177,6 +176,7 @@ func init() {
 		"scaling.waiting.affinity_conflict":     "anti-affinity шаблона пода не даёт двум наборам копий стоять на одной ноде",
 		"scaling.waiting.switch_wait":           "переключение режима ждёт, пока новые копии станут исправны",
 		"scaling.waiting.mode_switch":           "идёт переключение режима",
+		"scaling.waiting.update_strategy":       "updateStrategy у StatefulSet не OnDelete — исправьте манифест",
 		"scaling.waiting.daemonset_foreign":     "DaemonSet {name} создан не контроллером",
 		"scaling.waiting.daemonset_error":       "DaemonSet нельзя построить из шаблона пода",
 		"scaling.waiting.pdb":                   "PodDisruptionBudget сейчас не отпускает копию",

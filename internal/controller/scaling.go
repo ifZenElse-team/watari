@@ -60,7 +60,7 @@ const (
 	BlockAPI           = "api_unavailable"       // the Kubernetes API is unavailable or the data is stale
 	BlockForbidden     = "forbidden"             // no permission (401/403)
 	BlockNoStatefulSet = "statefulset_not_found" // StatefulSet not found
-	BlockRollout       = "rollout"               // a rolling update is in progress (updateRevision != currentRevision)
+	BlockRollout       = "rollout"               // the controller's rollout is in progress (instances not on updateRevision)
 	BlockConverging    = "converging"            // the previous change has not converged yet
 	BlockInterval      = "interval"              // change_interval has not passed
 	BlockVerdict       = "verdict"               // verdict critical/unknown: no scaling down
@@ -766,41 +766,31 @@ func decideDown(p *scalePlan, in scaleInput, podsFresh bool) {
 	}
 }
 
-// rolloutOf tells whether a rolling update of the StatefulSet is in
-// progress. RollingUpdate (the former scheme with partition): the template
-// update is not finished (updateRevision != currentRevision); this includes
-// the canary between deploy-canary and deploy-all (partition > 0): scaling
-// at that time would change the experiment. OnDelete (the controller runs
-// the rollout): there are instances not on updateRevision (Kubernetes does
-// not advance currentRevision with OnDelete).
+// rolloutOf tells whether the controller's rollout of the StatefulSet is in
+// progress: there are instances not on updateRevision (Kubernetes does not
+// advance currentRevision with OnDelete). Only with OnDelete: the
+// controller does not run rollouts with any other update strategy (the
+// previous scheme with RollingUpdate and partition was removed; that is a
+// configuration problem, rollout.go), so nothing waits for one.
 func rolloutOf(s *kStatefulSet, pods []ScalingPod) (bool, i18n.Message) {
 	st := s.Status
-	if s.Spec.UpdateStrategy.Type == "OnDelete" {
-		if st.UpdateRevision == "" {
-			return false, i18n.Message{}
-		}
-		old, n := 0, 0
-		for _, pd := range pods {
-			if pd.State == PodMissing {
-				continue
-			}
-			n++
-			if pd.Revision != st.UpdateRevision {
-				old++
-			}
-		}
-		if old == 0 {
-			return false, i18n.Message{}
-		}
-		return true, i18n.M("scaling.rollout.updated", "updated", n-old, "total", n)
-	}
-	if st.UpdateRevision == "" || st.CurrentRevision == "" || st.UpdateRevision == st.CurrentRevision {
+	if s.Spec.UpdateStrategy.Type != "OnDelete" || st.UpdateRevision == "" {
 		return false, i18n.Message{}
 	}
-	if part := s.partition(); part > 0 {
-		return true, i18n.M("scaling.rollout.canary", "partition", part, "updated", st.UpdatedReplicas, "total", s.replicas())
+	old, n := 0, 0
+	for _, pd := range pods {
+		if pd.State == PodMissing {
+			continue
+		}
+		n++
+		if pd.Revision != st.UpdateRevision {
+			old++
+		}
 	}
-	return true, i18n.M("scaling.rollout.updated", "updated", st.UpdatedReplicas, "total", s.replicas())
+	if old == 0 {
+		return false, i18n.Message{}
+	}
+	return true, i18n.M("scaling.rollout.updated", "updated", n-old, "total", n)
 }
 
 // nodesView returns the nodes with the eligibility taken into account (after

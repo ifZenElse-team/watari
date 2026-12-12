@@ -288,32 +288,23 @@ func TestScalingFixedUpDown(t *testing.T) {
 	}
 }
 
-// A rolling update (including a canary between the steps) and a change that
-// has not converged block any change; scaling down is also blocked by
+// The controller's rollout (instances not on updateRevision) and a change
+// that has not converged block any change; scaling down is also blocked by
 // remaining instances that are not ready and by a critical verdict.
 func TestScalingSafetyBlocks(t *testing.T) {
 	e := newScaleEnv(t, 3, "  mode: fixed\n  count: 2\n  manage: true\n", []string{"n1", "n2", "n3", "n4", "n5"})
 	e.kube.reconcile()
-	e.kube.updateSTS(func(s *kStatefulSet) {
-		p := int32(2)
-		s.Spec.UpdateStrategy.RollingUpdate = &struct {
-			Partition *int32 `json:"partition,omitempty"`
-		}{Partition: &p}
-		s.Status.UpdateRevision, s.Status.UpdatedReplicas = "egress-r2", 1
-	})
+	// A new template: the instances are on the previous revision.
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Status.UpdateRevision = "egress-r2" })
 	r := e.step(t)
 	wantPlan(t, r, ScaleDown, 2, BlockRollout)
-	if !r.Scaling.Rollout.InProgress || !strings.Contains(r.Scaling.Rollout.Text, "partition 2") {
-		t.Fatalf("rolling update: %+v", r.Scaling.Rollout)
+	if !r.Scaling.Rollout.InProgress || !strings.Contains(r.Scaling.Rollout.Text, "of 3 updated") {
+		t.Fatalf("rollout: %+v", r.Scaling.Rollout)
 	}
 	e.reload(t, "  mode: fixed\n  count: 4\n  manage: true\n")
 	wantPlan(t, e.step(t), ScaleUp, 4, BlockRollout)
-	// The rolling update is over (deploy-all, all on the new revision).
-	e.kube.updateSTS(func(s *kStatefulSet) {
-		p := int32(0)
-		s.Spec.UpdateStrategy.RollingUpdate.Partition = &p
-		s.Status.CurrentRevision, s.Status.UpdatedReplicas = "egress-r2", 3
-	})
+	// The rollout is over (a rollback in git: the template is the instances' again).
+	e.kube.updateSTS(func(s *kStatefulSet) { s.Status.UpdateRevision = "egress-r1" })
 	e.reload(t, "  mode: fixed\n  count: 2\n  manage: true\n")
 	// egress-0 is not ready: no scaling down.
 	e.kube.updatePod("egress-0", func(p *kPod) {

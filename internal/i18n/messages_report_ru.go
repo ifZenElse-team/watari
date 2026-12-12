@@ -98,6 +98,7 @@ func init() {
 		"check.http.bad_converged":           "converged: 1 или 0",
 		"check.http.bad_rollout":             "rollout: canary или done",
 		"check.http.bad_settled":             "settled: 1 или 0",
+		"check.http.unknown_param":           "неизвестный параметр {name}; /check принимает: {known}",
 		"check.http.bad_wait":                "wait: длительность вида 30s, 5m",
 		"check.http.too_many_waiters":        "слишком много одновременных ожиданий /check?wait= (предел check.max_waiters {max}); повторите позже",
 		"check.http.healthz_stalled":         "цикл опроса не завершался {age} (порог poll.unknown_after {limit})",

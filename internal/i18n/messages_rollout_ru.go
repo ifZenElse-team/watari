@@ -8,12 +8,14 @@ func init() {
 		"rollout.mode.unknown":          "пока неизвестно: контроллер ещё не прочитал StatefulSet копий из Kubernetes API (только что запущен или API недоступен)",
 		"rollout.mode.no_statefulset":   "StatefulSet не прочитан — выпуск не ведётся",
 		"rollout.mode.controller_short": "выпуск ведёт контроллер",
-		"rollout.mode.partition":        "прежняя схема: StatefulSet RollingUpdate — копии обновляет Kubernetes по partition (deploy-canary / deploy-all); контроллер только показывает",
 		"rollout.mode.controller":       "выпуск ведёт контроллер: пробная копия, проверка, ворота, остальные по одной",
 
 		// Rollout phase (rollout.phase_text).
-		"rollout.phase.mode_switch":               "идёт переключение режима — выпуск версии начнётся после него",
-		"rollout.phase.partition":                 "выпуск через partition: {detail}",
+		"rollout.phase.mode_switch":     "идёт переключение режима — выпуск версии начнётся после него",
+		"rollout.phase.update_strategy": "у StatefulSet updateStrategy {type}: контроллер ведёт выпуск версии только при OnDelete — задайте в его манифесте updateStrategy.type: OnDelete",
+		// Стратегия обновления StatefulSet не OnDelete (issues[] statefulset_update_strategy).
+		"rollout.issue.update_strategy":           "StatefulSet {name}: updateStrategy {type} не поддерживается — контроллер ведёт выпуск версии (пробная копия, проверка, подтверждение) только при OnDelete и сейчас его не начинает, а Kubernetes сам обновляет копии при каждом изменении шаблона; задайте в манифесте updateStrategy.type: OnDelete и уберите rollingUpdate",
+		"rollout.issue.update_strategy_partition": "StatefulSet {name}: updateStrategy {type} с partition {partition} не поддерживается — прежняя схема выпуска удалена, контроллер не следует partition и ведёт выпуск версии (пробная копия, проверка, подтверждение) только при OnDelete; задайте в манифесте updateStrategy.type: OnDelete и уберите rollingUpdate.partition",
 		"rollout.phase.sts_converging":            "контроллер StatefulSet ещё не обработал новый шаблон",
 		"rollout.phase.ds_converging":             "DaemonSet обновляется до шаблона StatefulSet",
 		"rollout.phase.stopped":                   "выпуск {version} остановлен: {reason}. Остальные копии работают на прежней версии; исправить — новой версией или revert в git",
@@ -86,10 +88,9 @@ func init() {
 		"rollout.promote_hint_egress": "проверьте пробную копию {canary} и подтвердите выпуск: поставьте объекту Egress аннотацию {annotation}={version}; остальные копии работают на прежней версии",
 
 		// Status line of the text view.
-		"rollout.status.idle":           "выпуск: все копии на {version}",
-		"rollout.status.idle_partition": "выпуск: все копии на {version} (прежняя схема: partition)",
-		"rollout.status.phase":          "выпуск: {text}",
-		"rollout.status.trim":           "выпуск ",
+		"rollout.status.idle":  "выпуск: все копии на {version}",
+		"rollout.status.phase": "выпуск: {text}",
+		"rollout.status.trim":  "выпуск ",
 
 		// Promotion gate in words (rollout.promote_text).
 		"rollout.promote.manual":        "после пробной копии — ждать подтверждения (rollout.promote: <версия> в git)",

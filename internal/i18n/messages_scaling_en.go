@@ -114,7 +114,6 @@ func init() {
 
 		// Rolling update of the StatefulSet (scaling.rollout.text).
 		"scaling.rollout.updated": "{updated} of {total} updated",
-		"scaling.rollout.canary":  "canary (partition {partition}), {updated} of {total} updated",
 
 		// Node states (scaling.nodes[].status_text).
 		"scaling.node.state.maintenance": "under maintenance",
@@ -177,6 +176,7 @@ func init() {
 		"scaling.waiting.affinity_conflict":     "the anti-affinity of the pod template does not let the two sets of instances share a node",
 		"scaling.waiting.switch_wait":           "the mode switch waits for the new instances to become healthy",
 		"scaling.waiting.mode_switch":           "a mode switch is in progress",
+		"scaling.waiting.update_strategy":       "the StatefulSet's updateStrategy is not OnDelete: fix the manifest",
 		"scaling.waiting.daemonset_foreign":     "the DaemonSet {name} was not created by the controller",
 		"scaling.waiting.daemonset_error":       "the DaemonSet cannot be derived from the pod template",
 		"scaling.waiting.pdb":                   "a PodDisruptionBudget does not let an instance go now",

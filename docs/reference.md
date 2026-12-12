@@ -1931,6 +1931,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `rollout_waiting` | note | rollout: the canary is healthy and awaiting promotion by a human (`rollout.promote`); verdict `ok`, no deadline |
 | `rollout_failed` | degraded | the rollout stopped: an updated instance did not become healthy within `rollout.verify_timeout` (the text says what exactly: the image cannot be pulled, the instance crashes, tunnels, connections); the other instances stay on the previous version |
 | `rollout_single_copy` | **warning** | a rollout with a single instance: updating it will cause an interruption |
+| `statefulset_update_strategy` | **warning** | the instances' StatefulSet has an update strategy other than `OnDelete` (`RollingUpdate`, maybe with `partition`: a hand-written manifest): the controller runs no rollout (`rollout.blocked_by: update_strategy`) and does not follow `partition`, while Kubernetes updates the instances by itself; set `updateStrategy.type: OnDelete` and remove `rollingUpdate` |
 
 New codes may appear in later versions: show an unknown `kind` by its
 `severity` and `text`. Show an unknown `severity` as `note` (new levels do not
@@ -2288,8 +2289,9 @@ curl -fsS "$C/check?level=degraded"
 curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
 ```
 
-The previous scheme (`partition`, StatefulSet RollingUpdate) still works:
-`instance=watari-2&version=<build>` and `version=<build>&converged=1`.
+`version=` and `converged=1` look at what the instances report (their
+build), whoever replaces them. Any other parameter is answered with 400 and
+the list of the known ones: a misspelt condition does not pass silently.
 
 Through `kubectl get --raw` a long `wait` runs into the API server request
 timeout (usually 60 s); for long waits, call from inside the cluster.
@@ -3257,20 +3259,18 @@ gets one entry per change of reason.
 - Each change is a log entry (`before → after`, reason, whether it is a
   replacement) and an entry in `scaling.actions` / `scaling.last_action`.
 
-**The "rolling update in progress" criterion** is
-`status.updateRevision ≠ status.currentRevision` (with
-`observedGeneration` = `generation`). This includes the canary between
-`deploy-canary` and `deploy-all` (`partition` > 0): Kubernetes moves
-`currentRevision` to the new revision only when all instances are updated.
-During this time scaling is **forbidden**, even if the canary lives for
-hours: a new instance with an ordinal ≥ `partition` would get the new
-version (two canaries instead of one), scaling down would remove the canary
-itself (the experiment would be lost), and `partition = replicas-1` in the
-manifest would no longer match the number of instances. The desired change
-waits for `deploy-all` (or a rollback) and is visible as
-`blocked_by: rollout`. `partition` > 0 with equal revisions (the canary
-rolled back without changing `partition`) is not considered a rolling
-update.
+**The "rollout in progress" criterion** (`scaling.rollout`): instances
+not on `status.updateRevision` (with `updateStrategy: OnDelete` Kubernetes
+does not move `currentRevision`). While the controller's rollout runs the
+number of instances does not change: the desired change waits for its end
+(or a revert in git) and is visible as `blocked_by: rollout`. A StatefulSet
+with another update strategy (`RollingUpdate`, with or without
+`partition`; only a hand-written manifest of an installation without the
+operator can have one) is a configuration problem: the controller runs no
+rollout there (`rollout.blocked_by: update_strategy`), does not follow
+`partition` and does not hold scaling back for it; the warning
+`statefulset_update_strategy` says how to fix the manifest (see
+[Rollout](#rollout)).
 
 #### Scaling down: stuck and waiting instances
 
@@ -3496,9 +3496,10 @@ the request language; the example is in English:
 | `eligible_nodes` | [string] | daemonset: nodes suitable now (taking the grace period into account); `[]` in `fixed` |
 | `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
+| `actual.partition` | number | informational: `rollingUpdate.partition` as read from the StatefulSet, `0` without one. The controller does not follow it: it runs rollouts only with `updateStrategy: OnDelete` (another strategy is the warning `statefulset_update_strategy`) |
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
 | `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance" or, with the same `state: maintenance`, "closed by a taint", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
-| `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
+| `rollout` | object | `in_progress`, `text`: the controller's rollout is in progress (criterion above) |
 | `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null` when it does not apply), `last_change_at`, `manual` (the count was edited after the previous change: no `change_interval`), `waiting` (why the change waits, for people: one sentence per `blocked_by` code, the setting named as the person knows it), `not_before` (the earliest time it can be made, when known in advance: `interval`; `null` otherwise) |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
 | `api` | object | `ok`, `error`, `forbidden`; per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
@@ -3520,7 +3521,8 @@ switch: waiting for the new instances to become healthy),
 `daemonset_foreign`, `daemonset_error` (the DaemonSet cannot be derived from
 the template), `affinity_conflict` (the template's anti-affinity selects
 DaemonSet instances), `mode_switch` (in `rollout.blocked_by`: a switch is in
-progress). With `action: none` and `blocked: true`, it cannot be computed
+progress), `update_strategy` (in `rollout.blocked_by`: the StatefulSet's
+update strategy is not `OnDelete`). With `action: none` and `blocked: true`, it cannot be computed
 (no data). Each code has its own sentence in `plan.waiting` (and in
 `planned.waiting[].text`); on a follower the plan is the leader's, so the
 reason shown is the leader's, not `follower`.
@@ -3571,7 +3573,6 @@ state of the StatefulSet, pods and nodes from the API:
 | an instance **has stopped** | there is no pod | — | a line in `planned.recent` "watari-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
 | a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "watari-2 started and ready … in 34s") |
 | **rollout** (driven by the controller) | the instance was evicted by the controller and is being recreated and verified (see [Rollout](#rollout)) | `rollout.verify_timeout` (10 min) from the eviction | one `rollout` line for the whole rollout, the phase in words: "rollout v1.5.0: canary node-c healthy for 40s of 2m", "… awaiting promotion" (**no time limit**: waiting for a human is not an outage), "progressing, 2 of 3 updated"; an instance in transition shows "updating". Not healthy in time: `overdue`, `rollout_failed` (degraded) |
-| **rollout** (the previous scheme, `partition`) | a rolling update is in progress (`updateRevision ≠ currentRevision`): an instance on the old revision terminates, is recreated and starts on the new one | `stop_grace` + `start_grace` | `rollout` "rollout: updating watari-1 …" |
 | **mode switch** (fixed ↔ daemonset) | a switch is in progress (see [Switching modes](#switching-modes)) | `scaling.switch_grace` (20 min) from the start | one `mode_switch` line "switching to daemonset: DaemonSet instances are coming up (2 of 3 healthy), then the StatefulSet shrinks one at a time"; new instances show "⇄ mode switch", departing ones leave the report at once, as when scaling down; beyond the limit, `mode_switch_stalled` (degraded) |
 | **DaemonSet instance**: a new node / a node deleted or no longer suitable | the node was created recently (or became suitable while the controller was watching) / a pod on a node outside the expected set | `start_grace` / `stop_grace` | `scale_up` "new DaemonSet instance (node … is suitable for an instance)"; `scale_down` "DaemonSet instance node-c is leaving (node node-c was removed from the cluster)", then `planned.recent` and slot release |
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
@@ -3701,6 +3702,7 @@ as a bar above the verdict.
 | `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce the requested number (`spec.copies.count` of the Egress object; without the operator, `scaling.count`) to the number of nodes or add a worker node |
 | `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
 | `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |
+| `statefulset_update_strategy` | the StatefulSet's update strategy is not `OnDelete` | in its manifest set `updateStrategy.type: OnDelete` and remove `rollingUpdate` (and `partition`) |
 
 ### What's next (not done in this version)
 
@@ -3816,7 +3818,8 @@ name); a canary failure (ImagePullBackOff → `rollout_failed` with the
 reason, the others untouched) and a revert without the gate; a failure on
 the third instance; a new rollout on top of an unfinished one; a leader
 change in the middle of progressing; blocking of the instance count and the
-mode during a rollout; the previous partition scheme (display only); a PDB
+mode during a rollout; a StatefulSet with `RollingUpdate` (a warning, no
+rollout, nothing evicted); a PDB
 refusal; `/check?rollout=…&release=…`; a follower showing the leader's
 rollout; checks of the configuration and of the `-check` lines. The reports
 of these runs feed the UI stand (`fleet-*`).
@@ -3947,8 +3950,7 @@ tag on a `main` commit (`v*` tags are protected; a Maintainer sets them).
 in fixed and daemonset modes. The source of the version is the pod template
 of the `watari` StatefulSet in the gitops repository (the image with a
 digest); the StatefulSet has `updateStrategy: OnDelete`, so Kubernetes does
-not restart pods by itself. Neither `partition` nor the number of instances
-is needed in CI any more.
+not restart pods by itself. The number of instances is not needed in CI.
 
 ```
  tag vX.Y.Z ─► deploy (CI, automatic) ─► gitops repo: image in statefulset.yaml ─► Flux ─► pod template changed
@@ -4047,10 +4049,15 @@ is needed in CI any more.
   **template** (not only the image, but also variables such as
   `WATARI_LANG`, resources, probes, anti-affinity) is a rollout, in the
   same order.
-- **The previous scheme** (StatefulSet `RollingUpdate` + `partition`): the
-  controller only shows it (`rollout.mode: partition`), and Kubernetes
-  updates the instances as before. This is how rollouts work before the
-  migration ("Moving from the previous scheme").
+- **Another update strategy** (a hand-written StatefulSet with
+  `RollingUpdate`, maybe with `partition`; the operator always renders
+  `OnDelete`) is a configuration problem: `rollout.phase: blocked`,
+  `blocked_by: update_strategy`, and the warning
+  `statefulset_update_strategy` names the StatefulSet, the strategy and the
+  partition. The controller evicts nothing and does not follow `partition`;
+  Kubernetes updates the instances by itself on every template change,
+  without a canary or verification. Fix the manifest:
+  `updateStrategy: {type: OnDelete}`, without `rollingUpdate`.
 
 **Controller and instances of different versions.** The controller's
 Deployment is updated by Flux/CI as before: the `promote` job writes its
@@ -4070,8 +4077,8 @@ version is running.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable) |
-| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
+| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable). A follower shows its leader's block as received: a leader of 1.8.0 may still say `partition` there |
+| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch, or the StatefulSet's update strategy is not `OnDelete`: `blocked_by: update_strategy`); in words |
 | `set` | string | `statefulset` / `daemonset` |
 | `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |

@@ -25,6 +25,8 @@ func waitingWhy(sc *Scaling, code string) i18n.Message {
 		return i18n.M("scaling.waiting.config_wait", "wait", i18n.Age(sc.ConfigWait.D()))
 	case BlockRollout:
 		return i18n.M("scaling.waiting.rollout")
+	case BlockUpdateStrategy:
+		return i18n.M("scaling.waiting.update_strategy")
 	case BlockConverging:
 		return i18n.M("scaling.waiting.converging")
 	case BlockVerdict:
