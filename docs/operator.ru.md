@@ -163,9 +163,9 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    до этого объект говорит AwaitingRegistration (Ready False, не Degraded, событие Normal)
 #    с этой командой; `bannin rejected` на сервере покажет отклонённый адрес
 
-# 5. Готово, когда вердикт ok (минута-две после шага 4, в проверочных прогонах
-#    50–100 с: контроллер повторяет обращения к агенту с нарастающей паузой, затем
-#    копия получает место):
+# 5. Готово, когда вердикт ok (обычно заметно меньше минуты после шага 4: к
+#    отказывающему агенту контроллер обращается каждые 10 с, копия получает место
+#    через несколько секунд):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
 # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m

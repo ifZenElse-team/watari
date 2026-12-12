@@ -160,8 +160,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    until then the object says AwaitingRegistration (Ready False, not Degraded, a Normal
 #    event), with this command; `bannin rejected` on the server lists the address it refused
 
-# 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
-#    runs: the controller retries the agent with a backoff, then the instance gets a slot):
+# 5. Done when the verdict is ok (usually well under a minute after step 4: the controller
+#    asks a refusing agent every 10 s, the instance gets its slot within seconds):
 kubectl get egress -A
 # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
 # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m

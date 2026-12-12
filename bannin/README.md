@@ -382,9 +382,9 @@ run on the VPN server as root.
    -source 198.51.100.7/32`
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
-   The controller retries the agent with a backoff, so the object reaches
-   `VERDICT ok` a minute or two after the registration (50–100 s in test
-   runs). In the Amnezia app the instances appear as
+   While the agent refuses, the controller asks it every 10 s, so the
+   instances get their slots within seconds of the registration and the
+   object reaches `VERDICT ok` usually well under a minute after it. In the Amnezia app the instances appear as
    `watari · watari-watari-3fa9c1 · …`, and people's entries are left intact.
 
 Controllers other than the watari operator follow the same steps.
