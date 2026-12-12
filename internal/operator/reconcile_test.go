@@ -208,6 +208,47 @@ func TestFinalizeTimeout(t *testing.T) {
 	}
 }
 
+// Where the controller reported slots is remembered in status.peers.slotsHeldAt
+// (also after the controller stops reporting them); on deletion those servers
+// are marked held in the controller config, and the timeout event names them
+// with the command that removes what is left.
+func TestFinalizeRemembersWhereSlotsWere(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	api.setEgress(t, sampleEgress())
+	eng.set(strings.Replace(engineOK, `"agent":{"reachable":true}`, `"agent":{"reachable":true,"slots":2}`, 1))
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	eng.set(engineOK) // the slots are gone from the report: still remembered
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	eg := api.egress(t, "egress", "egress")
+	if got := eg.Status.Peers.SlotsHeldAt; !slices.Equal(got, []string{"vpn-1"}) {
+		t.Fatalf("status.peers.slotsHeldAt: %v", got)
+	}
+	ts := op.now().Add(-6 * time.Minute).Format(time.RFC3339)
+	eg.Metadata.DeletionTimestamp = &ts
+	api.setEgress(t, eg)
+	eng.set(`{"verdict":"ok","accounts":{"enabled":true,"decommission":true,"decommissioned":false,"decommission_text":"vpn-1: not answering"}}`)
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	cm := api.get(path("", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
+	if !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "held: true") {
+		t.Fatalf("controller config on deletion:\n%s", cm)
+	}
+	i := slices.IndexFunc(api.events, func(e map[string]any) bool { return e["reason"] == "SlotsReleaseTimeout" })
+	if i < 0 {
+		t.Fatal("no SlotsReleaseTimeout event")
+	}
+	msg, _ := api.events[i]["message"].(string)
+	if !strings.Contains(msg, "vpn-1") || !strings.Contains(msg, "runuser -u bannin -- bannin delete -cluster demo -yes") {
+		t.Fatalf("timeout event: %q", msg)
+	}
+}
+
 // The promote annotation overrides spec.rollout.promote; with the UI disabled
 // the UI Service (our own) is deleted; invalid fingerprints give InvalidSpec.
 func TestReconcilePromoteUIAndValidation(t *testing.T) {

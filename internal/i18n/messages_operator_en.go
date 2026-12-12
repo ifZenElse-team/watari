@@ -49,10 +49,12 @@ func init() {
 
 		// Deletion (finalizer).
 		"op.slots_releasing":         "the object is being deleted: releasing the instances' slots at the bannin agents ({text})",
-		"op.slots_released":          "the instances' slots at the bannin agents are released; deleting the object",
-		"op.slots_release_timeout":   "slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest",
+		"op.slots_released":          "the instances' slots at the bannin agents are released ({text}); deleting the object",
+		"op.slots_release_timeout":   "slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest; {left}",
+		"op.slots_left":              "slots may be left at {servers}: to remove them at once, run on each of these servers as root: {command}",
+		"op.slots_left_none":         "the controller reported no slots at any agent",
 		"op.slots_release_skipped":   "slots at the agents are not released (spec.deletion.releaseSlots: false, no connection to the agents, or no peers cluster was ever applied)",
-		"op.slots_release_abandoned": "the controller's Deployment is deleted (the namespace is being deleted, or foreground deletion), slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest",
+		"op.slots_release_abandoned": "the controller's Deployment is deleted (the namespace is being deleted, or foreground deletion), slots at the agents not released within {timeout} ({text}); deleting the object anyway, the agent lease will release the rest; {left}",
 		"op.slots_release_waiting":   "the controller is receiving the command to release the slots",
 
 		// `watari operator` command line.

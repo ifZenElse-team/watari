@@ -1183,6 +1183,11 @@ spec:
                       type: array
                       items:
                         type: string
+                    slotsHeldAt:
+                      description: Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
+                      type: array
+                      items:
+                        type: string
                     serversReachable:
                       description: Agents reachable.
                       type: integer

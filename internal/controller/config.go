@@ -208,6 +208,13 @@ type AgentServer struct {
 	// registers it by itself. The file is read when needed; absent or empty —
 	// no token. "" — not used.
 	JoinTokenFile string `yaml:"join_token_file"`
+	// Held — slots of the cluster have been seen at this agent (the operator
+	// remembers it in status.peers.slotsHeldAt and writes it on
+	// decommission): an agent that does not answer during decommission is
+	// waited for. Without it (and without such a slot seen by this replica)
+	// an agent that does not answer holds nothing to release, and
+	// decommission does not wait for it.
+	Held bool `yaml:"held"`
 }
 
 // applyDefaults — default values of the unset fields of the accounts block.

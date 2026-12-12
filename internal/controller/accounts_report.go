@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/managed"
@@ -605,35 +606,87 @@ func accOpText(op string) i18n.Message {
 }
 
 // applyDecommission — the state of decommission (accounts.decommission).
+//
+// An agent is done when, since decommission was switched on:
+//   - it listed the slots and none of the cluster is left (released);
+//   - it refused this controller's key (refusalKey): the key is not a client
+//     there, so nothing there can be released by it — and it owns nothing;
+//   - it did not answer or refused the source address, and the cluster has
+//     never had a slot there (neither this replica saw one nor the operator
+//     remembers one, servers[].held): there is nothing to release.
+//
+// An agent that may hold slots of the cluster and does not answer is waited
+// for (the operator stops at spec.deletion.timeout); the text names the
+// slots and the command that removes them on that server.
 func applyDecommission(info *AccountsInfo, acc *Accounts, v accountsView, l i18n.Lang) {
 	info.Decommission = true
-	done, waiting, errs := true, 0, []string{}
+	done, released, waiting, errs, skipped := true, 0, 0, []string{}, []i18n.Message{}
 	for _, srv := range acc.Servers {
 		st, ok := v.servers[srv.Upstream]
-		if !ok || v.decomSince.IsZero() || st.decomAt.Before(v.decomSince) {
+		listed := ok && !v.decomSince.IsZero() && !st.decomAt.Before(v.decomSince)
+		failed := ok && !listed && st.decomTried && st.lastErr != nil
+		held := (ok && st.held) || srv.Held
+		switch {
+		case listed:
+			info.DecommissionRemaining += len(st.places)
+			if len(st.places) > 0 {
+				done = false
+			} else {
+				released++
+			}
+			if st.decomErr != nil {
+				errs = append(errs, srv.Upstream+": "+i18n.Text(l, st.decomErr))
+			}
+		case failed && st.refusal == refusalKey && held:
+			skipped = append(skipped, i18n.M("accounts.decommission.not_client_held", "upstream", srv.Upstream,
+				"cluster", acc.Cluster, "command", DeleteSlotsCommand(acc.Cluster)))
+		case failed && st.refusal == refusalKey:
+			skipped = append(skipped, i18n.M("accounts.decommission.not_client", "upstream", srv.Upstream))
+		case failed && !held:
+			skipped = append(skipped, i18n.M("accounts.decommission.never_held", "upstream", srv.Upstream, "error", st.lastErr))
+		default:
 			done = false
 			waiting++
-			if ok && st.lastErr != nil {
+			switch {
+			case failed:
+				info.DecommissionRemaining += len(st.places)
+				errs = append(errs, i18n.T(l, "accounts.decommission.left", "upstream", srv.Upstream, "error", st.lastErr,
+					"slots", decomSlots(st.places), "command", DeleteSlotsCommand(acc.Cluster)))
+			case ok && st.lastErr != nil:
 				errs = append(errs, srv.Upstream+": "+i18n.Text(l, st.lastErr))
 			}
-			continue
-		}
-		info.DecommissionRemaining += len(st.places)
-		if len(st.places) > 0 {
-			done = false
-		}
-		if st.decomErr != nil {
-			errs = append(errs, srv.Upstream+": "+i18n.Text(l, st.decomErr))
 		}
 	}
 	info.Decommissioned = done
 	switch {
-	case done:
+	case done && len(skipped) == 0:
 		info.DecommissionText = i18n.T(l, "accounts.decommission.done", "cluster", acc.Cluster, "servers", len(acc.Servers))
+	case done:
+		info.DecommissionText = i18n.T(l, "accounts.decommission.done_skipped", "cluster", acc.Cluster,
+			"released", released, "servers", len(acc.Servers), "skipped", i18n.Join(l, skipped, "; "))
 	default:
 		info.DecommissionText = i18n.T(l, "accounts.decommission.progress",
 			"cluster", acc.Cluster, "remaining", info.DecommissionRemaining, "waiting", waiting, "errors", decomErrs(errs))
 	}
+}
+
+// DeleteSlotsCommand is the command that removes every slot of a cluster at
+// a bannin agent (on the VPN server, as root).
+func DeleteSlotsCommand(cluster string) string {
+	return "runuser -u bannin -- bannin delete -cluster " + cluster + " -yes"
+}
+
+// decomSlots — the slots of the cluster at an agent by its last list, for
+// the text: their names, or a message that none was listed.
+func decomSlots(places []client.Peer) i18n.Message {
+	if len(places) == 0 {
+		return i18n.M("accounts.decommission.slots_unknown")
+	}
+	names := make([]string, len(places))
+	for i, p := range places {
+		names[i] = p.Slot.String()
+	}
+	return i18n.Plain(strings.Join(names, ", "))
 }
 
 // decomErrs — "; …" with the errors for the text, or empty.

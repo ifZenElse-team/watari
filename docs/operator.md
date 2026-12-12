@@ -894,6 +894,25 @@ the controller is already gone (its namespace is being deleted), at most
 30 s. After that the object is removed in any case, with a Warning event,
 and whatever is left at the agent expires with the lease (24 h).
 
+The wait is only for agents where something can be released. Each agent
+is asked at once when the deletion starts; it is done when
+
+- it answers and the cluster's slots there are released (or there were
+  none);
+- it refuses the controller's key (`NotRegisteredAtAgent`): the key is not
+  a client there, so it owns nothing there — and could release nothing;
+- it does not answer, or refuses the controller's address
+  (`AgentSourceNotAdmitted`), and the cluster has never had a slot there:
+  neither the controller nor `status.peers.slotsHeldAt` (the servers where
+  the controller has reported slots, kept for the life of the object)
+  knows of one.
+
+So an object that was never registered at its agents is deleted in
+seconds. An agent that does not answer where the cluster did have slots is
+waited for up to the timeout; the `SlotsReleaseTimeout` event then names the
+servers and the command that removes what is left, on each of them as root:
+`runuser -u bannin -- bannin delete -cluster <status.peers.cluster> -yes`.
+
 If something is stuck:
 
 - **Slots need not be released** (the VPN server is gone, or you will clean
@@ -1409,7 +1428,8 @@ more instances new connections always have somewhere to go.
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the
 controller (release all of its cluster's slots at the agents — the cluster
 in `status.peers.cluster`), waits for `accounts.decommissioned` (up to
-`deletion.timeout`, 5 min), then removes itself; the objects (with the
+`deletion.timeout`, 5 min; agents where nothing can be released are not
+waited for, see [Uninstall](#uninstall)), then removes itself; the objects (with the
 controller's ServiceAccount and RoleBinding) are removed by the Kubernetes
 garbage collector, the node-reader entry by the operator. To skip releasing
 slots, set `spec.deletion.releaseSlots: false`. If the controller's

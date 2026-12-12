@@ -74,8 +74,14 @@ func init() {
 		"accounts.issue.pending":                   "{upstream}: управляемый ключ ждёт регистрации у контроллера: {parts}",
 
 		// Decommission (accounts.decommission).
-		"accounts.decommission.progress": "вывод из работы кластера {cluster}: мест у агентов осталось {remaining}, агентов без ответа {waiting}{errors}",
-		"accounts.decommission.done":     "вывод из работы кластера {cluster} закончен: мест нет ни у одного из агентов ({servers})",
+		"accounts.decommission.progress":        "вывод из работы кластера {cluster}: мест у агентов осталось {remaining}, агентов без ответа {waiting}{errors}",
+		"accounts.decommission.done":            "вывод из работы кластера {cluster} закончен: мест нет ни у одного из агентов ({servers})",
+		"accounts.decommission.done_skipped":    "вывод из работы кластера {cluster} закончен: мест нет у {released} из {servers} агентов, у остальных этому контроллеру снимать нечего: {skipped}",
+		"accounts.decommission.not_client":      "{upstream}: агент не знает ключа этого контроллера, поэтому мест у этого ключа там нет",
+		"accounts.decommission.not_client_held": "{upstream}: агент больше не знает ключа этого контроллера, поэтому места {cluster}, замеченные там раньше, он снять не может; если они остались, снимите их на этом сервере: {command}",
+		"accounts.decommission.never_held":      "{upstream}: не отвечает ({error}), а мест этого кластера там не было ни разу",
+		"accounts.decommission.left":            "{upstream}: не отвечает ({error}); места кластера там: {slots}; если они останутся, снимите их на этом сервере: {command}",
+		"accounts.decommission.slots_unknown":   "не перечислялись с запуска этого контроллера",
 
 		// watari controller -check.
 		"accounts.check.disabled":         "управляемые подключения выключены (нет блока accounts)",

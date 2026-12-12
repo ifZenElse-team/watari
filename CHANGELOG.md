@@ -17,6 +17,26 @@
   object is not applied, `Reconciled=False` with the reason `InvalidSpec`
   and a message that names the value and asks for `spec.peers.cluster`.
 
+### Fixed
+
+- **Deleting an object that holds no slots no longer waits for
+  `spec.deletion.timeout`.** Three objects that their agent never let in
+  (`AgentSourceNotAdmitted`, no slot ever created) took the full 5 minutes
+  each: the operator waited for the controller to release slots that did
+  not exist. On deletion the controller now asks every agent at once
+  (whatever backoff earlier failures left) and registers nothing, a join
+  with a token included; an agent is done when its slots are released,
+  when it refuses the controller's key (the key is not a client there, so
+  it owns nothing there), or when it does not answer or refuses the address
+  and the cluster has never had a slot there. Where slots were seen is kept
+  in the new `status.peers.slotsHeldAt` (and passed to the controller as
+  `accounts.servers[].held` on deletion), so a restarted controller still
+  knows which agents to wait for. Waiting for such an agent ends at the
+  timeout as before; the `SlotsReleaseTimeout` event and the controller's
+  text now name the servers, the slots and the command that removes them
+  (`runuser -u bannin -- bannin delete -cluster <cluster> -yes`).
+  `hack/e2e-k3d.sh` deletes an object the agent never let in within 30 s.
+
 ## v1.8.0-rc.15 — 2026-12-12
 
 ### Fixed

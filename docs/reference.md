@@ -2423,6 +2423,8 @@ accounts:                      # managed connections; no block = observation onl
       pins: []                 # fingerprints of the agent's key (sha256:…); combined with the file
       join_token_file: ""      # file with a one-time join token (bannin token create): presented once when the
                                # agent does not know the controller's key; read when needed, absent/empty = none
+      held: false              # slots of the cluster were seen at this agent (the operator writes it on deletion from
+                               # status.peers.slotsHeldAt): decommission waits for this agent while it does not answer
   interval: 30s                # reconciliation
   renew_interval: 1h           # lease renewal (1m … 6h)
   orphan_after: 30m            # an unused slot is deleted after this (not less than 1m)
@@ -2432,6 +2434,9 @@ accounts:                      # managed connections; no block = observation onl
   retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
                                # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
+  decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
+                               # (/status accounts.decommissioned) when every agent has released them, refuses the key
+                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held)
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
   listen: ":8080"              # a separate port

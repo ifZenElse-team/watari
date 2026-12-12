@@ -42,7 +42,9 @@ type engineReport struct {
 			// Refused: the agent answers but does not let this cluster in
 			// (key | source); "" otherwise.
 			Refused string `json:"refused"`
-			Join    *struct {
+			// Slots: this cluster's slots at the agent by the last list.
+			Slots int `json:"slots"`
+			Join  *struct {
 				State string `json:"state"`
 				Error string `json:"error"`
 			} `json:"join"`
@@ -295,6 +297,10 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		for _, u := range r.Upstreams {
 			if u.Agent != nil && u.Agent.Refused != "" {
 				st.Peers.Unregistered = append(st.Peers.Unregistered, u.Name)
+			}
+			if u.Agent != nil && u.Agent.Slots > 0 && !slices.Contains(st.Peers.SlotsHeldAt, u.Name) {
+				st.Peers.SlotsHeldAt = append(st.Peers.SlotsHeldAt, u.Name)
+				slices.Sort(st.Peers.SlotsHeldAt)
 			}
 		}
 	}

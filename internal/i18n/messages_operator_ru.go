@@ -47,10 +47,12 @@ func init() {
 
 		// Deletion (finalizer).
 		"op.slots_releasing":         "объект удаляется: места копий снимаются у агентов bannin ({text})",
-		"op.slots_released":          "места копий у агентов bannin сняты — объект удаляется",
-		"op.slots_release_timeout":   "места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_released":          "места копий у агентов bannin сняты ({text}) — объект удаляется",
+		"op.slots_release_timeout":   "места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента; {left}",
+		"op.slots_left":              "места могли остаться на {servers}: чтобы снять их сразу, выполните на каждом из этих серверов от root: {command}",
+		"op.slots_left_none":         "контроллер не сообщал о местах ни у одного агента",
 		"op.slots_release_skipped":   "места у агентов не снимаются (spec.deletion.releaseSlots: false, связи с агентами нет или кластер мест ещё не применялся)",
-		"op.slots_release_abandoned": "Deployment контроллера копий удалён (удаляется namespace или удаление с foreground), места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_release_abandoned": "Deployment контроллера копий удалён (удаляется namespace или удаление с foreground), места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента; {left}",
 		"op.slots_release_waiting":   "контроллер копий получает команду снять места",
 
 		// `watari operator` command line.

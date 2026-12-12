@@ -74,8 +74,14 @@ func init() {
 		"accounts.issue.pending":                   "{upstream}: managed key waiting for registration by the controller: {parts}",
 
 		// Decommission (accounts.decommission).
-		"accounts.decommission.progress": "decommissioning cluster {cluster}: slots left at agents: {remaining}, agents not responding: {waiting}{errors}",
-		"accounts.decommission.done":     "decommission of cluster {cluster} complete: no slots left at any of the agents ({servers})",
+		"accounts.decommission.progress":        "decommissioning cluster {cluster}: slots left at agents: {remaining}, agents not responding: {waiting}{errors}",
+		"accounts.decommission.done":            "decommission of cluster {cluster} complete: no slots left at any of the agents ({servers})",
+		"accounts.decommission.done_skipped":    "decommission of cluster {cluster} complete: no slots left at {released} of {servers} agents, nothing this controller can release at the others: {skipped}",
+		"accounts.decommission.not_client":      "{upstream}: the agent does not know this controller's key, so the key holds no slots there",
+		"accounts.decommission.not_client_held": "{upstream}: the agent no longer knows this controller's key, so slots of {cluster} seen there earlier cannot be released by it; if any are left, remove them on that server: {command}",
+		"accounts.decommission.never_held":      "{upstream}: not answering ({error}), and this cluster has never had a slot there",
+		"accounts.decommission.left":            "{upstream}: not answering ({error}); slots of the cluster there: {slots}; if they are left behind, remove them on that server: {command}",
+		"accounts.decommission.slots_unknown":   "not listed since this controller started",
 
 		// watari controller -check.
 		"accounts.check.disabled":         "managed connections disabled (no accounts block)",

@@ -30,7 +30,8 @@
 #   security  - kubectl auth can-i of the operator and the controller,
 #               admission policy denials;
 #   delete    - deleting an object: slots released, objects and the
-#               node-reader entry removed;
+#               node-reader entry removed; an object the agent never let
+#               in is deleted within 30 s;
 #   nsdelete  - deleting a namespace with an Egress inside: no hanging finalizer;
 #   modes     - watch.mode own and list (the all-namespaces release removed
 #               first): an object in a watched namespace works, one outside is
@@ -593,6 +594,16 @@ if has delete; then
   wait_for 180 "all e2e2 objects removed (with its ServiceAccount and RoleBinding)" sh -c "[ -z \"\$(kubectl --context k3d-$CL -n $NS get sts,ds,deploy,svc,cm,pdb,netpol,secret,sa,rolebinding -l app.kubernetes.io/instance=e2e2 -o name)\" ]"
   wait_for 30 "node-reader binding without $NS/watari-controller-e2e2" sh -c "! kubectl --context k3d-$CL get clusterrolebinding watari-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw watari-controller-e2e2"
   K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=e2e2 -o custom-columns=REASON:.reason,MESSAGE:.message | tail -4
+
+  # An object the agent never let in (its key is not registered there): it
+  # holds no slots, so its deletion does not wait for spec.deletion.timeout.
+  log "deleting $NS/unreg, never registered at the agent: gone within 30 s"
+  egress_yaml $NS unreg fixed 1 | K apply -f -
+  unregistered() { [ "$(jp $NS unreg '{.status.peers.unregistered[0]}')" = vpn-1 ]; }
+  wait_for 240 "$NS/unreg: the agent refuses it (status.peers.unregistered)" unregistered
+  K -n $NS delete egress unreg --wait=false
+  wait_for 30 "$NS/unreg deleted within 30 s" gone -n $NS get egress unreg
+  K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=unreg,reason=SlotsReleased -o custom-columns=MESSAGE:.message --no-headers | tail -1
 fi
 
 if has nsdelete; then

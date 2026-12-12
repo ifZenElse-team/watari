@@ -21,6 +21,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/client"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/kube"
 )
@@ -583,8 +584,13 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 		// The cluster the controller was given: the one just applied, otherwise
 		// the previous one (nothing applied: a conflict, an error).
 		peers = &v1.PeersStatus{Cluster: cmp.Or(in.appliedCluster, heldCluster(eg)), ClientSecretName: in.clientSecret}
-		if peers.ClientSecretName == "" && eg.Status != nil && eg.Status.Peers != nil {
-			peers.ClientSecretName = eg.Status.Peers.ClientSecretName
+		if eg.Status != nil && eg.Status.Peers != nil {
+			if peers.ClientSecretName == "" {
+				peers.ClientSecretName = eg.Status.Peers.ClientSecretName
+			}
+			// Where slots were seen is kept for the life of the object: the
+			// deletion waits only for those agents.
+			peers.SlotsHeldAt = slices.Clone(eg.Status.Peers.SlotsHeldAt)
 		}
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
@@ -860,13 +866,15 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	}
 	switch {
 	case rep != nil && rep.Accounts.Decommission && rep.Accounts.Decommissioned:
-		o.event(ctx, eg, "Normal", ReasonSlotsReleased, i18n.M("op.slots_released"))
+		o.event(ctx, eg, "Normal", ReasonSlotsReleased, i18n.M("op.slots_released", "text", state))
 		return 0, o.dropFinalizer(ctx, eg)
 	case o.now().Sub(since) > timeout && gone:
-		o.event(ctx, eg, "Warning", ReasonSlotsReleaseAbandoned, i18n.M("op.slots_release_abandoned", "timeout", i18n.Compact(timeout), "text", state))
+		o.event(ctx, eg, "Warning", ReasonSlotsReleaseAbandoned, i18n.M("op.slots_release_abandoned", "timeout", i18n.Compact(timeout), "text", state,
+			"left", slotsLeft(eg, cluster)))
 		return 0, o.dropFinalizer(ctx, eg)
 	case o.now().Sub(since) > timeout:
-		o.event(ctx, eg, "Warning", ReasonSlotsReleaseTimeout, i18n.M("op.slots_release_timeout", "timeout", i18n.Compact(timeout), "text", state))
+		o.event(ctx, eg, "Warning", ReasonSlotsReleaseTimeout, i18n.M("op.slots_release_timeout", "timeout", i18n.Compact(timeout), "text", state,
+			"left", slotsLeft(eg, cluster)))
 		return 0, o.dropFinalizer(ctx, eg)
 	}
 	if state.IsZero() || state.In(o.opt.Lang) == "" {
@@ -876,6 +884,20 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 		o.event(ctx, eg, "Normal", ReasonSlotsReleasing, i18n.M("op.slots_releasing", "text", state))
 	}
 	return 5 * time.Second, nil
+}
+
+// slotsLeft says where slots of the cluster may be left behind when the
+// deletion stops waiting: the servers where the controller reported slots
+// (status.peers.slotsHeldAt) and the command that removes them there.
+func slotsLeft(eg *v1.Egress, cluster string) i18n.Message {
+	var at []string
+	if eg.Status != nil && eg.Status.Peers != nil {
+		at = eg.Status.Peers.SlotsHeldAt
+	}
+	if len(at) == 0 {
+		return i18n.M("op.slots_left_none")
+	}
+	return i18n.M("op.slots_left", "servers", strings.Join(at, ", "), "command", controller.DeleteSlotsCommand(cluster))
 }
 
 // controllerGoneGrace is how long deletion waits for the slot release when

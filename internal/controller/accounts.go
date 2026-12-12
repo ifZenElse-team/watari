@@ -140,11 +140,20 @@ type serverState struct {
 	renewErr    error
 	orphans     map[string]*orphanState // by instance name
 	// decomAt — last slot list in decommission mode (accounts.decommission);
-	// decomErr — error of the last deletion.
-	decomAt  time.Time
-	decomErr error
+	// decomErr — error of the last deletion; decomTried — the agent has
+	// been asked since decommission was switched on (lastErr then tells
+	// how that went, when it failed).
+	decomAt    time.Time
+	decomErr   error
+	decomTried bool
 	// join — registration with a join token (accounts_join.go).
 	join joinState
+	// held — this controller replica has seen a slot of its cluster at the
+	// agent (a list) or created one (a registration). On decommission an
+	// agent that does not answer is waited for only when it may hold slots
+	// of the cluster: held, or servers[].held (the operator remembers what
+	// earlier replicas saw).
+	held bool
 }
 
 // liveSeen — the slot's handshake according to the agent's live data, and
@@ -458,8 +467,17 @@ func (m *accountsManager) step(ctx context.Context) bool {
 	case acc.Decommission && m.decomSince.IsZero():
 		m.decomSince = now
 		m.c.log.Warn("decommission: releasing the cluster's slots at all agents; registration and renewal stopped", "cluster", acc.Cluster)
+		// Every agent is asked now, whatever its backoff: the release (or
+		// the finding that there is nothing to release) must not wait for a
+		// retry planned before.
+		for _, st := range m.servers {
+			st.backoff, st.nextTry, st.decomTried = 0, time.Time{}, false
+		}
 	case !acc.Decommission:
 		m.decomSince = time.Time{}
+		for _, st := range m.servers {
+			st.decomTried = false
+		}
 	}
 	m.mu.Unlock()
 	in, ok := m.c.accountsInput(cfg, now)
@@ -704,6 +722,9 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		m.c.log.Info("bannin agent: situation changed (address, TLS files); retrying now without backoff", "upstream", srv.Upstream)
 		wait = false
 	}
+	if !wait && acc.Decommission {
+		st.decomTried = true
+	}
 	m.mu.Unlock()
 	if wait {
 		return
@@ -734,7 +755,9 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		return call(func(ctx context.Context) (e error) { list, e = cl.List(ctx, listOpts...); return })
 	}
 	err = doList()
-	if err != nil && leader && m.tryJoin(ctx, acc, srv, cl, call, st, err) {
+	// Decommission registers nothing, a join included: a key the agent does
+	// not know holds no slots there.
+	if err != nil && leader && !acc.Decommission && m.tryJoin(ctx, acc, srv, cl, call, st, err) {
 		// The agent has just registered this controller: go on at once.
 		m.op(srv.Upstream, accOpList, err)
 		err = doList()
@@ -803,6 +826,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	// The agent knows this controller: a refusal of a join token is history.
 	st.join.err, st.join.code, st.join.errAt, st.join.waiting = nil, "", time.Time{}, false
 	st.fingerprint, st.foreign, st.listAt = list.ServerFingerprint, foreign, now
+	st.held = st.held || len(places) > 0
 	st.gen++
 	if wantLive {
 		st.liveAt = now
@@ -1170,6 +1194,7 @@ func (m *accountsManager) reconcileSlot(ctx context.Context, acc *Accounts, srv 
 		m.mu.Lock()
 		if st := m.servers[srv.Upstream]; st != nil {
 			st.info, st.infoAt = info, now
+			st.held = true
 		}
 		ss.registeredAt = now
 		ss.clearErr()
