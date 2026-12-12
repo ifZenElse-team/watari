@@ -2043,6 +2043,7 @@ namespaces and checks:
 
 | Step | What is proven |
 |---|---|
+| `upgrade` | the upgrade in place from a released version, as production runs it (first, on the cluster without a release): the **published** chart `E2E_FROM_VERSION` (1.8.0) installed with no values (its image from ghcr.io), an Egress in `e2e-up-fixed` (fixed, 2 instances) and one in `e2e-up-ds` (daemonset), registered, ok; their objects as they are pass the admission policies of this tree (a server-side dry-run update as the operator and as the controller, under copies of the policies in `Deny`); a probe through each proxy once a second; `helm upgrade --reset-then-reuse-values` to the chart and image of this tree with its default values; the canary waits for promotion (exactly one instance on the new version), the command of `status.rollout.hint` promotes, the rollout ends `done`. No failed probe request (slower answers are counted, not failed: `--max-time 60`); `VERDICT` ok or degraded and at most one instance not ready at every sample (every 5 s); the peers cluster, the controller's client key, the agent's client configuration and the slot names unchanged (no new registration); the ConfigMaps of the old generation deleted; no Warning event but probe failures of starting or draining pods and EndpointSlice retries; the admission policies of the release never refused or warned (the API server's `apiserver_validating_admission_policy_check_total`), the operator got no API warnings; the operator reaches the controllers. The release is then removed (the CRD stays). Without access to the chart the step is skipped with a line saying so. `E2E_UPGRADE_MODES` picks the objects |
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
 | `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
@@ -2056,7 +2057,11 @@ namespaces and checks:
 
 Requires docker, k3d, kubectl, helm, git (and go, unless a prebuilt agent
 binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
-`E2E_STEPS` selects steps. The
+`E2E_STEPS` selects steps. `E2E_OLD_AGENT=1` runs the **released** agent of
+`E2E_FROM_VERSION` (`bannin-linux-amd64` of the GitHub release, checked
+against its `SHA256SUMS`) with the operator and controller of this tree; the
+steps then default to `install managed` (the mixed-version case of an agent
+updated later than the cluster). The
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
 hand, `.github/workflows/e2e.yml`.
@@ -2066,7 +2071,9 @@ deleted into `diag/` of its work directory (printed at the end and kept
 even without `E2E_KEEP`): nodes and pods of all namespaces, `describe` and
 logs (current and previous) of the operator, controller and instance pods,
 the events of all namespaces by time, `helm list -A`, the `Egress` objects as
-YAML and the bannin agent log of the VPN server container. The workflow
+YAML and the bannin agent log of the VPN server container; for the `upgrade`
+step also its status samples, probe results, policy checks and `helm
+history`. The workflow
 uploads it as the artifact `e2e-diag`.
 
 ## Limitations

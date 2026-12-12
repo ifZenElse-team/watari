@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- End-to-end run (`hack/e2e-k3d.sh`): the step `upgrade` (first in the
+  default order) upgrades a release of the **published** chart
+  `E2E_FROM_VERSION` (1.8.0), installed with default values, to the chart and
+  image of the tree with `helm upgrade --reset-then-reuse-values`, with a
+  fixed and a daemonset object carrying traffic: no failed request through
+  the proxies, no new registration at the agent (peers cluster, client key,
+  slots unchanged), promotion with the command of `status.rollout.hint`, the
+  old ConfigMaps retired, no unexpected Warning event, the admission
+  policies of the defaults never refuse or warn. `E2E_OLD_AGENT=1` runs the
+  released agent (checked against the release's `SHA256SUMS`) with the
+  tree's controller. The e2e workflow has the inputs `from_version`,
+  `upgrade_modes` and `old_agent`, and runs every step when `steps` is
+  empty (its default now).
+
 ## v1.8.0 — 2026-12-12
 
 **Upgrading.** 1.8.0 is installed from scratch: there is no upgrade path
