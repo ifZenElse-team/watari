@@ -1043,7 +1043,16 @@ func TestOpenWatchWithoutConfirmationGoesStale(t *testing.T) {
 	if !e.tc.scale.plannedGone("egress-2") {
 		t.Fatal("with fresh lists egress-2 is gone as planned")
 	}
-	// The watches stay open, nothing arrives (as on a dead connection).
+	// The watches stay open, nothing arrives (as on a dead connection). The
+	// pod list starts after the StatefulSet's, so its watch may not be open
+	// yet when the step returns: wait for that (it failed so once in a
+	// -count=5 run), then let the time pass.
+	waitUntil(t, "the watches are open", func() bool {
+		s := e.tc.scale
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return snapState(s.sts).connected && snapState(s.pods).connected
+	})
 	e.tc.clk.Add(2 * time.Minute)
 	if e.tc.scale.plannedGone("egress-2") {
 		t.Fatal("immediate slot deletion decided from a watch that confirmed nothing for 2m")
