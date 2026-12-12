@@ -209,6 +209,14 @@ type AccountsInfo struct {
 	ClientCertNotAfter   *time.Time `json:"client_cert_not_after"`
 	ClientCertSelfSigned bool       `json:"client_cert_self_signed"`
 	ClientCertError      string     `json:"client_cert_error"`
+	// ClientIdentityKind — how the agents are to recognise this controller,
+	// decided by its certificate (identityOf): key (by the fingerprint, a
+	// self-signed certificate), uri or cn (by the URI SAN or the Common Name
+	// of a certificate issued by a CA: its key changes with every reissue).
+	// ClientIdentity — the URI SAN or the CN ("" for key). Empty while the
+	// certificate is not read.
+	ClientIdentityKind string `json:"client_identity_kind,omitempty"`
+	ClientIdentity     string `json:"client_identity,omitempty"`
 	// RegisterCommand — the command that registers this cluster at a bannin
 	// agent (on the VPN server, as root); <address> stands for the address
 	// the cluster connects from, which the controller cannot know.
@@ -262,6 +270,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	l := in.lang
 	info := &rep.Accounts
 	info.Enabled = acc != nil
+	id := identityOf(v.cliCert)
 	if acc != nil && acc.Decommission {
 		applyDecommission(info, acc, v, l)
 	}
@@ -277,9 +286,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		info.AgentsCA = acc.TLS.CAFile != ""
 		info.ClientKeyFingerprint, info.ClientCertNotAfter = v.cliCert.pin, v.cliCert.notAfter
 		info.ClientCertSelfSigned, info.ClientCertError = v.cliCert.selfSign, flatText(l, v.cliCert.err)
+		if v.cliCert.pin != "" {
+			info.ClientIdentityKind, info.ClientIdentity = id.Kind, id.Value
+		}
 		if v.cliCert.pin != "" && acc.Cluster != "" {
 			info.RegisterSlots = in.registerSlotsOf()
-			info.RegisterCommand = RegisterCommand(v.cliCert.pin, acc.Cluster, info.RegisterSlots)
+			info.RegisterCommand = RegisterCommandFor(id, acc.Cluster, info.RegisterSlots)
 		}
 		if pf := v.pinsFile; acc.TLS.ServerPinsFile != "" {
 			fi := &PinsFileInfo{Path: acc.TLS.ServerPinsFile, OK: pf.err == nil && pf.loaded, Loaded: pf.loaded,
@@ -444,9 +456,18 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// which of the two it is and what to run on the server. (With a
 			// join token the controller registers itself; see below.)
 			ag.Refused = st.refusal
-			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, v.cliCert.pin, acc.Cluster, need)
-			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityDegraded, kind: kind, text: text,
-				outageSev: SeverityCritical, outageText: text})
+			// The cluster has never held a slot there: the refusal is the
+			// registration not made yet (a new object, a server just
+			// added), not one that was lost — a waiting state, not a
+			// failure (no Warning event, no alert).
+			awaiting := !st.held && !srv.Held
+			kind, text := refusalIssue(l, st.refusal, u.Name, srv.Agent, id, acc.Cluster, need, awaiting)
+			sev, outageSev := SeverityDegraded, SeverityCritical
+			if awaiting {
+				sev, outageSev = SeverityNote, SeverityUnknown
+			}
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: sev, kind: kind, text: text,
+				outageSev: outageSev, outageText: text})
 		case st.checked && !st.reachable:
 			retry := retryMsg(st.nextTry, now)
 			text := i18n.T(l, "accounts.issue.agent_unreachable", "upstream", u.Name, "agent", srv.Agent,
@@ -530,6 +551,8 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		case !synced || !st.reachable:
 			reason = i18n.T(l, "accounts.reason.not_polled", "agent", srv.Agent)
 			switch {
+			case synced && st.refusal == refusalKey && srv.JoinTokenFile == "" && id.Kind != IdentityKey:
+				reason = i18n.T(l, "accounts.reason.refused_identity", "agent", srv.Agent, "identity", id.Value)
 			case synced && st.refusal == refusalKey && srv.JoinTokenFile == "":
 				reason = i18n.T(l, "accounts.reason.refused_key", "agent", srv.Agent)
 			case synced && st.refusal == refusalSource && srv.JoinTokenFile == "":
@@ -577,7 +600,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			}
 			a := byKind[refused]
 			if a == nil {
-				a = &refusalAgg{in: refusalIn{kind: refused, upstream: t.Upstream, agent: srv.Agent, pin: v.cliCert.pin,
+				a = &refusalAgg{in: refusalIn{kind: refused, upstream: t.Upstream, agent: srv.Agent, id: id,
 					cluster: acc.Cluster, need: need, limits: st.limits, info: st.info}}
 				byKind[refused] = a
 			}
@@ -620,7 +643,8 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		if ms.State == managed.StateRejected {
 			rep.add(SeverityDegraded, IssueAccountRejected, i18n.T(l, "accounts.issue.rejected", "upstream", t.Upstream,
 				"instance", t.Instance, "error", oneline.SummaryIn(l, rejected)), []string{t.Instance}, []string{t.Upstream})
-		} else if ms.State != managed.StateReady && ms.WaitingSince != nil && now.Sub(*ms.WaitingSince) >= grace && refused == "" {
+		} else if since := pendingSince(ms.WaitingSince, st, synced, ss); ms.State != managed.StateReady && !since.IsZero() &&
+			now.Sub(since) >= grace && refused == "" {
 			p := pending[t.Upstream]
 			if p == nil {
 				p = &pend{}
@@ -630,9 +654,9 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			if why == "" {
 				why = lastErrShort
 			}
-			part := i18n.T(l, "accounts.pending.part", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)))
+			part := i18n.T(l, "accounts.pending.part", "instance", t.Instance, "age", i18n.Age(now.Sub(since)))
 			if why != "" {
-				part = i18n.T(l, "accounts.pending.part_why", "instance", t.Instance, "age", i18n.Age(now.Sub(*ms.WaitingSince)), "why", why)
+				part = i18n.T(l, "accounts.pending.part_why", "instance", t.Instance, "age", i18n.Age(now.Sub(since)), "why", why)
 			}
 			p.insts = append(p.insts, t.Instance)
 			p.parts = append(p.parts, part)
@@ -671,7 +695,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		lm := st.limits
 		if lm.MaxSlots > 0 && need > lm.MaxSlots && refusals[u.Name][IssueAgentSlotLimit] == nil {
 			text := i18n.T(l, "accounts.issue.slot_limit_low", "upstream", u.Name, "agent", srv.Agent, "max", lm.MaxSlots,
-				"used", lm.Slots, "need", need, "command", UpdateCommand(v.cliCert.pin, acc.Cluster, need, lm))
+				"used", lm.Slots, "need", need, "command", UpdateCommandFor(id, acc.Cluster, need, lm))
 			ag.LimitWarnings = append(ag.LimitWarnings, AgentLimitWarning{Kind: IssueAgentSlotLimitLow, Text: text})
 			rep.add(SeverityNote, IssueAgentSlotLimitLow, text, nil, []string{u.Name})
 		}
@@ -704,6 +728,31 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	for _, o := range cleanups {
 		rep.add(SeverityNote, IssueAccountCleanup, o.text, []string{o.inst}, []string{o.up})
 	}
+}
+
+// pendingSince is where the wait of an instance for the parameters of a
+// managed upstream starts to count against pending_grace (account_pending):
+// its own waiting_since, but not before the agent began to let this
+// controller in (acceptedSince) nor before the agent last refused the slot
+// for a cause of its own. While the agent refuses the cluster (awaiting
+// its registration, a source not admitted, a slot limit…) the wait is that
+// refusal's, a person's to resolve, and its own issue tells it; nor is a
+// wait resolved in the reconciliation that registered the cluster a
+// warning. An agent that cannot be reached does not stop the count (its
+// own issue is a note while other tunnels work). Zero: not waiting, or the
+// agent refuses the controller now.
+func pendingSince(waiting *time.Time, st serverState, synced bool, ss slotState) time.Time {
+	if waiting == nil || (synced && !st.reachable && st.refusal != "") {
+		return time.Time{}
+	}
+	since := *waiting
+	if synced && st.acceptedSince.After(since) {
+		since = st.acceptedSince
+	}
+	if ss.refusedAt.After(since) {
+		since = ss.refusedAt
+	}
+	return since
 }
 
 // retryMsg — when the next attempt to reach an agent is, in words. The text

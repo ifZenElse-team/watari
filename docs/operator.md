@@ -157,7 +157,8 @@ kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
 #      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
-#    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
+#    until then the object says AwaitingRegistration (Ready False, not Degraded, a Normal
+#    event), with this command; `bannin rejected` on the server lists the address it refused
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
 #    runs: the controller retries the agent with a backoff, then the instance gets a slot):
@@ -334,15 +335,16 @@ applied.
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | a change of the number of instances that is accepted but waits: the step (`to`; a scale-down goes one instance at a time), the controller's code of the reason (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.md`, `plan.blocked_by`), the earliest time when it is known in advance, and in words: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)". Absent when nothing waits. With verdict `ok`, `message` names it too; `Progressing` is True with reason `ScalingPostponed` (not for `dry_run`: `spec.copies.manage: false` waits for nothing) |
 | `version` | instance version from the template |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command. While a controller that has just started (an operator upgrade replaces it) has not read the StatefulSet yet, the last known phase stays; an object without one shows `unknown` — never `off`, which means "no rollouts" |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet) |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing` | upstreams across all instances; `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
-| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`. `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
+| `peers.clientIdentityKind`, `peers.clientIdentity` | how the agents are to recognise the cluster, decided by the controller's certificate: `key` (by `clientKeyFingerprint`: a self-signed certificate, the pair the operator creates or a pinned pair in `spec.peers.clientSecretName`) or `uri` / `cn` (by `clientIdentity`, the URI SAN or the Common Name of a certificate issued by a CA: it survives a reissue, the fingerprint does not). Empty from a controller older than 1.9.0 |
+| `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (with a certificate from a CA: `-uri <URI SAN>` or `-cn <CN>` instead of `-key`, as `clientIdentityKind` says; the agent trusts that CA). `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
 | `peers.unregistered` | the servers whose agent answers but does not let the cluster in yet (the key is not registered there or the address is not admitted): run `registerCommand` on them. Empty: nothing to register |
 | `peers.refused[]` | the servers whose agent lets the cluster in but refuses slots of some instances, one entry per server and cause: `server`, `reason` (as the `Ready` reason: `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly`, `AgentAddressExhausted`, `AgentKeyInUse`, `AgentRequestInvalid`, `AgentServerError`, `AgentBusy`, `AgentRefused`), `code` (the agent's error code), `instances`, `message` (what is wrong and the command for the server, e.g. `bannin client add -update … -max-slots 8`). Empty: no agent refuses a slot |
 | `peers.limitWarnings[]` | before a limit is hit: the servers where the slot limit of this cluster's client is lower than the `-max-slots` of `registerCommand` (`reason` `AgentSlotLimitLow`) or the room left under the agent's limit for all clients is too small (`AgentServerSlotsLow`): `server`, `reason`, `message` (the numbers and the `-update` command or the config key; one Warning event when it appears). Nothing is refused yet. Empty: the limits are enough |
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent the reason says why the agent does not let the controller in — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, AGE; with `-o wide` also MODE and REASON. READY is ready instances
@@ -358,7 +360,7 @@ was created a moment ago, the controller has just started), `NoAnswerYet`,
 `AgentNotAskedYet`, `NoHealthyTunnels` and the like while the instances and
 their tunnels come up (also right after the registration at an agent) —
 writes an event only if it lasts 3 minutes. So a first installation shows
-the registration state (`NotRegisteredAtAgent`, `AgentSourceNotAdmitted`,
+the registration state (`AwaitingRegistration`, a Normal event, or
 `AgentUnreachable`) and then `AllHealthy`; the status and the conditions
 still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
@@ -545,6 +547,59 @@ registered for the old one) and release only the new name on deletion. The
 value moves only when you ask for it with `spec.peers.cluster`, by the
 procedure in "Moving a running object to another cluster" below. Removing
 `spec.peers.cluster` again keeps the value it gave.
+
+### Client certificate from a CA
+
+The recommended setup for production ([reference](reference.md#recommended-setup)):
+the controller presents a short-lived client certificate from your CA
+(reissued daily, for example by cert-manager or Vault), the agent verifies it
+by the CA (`tls.mode: ca`) and keeps its own self-signed key, which the object
+pins by fingerprint. The agent side, step by step: bannin README, "Quick start:
+client certificate from a CA" (`bannin/README.md`).
+
+1. The client certificate, in a `kubernetes.io/tls` Secret in the namespace of
+   the object, with a URI SAN (or only a CN) and `clientAuth`; for example with
+   cert-manager and an issuer `bannin-client-ca` whose CA certificate is the
+   agents' `client-ca.crt`:
+   ```yaml
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
+   metadata: {name: watari-peers-client, namespace: watari}
+   spec:
+     secretName: watari-peers-client
+     duration: 24h
+     renewBefore: 8h
+     privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+     usages: [client auth, digital signature]
+     uris: ["spiffe://example.com/watari/east"]
+     issuerRef: {name: bannin-client-ca, kind: ClusterIssuer}
+   ```
+2. The object names that Secret instead of letting the operator make a pair,
+   and pins every agent by the fingerprint `bannin egress` prints
+   (`agent.pins`: the agent certificate is self-signed, so no
+   `peers.caSecretRef` is needed):
+   ```yaml
+   spec:
+     peers:
+       clientSecretName: watari-peers-client
+     servers:
+       - name: vpn1
+         endpoint: "vpn1.example.com:33355"
+         serverPublicKey: "…"
+         agent:
+           url: "https://vpn1.example.com:7443"
+           pins: ["sha256:…"]                  # from bannin egress on that server
+   ```
+3. Register the cluster at every agent by the identity of the certificate, not
+   by its key: `status.peers.registerCommand` carries `-uri` (or `-cn`) when the
+   controller's certificate is issued by a CA. On the VPN server, as root, with
+   the address from `bannin rejected`:
+   ```sh
+   bannin client add -name watari-watari-3fa9c1 -uri spiffe://example.com/watari/east -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
+   ```
+   The controller picks up every reissued certificate by itself; the agents
+   accept the new key with no new registration. A registration with `-key`
+   would stop working at the next reissue.
 
 ### Several Kubernetes clusters on one VPN server
 
@@ -2045,6 +2100,8 @@ namespaces and checks:
 |---|---|
 | `managed` | an Egress in `e2e-a`: the operator created the objects there; the default peers cluster is `e2e-a-e2e-<id>` with the first 6 characters of the UID of `kube-system`; the controller registered slots at the agent; instances brought up tunnels with keys born inside them; verdict ok; HTTP CONNECT and SOCKS5 through the proxy Service; the controller NetworkPolicy admits the operator from `watari-system` (status comes through) and nobody else (a pod of `watari-system` without the operator label and a client pod are refused) |
 | `limits` | an Egress `lim` in `e2e-a` with one instance, registered at the agent as a person would for one instance (`bannin client add … -max-slots 1`); the count raised to 2: within 60 s the `Ready` reason is `AgentSlotLimit`, `status.peers.refused` names the server, the cause, the instance and the `bannin client add -update … -max-slots <n>` command, a Warning event; the command run at the agent → `2/2`; deleting the object releases both slots |
+| `ca` | an Egress `ca` in `e2e-a` with a client certificate from a throw-away CA (openssl, a URI SAN) in `spec.peers.clientSecretName`, the agent in mixed mode with that CA: before the registration the `Ready` reason is `AwaitingRegistration` with no Warning event; `status.peers.clientIdentityKind` is `uri`, `registerCommand` identifies the client by `-uri` (not `-key`) and works as printed; the certificate reissued with a new key: the object stays ok, the command does not change |
+| `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest |
 | `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); back to fixed |
@@ -2054,7 +2111,7 @@ namespaces and checks:
 | `nsdelete` | deleting a namespace with a working Egress inside: the namespace goes away (the finalizer waits only the 30 s grace, `SlotsReleaseAbandoned`), the node-reader entry is removed; the slots stay at the agent until its lease expires |
 | `modes` | after the all-namespaces release is removed (the CRD stays): `watch.mode: own` and `watch.mode: list` — an object in a watched namespace works, one outside is untouched; the permissions follow the mode (`auth can-i`); the default peers cluster has the cluster identifier there too (`controllerNodeAccess` is on in both) |
 
-Requires docker, k3d, kubectl, helm, git (and go, unless a prebuilt agent
+Requires docker, k3d, kubectl, helm, git, openssl (and go, unless a prebuilt agent
 binary is given in `E2E_BANNIN_BIN`). Variables are at the top of the script;
 `E2E_STEPS` selects steps. The
 run is not part of the checks of every change (it needs `/dev/net/tun` and

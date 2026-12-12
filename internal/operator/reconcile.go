@@ -616,6 +616,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	o.transitionEvents(ctx, eg, in.n, st, msgs)
 	o.flushStartEvent(ctx, eg, in.n, st, msgs)
 	o.joinEvents(ctx, eg, st)
+	o.serverEvents(ctx, eg, st)
 	o.pendingEvent(ctx, eg, st)
 	o.limitEvents(ctx, eg, st)
 	if reason != ReasonReconciled {
@@ -661,7 +662,7 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names,
 			}
 		}
 		kind := "Normal"
-		if now.Status == bad {
+		if now.Status == bad && (typ != v1.CondReady || !waitingReasons[now.Reason]) {
 			kind = "Warning"
 		}
 		logText := now.Message
@@ -736,7 +737,7 @@ func (o *Operator) flushStartEvent(ctx context.Context, eg *v1.Egress, n names, 
 		return
 	}
 	kind := "Normal"
-	if c.Status == "False" {
+	if c.Status == "False" && !waitingReasons[c.Reason] {
 		kind = "Warning"
 	}
 	logText := c.Message
@@ -767,6 +768,31 @@ func (o *Operator) joinEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressS
 			// The text came from the controller, already in the operator language.
 			m := i18n.M("op.agent_join_failed", "server", s.Name, "error", s.AgentJoinMessage)
 			o.eventText(ctx, eg, "Warning", ReasonAgentJoinFailed, m.In(o.opt.Lang), m.In(i18n.EN))
+		}
+	}
+}
+
+// serverEvents writes one Normal event ServerAdded when a working object
+// gets a server (status.servers gains a name it did not have), and one
+// Normal event ServerIntroduced when a server being introduced is healthy
+// on every instance (a 1.9.0 controller tells status.servers[].introducing).
+// The problems of a server being introduced do not count meanwhile (the
+// controller), so nothing else is said about it.
+func (o *Operator) serverEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus) {
+	if eg.Status == nil || len(eg.Status.Servers) == 0 || len(st.Servers) == 0 {
+		return // the first status of an object: its servers are not news
+	}
+	prev := map[string]v1.ServerStatus{}
+	for _, s := range eg.Status.Servers {
+		prev[s.Name] = s
+	}
+	for _, s := range st.Servers {
+		p, had := prev[s.Name]
+		switch {
+		case !had:
+			o.event(ctx, eg, "Normal", ReasonServerAdded, i18n.M("op.server_added", "server", s.Name))
+		case p.Introducing && !s.Introducing && s.State == "healthy":
+			o.event(ctx, eg, "Normal", ReasonServerIntroduced, i18n.M("op.server_introduced", "server", s.Name))
 		}
 	}
 }

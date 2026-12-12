@@ -779,6 +779,25 @@ not expire in this case: it is replaced by the procedure in the bannin README (`
 ("Key replacement": the new fingerprint at all agents → a new Secret → remove
 the old one).
 
+#### The recommended setup, step by step
+
+- **Agent** (bannin README, "Quick start: client certificate from a CA"):
+  `bannin keygen … -client-ca client-ca.crt` makes the agent pair and installs
+  the CA of the controller certificates; the shipped example config switches to
+  `tls.mode: ca` with one `sed` line; `bannin egress` prints `agent.pins`
+  whenever the agent certificate is self-signed, whatever `tls.mode` is.
+- **Cluster** ([operator](operator.md#client-certificate-from-a-ca),
+  "Client certificate from a CA"): the client certificate from the CA in a
+  `kubernetes.io/tls` Secret named by `spec.peers.clientSecretName` (for
+  example from cert-manager, `uris: [spiffe://…]`, `duration: 24h`), and
+  `servers[].agent.pins` from `bannin egress` (no `peers.caSecretRef`).
+- **Registration** by the identity of the certificate, not its key:
+  `bannin client add -name C -uri <URI SAN> -cluster C -max-slots N -source <address>`
+  (`-cn` for a certificate without a URI SAN); the address the cluster
+  connects from is listed by `bannin rejected` on the server. A reissued
+  certificate then needs no new registration; one registered with `-key`
+  would stop working at the next reissue.
+
 #### Replacing the agent key
 
 The order is "add the new fingerprint at the controller → replace the key on
@@ -1276,6 +1295,11 @@ language (`language`, see [Configuration](#configuration)). Events:
 - an upstream recovered — with the downtime duration (without sound with
   `silent_recovery`);
 - the instance has no healthy tunnel left / has one again;
+- an upstream added to the configuration of a running instance is being
+  introduced until it has been healthy once: its loss is reported only
+  after 3 minutes from when it was added (the start grace, as at the
+  controller), then as usual; the upstreams of a starting instance get no
+  grace;
 - instance start (`notify_start`, off by default);
 - ℹ️ a server changed its address (the name started resolving to another
   address or the address was changed in the config; iterating addresses while
@@ -1894,11 +1918,12 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `notify_restart_needed` | note | the instances listed in `instances` keep the previous `notify.queue`: the changed one is applied by restarting them |
 | `controller_config_split` | note | the controller replicas have different configs (file hash): a new one does not reach the replicas at the same time |
 | `country_mismatch`, `exit_ip_changed`, `exit_ip_split`, `server_address_split`, `resolve_error`, `exit_stale` | note (degraded if the kind is in `verdict.degrade_on`) | discrepancies, see below |
-| `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error) |
+| `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note; critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
+| `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
 | `agent_slot_limit_low`, `agent_server_slots_low` | note | before a limit is hit: the slot limit of this cluster's client at the agent (`clients[].max_slots`) is lower than `accounts.register_slots`, or the room left under the agent's limit for all clients (`peers.max_slots`) is smaller than what this egress may still need; the text has the numbers and the `-update` command or the config key. Also in `upstreams[].agent.limit_warnings` and the object's `status.peers.limitWarnings` |
 | `agent_slot_limit` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent knows the controller but refuses a new slot with `409 slot_limit`: this cluster's client there holds `clients[].max_slots` slots (for example, registered with `-max-slots 1` and the count raised to 2). The text says how many of how many are in use, the limit this egress may need (`accounts.register_slots`) and the command that raises it: `bannin client add -update -name <client> -key <fingerprint> -cluster <cluster> -max-slots <n> [-source …]` — with the client's name, its clusters and its own sources as the agent tells them (`limits` of its list); `<address>` only for an agent older than 1.8.0-rc.17 |
@@ -2003,6 +2028,7 @@ text with `format=text`). The selection also works for `GET /`.
 | `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | the most recent detection and its age |
 | `connections_*`, `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number | sums over the upstream's tunnels on reachable instances |
 | `discrepancies` | [object] | discrepancies of the upstream — entries of the same shape as `issues[]` (they are also in `issues`) |
+| `introducing` | bool; absent when false | the server is being added to a working egress ([Planned operations](#planned-operations), `server_added`): its own problems are not raised |
 
 Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 `degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
@@ -2099,7 +2125,8 @@ registration).
 | `servers`, `servers_reachable` | number | agents in the config / that answered |
 | `tunnels_managed`, `tunnels_active` | number | tunnels on a managed key on reachable instances / of them in order (`active`) |
 | `client_key_fingerprint` | string | the fingerprint of the controller's own pair (`tls.cert_file`) — agents in pinned/mixed mode pin it |
-| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it); `<n>` is `register_slots` |
+| `client_identity_kind`, `client_identity` | string; absent without the certificate (and from a controller older than 1.9.0) | how the agents are to recognise this controller, decided by its own certificate: `key` — by `client_key_fingerprint` (a self-signed certificate: the pair the operator creates, a pinned pair of the user's); `uri` / `cn` — by `client_identity`, the URI SAN (the first) or the Common Name of a certificate issued by a CA (its key changes with every reissue, so the fingerprint would stop working; the agent trusts that CA: `tls.mode` `ca` or `mixed`). A CA-issued certificate with neither is `key` |
+| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (`-uri <URI SAN>` or `-cn <CN>` instead of `-key` as `client_identity_kind` says), where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused); `<n>` is `register_slots`. The `-update` commands of refusals and limit warnings repeat the identification of the client's entry as the agent tells it (`limits` `uri`, `cn`, `public_key_sha256`, agent 1.9.0+), else the controller's own |
 | `register_slots` | number; absent without the fingerprint | the slot limit in `register_command`, suggested for this cluster's client at one agent: `max(2 × n, n + eligible nodes)` with `n` instances (count in fixed mode, the eligible nodes in daemonset mode) — `2 × n` while the nodes are unknown — at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the controller runs, unless it falls to a quarter or less (`docs/operator.md`, "The limit the status suggests") |
 | `client_cert_not_after`, `client_cert_self_signed`, `client_cert_error` | time / null, bool, string | the expiry of its own certificate, whether it is self-signed, a file read error |
 | `agents_ca` | bool | an agents' CA is set (`tls.ca_file`) |
@@ -3597,6 +3624,7 @@ state of the StatefulSet, pods and nodes from the API:
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
 | a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
+| a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); only while some other tunnel is healthy. Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it. Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
 
 **Verdict.** Within the time limit and while the other instances are
 healthy: `ok`, `changing: true`, note `planned_change`;

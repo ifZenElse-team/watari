@@ -71,7 +71,21 @@ type Options struct {
 	BackoffBase time.Duration
 	// Now is the clock (tests); nil — time.Now.
 	Now func() time.Time
+	// IntroGrace is how long an upstream added to a running instance
+	// (Added) that has not been healthy yet may be down before its loss is
+	// reported; 0 — DefaultIntroGrace.
+	IntroGrace time.Duration
 }
+
+// DefaultIntroGrace is the start grace of an upstream added to the
+// configuration of a running instance: until it has been healthy once, it
+// is being introduced (registered at its agent, its tunnel coming up), not
+// failing. The same as the default start grace of a new instance at the
+// controller (scaling start_grace). Once healthy, or once the grace has
+// passed, a loss is reported after notify.telegram.hold as usual. The
+// upstreams of a starting instance get no grace: a server that is down
+// when an instance (re)starts is reported as before.
+const DefaultIntroGrace = 3 * time.Minute
 
 const instanceKey = "\x00instance"
 
@@ -81,6 +95,7 @@ const (
 	evUpstream kind = iota
 	evInstance
 	evRemoved
+	evAdded
 	evStart
 	evInfo
 )
@@ -117,6 +132,10 @@ type entity struct {
 	blips     int  // short outages shorter than the hold time
 	summary   bool // a summary message is due
 	initial   bool // instance: the initial "no tunnels" at start is not an outage
+	// introAt — the upstream was added to the configuration of the running
+	// instance then and has not been healthy since (zero: not being
+	// introduced): its loss waits for IntroGrace from introAt.
+	introAt time.Time
 }
 
 // Notifier is the notifier.
@@ -165,6 +184,9 @@ func New(nc config.Notify, o Options) *Notifier {
 	}
 	if o.Lang == nil {
 		o.Lang = func() i18n.Lang { return i18n.ServiceLang("") }
+	}
+	if o.IntroGrace <= 0 {
+		o.IntroGrace = DefaultIntroGrace
 	}
 	n := &Notifier{
 		opt:    o,
@@ -344,6 +366,13 @@ func (n *Notifier) Upstream(name string, healthy bool, at time.Time, errText str
 	n.push(event{kind: evUpstream, name: name, healthy: healthy, at: at, err: errText})
 }
 
+// Added: the upstream was added to the configuration of the running
+// instance (not at start): until it is healthy once, it is being
+// introduced and its loss is reported only after IntroGrace.
+func (n *Notifier) Added(name string) {
+	n.push(event{kind: evAdded, name: name, at: n.opt.Now()})
+}
+
 // Removed: an upstream was removed from the configuration; its pending
 // notifications are dropped.
 func (n *Notifier) Removed(name string) { n.push(event{kind: evRemoved, name: name}) }
@@ -494,6 +523,10 @@ func (n *Notifier) handle(ev event) {
 			n.emit(e)
 		}
 		return
+	case evAdded:
+		e := n.entity(ev.name)
+		*e = entity{introAt: ev.at}
+		return
 	case evRemoved:
 		delete(n.ents, ev.name)
 		for k := range n.infos {
@@ -513,6 +546,9 @@ func (n *Notifier) handle(ev event) {
 		key = instanceKey
 	}
 	e := n.entity(key)
+	if ev.healthy {
+		e.introAt = time.Time{} // introduced: from now on a loss is a loss
+	}
 	if !ev.healthy {
 		if ev.err != "" {
 			e.lastErr = ev.err
@@ -559,6 +595,9 @@ func (n *Notifier) tick() {
 	now := n.opt.Now()
 	n.tickInfo(now, cfg.MinInterval.D())
 	for key, e := range n.ents {
+		if e.down && !e.notified && !e.introAt.IsZero() && now.Sub(e.introAt) < n.opt.IntroGrace {
+			continue // being introduced: not a loss yet
+		}
 		if e.down && !e.notified && now.Sub(e.downSince) >= cfg.Hold.D() {
 			e.notified = true
 			e.losses++

@@ -28,6 +28,8 @@ func init() {
 		"report.issue.poll_failed":             "{name}: the last poll failed ({error}), data from {age} ago",
 		"report.issue.upstream_partial":        "{upstream} is unhealthy on {names}",
 		"report.issue.upstream_not_configured": "{upstream} is not in the configuration of any instance",
+		"report.issue.introducing":             "{upstream} is being added ({elapsed} of {limit}): {status}; its problems count once it has been healthy on every instance or the time is up",
+		"report.cause.server_added":            "server {upstream} added to the configuration",
 		"report.issue.upstream_down":           "{upstream} is unhealthy on all instances",
 		"report.issue.rolling_update":          "rolling update in progress: versions {versions}",
 		"report.issue.instances_extra":         "more instances than expected: {visible} with expected_instances {expected}",

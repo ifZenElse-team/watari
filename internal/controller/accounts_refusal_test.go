@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -93,7 +94,17 @@ func TestRegisterSlots(t *testing.T) {
 
 // refusalEnv — a controller with one instance whose only upstream (vpn-1,
 // managed key) waits for its slot, and a fake agent; no tunnel is healthy.
+// The cluster has held slots at the agent before (servers[].held: a working
+// object), so a refusal is a failure; see newRefusalEnv for one that has
+// not.
 func refusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile bool) (*testCtl, *peerstest.Agent) {
+	t.Helper()
+	return newRefusalEnv(t, agentURL, healthyFile, true)
+}
+
+// newRefusalEnv is refusalEnv; held: the cluster has held slots at the
+// agent (servers[].held).
+func newRefusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile, held bool) (*testCtl, *peerstest.Agent) {
 	t.Helper()
 	agent := peerstest.New(t)
 	ups := map[string]bool{"vpn-1": false}
@@ -112,6 +123,9 @@ func refusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFil
 		}
 	})
 	cfg := ctlConfigText(agent, 1, f.addr())
+	if held {
+		cfg = strings.Replace(cfg, "agent: "+strconv.Quote(agent.URL())+"}", "agent: "+strconv.Quote(agent.URL())+", held: true}", 1)
+	}
 	if agentURL != nil {
 		cfg = strings.Replace(cfg, agent.URL(), agentURL(agent), 1)
 	}
@@ -125,10 +139,11 @@ func (tc *testCtl) retry(t *testing.T) Report {
 	return tc.round(t)
 }
 
-// TestAgentNotRegisteredHeadline — before the cluster is registered at the
-// agent, the report says so first (not "no healthy tunnel"), names which of
-// the refusals it is, and gives the command with the controller's own key
-// fingerprint and cluster.
+// TestAgentNotRegisteredHeadline — an agent of a working object (the
+// cluster held slots there) that no longer lets the cluster in: the report
+// says so first (not "no healthy tunnel"), names which of the refusals it
+// is, and gives the command with the controller's identity (its
+// certificate is issued by a CA and has a URI SAN: -uri) and cluster.
 func TestAgentNotRegisteredHeadline(t *testing.T) {
 	tc, agent := refusalEnv(t, nil, false)
 
@@ -136,9 +151,8 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	// rejected.
 	agent.SetClientMode(peerstest.ModePinned, peerstest.RandomPin(t))
 	rep := tc.round(t)
-	pin := rep.Accounts.ClientKeyFingerprint
-	cmd := "bannin client add -name cluster-a -key " + pin + " -cluster cluster-a -max-slots 4 -source <address>"
-	if pin == "" || rep.Accounts.RegisterCommand != cmd {
+	cmd := "bannin client add -name cluster-a -uri " + peerstest.ClientURI + " -cluster cluster-a -max-slots 4 -source <address>"
+	if rep.Accounts.ClientIdentityKind != IdentityURI || rep.Accounts.ClientIdentity != peerstest.ClientURI || rep.Accounts.RegisterCommand != cmd {
 		t.Fatalf("register_command %q, want %q", rep.Accounts.RegisterCommand, cmd)
 	}
 	wantHead := func(rep Report, kind, refused, text string) {
@@ -160,8 +174,12 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 			t.Fatalf("agent: refused %q reachable %v", ag.Refused, ag.Reachable)
 		}
 	}
-	wantHead(rep, IssueNotRegisteredAtAgent, refusalKey, "vpn-1: not registered at the bannin agent "+agent.URL()+": it does not know this cluster's key. On the VPN server, as root, run: ")
-	if ta := rep.Tunnels[0].Account; ta == nil || !strings.Contains(ta.StatusText, "does not know this cluster's key") {
+	wantHead(rep, IssueNotRegisteredAtAgent, refusalKey, "vpn-1: not registered at the bannin agent "+agent.URL()+
+		": it does not accept this cluster's certificate ("+peerstest.ClientURI+"). On the VPN server, as root, run: ")
+	if strings.Contains(rep.Issues[0].Text, "-key") || strings.Contains(rep.Issues[0].Text, rep.Accounts.ClientKeyFingerprint) {
+		t.Fatalf("the text suggests the key in CA mode: %q", rep.Issues[0].Text)
+	}
+	if ta := rep.Tunnels[0].Account; ta == nil || !strings.Contains(ta.StatusText, "does not accept this cluster's certificate") {
 		t.Fatalf("tunnel account: %+v", rep.Tunnels)
 	}
 
