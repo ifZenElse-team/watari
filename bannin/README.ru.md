@@ -221,8 +221,8 @@ English: [README.md](README.md)
 регистрируется в конце. Все команды ниже выполняются на VPN-сервере от root.
 
 1. **Установка** ([Установка подробно](#установка-подробно)). `<версия>` —
-   выпуск без `v`, та же, что у чарта watari (`1.8.0`; для кандидата в
-   выпуск, например `1.8.0-rc.12`, нужен ещё `-p`):
+   выпуск без `v`, та же, что у чарта watari (`1.8.0` или кандидат в
+   выпуск, например `1.8.0-rc.12`):
    ```sh
    V=<версия>
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
@@ -232,14 +232,17 @@ English: [README.md](README.md)
      --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
+   # кандидат в выпуск: добавьте -p
    sh install.sh -S -v $V
+   rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json   # больше не нужны
    ```
    `-S` запрещает `install.sh` ставить файлы выпуска (программу, юнит,
    примеры) без проверенной подписи; за сам `install.sh` — он уже запущен —
    он ручаться не может, отсюда две проверки перед ним. Без cosign:
    `sh install.sh -v $V` — тогда файлы сверяются только с `SHA256SUMS` из
    того же источника (испорченная загрузка, но не подменённый источник;
-   [Установка подробно](#установка-подробно)).
+   [Установка подробно](#установка-подробно)). Три скачанных файла после
+   установки не нужны (обновление скачивает их заново), отсюда `rm -f`.
    Создаётся системный пользователь `bannin` (в группе `docker`), ставятся
    `/usr/local/bin/bannin`, юнит и `/etc/bannin/config.example.ru.yaml`,
    создаются `/etc/bannin/tls` и `/etc/bannin/clients.d`. Скрипт печатает и

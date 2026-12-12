@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Agent quick start, step 1** (`bannin/README.md`): the `-p` a release
+  candidate needs is a comment line in the command block, not only a remark
+  in brackets next to it, and the block removes the three downloaded files
+  (`install.sh`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`) after the
+  installation.
+
 ## v1.8.0-rc.16 — 2026-12-12
 
 ### Changed

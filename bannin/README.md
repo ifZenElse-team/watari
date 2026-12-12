@@ -231,8 +231,8 @@ client**, and the cluster is registered at the end. Every command below is
 run on the VPN server as root.
 
 1. **Install** ([Installation details](#installation-details)). `<version>`
-   is a release without `v`, the same as the watari chart (`1.8.0`; a
-   release candidate such as `1.8.0-rc.12` also needs `-p`):
+   is a release without `v`, the same as the watari chart (`1.8.0`, or a
+   release candidate such as `1.8.0-rc.12`):
    ```sh
    V=<version>
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
@@ -242,14 +242,18 @@ run on the VPN server as root.
      --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
      --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
+   # a release candidate: add -p
    sh install.sh -S -v $V
+   rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json   # no longer needed
    ```
    `-S` makes `install.sh` refuse release files (binary, unit, examples)
    without a verified signature; it cannot vouch for `install.sh` itself —
    that is already running — hence the two checks before it. Without cosign
    run `sh install.sh -v $V`: the files are then checked only against
    `SHA256SUMS` from the same source (a corrupted download, not a
-   compromised source; [Release signature](#installation-details)).
+   compromised source; [Release signature](#installation-details)). The
+   three downloaded files are not needed after the installation (an update
+   downloads them again), hence the `rm -f`.
    This creates the system user `bannin` (member of `docker`), installs
    `/usr/local/bin/bannin`, the unit and `/etc/bannin/config.example.yaml`,
    and creates `/etc/bannin/tls` and `/etc/bannin/clients.d`. It also prints

@@ -27,6 +27,14 @@ Public home: `github.com/ifZenElse-team/watari`.
   `github.com/ifZenElse-team/watari/bannin/client` (the module path of the
   repository changed).
 
+Refusals and slot limits (v1.8.0-rc.17):
+
+- Quick start, step 1: the command block itself says what a release
+  candidate needs (`# a release candidate: add -p` above
+  `sh install.sh -S -v $V`; the text around it said so only in brackets),
+  and it removes the three downloaded files after the installation
+  (`rm -f install.sh SHA256SUMS SHA256SUMS.sigstore.json`).
+
 Quick start and operations (v1.8.0-rc.12):
 
 - `bannin egress [-json]`: this server as an entry of `spec.servers` of a
