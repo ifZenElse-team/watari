@@ -357,6 +357,98 @@ still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 
+### Several exit points
+
+One operator manages any number of `Egress` objects, in one namespace or in
+several (within its [watch mode](#layout-and-watch-modes)). Each object is an
+exit point of its own and gets, next to itself:
+
+| | Of the object `nl` in namespace `egress` |
+|---|---|
+| instances (StatefulSet or DaemonSet) and their PDB, NetworkPolicy | `nl`, `nl-node`, `nl-clients` |
+| proxy Service | `nl`: `http://nl.egress.svc:8888` (HTTP CONNECT), `socks5://nl.egress.svc:1080` |
+| controller (Deployment, Service, ServiceAccount, RoleBinding) | `nl-controller` |
+| client key for the bannin agents | Secret `nl-peers-client`, `status.peers.clientKeyFingerprint` |
+| peers cluster (slot names at the agents) | `egress-nl-<id>`, `status.peers.cluster` |
+| web UI (with `spec.ui.enabled`) | Service `nl-controller-ui` |
+
+Nothing is shared between objects but the operator: a fault, a rollout or a
+change of the number of instances of one exit does not touch another.
+Applications choose the exit by the proxy address. Two exits in the
+namespace `egress`, each through its own VPN server (`bannin egress` on each
+server prints its entry of `spec.servers`):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+```
+
+**Registration is per object.** Each object has its own client key and its
+own peers cluster, so each is registered at each of its agents by its own
+command — `status.peers.registerCommand` of that object (or by its own join
+token in `servers[].agent.joinTokenSecretRef`):
+
+```sh
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # on vpn-nl, as root
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # on vpn-de, as root
+```
+
+Several objects may use the same VPN server (both list it in
+`spec.servers`, for example as a second server for failover): each is a
+client of that agent of its own and takes its own slots there — as many as
+it has instances (`clients[].max_slots` limits each client separately,
+`peers.max_slots` all of them together; see the slot table in [Several
+Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)).
+The default peers clusters (`egress-nl-3fa9c1`, `egress-de-3fa9c1`) differ
+by themselves. Two objects must not share a peers cluster at one agent —
+each controller would delete the other's slots — so the operator does not
+apply the newer of two such objects (`Reconciled=False`, reason
+`PeersClusterConflict`, see [Multiple objects](#multiple-objects)).
+
+**Seeing them.** `kubectl get egress -A` lists every exit with its verdict.
+The pods of one object (instances and controller):
+`kubectl -n egress get pods -l app.kubernetes.io/instance=nl`; its
+instances only: add `app.kubernetes.io/name=watari`; the pods of all
+objects: `kubectl get pods -A -l app.kubernetes.io/part-of=watari`.
+Notifications name the object (`notifications.telegram.prefix` defaults to
+the object name).
+
+**Clients in other namespaces.** The NetworkPolicy of each object admits
+the pods of the object's own namespace; list other namespaces in
+`spec.proxy.networkPolicy.from` of each object that should serve them.
+
+**Web UI of several objects from outside.** The chart values `uiIngress`
+and `uiHTTPRoute` publish the web UI of one object each (`egressName`,
+`egressNamespace`), and a second release of the chart would install a
+second operator. For the other objects create the Ingress (or HTTPRoute) by
+hand, one per object, pointing at its Service `<object>-controller-ui`
+port `ui`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: de-controller-ui
+  namespace: egress
+spec:
+  tls: [{secretName: de-ui-tls, hosts: [de.watari.example.com]}]
+  rules:
+    - host: de.watari.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: de-controller-ui, port: {name: ui}}}
+```
+
+The same rules as for `uiIngress` apply: TLS at the Ingress, and
+`spec.ui.trustedProxies` (or `spec.ui.secureCookies: always`) in that
+object ([Web UI](#web-ui)).
+
 ### Multiple objects
 
 Objects are independent (their own instances, controller, ServiceAccount,
@@ -709,7 +801,7 @@ validates the values: a mistyped key is an error.
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
-| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS |
+| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS. Further objects: an Ingress by hand per object ([Several exit points](#several-exit-points)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
 **The CRD is a template, not in `crds/`.** Helm installs the `crds/`

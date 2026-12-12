@@ -30,6 +30,19 @@
   delete namespaces (administrators with every verb are not mistaken for a
   controller). `deploy/k8s` has the marker too.
 
+### Added
+
+- **Documentation: several exit points.** README (section "Several exit
+  points") and `docs/operator.md` describe one operator with many `Egress`
+  objects in one or several namespaces: what each object gets (its own
+  controller, instances, proxy address `http://<object>.<namespace>.svc:8888`,
+  key, registration at each agent, web UI), a two-object example, peers
+  cluster names, several objects on one VPN server, the conflict rule,
+  `kubectl get egress -A` and the labels that select the pods of one or of
+  all objects, and how to publish the web UI of more than one object (the
+  chart's `uiIngress`/`uiHTTPRoute` serve one object: an Ingress by hand for
+  the others).
+
 ### Fixed
 
 - **Deleting an object that holds no slots no longer waits for

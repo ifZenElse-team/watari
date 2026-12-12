@@ -105,6 +105,8 @@ NET_ADMIN, без root), несколько серверов одновреме�
    ```
 
    Тот же объект с комментариями — [examples/minimal.ru.yaml](examples/minimal.ru.yaml).
+   Один объект — одна точка выхода; ещё несколько, в этом namespace или в
+   других, — [Несколько точек выхода](#несколько-точек-выхода).
 
 4. **Зарегистрировать кластер у агента.** Оператор создал пару ключей
    клиента для контроллера копий и имя для его мест на сервере (*кластер
@@ -202,6 +204,38 @@ helm install watari charts/watari -n watari-system --create-namespace \
 
 Подробно — [docs/operator.ru.md](docs/operator.ru.md); чарт и его значения —
 [charts/watari/README.md](charts/watari/README.md) (на английском).
+
+## Несколько точек выхода
+
+Один оператор ведёт сколько угодно объектов `Egress` — в одном namespace
+или в разных. Каждый объект — отдельная точка выхода: свой контроллер и
+копии, свой Service прокси `<объект>` (`http://<объект>.<namespace>.svc:8888`,
+SOCKS5 на порту 1080), свой ключ клиента и своя регистрация у каждого
+агента, свой веб-интерфейс. Два выхода в namespace `egress`, каждый через
+свой VPN-сервер (строки `bannin egress` с этого сервера, как на шаге 3):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # выполнить на vpn-nl
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # выполнить на vpn-de
+kubectl get egress -A
+```
+
+Приложение выбирает выход адресом: `http://nl.egress.svc:8888` или
+`http://de.egress.svc:8888`. Каждый объект регистрируется отдельно: его
+кластер мест — `<namespace>-<имя>-<id>` (`egress-nl-3fa9c1`,
+`egress-de-3fa9c1`). Несколько объектов могут работать с одним VPN-сервером —
+каждый занимает там свои места и считается отдельным клиентом со своим
+пределом. У двух объектов на одном агенте не может быть общего кластера мест
+(более новый не применяется: `PeersClusterConflict`). Поды одного объекта —
+`-l app.kubernetes.io/instance=nl`, всех объектов —
+`-l app.kubernetes.io/part-of=watari`. Подробнее —
+[Несколько точек выхода](docs/operator.ru.md#несколько-точек-выхода).
 
 ## Документация
 

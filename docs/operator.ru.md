@@ -358,6 +358,98 @@ egress`) — смена причины `Ready`/`Reconciled`/`CapacityLimited`, �
 машинный код. Готовые команды в `status.rollout.hint` и в событиях — с
 namespace объекта (`kubectl -n <ns> …`).
 
+### Несколько точек выхода
+
+Один оператор ведёт сколько угодно объектов `Egress` — в одном namespace или
+в разных (в пределах своего [режима наблюдения](#раскладка-и-режимы-наблюдения)).
+Каждый объект — отдельная точка выхода и получает рядом с собой:
+
+| | У объекта `nl` в namespace `egress` |
+|---|---|
+| копии (StatefulSet или DaemonSet), их PDB, NetworkPolicy | `nl`, `nl-node`, `nl-clients` |
+| Service прокси | `nl`: `http://nl.egress.svc:8888` (HTTP CONNECT), `socks5://nl.egress.svc:1080` |
+| контроллер (Deployment, Service, ServiceAccount, RoleBinding) | `nl-controller` |
+| ключ клиента для агентов bannin | Secret `nl-peers-client`, `status.peers.clientKeyFingerprint` |
+| кластер мест (имена мест у агентов) | `egress-nl-<id>`, `status.peers.cluster` |
+| веб-интерфейс (при `spec.ui.enabled`) | Service `nl-controller-ui` |
+
+Общего у объектов нет ничего, кроме оператора: сбой, выпуск версии или
+смена числа копий одного выхода другой не задевает. Приложение выбирает
+выход адресом прокси. Два выхода в namespace `egress`, каждый через свой
+VPN-сервер (`bannin egress` на каждом сервере печатает его элемент
+`spec.servers`):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+```
+
+**Регистрация — у каждого объекта своя.** У каждого объекта свой ключ
+клиента и свой кластер мест, поэтому каждый регистрируется у каждого своего
+агента своей командой — `status.peers.registerCommand` этого объекта (или
+своим токеном регистрации в `servers[].agent.joinTokenSecretRef`):
+
+```sh
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # на vpn-nl, от root
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # на vpn-de, от root
+```
+
+Несколько объектов могут работать с одним VPN-сервером (оба указывают его в
+`spec.servers`, например вторым сервером на случай отказа): каждый — свой
+клиент этого агента и занимает там свои места, по числу своих копий
+(`clients[].max_slots` ограничивает каждого клиента отдельно,
+`peers.max_slots` — всех вместе; таблица мест — в [Несколько кластеров
+Kubernetes на одном VPN-сервере](#несколько-кластеров-kubernetes-на-одном-vpn-сервере)).
+Кластеры мест по умолчанию (`egress-nl-3fa9c1`, `egress-de-3fa9c1`)
+различаются сами. Общего кластера мест на одном агенте у двух объектов быть
+не может — каждый контроллер удалял бы места другого, — поэтому более новый
+из двух таких объектов оператор не применяет (`Reconciled=False`, причина
+`PeersClusterConflict`, см. [Несколько объектов](#несколько-объектов)).
+
+**Как их видеть.** `kubectl get egress -A` показывает все выходы с
+вердиктами. Поды одного объекта (копии и контроллер):
+`kubectl -n egress get pods -l app.kubernetes.io/instance=nl`; только его
+копии — добавьте `app.kubernetes.io/name=watari`; поды всех объектов —
+`kubectl get pods -A -l app.kubernetes.io/part-of=watari`. Уведомления
+называют объект (`notifications.telegram.prefix` по умолчанию — имя
+объекта).
+
+**Клиенты в других namespace.** NetworkPolicy каждого объекта пускает поды
+namespace самого объекта; другие namespace перечислите в
+`spec.proxy.networkPolicy.from` каждого объекта, который должен их
+обслуживать.
+
+**Веб-интерфейс нескольких объектов снаружи.** Значения чарта `uiIngress` и
+`uiHTTPRoute` публикуют веб-интерфейс одного объекта каждое (`egressName`,
+`egressNamespace`), а второй релиз чарта поставил бы второй оператор. Для
+остальных объектов создайте Ingress (или HTTPRoute) руками, по одному на
+объект, на его Service `<объект>-controller-ui`, порт `ui`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: de-controller-ui
+  namespace: egress
+spec:
+  tls: [{secretName: de-ui-tls, hosts: [de.watari.example.com]}]
+  rules:
+    - host: de.watari.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: de-controller-ui, port: {name: ui}}}
+```
+
+Правила те же, что для `uiIngress`: TLS на Ingress, а в этом объекте —
+`spec.ui.trustedProxies` (или `spec.ui.secureCookies: always`)
+([Веб-интерфейс](#веб-интерфейс)).
+
 ### Несколько объектов
 
 Объекты независимы (свои копии, контроллер, ServiceAccount, имена) — в
@@ -707,7 +799,7 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | три правила: вердикт, выпуск ждёт подтверждения, оператор без ведущей копии |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy подов оператора |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicy для контроллеров копий и оператора ([Политики допуска](#политики-допуска-необязательно)) |
-| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт |
+| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт. Другие объекты — Ingress руками на каждый ([Несколько точек выхода](#несколько-точек-выхода)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | выключен | то же через Gateway API; `egressName`, `egressNamespace` и `parentRefs` обязательны (TLS — у слушателя Gateway) |
 
 **CRD — шаблоном, а не в `crds/`.** Каталог `crds/` Helm ставит только

@@ -204,7 +204,7 @@ finalizer:
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator |
 | `admissionPolicy.deniedNamespaces` | `kube-system`, `kube-public`, `kube-node-lease` | |
 | `admissionPolicy.namespaceLabel` | `""` | `key=value`: the operator acts only in namespaces with this label |
-| `uiIngress.enabled` | `false` | Ingress for the web UI of one object; requires `egressName`, `egressNamespace`, `host` and `tls`. In the Egress object set `spec.ui.trustedProxies` to the networks of the Ingress controller pods (or `spec.ui.secureCookies: always`): otherwise the session cookie has no `Secure` attribute and the login attempt limit counts every client as the proxy's address |
+| `uiIngress.enabled` | `false` | Ingress for the web UI of one object; requires `egressName`, `egressNamespace`, `host` and `tls`. One object per release (a second release would be a second operator): for the web UI of further objects create an Ingress by hand per object, pointing at its Service `<object>-controller-ui` port `ui` (`docs/operator.md`, "Several exit points"). In the Egress object set `spec.ui.trustedProxies` to the networks of the Ingress controller pods (or `spec.ui.secureCookies: always`): otherwise the session cookie has no `Secure` attribute and the login attempt limit counts every client as the proxy's address |
 | `uiIngress.className`, `annotations` | | |
 | `uiHTTPRoute.enabled` | `false` | HTTPRoute for the web UI; requires `egressName`, `egressNamespace` and `parentRefs`. As with `uiIngress`, set `spec.ui.trustedProxies` (the Gateway pods) or `spec.ui.secureCookies: always` in the object |
 | `uiHTTPRoute.hostnames` | `[]` | |

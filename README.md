@@ -106,6 +106,8 @@ The whole path from nothing to a working proxy. What it assumes:
    ```
 
    The same object with comments: [examples/minimal.yaml](examples/minimal.yaml).
+   One object is one exit point; more of them, in this namespace or others:
+   [Several exit points](#several-exit-points).
 
 4. **Register the cluster at the agent.** The operator has made a client key
    pair for the controller and a name for its slots on the server (the
@@ -203,6 +205,38 @@ helm install watari charts/watari -n watari-system --create-namespace \
 
 Details: [docs/operator.md](docs/operator.md); the chart and its values:
 [charts/watari/README.md](charts/watari/README.md).
+
+## Several exit points
+
+One operator runs any number of `Egress` objects, in one namespace or in
+several. Each object is an exit point of its own: its own controller and
+instances, its own proxy Service `<object>` (`http://<object>.<namespace>.svc:8888`,
+SOCKS5 on port 1080), its own client key and its own registration at each
+agent, its own web UI. Two exits in the namespace `egress`, each through its
+own VPN server (the lines of `bannin egress` from that server, as in step 3):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # run it on vpn-nl
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # run it on vpn-de
+kubectl get egress -A
+```
+
+Applications choose the exit by its address: `http://nl.egress.svc:8888`
+or `http://de.egress.svc:8888`. Every object is registered separately: its
+peers cluster is `<namespace>-<name>-<id>` (`egress-nl-3fa9c1`,
+`egress-de-3fa9c1`). Several objects may use the same VPN server — each
+takes its own slots there and is its own client with its own limit. Two
+objects must not share a peers cluster at one agent (the newer one is not
+applied: `PeersClusterConflict`). The pods of one object:
+`-l app.kubernetes.io/instance=nl`; of all objects:
+`-l app.kubernetes.io/part-of=watari`. More:
+[Several exit points](docs/operator.md#several-exit-points).
 
 ## Documentation
 
