@@ -101,8 +101,9 @@ Details: `docs/operator.md`, "Permissions and threat model", and
 - **The operator** does not read Secrets (it only creates its own); its
   token allows creating workloads in the namespace — keep egress in a
   separate namespace. The controller can create DaemonSets — this is
-  narrowed by the chart's ValidatingAdmissionPolicy
-  (`admissionPolicy.enabled`).
+  narrowed by the chart's ValidatingAdmissionPolicies
+  (`admissionPolicy.enabled`, on by default; they only warn until
+  `admissionPolicy.validationActions` is `[Deny]`).
 - **A join token** (`servers[].agent.joinTokenSecretRef`) is a secret until
   the agent has used it: whoever holds it and can connect from the addresses
   it was issued for registers their own key as this cluster's client at the

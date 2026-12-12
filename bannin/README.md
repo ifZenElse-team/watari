@@ -1497,7 +1497,7 @@ tag, the version reported by the binary (`bannin v1.2.3-rc.1`), idempotence.
 A release candidate is for trying, not for keeping: it is not updated in
 place to another candidate or to the release — remove it to install again
 ([Removing the agent](#removing-the-agent)) and install the new version.
-From 1.8.0 on, a release is updated in place by `install.sh -v <new
+From 1.8.0 on, a release is updated in place by `sh install.sh -S -v <new
 version>` (config, state and slots are kept).
 
 ## Compatibility

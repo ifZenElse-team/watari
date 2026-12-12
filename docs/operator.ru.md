@@ -94,7 +94,7 @@ Telegram — всё это необязательные интеграции.
 Что предполагается:
 
 - **Kubernetes ≥ 1.30.** Копии используют хук `preStop` `sleep` (включён по
-  умолчанию с 1.30), а необязательные политики допуска —
+  умолчанию с 1.30), а политики допуска —
   `ValidatingAdmissionPolicy` `v1`. Helm ≥ 3.8 (реестры OCI).
 - **CNI, который исполняет NetworkPolicy.** Оператор создаёт политики в
   любом случае; с CNI, который их не исполняет, прокси и служебные порты
@@ -229,7 +229,7 @@ ConfigMap, Secret, PDB, NetworkPolicy, ServiceAccount и RoleBinding
 | `watch.mode` | Объекты | Права оператора | Что нужно для установки |
 |---|---|---|---|
 | `all` (по умолчанию) | во всех namespace | ClusterRole + ClusterRoleBinding | cluster-admin (ClusterRole, CRD) |
-| `own` | только в namespace релиза | Role в namespace релиза | права в этом namespace; с `controllerNodeAccess: false` и `crds.enabled: false` — ни одного объекта уровня кластера (тогда в кластере мест по умолчанию нет идентификатора кластера: [Кластер мест peers](#несколько-объектов)) |
+| `own` | только в namespace релиза | Role в namespace релиза | права в этом namespace; с `controllerNodeAccess: false`, `crds.enabled: false` и `admissionPolicy.enabled: false` — ни одного объекта уровня кластера (тогда в кластере мест по умолчанию нет идентификатора кластера: [Кластер мест peers](#несколько-объектов)) |
 | `list` | в `watch.namespaces` | Role + RoleBinding в каждом из них (их создаёт чарт; namespace должны существовать) | права в этих namespace (+ права на кластер для объектов чтения нод и CRD, если их не выключить) |
 
 В режимах `own` и `list` роль контроллера — тоже Role в каждом наблюдаемом
@@ -848,8 +848,8 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, namespace релиза, `30s` | метрики оператора; нужны CRD Prometheus Operator ([Метрики](#метрики)) |
 | `metrics.podMonitor.*` (те же ключи) | `false` | один PodMonitor для контроллеров и копий объектов с `spec.metrics.enabled` |
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | три правила: вердикт, выпуск ждёт подтверждения, оператор без ведущей копии |
-| `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy подов оператора |
-| `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicy для контроллеров копий и оператора ([Политики допуска](#политики-допуска-необязательно)) |
+| `networkPolicy.enabled`, `metricsFrom` | `true`, `[]` | NetworkPolicy подов оператора: только входящие на служебный порт 9090 (метрики, пробы), от `metricsFrom` (пусто — от всех); исходящие не ограничены ([NetworkPolicy оператора](#networkpolicy-оператора)) |
+| `admissionPolicy.enabled`, `validationActions`, `deniedNamespaces`, `namespaceLabel` | `true`, `[Warn, Audit]`, `kube-system`/`kube-public`/`kube-node-lease`, `""` | ValidatingAdmissionPolicy для контроллеров копий и оператора; `validationActions: [Deny]` включает запрет ([Политики допуска](#политики-допуска)) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт. Другие объекты — Ingress руками на каждый ([Несколько точек выхода](#несколько-точек-выхода)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | выключен | то же через Gateway API; `egressName`, `egressNamespace` и `parentRefs` обязательны (TLS — у слушателя Gateway) |
 
@@ -968,6 +968,11 @@ Helm отрисовывает новый чарт со значениями по
 выпуск ставили, так что значения, добавленного в новом чарте, нет, а
 изменённое значение по умолчанию остаётся прежним. Сохранённое значение,
 которого новый чарт не знает, роняет обновление (`values.schema.json`).
+Изменённое значение по умолчанию действует при обновлении: с 1.9.0 политики
+допуска (`Warn`, `Audit`) и NetworkPolicy оператора включены по умолчанию,
+так что выпуск, поставленный с прежними значениями по умолчанию, их
+получит; чтобы оставить их выключенными, задайте
+`admissionPolicy.enabled=false` и `networkPolicy.enabled=false`.
 
 Что происходит, по порядку:
 
@@ -1242,7 +1247,7 @@ spec:
 
 Цена раскладки по умолчанию — у оператора есть права во всех namespace. Они
 сведены к тому, что он делает; всё, что RBAC сузить не может, перечислено
-ниже вместе с тем, что добавляют необязательные политики допуска.
+ниже вместе с тем, что добавляют политики допуска.
 
 ### Оператор
 
@@ -1444,26 +1449,54 @@ Egress `pod-security.kubernetes.io/enforce: restricted`; поды Egress по
   репликами контроллера; реплика, которая была недоступна или запущена
   позже, принимает скопированную cookie до `ui.sessionTTL`.
 
-### Политики допуска (необязательно)
+### Политики допуска
 
-`admissionPolicy.enabled: true` (Kubernetes ≥ 1.30) ставит две
-ValidatingAdmissionPolicy с привязками в режиме `Deny`; они закрывают
-большую часть того, что не может RBAC:
+`admissionPolicy.enabled` (включено по умолчанию; Kubernetes ≥ 1.30) ставит
+ValidatingAdmissionPolicy с привязками; они закрывают большую часть того,
+что не может RBAC. Что делает нарушение — `admissionPolicy.validationActions`:
+
+- `[Warn, Audit]` (по умолчанию): запрос проходит; клиент получает
+  предупреждение, и оператор пишет его в журнал (`"msg":"Kubernetes API
+  warning"` с политикой и правилом), в журнал аудита ложится аннотация,
+  API-сервер считает его (`apiserver_validating_admission_policy_check_total`,
+  `enforcement_action="warn"`). Ничего не отклоняется, поэтому ни одно
+  правило не может остановить сверку работающего выхода — ни при
+  обновлении, которое включает политики, ни с другим компонентом допуска
+  (изменяющим вебхуком или движком политик), который переписывает шаблоны
+  подов, ни для объекта в namespace, который политики исключают
+  (`deniedNamespaces`).
+- `[Deny]` (или `[Deny, Audit]`): нарушение отклоняется; именно это
+  останавливает украденный токен. Включайте, когда в журнале оператора
+  какое-то время нет `Kubernetes API warning` (каждый объект пишется хотя
+  бы при каждой полной сверке): `--set
+  'admissionPolicy.validationActions={Deny}'`. Сквозной прогон выполняет все
+  шаги под `Deny`.
+
+`Deny` и `Warn` исключают друг друга (Kubernetes такую пару не принимает).
+`failurePolicy` — `Fail`: ошибка при вычислении правила считается
+нарушением и получает то же действие. Выключить: `admissionPolicy.enabled:
+false` — для установки с правами только в namespace (политики — объекты
+уровня кластера) или там, где то же самое делает другой движок политик.
+
+Правила:
 
 - **Оператор** (только запросы ServiceAccount оператора). Ничего в
   `admissionPolicy.deniedNamespaces` (`kube-system`, `kube-public`,
   `kube-node-lease`); при `admissionPolicy.namespaceLabel: ключ=значение` —
   только в namespace с этой меткой (пометьте namespace с объектами Egress —
-  тогда украденный токен не дотянется ни до какого другого). Всё, что он
-  создаёт, меняет или удаляет, должно нести `app.kubernetes.io/managed-by:
-  watari-operator` и управляющего владельца Egress (объект с
-  несуществующим владельцем к тому же за секунды удалит сборщик мусора). Шаблоны
-  подов: без `hostNetwork`/`hostPID`/`hostIPC`, без томов `hostPath`, без
-  привилегированных и init-контейнеров, без `allowPrivilegeEscalation: true`,
-  без чего-либо в `capabilities.add`, без `procMount` не `Default`, без
-  профилей seccomp и AppArmor `Unconfined` (поэтому при включённых политиках
-  такой `spec.copies.securityContext` отклоняется, даже если оператор
-  запущен с `allowUnsafeSecurityContext`); Deployment контроллера — только под
+  тогда украденный токен не дотянется ни до какого другого). У всего, что
+  он создаёт, меняет или удаляет, должен быть управляющий владелец Egress
+  (объект с несуществующим владельцем к тому же за секунды удалит сборщик
+  мусора) и, кроме Service, метка `app.kubernetes.io/managed-by:
+  watari-operator` (`spec.proxy.service.labels` объекта может заменить эту
+  метку на его Service прокси). Шаблоны подов: без
+  `hostNetwork`/`hostPID`/`hostIPC`, без томов `hostPath`, без
+  init-контейнеров, а если оператор не запущен с
+  `allowUnsafeSecurityContext` (она снимает ту же проверку в операторе), —
+  ещё без привилегированных контейнеров, без `allowPrivilegeEscalation:
+  true`, без чего-либо в `capabilities.add`, без `procMount` не `Default`,
+  без профилей seccomp и AppArmor `Unconfined` (и в виде аннотации пода);
+  Deployment контроллера — только под
   своим ServiceAccount `<имя>-controller`; StatefulSet копий — без
   токена ServiceAccount. Secret — только `kubernetes.io/tls` и `Opaque` (не
   токены ServiceAccount). RoleBinding — только `<x>-controller`,
@@ -1508,13 +1541,34 @@ RoleBinding для `default`, RoleBinding к `admin`, удаление `kube-dns
 удаление чужого Service в namespace с Egress, привилегированный Deployment
 с `hostNetwork` и правильным владельцем, Deployment под чужим
 ServiceAccount — всё отклонено; и все остальные шаги прогона работают при
-включённых политиках). По умолчанию политики
-выключены: тогда чарт не меняет в кластере ничего, кроме своих объектов;
-хорошее дополнение — Pod Security Admission (`restricted`) на namespace с
-Egress.
+политиках в `Deny`; шаг `upgrade` проверяет, что объекты выпущенной версии
+проходят их как есть и что значения по умолчанию ни разу не отказывают и
+не предупреждают при обновлении). Хорошее дополнение — Pod Security
+Admission (`restricted`) на namespace с Egress.
 
-Остальные меры: NetworkPolicy оператора (`networkPolicy.enabled`);
-`watch.mode: own` или `list`, когда вести объекты по всему кластеру не нужно.
+### NetworkPolicy оператора
+
+`networkPolicy.enabled` (включено по умолчанию) ставит NetworkPolicy на
+поды оператора: **только входящие**, на служебный порт 9090 (метрики и
+пробы kubelet), от `networkPolicy.metricsFrom` (пусто — от всех); все
+остальные порты закрыты. Без CNI, который исполняет NetworkPolicy, она ни на
+что не влияет.
+
+Исходящие **не** ограничены — намеренно. Оператор ходит к API-серверу, в
+DNS и на порт `/status` каждого контроллера; трудность в API-сервере. Видит
+ли политика адрес Service `kubernetes` (порт 443) или конечную точку за ним
+(обычно адрес сети хоста, порт 6443 у kubeadm и k3s), зависит от CNI и его
+режима (kube-proxy или обработка Service на eBPF); Cilium вообще не узнаёт
+API-сервер по `ipBlock` (ему нужен свой `toEntities: kube-apiserver`), а у
+управляемого control plane адреса меняются. Правило, неверное хоть в одном
+из этих случаев, отрезает оператора от API-сервера — и все объекты
+перестают сверяться, поэтому чарт оставляет исходящие открытыми, а не
+угадывает. Ограничьте их своей политикой для своего CNI (Calico — адрес
+конечной точки и 6443; Cilium — `toEntities: [kube-apiserver]`), оставив
+DNS (53) и порт 9090 контроллеров в namespace объектов Egress.
+
+Остальные меры: `watch.mode: own` или `list`, когда вести объекты по всему
+кластеру не нужно.
 
 ## Эксплуатация
 
@@ -1748,8 +1802,8 @@ PrometheusRule с минимальным набором правил (те же 
 
 **Начиная с 1.8.0 версия обновляется на месте**: `helm upgrade` на более
 новый чарт ([Обновление](#обновление)) по правилам ниже, а агент на
-VPN-сервере — `install.sh -v <новая версия>` (`bannin/README.ru.md`,
-«Эксплуатация»). **Сама 1.8.0 ставится с нуля.** Пути обновления до неё
+VPN-сервере — `sh install.sh -S -v <новая версия>` (`bannin/README.ru.md`,
+«Повседневное»: `-S` ещё проверяет подпись выпуска). **Сама 1.8.0 ставится с нуля.** Пути обновления до неё
 нет ни с 1.7 и более ранних (другая группа API и другие имена: поставьте
 1.8.0 рядом со старой версией, как [Обновление](#обновление) описывает для
 другой группы API), ни с кандидата в выпуск 1.8.0 (удалите его объекты,
@@ -2003,13 +2057,14 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 `hack/e2e-k3d.sh` — на чистом кластере k3d без внешних сервисов (кроме
 интернета для проб; k3s исполняет NetworkPolicy): собирает образ,
 `helm install` в `watari-system` (следит за всеми namespace, политики
-допуска включены), поднимает VPN-сервер (контейнер
+допуска в `Deny`), поднимает VPN-сервер (контейнер
 `amneziavpn/amneziawg-go` в сети кластера, NAT) с настоящим агентом bannin
 внутри (режим pinned), создаёт объекты Egress в других namespace и
 проверяет:
 
 | Шаг | Что доказано |
 |---|---|
+| `upgrade` | обновление на месте с выпущенной версии, как в рабочей установке (первым, на кластере без релиза): **опубликованный** чарт `E2E_FROM_VERSION` (1.8.0), установленный без значений (его образ с ghcr.io), Egress в `e2e-up-fixed` (fixed, 2 копии) и в `e2e-up-ds` (daemonset), зарегистрированы, ok; их объекты как есть проходят политики допуска этого дерева (серверный пробный update от имени оператора и контроллера под копиями политик в `Deny`); проба через каждый прокси раз в секунду; `helm upgrade --reset-then-reuse-values` на чарт и образ этого дерева с его значениями по умолчанию; пробная копия ждёт продвижения (на новой версии ровно одна копия), команда из `status.rollout.hint` продвигает, выкатка заканчивается `done`. Ни одного неудачного запроса пробы (медленные ответы считаются отдельно, не как неудачи: `--max-time 60`); `VERDICT` ok или degraded и не больше одной неготовой копии в каждом замере (раз в 5 с); кластер мест, клиентский ключ контроллера, конфигурация клиентов агента и имена мест не изменились (новая регистрация не нужна); ConfigMap старого поколения удалены; ни одного события Warning, кроме проваленных проб стартующих или уходящих подов и повторов EndpointSlice; политики допуска релиза ни разу не отказали и не предупредили (`apiserver_validating_admission_policy_check_total` API-сервера), оператор не получил предупреждений API; оператор достаёт до контроллеров. Затем релиз удаляется (CRD остаётся). Без доступа к чарту шаг пропускается со строкой об этом. `E2E_UPGRADE_MODES` выбирает объекты |
 | `managed` | Egress в `e2e-a`: оператор создал объекты там; кластер мест по умолчанию — `e2e-a-e2e-<id>` с первыми 6 знаками UID `kube-system`; контроллер зарегистрировал места у агента; копии подняли туннели по ключам, рождённым в них; вердикт ok; HTTP CONNECT и SOCKS5 через Service прокси; NetworkPolicy контроллера пускает оператора из `watari-system` (status доходит) и больше никого (под `watari-system` без метки оператора и клиентский под — отказ) |
 | `limits` | Egress `lim` в `e2e-a` с одной копией, зарегистрированный у агента так, как это сделал бы человек для одной копии (`bannin client add … -max-slots 1`); число копий поднято до 2: за 60 с причина `Ready` — `AgentSlotLimit`, `status.peers.refused` называет сервер, причину, копию и команду `bannin client add -update … -max-slots <n>`, событие Warning; команда, выполненная у агента, → `2/2`; удаление объекта снимает оба места |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
@@ -2023,7 +2078,11 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 
 Нужны docker, k3d, kubectl, helm, git (и go — если не задан готовый
 бинарник агента `E2E_BANNIN_BIN`). Переменные — в начале скрипта;
-`E2E_STEPS` выбирает шаги. В проверки
+`E2E_STEPS` выбирает шаги. `E2E_OLD_AGENT=1` запускает **выпущенный** агент
+`E2E_FROM_VERSION` (`bannin-linux-amd64` из GitHub-выпуска, сверенный с его
+`SHA256SUMS`) с оператором и контроллером этого дерева; шаги по умолчанию
+тогда `install managed` (случай расхождения версий, когда агент обновлён
+позже кластера). В проверки
 каждого изменения прогон не входит (нужны `/dev/net/tun` и NET_ADMIN для
 контейнера AmneziaWG, и он долгий): его запускают вручную,
 `.github/workflows/e2e.yml`.
@@ -2033,7 +2092,8 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 `E2E_KEEP`): ноды и поды всех namespace, `describe` и журналы (текущие и
 предыдущие) подов оператора, контроллеров и копий, события всех namespace
 по времени, `helm list -A`, объекты `Egress` в YAML и журнал агента bannin из
-контейнера VPN-сервера. Workflow выкладывает его артефактом `e2e-diag`.
+контейнера VPN-сервера; для шага `upgrade` ещё его замеры состояния,
+результаты проб, проверки политик и `helm history`. Workflow выкладывает его артефактом `e2e-diag`.
 
 ## Ограничения
 
