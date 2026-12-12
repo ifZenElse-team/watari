@@ -349,6 +349,16 @@ Fixes after the code and security review:
   file: pass `-u` (or `-d`), and `-t` for a token.
 - `/healthz` reasons are English.
 
+### Fixed
+
+- **Key rotation without a failed request.** A client certificate was
+  judged by the `clients` of the moment the connection's ClientHello
+  arrived; a handshake in flight while a new fingerprint was added could
+  carry the new key (the client had just switched) and was refused with
+  `tls: bad certificate`. It is now judged by the config of the moment the
+  certificate arrives: a fingerprint added before is accepted, one removed
+  before is refused.
+
 ### Compatibility
 
 - A v0.2.0 config is accepted unchanged, unless it lists one cluster under

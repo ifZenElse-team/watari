@@ -391,32 +391,25 @@ func TestCertificateReload(t *testing.T) {
 		return conn.ConnectionState().PeerCertificates[0]
 	}
 	first := get()
-	time.Sleep(10 * time.Millisecond)
+	// The new pair has the size of the old one; the agent notices it by the
+	// mtime, which is set explicitly (a sleep of a few milliseconds is not
+	// guaranteed to move the file system clock).
 	n := e.serverCA.issue(t, "vpn1.example.com", nil, true, time.Now().Add(2*time.Hour))
 	e.write("server.crt", n.certPEM)
 	e.write("server.key", n.keyPEM)
-	deadline := testwait.Deadline(t, testwait.Default)
+	laterMtime(t, filepath.Join(e.dir, "server.crt"), filepath.Join(e.dir, "server.key"))
 	var second *x509.Certificate
-	for {
-		if second = get(); second.SerialNumber.Cmp(first.SerialNumber) != 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the new server certificate was not picked up")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.For(t, "the new server certificate picked up", func() bool {
+		second = get()
+		return second.SerialNumber.Cmp(first.SerialNumber) != 0
+	})
 	// a broken file does not break the service: the previous certificate
 	// keeps being served (get fails the test when the handshake fails)
 	e.write("server.crt", []byte("garbage"))
-	deadline = testwait.Deadline(t, testwait.Default)
-	for !strings.Contains(e.logs.String(), "new certificate files not applied") {
-		if time.Now().After(deadline) {
-			t.Fatal("no log record about the broken certificate file")
-		}
+	testwait.For(t, "a log record about the broken certificate file", func() bool {
 		get()
-		time.Sleep(20 * time.Millisecond)
-	}
+		return strings.Contains(e.logs.String(), "new certificate files not applied")
+	})
 	if got := get(); got.SerialNumber.Cmp(second.SerialNumber) != 0 {
 		t.Fatalf("after a broken file the service serves certificate %v, want the previous one, %v", got.SerialNumber, second.SerialNumber)
 	}

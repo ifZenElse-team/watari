@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- **bannin: a controller key rotation no longer fails a request.** The agent
+  judged a client certificate by the `clients` of the moment the
+  connection's ClientHello arrived. A handshake in flight while the new
+  fingerprint was added ("add the new fingerprint → switch the key") could
+  reach the agent before the reload and carry the new key after the
+  controller had switched: it was refused with `tls: bad certificate` (seen
+  once in the release run of v1.8.0-rc.14). The certificate is now judged by
+  the config of the moment it arrives, so a fingerprint added before the
+  client sends its key is accepted and one removed before is refused. Tests
+  no longer rely on the file system clock to notice a replaced key pair;
+  `hack/e2e-k3d.sh` starts its 20 s bound on a count edit only once the
+  StatefulSet has settled.
+
 ## v1.8.0-rc.14 — 2026-12-12
 
 ### Changed

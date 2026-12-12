@@ -182,6 +182,13 @@ func (srv *Server) tlsConfig() *tls.Config {
 				srv.m.Rejected("no_certificate")
 				return errors.New("no client certificate")
 			}
+			// The client is judged by the config and CA of this moment, not
+			// those of the ClientHello: the clients may have changed in
+			// between, and the client may already present a key that was
+			// added meanwhile (key rotation: "add the new fingerprint, then
+			// switch the key" must not fail a handshake in flight).
+			cfg := srv.conf()
+			_, pool := srv.certs.Load().current()
 			if _, _, reason := authenticate(cfg, pool, cs, time.Now()); reason != "" {
 				if remote.IsValid() && srv.joinAdmits(remote) {
 					return nil // may only present a join token (see ServeHTTP)
