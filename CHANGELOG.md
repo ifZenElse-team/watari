@@ -161,8 +161,9 @@ only gain fields.
   name resolved from a pod), retries every image and chart pull (5 times,
   15 s apart) and can have the nodes pull docker.io images through a mirror
   (`E2E_REGISTRY_MIRROR`). The e2e workflow has the inputs `from_version`,
-  `upgrade_modes` and `old_agent`, and runs every step when `steps` is
-  empty (its default now).
+  `upgrade_modes`, `old_agent`, `registry_mirror` and `require_upgrade`
+  (on by default: in the workflow a skipped upgrade step is a failure), and
+  runs every step when `steps` is empty (its default now).
 - **Connection statistics per server** (#37): broken and slow connections
   behind the proxy, per server, at the cost of counters only. The
   instances count, per upstream, the connections that ended abnormally

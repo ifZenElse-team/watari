@@ -2178,7 +2178,10 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 позже кластера). В проверки
 каждого изменения прогон не входит (нужны `/dev/net/tun` и NET_ADMIN для
 контейнера AmneziaWG, и он долгий): его запускают вручную,
-`.github/workflows/e2e.yml`.
+`.github/workflows/e2e.yml`. Его входы соответствуют переменным (`steps`,
+`from_version`, `upgrade_modes`, `old_agent`, `registry_mirror` →
+`E2E_REGISTRY_MIRROR`); `require_upgrade` там по умолчанию включён, так что
+пропущенный шаг upgrade проваливает прогон (`E2E_REQUIRE_UPGRADE=1`).
 
 Если шаг не прошёл, скрипт до удаления кластера собирает улики в `diag/`
 своего рабочего каталога (путь печатается в конце, каталог остаётся и без

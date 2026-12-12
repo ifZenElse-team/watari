@@ -2210,7 +2210,10 @@ steps then default to `install managed` (the mixed-version case of an agent
 updated later than the cluster). The
 run is not part of the checks of every change (it needs `/dev/net/tun` and
 NET_ADMIN for the AmneziaWG container and takes a while): it is started by
-hand, `.github/workflows/e2e.yml`.
+hand, `.github/workflows/e2e.yml`. Its inputs map to the variables (`steps`,
+`from_version`, `upgrade_modes`, `old_agent`, `registry_mirror` →
+`E2E_REGISTRY_MIRROR`); `require_upgrade` is on by default there, so a
+skipped upgrade step fails the workflow run (`E2E_REQUIRE_UPGRADE=1`).
 
 When a step fails, the script collects the evidence before the cluster is
 deleted into `diag/` of its work directory (printed at the end and kept

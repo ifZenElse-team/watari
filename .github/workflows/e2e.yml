@@ -23,6 +23,15 @@ on:
         type: boolean
         required: false
         default: false
+      registry_mirror:
+        description: Registry mirror the k3d nodes pull docker.io through, e.g. https://mirror.gcr.io (E2E_REGISTRY_MIRROR); empty pulls directly
+        required: false
+        default: ""
+      require_upgrade:
+        description: Fail when the upgrade step is skipped because the released chart or image cannot be pulled (E2E_REQUIRE_UPGRADE)
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -64,11 +73,18 @@ jobs:
           E2E_FROM_VERSION: ${{ inputs.from_version }}
           E2E_UPGRADE_MODES: ${{ inputs.upgrade_modes }}
           OLD_AGENT: ${{ inputs.old_agent }}
+          REGISTRY_MIRROR: ${{ inputs.registry_mirror }}
+          REQUIRE_UPGRADE: ${{ inputs.require_upgrade }}
         run: |
           # Without explicit steps the script runs all of them (with
           # E2E_OLD_AGENT: the mixed-version basics, install managed).
           if [ "$OLD_AGENT" = true ]; then export E2E_OLD_AGENT=1; fi
           if [ -n "$STEPS" ]; then export E2E_STEPS="$STEPS"; fi
+          if [ -n "$REGISTRY_MIRROR" ]; then export E2E_REGISTRY_MIRROR="$REGISTRY_MIRROR"; fi
+          # In the workflow a skipped upgrade step is a failure unless asked
+          # otherwise: the compatibility with the released version is what
+          # this run is for.
+          if [ "$REQUIRE_UPGRADE" != false ]; then export E2E_REQUIRE_UPGRADE=1; fi
           # The work directory (and diag/ in it on a failure) under a known path.
           mkdir -p "$RUNNER_TEMP/e2e"
           export TMPDIR="$RUNNER_TEMP/e2e"
