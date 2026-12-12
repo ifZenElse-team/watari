@@ -503,6 +503,12 @@ func (c *cli) check(args []string) int {
 
 	// TLS
 	ok(i18n.M("check.tls_mode", "mode", e.cfg.TLS.Mode))
+	// A client CA installed (bannin keygen -client-ca) while the mode is
+	// still pinned: the step that switches the config was missed. The
+	// reverse (ca without client_ca_file) is a config error.
+	if p := unusedClientCA(*path, e.cfg); p != "" {
+		warn(i18n.M("check.client_ca_unused", "path", p))
+	}
 	if cert, _, err := api.LoadServerTLS(e.cfg.TLS); err != nil {
 		bad(i18n.M("check.tls_error", "error", c.errText(err)))
 		unreadable(err)

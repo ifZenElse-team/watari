@@ -271,7 +271,10 @@ run on the VPN server as root.
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client
    pair (`-client`), the key is `0600` and belongs to the caller.
-3. **Config.** No client is needed yet. Two values are this server's own:
+3. **Config.** No client is needed yet. The mode stays `pinned` as shipped
+   (this quick start; for a client certificate from a CA it becomes `ca` —
+   step 3 of [the CA quick start](#quick-start-client-certificate-from-a-ca)).
+   Two values are this server's own:
    `server.name` (its name in the cluster and in the logs) and
    `server.endpoint` (the public name or address the cluster connects to).
    Put yours into the first line and run the three commands as they are:
@@ -434,6 +437,9 @@ URI SAN the controller certificate carries (here
    sed -i -e 's/^  mode: pinned  /  mode: ca      /' -e 's|^  # client_ca_file: |  client_ca_file: |' /etc/bannin/config.yaml
    grep -E '^  (mode|client_ca_file):' /etc/bannin/config.yaml   # mode: ca, client_ca_file: /etc/bannin/tls/client-ca.crt
    ```
+   Skipped, the agent stays in `pinned` mode and does not use the CA:
+   `bannin check` warns about it (`a client CA is installed … but tls.mode is
+   pinned`).
 4. **The entry for the cluster** — step 4 above: `bannin egress` prints
    `agent.pins`, because the agent certificate is self-signed.
 5. **First run, read-only** — step 5 above. `bannin check` also says "the

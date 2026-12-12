@@ -73,6 +73,19 @@ version.
 
 ### Fixed
 
+- **The hint of `install.sh` and the README number the steps alike**: the
+  hint said "with -client-ca FILE in step 1" where its own step 1 was the
+  key and the README's step 1 is the installation; it now uses the README's
+  numbers (2 the key … 7 the registration, step 1 done), has the step "go
+  live" it lacked, and its config step names the choice of the mode (pinned
+  as shipped, or `ca` with `client_ca_file`). The README's quick starts
+  (pinned and CA, English and Russian) use the same numbers and names, and
+  the config step of the pinned one names the mode. A test keeps the hint
+  and both quick starts in step.
+- **`bannin check` warns about an unused client CA**: a client CA installed
+  (`client-ca.crt` next to the agent pair, or the file the commented
+  `client_ca_file` line names) while `tls.mode` is `pinned` is a WARN: the
+  CA is not used, with the two config values to set.
 - **`bannin rejected` was empty after a restart of the service** (an
   update): the list lived in memory and the first refusal after the start
   overwrote `<state dir>/rejected.json` with only the new ones. The service

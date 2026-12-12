@@ -11,6 +11,12 @@
 
 ### Fixed
 
+- **Agent quick start: one numbering**: the hint of `install.sh` uses the
+  README's step numbers (it said "-client-ca FILE in step 1" where step 1 of
+  the README is the installation), gains the "go live" step and names the
+  choice of the mode in the config step, as the README's quick starts now
+  do too. `bannin check` warns when a client CA is installed but
+  `tls.mode` is `pinned` (the CA is not used).
 - **`bannin rejected` was empty after an agent restart or update**: the
   service now takes back the refusals of the last 24 hours from
   `<state dir>/rejected.json` at its start instead of overwriting the file

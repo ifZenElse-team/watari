@@ -85,6 +85,7 @@ var messagesRU = map[string]string{ // #nosec G101 -- message texts (some about 
 	"check.cert_self_signed":    "серверный сертификат самоподписанный (bannin keygen): срок его действия не важен, контроллер проверяет агента по отпечатку ключа {pin} (servers[].agent.pins объекта Egress, см. bannin egress)",
 	"check.cert_ca_issued":      "серверный сертификат выпущен УЦ ({issuer}): контроллер проверяет агента через этот УЦ (spec.peers.caSecretRef объекта Egress); следите за его обновлением",
 	"check.client_ca":           "центр клиентских сертификатов {path}",
+	"check.client_ca_unused":    "центр клиентских сертификатов установлен ({path}), но tls.mode — pinned: центр не используется, контроллер опознаётся только по отпечатку ключа. Для сертификатов контроллера от этого центра задайте tls.mode: ca и client_ca_file: {path} (README, «Быстрый старт: клиентский сертификат от центра», шаг 3)",
 	"check.pinned_count":        "закреплённых ключей клиентов: {n}",
 	"check.key_world_readable":  "ключ агента {path} доступен всем (права {mode}) — нужно 0640 root:bannin или 0600",
 	"check.state_dir_missing":   "каталог состояния {path}: {error} (служба создаст)",

@@ -8,7 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 
+	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 )
@@ -25,6 +27,32 @@ const defaultTLSDir = "/etc/bannin/tls"
 
 // clientCAName is the file name of the installed client CA.
 const clientCAName = "client-ca.crt"
+
+// commentedCA matches the commented client_ca_file line of the shipped
+// example configs ("  # client_ca_file: /etc/bannin/tls/client-ca.crt").
+var commentedCA = regexp.MustCompile(`(?m)^\s*#\s*client_ca_file:\s*(\S+)`)
+
+// unusedClientCA is the client CA a pinned agent does not use although it
+// is installed: client-ca.crt next to the agent pair (bannin keygen
+// -client-ca), or the file the commented client_ca_file line of the config
+// names, when it exists. "" — none, or the mode uses the CA.
+func unusedClientCA(configPath string, cfg *config.Config) string {
+	if cfg.TLS.UsesCA() {
+		return ""
+	}
+	cands := []string{filepath.Join(filepath.Dir(cfg.TLS.CertFile), clientCAName)}
+	if b, err := os.ReadFile(configPath); err == nil { // #nosec G304 -- the config given to the command
+		if m := commentedCA.FindSubmatch(b); m != nil {
+			cands = append(cands, string(m[1]))
+		}
+	}
+	for _, p := range cands {
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			return p
+		}
+	}
+	return ""
+}
 
 // readClientCA reads FILE and returns its certificates as PEM: every block
 // must be a CA certificate.
