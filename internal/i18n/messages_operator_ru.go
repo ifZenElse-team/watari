@@ -60,7 +60,7 @@ func init() {
 		"op.server_slots_released":        "сервер {server} убран: {text}",
 		"op.server_slots_release_timeout": "сервер {server} убран: снятие его мест у агента bannin не подтвердилось за {timeout} ({text}); оставшиеся снимет аренда агента; чтобы снять места {cluster} там сразу, выполните на этом сервере от root: {command}",
 		"op.server_slots_release_skipped": "сервер {server} убран: его места {cluster} у агента bannin не снимаются (spec.deletion.releaseSlots: false); их снимет аренда агента; чтобы снять сразу, выполните на этом сервере от root: {command}",
-		"op.server_slots_no_agents":       "сервер {server} убран: серверов с агентом bannin не осталось, поэтому контроллер не снимает там места {cluster}; их снимет аренда агента; чтобы снять сразу, выполните на этом сервере от root: {command}",
+		"op.server_slots_no_agents":       "сервер {server} убран: кластер peers ни разу не применялся (status.peers.cluster), поэтому у контроллера нет мест у его агента bannin",
 		"op.server_slots_no_report":       "контроллер ещё не сообщил о нём",
 		"op.server_slots_old_controller":  "контроллер (старше 1.9.0) не снимает места убранного сервера",
 

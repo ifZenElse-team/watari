@@ -2505,7 +2505,7 @@ accounts:                      # управляемые подключения; 
     key_file: /etc/watari-controller/peers-tls/tls.key
     ca_file: /etc/watari-controller/peers-tls/ca.crt      # центр агентов; необязателен, если у всех серверов есть отпечатки
     server_pins_file: ""       # файл «выход: [sha256:…]» — отпечатки ключей агентов, перечитывается на лету
-  servers:                     # обязателен хотя бы один
+  servers:                     # обязателен хотя бы один, если в leaving нет ни одного (убран последний сервер)
     - upstream: vpn-1          # имя выхода у копий
       agent: "https://vpn-1.example.net:7443"
       server_name: ""          # имя в сертификате агента для проверки по центру; "" — из agent

@@ -271,7 +271,7 @@ func init() {
 		"ctlconfig.accounts.ca_file":             "accounts.tls.ca_file: required while not every server has fingerprints of the agent's key (missing for {upstreams}: set servers[].pins or tls.server_pins_file)",
 		"ctlconfig.accounts.join_token_file":     "accounts.servers[{i}].join_token_file: {value}; an absolute path is required",
 		"ctlconfig.accounts.pins_file_path":      "accounts.tls.server_pins_file: {value}; an absolute path is required",
-		"ctlconfig.accounts.servers":             "accounts.servers: at least one agent is required",
+		"ctlconfig.accounts.servers":             "accounts.servers: at least one agent is required (or a server in accounts.leaving)",
 		"ctlconfig.accounts.server_upstream":     "accounts.servers[{i}].upstream: {value}; an upstream name",
 		"ctlconfig.accounts.server_upstream_dup": "accounts.servers[{i}].upstream: {value} is repeated",
 		"ctlconfig.accounts.server_agent":        "accounts.servers[{i}].agent: {value}; expected https://host[:port] without a path",

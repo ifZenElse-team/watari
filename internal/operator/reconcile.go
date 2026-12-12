@@ -402,7 +402,7 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	if d.kind() == "Deployment" && err == nil {
 		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
 	}
-	if d.resource == "configmaps" && d.name == in.controllerCM() && in.eg.Spec.Peers != nil && in.managed() {
+	if d.resource == "configmaps" && d.name == in.controllerCM() && in.peersOn() {
 		in.appliedCluster = in.eg.Spec.Peers.Cluster
 	}
 	return nil
@@ -589,7 +589,10 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	rep, pollErr := o.report(in.n)
 	msgs := map[string]i18n.Message{}
 	var peers *v1.PeersStatus
-	if in.eg.Spec.Peers != nil && in.managed() {
+	// A server still being removed keeps the peers status after the last
+	// managed server is gone (leaving.go).
+	leavingKept := eg.Status != nil && eg.Status.Peers != nil && len(eg.Status.Peers.Leaving) > 0
+	if in.eg.Spec.Peers != nil && in.managed() || leavingKept {
 		// The cluster the controller was given: the one just applied, otherwise
 		// the previous one (nothing applied: a conflict, an error).
 		peers = &v1.PeersStatus{Cluster: cmp.Or(in.appliedCluster, heldCluster(eg)), ClientSecretName: in.clientSecret}
@@ -876,9 +879,18 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 			cluster = ""
 		}
 	}
-	if !release || spec.Peers == nil || !in.managed() || cluster == "" {
+	// Servers still being removed are released with the rest, also when no
+	// managed server is left.
+	var leaving []v1.PeersLeaving
+	if eg.Status != nil && eg.Status.Peers != nil {
+		leaving = eg.Status.Peers.Leaving
+	}
+	if !release || cluster == "" || (spec.Peers == nil || !in.managed()) && len(leaving) == 0 {
 		o.event(ctx, eg, "Normal", ReasonSlotsReleaseSkipped, i18n.M("op.slots_release_skipped"))
 		return 0, o.dropFinalizer(ctx, eg)
+	}
+	if work.Spec.Peers == nil {
+		work.Spec.Peers = &v1.PeersSpec{}
 	}
 	work.Spec.Peers.Cluster = cluster
 	timeout, _ := time.ParseDuration(string(spec.Deletion.Timeout))
@@ -894,10 +906,9 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 		timeout = min(timeout, controllerGoneGrace)
 	}
 	in, reason, text := o.prepare(ctx, &work, n, true)
-	if eg.Status != nil && eg.Status.Peers != nil {
-		// Servers still leaving: their slots are released with the rest.
-		in.leaving = eg.Status.Peers.Leaving
-	}
+	// Servers still leaving: their slots are released with the rest.
+	in.leaving = leaving
+	o.leavingPeers(eg, in)
 	if reason == "" {
 		// Only the controller config (with decommission): nothing else is
 		// touched. It goes to the ConfigMap the Deployment mounts now: the

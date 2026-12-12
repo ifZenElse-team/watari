@@ -389,7 +389,7 @@ func controllerConfig(in *renderInput) (string, error) {
 		}
 		cfg["alert"] = a
 	}
-	if in.managed() {
+	if in.peersOn() {
 		p := s.Peers
 		if p == nil { // the operator always sets it (withDefaults); the parser below rejects the empty cluster
 			p = &v1.PeersSpec{}
@@ -748,7 +748,7 @@ func deployment(in *renderInput) desired {
 	maps.Copy(labels, in.controllerSelector)
 	mounts := []obj{{"name": "config", "mountPath": ctlConfDir, "readOnly": true}}
 	vols := []obj{{"name": "config", "configMap": obj{"name": in.controllerCM()}}}
-	if in.managed() && in.clientSecret != "" {
+	if in.peersOn() && in.clientSecret != "" {
 		mounts = append(mounts, obj{"name": "peers-tls", "mountPath": ctlPeersTLSDir, "readOnly": true})
 		vols = append(vols, secretVolume("peers-tls", in.clientSecret, []obj{{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}}))
 		if ca := s.Peers.CASecretRef; ca != nil {

@@ -263,6 +263,16 @@ func TestLeavingConfig(t *testing.T) {
 	if len(l) != 1 || l[0].Upstream != "vpn-3" || !l[0].Held || l[0].since().IsZero() {
 		t.Fatalf("leaving: %+v", l)
 	}
+	// The last server taken out: no servers, only leaving (an accounts block
+	// with neither is refused).
+	only := strings.Replace(base, "  servers:\n    - {upstream: vpn-1, agent: "+strconv.Quote(agent.URL())+"}\n",
+		"  servers: []\n  leaving:\n    - {upstream: vpn-1, agent: "+strconv.Quote(agent.URL())+"}\n", 1)
+	if cfg, err := ParseConfig([]byte(only)); err != nil || len(cfg.Accounts.Servers) != 0 || len(cfg.Accounts.Leaving) != 1 {
+		t.Fatalf("only leaving: %v", err)
+	}
+	if _, err := ParseConfig([]byte(strings.Replace(only, "  leaving:\n    - {upstream: vpn-1, agent: "+strconv.Quote(agent.URL())+"}\n", "", 1))); err == nil {
+		t.Error("an accounts block without servers and leaving: accepted")
+	}
 	for name, bad := range map[string]string{
 		"agent": "  leaving:\n    - {upstream: vpn-3, agent: \"http://192.0.2.3\"}\n",
 		"since": "  leaving:\n    - {upstream: vpn-3, agent: \"https://192.0.2.3\", since: yesterday}\n",

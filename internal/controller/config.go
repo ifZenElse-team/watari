@@ -339,7 +339,7 @@ func (a *Accounts) validate() []error {
 	if a.TLS.ServerPinsFile != "" && !filepath.IsAbs(a.TLS.ServerPinsFile) {
 		add(i18n.Errorf("ctlconfig.accounts.pins_file_path", "value", strconv.Quote(a.TLS.ServerPinsFile)))
 	}
-	if len(a.Servers) == 0 {
+	if len(a.Servers) == 0 && len(a.Leaving) == 0 {
 		add(i18n.Errorf("ctlconfig.accounts.servers"))
 	}
 	seen := map[string]bool{}

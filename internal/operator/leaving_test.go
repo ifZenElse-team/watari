@@ -343,3 +343,128 @@ func TestServerRenamed(t *testing.T) {
 		t.Fatal("SlotsReleasing for a rename")
 	}
 }
+
+// engineLast is the report of the sample object (vpn-1 managed) once vpn-1
+// is taken out: no accounts servers, vpn-1 leaving; released: done.
+// leavingField false: a 1.8.0-style controller that says nothing of it.
+func engineLast(released, leavingField bool) string {
+	leaving := `,"leaving":[{"upstream":"vpn-1","slots":3,"released":false,"text":"vpn-1: releasing 3 slots at its agent"}]`
+	if released {
+		leaving = `,"leaving":[{"upstream":"vpn-1","slots":0,"released":true,"outcome":"released","text":"vpn-1: no slots of demo are left at its agent"}]`
+	}
+	if !leavingField {
+		leaving = ""
+	}
+	return `{"verdict":"ok","reason":"all good","changing":false,"issues":[],
+ "summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3},
+ "upstreams":[{"name":"vpn-2","state":"healthy","healthy_instances":3,"total_instances":3}],
+ "accounts":{"enabled":true,"servers":0,"servers_reachable":0,"client_key_fingerprint":"sha256:abc"` + leaving + `},
+ "scaling":{"mode":"fixed"},"rollout":{"phase":"idle"}}`
+}
+
+// deploymentMountsPeers reports whether the controller Deployment mounts
+// the client key pair.
+func (f *leavingFixture) deploymentMountsPeers() bool {
+	d := f.api.get(path("apps", "deployments", "egress-controller"))
+	vols, _ := d["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["volumes"].([]any)
+	for _, v := range vols {
+		if v.(map[string]any)["name"] == "peers-tls" {
+			return true
+		}
+	}
+	return false
+}
+
+// newLastFixture: the sample object (vpn-1 managed, vpn-2 on a key file)
+// working, slots held at vpn-1.
+func newLastFixture(t *testing.T) *leavingFixture {
+	f := &leavingFixture{t: t, api: newFakeAPI(t), eng: newFakeEngine(t), now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	f.op = f.operator()
+	f.api.setEgress(t, sampleEgress())
+	f.eng.set(strings.Replace(engineOK, `"agent":{"reachable":true}`, `"agent":{"reachable":true,"slots":3}`, 1))
+	f.reconcile()
+	f.reconcile()
+	if got := f.egress().Status.Peers.SlotsHeldAt; !slices.Equal(got, []string{"vpn-1"}) || !f.deploymentMountsPeers() {
+		t.Fatalf("slotsHeldAt %v, peers mounted %v", got, f.deploymentMountsPeers())
+	}
+	return f
+}
+
+func removeVPN1(eg *v1.Egress) {
+	eg.Spec.Servers = slices.DeleteFunc(eg.Spec.Servers, func(s v1.ServerSpec) bool { return s.Name == "vpn-1" })
+	eg.Spec.Peers = nil // as an object written without the peers block (the cluster was the default)
+}
+
+// The last managed server removed: the controller keeps the accounts block
+// (no servers, vpn-1 leaving) and the client key pair mounted until it
+// reports the release; then both go away and the object has no peers
+// status any more.
+func TestLastServerRemovedReleased(t *testing.T) {
+	f := newLastFixture(t)
+	f.edit(removeVPN1)
+	f.reconcile()
+	st := f.egress().Status
+	if st.Peers == nil || len(st.Peers.Leaving) != 1 || st.Peers.Leaving[0].Server != "vpn-1" || st.Peers.Cluster != "demo" {
+		t.Fatalf("status.peers: %+v", st.Peers)
+	}
+	cfg := f.controllerConfig()
+	if !strings.Contains(cfg, "accounts:") || !strings.Contains(cfg, "servers: []") || !strings.Contains(cfg, "leaving:") ||
+		!strings.Contains(cfg, "cluster: demo") {
+		t.Fatalf("controller config:\n%s", cfg)
+	}
+	if !f.deploymentMountsPeers() {
+		t.Fatal("the client key pair is no longer mounted while the release goes on")
+	}
+	if ev := f.events(ReasonSlotsReleasing); len(ev) != 1 || !strings.Contains(ev[0], "vpn-1") {
+		t.Fatalf("SlotsReleasing: %v", ev)
+	}
+	f.eng.set(engineLast(false, true))
+	f.now = f.now.Add(time.Minute)
+	f.reconcile()
+	if !f.deploymentMountsPeers() || len(f.egress().Status.Peers.Leaving) != 1 {
+		t.Fatal("the release was dropped before it was reported")
+	}
+	f.eng.set(engineLast(true, true))
+	f.reconcile()
+	f.reconcile()
+	if st := f.egress().Status; st.Peers != nil {
+		t.Fatalf("status.peers after the release: %+v", st.Peers)
+	}
+	if cfg := f.controllerConfig(); strings.Contains(cfg, "accounts:") {
+		t.Fatalf("accounts block after the release:\n%s", cfg)
+	}
+	if f.deploymentMountsPeers() {
+		t.Fatal("the client key pair is still mounted after the release")
+	}
+	if ev := f.events(ReasonSlotsReleased); len(ev) != 1 || !strings.Contains(ev[0], "vpn-1") {
+		t.Fatalf("SlotsReleased: %v", ev)
+	}
+	if w := f.warnings(); len(w) != 0 {
+		t.Fatalf("Warning events: %v", w)
+	}
+}
+
+// The last managed server removed with a 1.8.0-style controller (no
+// accounts.leaving in its report): the wait ends with the timeout and the
+// Warning with the command; then the block and the mounts go away.
+func TestLastServerRemovedOldControllerTimeout(t *testing.T) {
+	f := newLastFixture(t)
+	f.eng.set(engineLast(false, false))
+	f.edit(removeVPN1)
+	f.reconcile()
+	f.now = f.now.Add(4 * time.Minute)
+	f.reconcile()
+	if len(f.warnings()) != 0 || !f.deploymentMountsPeers() {
+		t.Fatalf("within the timeout: warnings %v, mounted %v", f.warnings(), f.deploymentMountsPeers())
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	f.reconcile()
+	f.reconcile()
+	ev := f.events(ReasonSlotsReleaseTimeout)
+	if len(ev) != 1 || !strings.Contains(ev[0], "vpn-1") || !strings.Contains(ev[0], "runuser -u bannin -- bannin delete -cluster demo -yes") {
+		t.Fatalf("SlotsReleaseTimeout: %v", ev)
+	}
+	if f.deploymentMountsPeers() || strings.Contains(f.controllerConfig(), "accounts:") {
+		t.Fatal("the peers connection stays after the timeout")
+	}
+}

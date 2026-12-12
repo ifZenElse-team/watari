@@ -280,10 +280,13 @@ only gain fields.
   `SlotsReleaseTimeout` names the slots that may be left and the cleanup
   command; `spec.deletion.releaseSlots: false` applies. A server added back
   before the release keeps its slots; a renamed server (the same agent URL)
-  releases nothing. A 1.8.0 controller ignores `accounts.leaving` (an
-  unknown key it tolerates) and forgets the server as before; the operator
-  then stops at the timeout with the Warning. The web UI lists the servers
-  being removed. Closes #43.
+  releases nothing. Removing the last managed server releases its slots
+  too: the controller keeps the `accounts` block (with only the leaving
+  server; `accounts.servers` may be empty then) and the client key pair
+  until the release is over. A 1.8.0 controller (only during an upgrade:
+  it reads its own generation's configuration) does not release a removed
+  server; the operator then stops at the timeout with the Warning. The web
+  UI lists the servers being removed. Closes #43.
 - A controller replica that did not evict a pod itself (the follower, of
   the two the chart runs) could report an instance being recreated by a
   rollout as missing (`instances_missing`, verdict degraded, a Warning

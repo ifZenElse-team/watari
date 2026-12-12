@@ -62,7 +62,7 @@ func init() {
 		"op.server_slots_released":        "server {server} removed: {text}",
 		"op.server_slots_release_timeout": "server {server} removed: its slots at the bannin agent were not confirmed released within {timeout} ({text}); the agent lease will release the rest; to remove slots of {cluster} left there at once, run on that server as root: {command}",
 		"op.server_slots_release_skipped": "server {server} removed: its slots of {cluster} at the bannin agent are not released (spec.deletion.releaseSlots: false); the agent lease will release them; to remove them at once, run on that server as root: {command}",
-		"op.server_slots_no_agents":       "server {server} removed: no server with a bannin agent is left, so the controller does not release the slots of {cluster} there; the agent lease will release them; to remove them at once, run on that server as root: {command}",
+		"op.server_slots_no_agents":       "server {server} removed: no peers cluster was ever applied (status.peers.cluster), so the controller has no slots to release at its bannin agent",
 		"op.server_slots_no_report":       "the controller has not reported it yet",
 		"op.server_slots_old_controller":  "the controller (older than 1.9.0) does not release the slots of a removed server",
 

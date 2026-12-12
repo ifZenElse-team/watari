@@ -127,6 +127,9 @@ func (o *Operator) updateLeaving(ctx context.Context, eg *v1.Egress, in *renderI
 		prev, held = eg.Status.Peers.Leaving, slices.Clone(eg.Status.Peers.SlotsHeldAt)
 	}
 	managed := spec.Peers != nil && in.managed()
+	// The last managed server removed: the controller still releases its
+	// slots, in the cluster it was given (status.peers.cluster).
+	held0 := heldCluster(eg)
 	current := map[string]string{} // name -> agent URL of the managed servers
 	for _, s := range spec.Servers {
 		if s.KeySource == "managed" && s.Agent != nil {
@@ -153,9 +156,9 @@ func (o *Operator) updateLeaving(ctx context.Context, eg *v1.Egress, in *renderI
 	if timeout == 0 {
 		timeout = 5 * time.Minute
 	}
-	cluster := ""
-	if spec.Peers != nil {
-		cluster = cmp.Or(spec.Peers.Cluster, heldCluster(eg))
+	cluster := held0
+	if managed {
+		cluster = cmp.Or(spec.Peers.Cluster, held0)
 	}
 	command := controller.DeleteSlotsCommand(cluster)
 	rep, pollErr := o.report(in.n)
@@ -187,8 +190,8 @@ func (o *Operator) updateLeaving(ctx context.Context, eg *v1.Egress, in *renderI
 		case !release:
 			m := i18n.M("op.server_slots_release_skipped", "server", l.Server, "cluster", cluster, "command", command)
 			events = append(events, func() { o.event(ctx, eg, "Normal", ReasonSlotsReleaseSkipped, m) })
-		case !managed:
-			m := i18n.M("op.server_slots_no_agents", "server", l.Server, "cluster", cluster, "command", command)
+		case !managed && cluster == "":
+			m := i18n.M("op.server_slots_no_agents", "server", l.Server)
 			events = append(events, func() { o.event(ctx, eg, "Normal", ReasonSlotsReleaseSkipped, m) })
 		case released:
 			held = slices.DeleteFunc(held, func(s string) bool { return s == l.Server })
@@ -207,6 +210,7 @@ func (o *Operator) updateLeaving(ctx context.Context, eg *v1.Egress, in *renderI
 		}
 	}
 	in.leaving = out
+	o.leavingPeers(eg, in)
 	if !slices.EqualFunc(out, prev, sameLeaving) || !slices.Equal(held, slotsHeldAt(eg)) {
 		upd := *eg
 		st := v1.EgressStatus{}
@@ -235,6 +239,38 @@ func (o *Operator) updateLeaving(ctx context.Context, eg *v1.Egress, in *renderI
 		ev()
 	}
 	return false, nil
+}
+
+// peersOn reports whether the controller talks to the bannin agents: a
+// managed server, or a server being removed whose slots it releases (also
+// after the last managed server is gone: the accounts block, the client
+// key pair and the CA stay mounted until the release is over).
+func (in *renderInput) peersOn() bool {
+	return in.eg.Spec.Peers != nil && (in.managed() || len(in.leavingConfig()) > 0)
+}
+
+// leavingPeers prepares the connection to the agents for the leaving
+// servers when no managed server is left: spec.peers with the cluster the
+// controller was given, and the client key pair it used.
+func (o *Operator) leavingPeers(eg *v1.Egress, in *renderInput) {
+	if in.managed() || len(in.leaving) == 0 {
+		return
+	}
+	if in.eg.Spec.Peers == nil {
+		in.eg.Spec.Peers = &v1.PeersSpec{}
+	}
+	if in.eg.Spec.Peers.Cluster == "" {
+		in.eg.Spec.Peers.Cluster = heldCluster(eg)
+	}
+	if in.clientSecret == "" {
+		in.clientSecret = in.eg.Spec.Peers.ClientSecretName
+		if in.clientSecret == "" && eg.Status != nil && eg.Status.Peers != nil {
+			in.clientSecret = eg.Status.Peers.ClientSecretName
+		}
+		if in.clientSecret == "" {
+			in.clientSecret = in.n.peersClient()
+		}
+	}
 }
 
 // leavingReport is the controller's word on a leaving server: its text and

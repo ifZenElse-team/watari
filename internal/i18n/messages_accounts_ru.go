@@ -271,7 +271,7 @@ func init() {
 		"ctlconfig.accounts.ca_file":             "accounts.tls.ca_file: обязателен, пока не у всех серверов есть отпечатки ключа агента (нет у {upstreams}: задайте servers[].pins или tls.server_pins_file)",
 		"ctlconfig.accounts.join_token_file":     "accounts.servers[{i}].join_token_file: {value} — нужен абсолютный путь",
 		"ctlconfig.accounts.pins_file_path":      "accounts.tls.server_pins_file: {value} — нужен абсолютный путь",
-		"ctlconfig.accounts.servers":             "accounts.servers: нужен хотя бы один агент",
+		"ctlconfig.accounts.servers":             "accounts.servers: нужен хотя бы один агент (или сервер в accounts.leaving)",
 		"ctlconfig.accounts.server_upstream":     "accounts.servers[{i}].upstream: {value} — имя выхода",
 		"ctlconfig.accounts.server_upstream_dup": "accounts.servers[{i}].upstream: {value} повторяется",
 		"ctlconfig.accounts.server_agent":        "accounts.servers[{i}].agent: {value} — нужен https://хост[:порт] без пути",

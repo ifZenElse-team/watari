@@ -395,7 +395,7 @@ reason=<reason>`):
 | `AgentSlotLimitLow`, `AgentServerSlotsLow` | Warning | a slot limit at an agent is lower than what the object may need (`status.peers.limitWarnings`) |
 | `SlotsReleasing` | Normal | deletion: the controller releases the slots at the agents; a server removed from `servers` (named): the controller releases the slots at its agent |
 | `SlotsReleased` | Normal | deletion: the slots are released; a removed server (named): its slots are released, or there is nothing this controller can release there (the message says which) |
-| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied); a removed server (named): its slots are not released (`deletion.releaseSlots: false`, or no server with an agent is left), with the command that removes them |
+| `SlotsReleaseSkipped` | Normal | deletion: the slots are not released (`deletion.releaseSlots: false`, no managed connections, or no peers cluster was ever applied); a removed server (named): its slots are not released (`deletion.releaseSlots: false`, with the command that removes them, or no peers cluster was ever applied) |
 | `SlotsReleaseTimeout` | Warning | deletion: the slots were not released within `deletion.timeout`; the object is deleted anyway, the agent lease releases the rest. A removed server (named): its release was not reported within `deletion.timeout` of the removal (the agent does not answer, or the controller is older than 1.9.0); the message has the command that removes what is left |
 | `SlotsReleaseAbandoned` | Warning | deletion: the controller Deployment is being deleted too (namespace deletion, foreground deletion), so the release was waited for only briefly; the object is deleted anyway, the agent lease releases the rest |
 
@@ -1786,11 +1786,15 @@ name, the same agent URL) is not released: slots are named after the
 cluster and the instance, not the server, so the slots at that agent are
 the renamed server's (`slotsHeldAt` follows the new name). Changing the
 agent URL of a server under the same name moves it to the new agent; the
-slots at the old one are left to its lease. Removing the last server with
-an agent releases nothing (the controller then has no connection to agents:
-`SlotsReleaseSkipped` with the command). A controller older than 1.9.0
-(during an upgrade) ignores `accounts.leaving` and forgets the server as
-before; the entry then ends with the timeout and its Warning.
+slots at the old one are left to its lease. Removing the **last** server
+with an agent releases its slots too: the controller keeps its connection
+to the agents (the `accounts` block with no servers but the leaving one,
+the client key pair and the CA mounted, `status.peers` with the cluster)
+until the release is reported or times out; then they go away, which
+restarts the controller pods once. A controller older than 1.9.0 (only
+while an upgrade replaces it: it reads the configuration of its own
+generation) does not release a removed server; if no new controller
+reports the release within the timeout, the entry ends with its Warning.
 
 **Deletion.** `kubectl delete egresses.watari.ifzenelse.space X`: the finalizer
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the

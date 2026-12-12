@@ -2629,7 +2629,7 @@ accounts:                      # managed connections; no block = observation onl
     key_file: /etc/watari-controller/peers-tls/tls.key
     ca_file: /etc/watari-controller/peers-tls/ca.crt      # agents' CA; optional if every server has fingerprints
     server_pins_file: ""       # file "upstream: [sha256:…]": fingerprints of the agents' keys, re-read on the fly
-  servers:                     # at least one is required
+  servers:                     # at least one is required, unless leaving has one (the last server taken out)
     - upstream: vpn-1          # upstream name on the instances
       agent: "https://vpn-1.example.net:7443"
       server_name: ""          # name in the agent's certificate for CA verification; "" = from agent
