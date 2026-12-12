@@ -194,7 +194,7 @@ if notes "examples/minimal.yaml"; then
   notes "watch.namespaces (team-a) is ignored" --set 'watch.namespaces[0]=team-a'
   notes "namespaces: team-a,team-b" -f "$CH/ci/list-values.yaml"
   notes "https://watari.example.com/" -f "$CH/ci/full-values.yaml"
-  notes "cluster-a-<name>" -f "$CH/ci/full-values.yaml"
+  notes "cluster-a-<ns>-<name>" -f "$CH/ci/full-values.yaml"
 fi
 
 helm package "$CH" -d "$tmp/dist" >/dev/null

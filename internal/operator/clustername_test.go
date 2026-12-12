@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"regexp"
 	"strings"
 	"testing"
 
@@ -9,27 +8,25 @@ import (
 )
 
 // The name of the Kubernetes cluster (Options.ClusterName) starts the
-// default peers cluster and replaces the cluster identifier; the result stays
-// within the agent's format, and the name survives the shortening.
+// default peers cluster and replaces the cluster identifier; different
+// cluster names or objects give different defaults.
 func TestDefaultPeersClusterWithName(t *testing.T) {
-	re := regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
-	if got := defaultPeersCluster("prod", "3fa9c1", "watari", "watari"); got != "prod-watari" {
+	if got := defaultPeersCluster("prod", "3fa9c1", "watari", "watari"); got != "prod-watari-watari" {
 		t.Fatalf("namespace == name: %q", got)
 	}
 	if got := defaultPeersCluster("east", "3fa9c1", "team-a", "out.eu"); got != "east-team-a-out-eu" {
 		t.Fatalf("dots: %q", got)
 	}
-	const ns, name = "a-very-long-namespace-name-for-the-team", "egress-europe-primary"
-	longest := strings.Repeat("c", 20)
+	const ns, name = "team-a", "egress-eu"
 	seen := map[string]bool{}
-	for _, cn := range []string{"east", "west", longest} {
+	for _, cn := range []string{"east", "west", strings.Repeat("c", 20)} {
 		got := defaultPeersCluster(cn, "", ns, name)
-		if !re.MatchString(got) || len(got) < 39 || !strings.HasPrefix(got, cn+"-a-very") {
-			t.Fatalf("%s: %q (%d)", cn, got, len(got))
+		if got != cn+"-team-a-egress-eu" {
+			t.Fatalf("%s: %q", cn, got)
 		}
 		seen[got] = true
 	}
-	seen[defaultPeersCluster("east", "", ns, "egress-europe-secondary")] = true
+	seen[defaultPeersCluster("east", "", ns, "egress-us")] = true
 	seen[defaultPeersCluster("", "", ns, name)] = true
 	if len(seen) != 5 {
 		t.Fatalf("different clusters or objects, same default: %v", seen)

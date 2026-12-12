@@ -410,6 +410,11 @@ func controllerConfig(in *renderInput) (string, error) {
 			if sv.Agent.JoinTokenSecretRef != nil {
 				srv["join_token_file"] = ctlPeersJoinDir + "/" + sv.Name
 			}
+			// On deletion the controller waits for an agent that does not
+			// answer only where slots of the cluster were seen.
+			if in.decommission && in.eg.Status != nil && in.eg.Status.Peers != nil && slices.Contains(in.eg.Status.Peers.SlotsHeldAt, sv.Name) {
+				srv["held"] = true
+			}
 			servers = append(servers, srv)
 		}
 		acc := obj{"cluster": p.Cluster, "instance_prefix": n.copies(), "tls": tls, "servers": servers,
@@ -463,7 +468,9 @@ func controllerConfig(in *renderInput) (string, error) {
 	if in.promoteAnnotated {
 		ro["promote_source"] = controller.PromoteSourceAnnotation
 	}
-	ro["promote_hint"] = fmt.Sprintf("kubectl -n %s annotate egress %s %s={version} --overwrite", n.ns, in.eg.Metadata.Name, AnnPromote)
+	// The full resource name: a short "egress" may name the kind of another
+	// API group installed in the same cluster.
+	ro["promote_hint"] = fmt.Sprintf("kubectl -n %s annotate %s %s %s={version} --overwrite", n.ns, Resource, in.eg.Metadata.Name, AnnPromote)
 	cfg["rollout"] = ro
 	text, err := toYAML(cfg)
 	if err != nil {

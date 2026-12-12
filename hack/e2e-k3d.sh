@@ -30,7 +30,8 @@
 #   security  - kubectl auth can-i of the operator and the controller,
 #               admission policy denials;
 #   delete    - deleting an object: slots released, objects and the
-#               node-reader entry removed;
+#               node-reader entry removed; an object the agent never let
+#               in is deleted within 30 s;
 #   nsdelete  - deleting a namespace with an Egress inside: no hanging finalizer;
 #   modes     - watch.mode own and list (the all-namespaces release removed
 #               first): an object in a watched namespace works, one outside is
@@ -368,7 +369,7 @@ if has multi; then
   [ "$(slots "$CB")" = "$NODES" ] || fail "$CB: $(slots "$CB") slots, expected $NODES (named after the nodes)"
   readers=$(node_readers watari-operator-controller-nodes)
   echo "  node-reader binding: $readers"
-  for s in $NS/watari-controller-e2e $NSB/watari-controller-e2e $NS/watari-controller-e2e2; do
+  for s in $NS/e2e-controller $NSB/e2e-controller $NS/e2e2-controller; do
     [[ " $readers " == *" $s "* ]] || fail "node-reader binding lacks $s"
   done
   echo "  per-object ServiceAccounts and RoleBindings (owner: their Egress):"
@@ -440,7 +441,7 @@ if has conflict; then
   [ "$(pc $NS e2e)" = "$CA" ] || fail "$NS/e2e lost its cluster $CA"
   K -n e2e-c get events --field-selector reason=PeersClusterConflict -o custom-columns=REASON:.reason,OBJECT:.involvedObject.name --no-headers | head -2
   sleep 40 # several slot reconciliations of the first object
-  for o in deploy/clash-controller sts/clash sa/watari-controller-clash; do
+  for o in deploy/clash-controller sts/clash sa/clash-controller; do
     gone -n e2e-c get $o || fail "e2e-c: $o created despite the conflict"
   done
   # The ConfigMap names carry the operator's configuration generation: by label.
@@ -515,8 +516,8 @@ if has security; then
   can no update namespaces/kube-system
   can no create namespaces
   can no delete namespaces
-  log "permissions of a controller (watari-controller-e2e in $NS)"
-  AS=system:serviceaccount:$NS:watari-controller-e2e
+  log "permissions of a controller (e2e-controller in $NS)"
+  AS=system:serviceaccount:$NS:e2e-controller
   can yes update daemonsets -n $NS
   can yes update statefulsets --subresource=scale -n $NS
   can no update daemonsets -n $NSB
@@ -528,10 +529,28 @@ if has security; then
   can no watch configmaps -n $NSB
   can no update configmaps -n $NS
   can no create pods -n $NS
+  can yes watari-controller egresses.$GROUP -n $NS # the marker the admission policies recognize a controller by
+  can no delete namespaces
+  # The DaemonSet policy applies to the controller (recognized by its name
+  # <object>-controller and the marker): a DaemonSet that is not a watari
+  # instance set is refused.
+  cat > "$WORK/ds.yaml" <<YAML
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: foreign, namespace: $NS}
+spec:
+  selector: {matchLabels: {app: foreign}}
+  template:
+    metadata: {labels: {app: foreign}}
+    spec: {containers: [{name: c, image: busybox}]}
+YAML
+  if out=$(K create -f "$WORK/ds.yaml" --as="$AS" --dry-run=server -o name 2>&1); then fail "the controller may create a foreign DaemonSet"; fi
+  grep -q "ValidatingAdmissionPolicy" <<<"$out" || fail "a foreign DaemonSet of the controller refused, but not by the policy: $out"
+  echo "    denied: a foreign DaemonSet created by the controller (ValidatingAdmissionPolicy)"
   log "admission policies: what the operator's RBAC allows but the policy does not"
   denied "Deployment without the operator label and Egress owner" -n $NS create deployment x --image=busybox
   denied "Secret without the operator label and owner" -n $NS create secret generic x --from-literal=a=b
-  denied "RoleBinding of the default ServiceAccount to the controller role" -n $NS create rolebinding watari-controller-x --clusterrole=watari-operator-controller --serviceaccount=$NS:default
+  denied "RoleBinding of the default ServiceAccount to the controller role" -n $NS create rolebinding x-controller --clusterrole=watari-operator-controller --serviceaccount=$NS:default
   denied "RoleBinding to admin (RBAC escalation check)" -n $NS create rolebinding x --clusterrole=admin --serviceaccount=$NS:default
   denied "deleting kube-dns" -n kube-system delete service kube-dns
   K -n $NS create service clusterip foreign --tcp=80 >/dev/null
@@ -550,15 +569,15 @@ spec:
   template:
     metadata: {labels: {app: priv}}
     spec:
-      serviceAccountName: watari-controller-e2e
+      serviceAccountName: e2e-controller
       hostNetwork: true
       containers: [{name: c, image: busybox, securityContext: {privileged: true}}]
 YAML
   denied "Deployment with the label and owner but hostNetwork and a privileged container" create -f "$WORK/priv.yaml"
-  sed -e 's/      hostNetwork: true//' -e 's/, securityContext: {privileged: true}//' -e 's/watari-controller-e2e/default/' "$WORK/priv.yaml" > "$WORK/priv2.yaml"
+  sed -e 's/      hostNetwork: true//' -e 's/, securityContext: {privileged: true}//' -e 's/e2e-controller/default/' "$WORK/priv.yaml" > "$WORK/priv2.yaml"
   denied "Deployment under a ServiceAccount other than its controller's" create -f "$WORK/priv2.yaml"
   # The same Deployment, valid in every other respect: only the namespace rules can refuse it.
-  svc_in() { sed -e "s/      serviceAccountName: default/      serviceAccountName: watari-controller-e2e/" -e "s/  namespace: $NS/  namespace: $1/" "$WORK/priv2.yaml"; }
+  svc_in() { sed -e "s/      serviceAccountName: default/      serviceAccountName: e2e-controller/" -e "s/  namespace: $NS/  namespace: $1/" "$WORK/priv2.yaml"; }
   svc_in kube-system > "$WORK/ks.yaml"; svc_in default > "$WORK/def.yaml"
   denied "otherwise valid Deployment in kube-system (admissionPolicy.deniedNamespaces)" create -f "$WORK/ks.yaml"
   denied "otherwise valid Deployment in an unlabelled namespace (admissionPolicy.namespaceLabel)" create -f "$WORK/def.yaml"
@@ -591,8 +610,18 @@ if has delete; then
   [ "$(slots "$CA2")" = 0 ] || fail "slots left at the agent"
   echo "  slots of $CA2 after deletion: 0; other clusters: $CA $(slots "$CA"), $CB $(slots "$CB")"
   wait_for 180 "all e2e2 objects removed (with its ServiceAccount and RoleBinding)" sh -c "[ -z \"\$(kubectl --context k3d-$CL -n $NS get sts,ds,deploy,svc,cm,pdb,netpol,secret,sa,rolebinding -l app.kubernetes.io/instance=e2e2 -o name)\" ]"
-  wait_for 30 "node-reader binding without $NS/watari-controller-e2e2" sh -c "! kubectl --context k3d-$CL get clusterrolebinding watari-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw watari-controller-e2e2"
+  wait_for 30 "node-reader binding without $NS/e2e2-controller" sh -c "! kubectl --context k3d-$CL get clusterrolebinding watari-operator-controller-nodes -o jsonpath='{.subjects[*].name}' | grep -qw e2e2-controller"
   K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=e2e2 -o custom-columns=REASON:.reason,MESSAGE:.message | tail -4
+
+  # An object the agent never let in (its key is not registered there): it
+  # holds no slots, so its deletion does not wait for spec.deletion.timeout.
+  log "deleting $NS/unreg, never registered at the agent: gone within 30 s"
+  egress_yaml $NS unreg fixed 1 | K apply -f -
+  unregistered() { [ "$(jp $NS unreg '{.status.peers.unregistered[0]}')" = vpn-1 ]; }
+  wait_for 240 "$NS/unreg: the agent refuses it (status.peers.unregistered)" unregistered
+  K -n $NS delete egress unreg --wait=false
+  wait_for 30 "$NS/unreg deleted within 30 s" gone -n $NS get egress unreg
+  K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=unreg,reason=SlotsReleased -o custom-columns=MESSAGE:.message --no-headers | tail -1
 fi
 
 if has nsdelete; then
@@ -658,7 +687,7 @@ if has modes; then
   through e2e-l2 e2e
   untouched || fail "e2e-x/e2e handled by an operator that watches e2e-l1,e2e-l2"
   echo "  e2e-x/e2e (not in the list): no status, no finalizer"
-  K -n e2e-l2 get rolebinding watari-controller-e2e -o jsonpath='  controller RoleBinding: {.roleRef.kind}/{.roleRef.name}{"\n"}'
+  K -n e2e-l2 get rolebinding e2e-controller -o jsonpath='  controller RoleBinding: {.roleRef.kind}/{.roleRef.name}{"\n"}'
   AS=system:serviceaccount:$OPNS:elist-watari-operator
   can yes create deployments -n e2e-l1
   can yes create deployments -n e2e-l2

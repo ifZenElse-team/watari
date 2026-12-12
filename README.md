@@ -106,6 +106,8 @@ The whole path from nothing to a working proxy. What it assumes:
    ```
 
    The same object with comments: [examples/minimal.yaml](examples/minimal.yaml).
+   One object is one exit point; more of them, in this namespace or others:
+   [Several exit points](#several-exit-points).
 
 4. **Register the cluster at the agent.** The operator has made a client key
    pair for the controller and a name for its slots on the server (the
@@ -113,8 +115,11 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-   # bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
-   #   (watari-3fa9c1: the end identifies your Kubernetes cluster, yours differs)
+   # (egress is the short name, fine for reading; commands that change or
+   #  delete use the full egresses.watari.ifzenelse.space: another API group
+   #  may have a kind Egress too)
+   # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
+   #   (watari-watari-3fa9c1: <namespace>-<name>-<id>; the end identifies your Kubernetes cluster, yours differs)
    ```
 
    Run it on the VPN server as root, with `<address>` replaced by the
@@ -122,8 +127,14 @@ The whole path from nothing to a working proxy. What it assumes:
    address of the nodes or of their NAT; the controller cannot know it):
 
    ```sh
-   bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+   bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
    ```
+
+   `-max-slots` is the most slots this object can hold at the server
+   (`copies.count` plus the eligible nodes: both sets exist while the mode
+   is switched; 2 here, one instance on one node). After raising
+   `copies.count` or adding nodes, run the new command from the status
+   again with `-update`.
 
    The agent then accepts that address for this key, and the common
    `allowed_sources` can stay empty. Until then the object says what is
@@ -134,7 +145,7 @@ The whole path from nothing to a working proxy. What it assumes:
 
    Instead of carrying the fingerprint to the server, the server
    administrator can issue a one-time join token (`bannin token create
-   -cluster watari-3fa9c1 -source 198.51.100.7/32`); it goes into a Secret
+   -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32`); it goes into a Secret
    that the object names in `spec.servers[].agent.joinTokenSecretRef`, and
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).
@@ -178,7 +189,7 @@ The whole path from nothing to a working proxy. What it assumes:
    a rollout that replaces one instance and then **waits for promotion**:
 
    ```sh
-   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<new version> --overwrite
+   kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<new version> --overwrite
    ```
 
    (the ready command is in `status.rollout.hint`; `spec.rollout.promote:
@@ -188,7 +199,7 @@ A read-only web page of the egress (verdict, instances, tunnels, rollout)
 is one Secret and two lines of `spec.ui` away: [Web UI](docs/operator.md#web-ui).
 
 To remove everything, delete the objects before the operator: `kubectl
-delete egress --all -A --wait`, then `helm uninstall watari -n watari-system`
+delete egresses.watari.ifzenelse.space --all -A --wait`, then `helm uninstall watari -n watari-system`
 ([Uninstall](docs/operator.md#uninstall)).
 
 The chart in a checkout (`charts/watari`) has the placeholder image
@@ -203,6 +214,38 @@ helm install watari charts/watari -n watari-system --create-namespace \
 
 Details: [docs/operator.md](docs/operator.md); the chart and its values:
 [charts/watari/README.md](charts/watari/README.md).
+
+## Several exit points
+
+One operator runs any number of `Egress` objects, in one namespace or in
+several. Each object is an exit point of its own: its own controller and
+instances, its own proxy Service `<object>` (`http://<object>.<namespace>.svc:8888`,
+SOCKS5 on port 1080), its own client key and its own registration at each
+agent, its own web UI. Two exits in the namespace `egress`, each through its
+own VPN server (the lines of `bannin egress` from that server, as in step 3):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # run it on vpn-nl
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # run it on vpn-de
+kubectl get egress -A
+```
+
+Applications choose the exit by its address: `http://nl.egress.svc:8888`
+or `http://de.egress.svc:8888`. Every object is registered separately: its
+peers cluster is `<namespace>-<name>-<id>` (`egress-nl-3fa9c1`,
+`egress-de-3fa9c1`). Several objects may use the same VPN server — each
+takes its own slots there and is its own client with its own limit. Two
+objects must not share a peers cluster at one agent (the newer one is not
+applied: `PeersClusterConflict`). The pods of one object:
+`-l app.kubernetes.io/instance=nl`; of all objects:
+`-l app.kubernetes.io/part-of=watari`. More:
+[Several exit points](docs/operator.md#several-exit-points).
 
 ## Documentation
 

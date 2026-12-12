@@ -110,10 +110,12 @@ type PeersStatus struct {
 	ClientSecretName string `json:"clientSecretName,omitempty"`
 	// Fingerprint of the controller's client key: register it with the agent (clients[].public_key_sha256).
 	ClientKeyFingerprint string `json:"clientKeyFingerprint,omitempty"`
-	// The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
+	// The command that registers this cluster at a bannin agent, with its slot limit (-max-slots: the most slots the object can hold at one agent, count plus eligible nodes): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.
 	RegisterCommand string `json:"registerCommand,omitempty"`
 	// Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.
 	Unregistered []string `json:"unregistered,omitempty"`
+	// Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
+	SlotsHeldAt []string `json:"slotsHeldAt,omitempty"`
 	// Agents reachable.
 	ServersReachable int32 `json:"serversReachable"`
 	// Agents in total.

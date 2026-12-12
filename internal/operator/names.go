@@ -21,6 +21,8 @@ import (
 var (
 	// LabelEgress carries the Egress name on every object created for it.
 	LabelEgress = apigroup.Key("egress")
+	// Resource is the full kubectl resource name of Egress.
+	Resource = apigroup.Resource
 	// AnnPromote is the rollout promotion on the Egress object (overrides
 	// spec.rollout.promote).
 	AnnPromote = controller.PromoteAnnotation
@@ -60,8 +62,9 @@ const (
 	ctlUIDir        = "/etc/watari-controller/ui"
 )
 
-// ControllerSAPrefix starts the name of every controller ServiceAccount.
-const ControllerSAPrefix = "watari-controller-"
+// ControllerSASuffix ends the name of every controller ServiceAccount:
+// "<object>-controller", like the controller's Deployment and Service.
+const ControllerSASuffix = "-controller"
 
 // names are the object names of one Egress.
 type names struct {
@@ -86,9 +89,11 @@ func (n names) uiSession() string          { return n.egress + "-controller-ui-s
 func (n names) peersClient() string        { return n.egress + "-peers-client" }
 
 // controllerSA is the controller's ServiceAccount and RoleBinding (one per
-// Egress, owned by it). The prefix keeps the name distinctive: the chart's
-// ValidatingAdmissionPolicy recognizes the controllers by it.
-func (n names) controllerSA() string     { return ControllerSAPrefix + n.egress }
+// Egress, owned by it): "<object>-controller", the name of the controller's
+// Deployment (other kinds, no clash). The chart's ValidatingAdmissionPolicy
+// recognizes a controller by this suffix together with the marker
+// permission of the controller role (see extras.yaml).
+func (n names) controllerSA() string     { return n.egress + ControllerSASuffix }
 func (n names) svcDNS(svc string) string { return svc + "." + n.ns + ".svc.cluster.local." }
 
 // commonLabels are the labels of all objects of this Egress.

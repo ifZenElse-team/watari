@@ -89,8 +89,8 @@ include: [clients.d/*.yaml]
 # values and its own limit (the limits together should fit into
 # peers.max_slots and into the free addresses). The files are written by
 #
-#   bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
-#   bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+#   bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12
+#   bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12
 #
 # (as root; bannin client list, bannin client remove) or by hand:
 #
@@ -98,7 +98,7 @@ include: [clients.d/*.yaml]
 #   clients:
 #     - name: east
 #       public_key_sha256: ["sha256:…"]
-#       clusters: [east-watari]
+#       clusters: [east-watari-watari]
 #       max_slots: 12
 #       allowed_sources: [198.51.100.7/32]   # optional: where this controller connects from (its key works only from there)
 

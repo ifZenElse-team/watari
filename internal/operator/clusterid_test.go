@@ -16,59 +16,54 @@ const (
 	testKubeID  = "3fa9c1"
 )
 
-// The default with the cluster identifier: no doubled name, the identifier
-// at the end, also after the shortening; with a cluster name the identifier
-// is not used.
+// The default with the cluster identifier: always "<namespace>-<name>", the
+// identifier at the end; with a cluster name the identifier is not used. A
+// value longer than the agent allows is not shortened: it is returned whole
+// and clusterTooLong rejects it.
 func TestDefaultPeersClusterWithID(t *testing.T) {
 	re := regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
 	for _, c := range []struct{ cn, id, ns, name, want string }{
-		{"", testKubeID, "watari", "watari", "watari-3fa9c1"},
+		{"", testKubeID, "watari", "watari", "watari-watari-3fa9c1"},
 		{"", testKubeID, "team-a", "watari", "team-a-watari-3fa9c1"},
 		{"", testKubeID, "team-a", "out.eu", "team-a-out-eu-3fa9c1"},
-		{"", "", "watari", "watari", "watari"},
+		{"", "", "watari", "watari", "watari-watari"},
 		{"", "", "team-a", "watari", "team-a-watari"},
-		{"prod", testKubeID, "watari", "watari", "prod-watari"},
+		{"prod", testKubeID, "watari", "watari", "prod-watari-watari"},
 		{"prod", "", "team-a", "watari", "prod-team-a-watari"},
-		// exactly at the limit: not shortened
+		// exactly at the limit
 		{"", testKubeID, "n", strings.Repeat("a", 31), "n-" + strings.Repeat("a", 31) + "-3fa9c1"},
-		{"", testKubeID, strings.Repeat("a", 33), strings.Repeat("a", 33), strings.Repeat("a", 33) + "-3fa9c1"},
-		{strings.Repeat("c", 20), "", strings.Repeat("a", 19), strings.Repeat("a", 19), strings.Repeat("c", 20) + "-" + strings.Repeat("a", 19)},
+		{"", testKubeID, strings.Repeat("a", 16), strings.Repeat("a", 16), strings.Repeat("a", 16) + "-" + strings.Repeat("a", 16) + "-3fa9c1"},
+		{strings.Repeat("c", 20), "", strings.Repeat("a", 9), strings.Repeat("a", 9), strings.Repeat("c", 20) + "-" + strings.Repeat("a", 9) + "-" + strings.Repeat("a", 9)},
 	} {
 		got := defaultPeersCluster(c.cn, c.id, c.ns, c.name)
 		if got != c.want || !re.MatchString(got) {
 			t.Errorf("%+v: %q", c, got)
 		}
+		if err := clusterTooLong(egressIn(c.ns, c.name, "uid", ""), got); err != nil {
+			t.Errorf("%+v: rejected: %v", c, err)
+		}
 	}
 	const ns = "a-very-long-namespace-name-for-the-team"
-	seen := map[string]bool{}
 	for _, c := range []struct{ cn, id, ns, name string }{
+		{"", testKubeID, "n", strings.Repeat("a", 32)}, // one over the limit
 		{"", testKubeID, ns, "egress-europe-primary"},
-		{"", testKubeID, ns, "egress-europe-secondary"},
-		{"", "0b77e4", ns, "egress-europe-primary"}, // another Kubernetes cluster
-		{"", testKubeID, ns, ns},                    // namespace == name, one over the limit
 		{"", "", ns, "egress-europe-primary"},
-		{"", "", strings.Repeat("x", 41), strings.Repeat("x", 41)},
 		{"east", testKubeID, ns, "egress-europe-primary"},
-		{strings.Repeat("c", 20), testKubeID, ns, "egress-europe-primary"},
+		{strings.Repeat("c", 20), testKubeID, strings.Repeat("a", 9), strings.Repeat("a", 10)},
 	} {
 		got := defaultPeersCluster(c.cn, c.id, c.ns, c.name)
-		if !re.MatchString(got) || len(got) < 38 {
-			t.Errorf("%+v: %q (%d)", c, got, len(got))
+		if len(got) <= maxCluster || !strings.Contains(got, c.ns+"-"+c.name) {
+			t.Errorf("%+v: shortened or reshaped: %q (%d)", c, got, len(got))
 		}
-		switch {
-		case c.cn != "":
-			if !strings.HasPrefix(got, c.cn+"-a-very") || strings.HasSuffix(got, "-"+c.id) {
-				t.Errorf("%+v: the cluster name must survive and the identifier must not be added: %q", c, got)
-			}
-		case c.id != "":
-			if !strings.HasSuffix(got, "-"+c.id) || !strings.HasPrefix(got, "a-very-long-namespace") {
-				t.Errorf("%+v: the identifier and a readable start must survive: %q", c, got)
-			}
+		eg := egressIn(c.ns, c.name, "uid", "")
+		err := clusterTooLong(eg, got)
+		if err == nil || !strings.Contains(err.Error(), "spec.peers.cluster") || !strings.Contains(err.Error(), got) {
+			t.Errorf("%+v: %v", c, err)
 		}
-		if seen[got] {
-			t.Errorf("%+v: the same default as another case: %q", c, got)
+		eg.Spec.Peers.Cluster = "explicit"
+		if err := clusterTooLong(eg, got); err != nil {
+			t.Errorf("%+v: an explicit spec.peers.cluster must not be judged by the default: %v", c, err)
 		}
-		seen[got] = true
 	}
 }
 
@@ -120,7 +115,7 @@ func TestNewObjectGetsClusterID(t *testing.T) {
 	c := egressIn("team-c", "watari", "uid-c", "2026-12-10T10:00:02Z")
 	c.Spec.Peers.Cluster = "explicit"
 	reconcileAll(t, op, api, a, b, c)
-	wantCluster(t, api, "watari", "watari", "watari-3fa9c1")
+	wantCluster(t, api, "watari", "watari", "watari-watari-3fa9c1")
 	wantCluster(t, api, "team-b", "watari", "team-b-watari-3fa9c1")
 	wantCluster(t, api, "team-c", "watari", "explicit")
 
@@ -129,14 +124,14 @@ func TestNewObjectGetsClusterID(t *testing.T) {
 	d := egressIn("team-d", "watari", "uid-d", "2026-12-10T10:00:03Z")
 	reconcileAll(t, op, api, d, api.egress(t, "watari", "watari"))
 	wantCluster(t, api, "team-d", "watari", "team-d-watari-3fa9c1")
-	wantCluster(t, api, "watari", "watari", "watari-3fa9c1")
+	wantCluster(t, api, "watari", "watari", "watari-watari-3fa9c1")
 
 	// another Kubernetes cluster, the same names
 	api2, eng2 := newFakeAPI(t), newFakeEngine(t)
 	api2.setKubeSystem("0b77e4aa-0000-4000-8000-000000000000")
 	eng2.set(engineOK)
 	reconcileAll(t, newTestOperator(t, api2, eng2), api2, egressIn("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"))
-	wantCluster(t, api2, "watari", "watari", "watari-0b77e4")
+	wantCluster(t, api2, "watari", "watari", "watari-watari-0b77e4")
 
 	// with a cluster name the namespace is not read at all
 	api3, eng3 := newFakeAPI(t), newFakeEngine(t)
@@ -145,7 +140,7 @@ func TestNewObjectGetsClusterID(t *testing.T) {
 	named := newTestOperator(t, api3, eng3)
 	named.opt.ClusterName = "prod"
 	reconcileAll(t, named, api3, egressIn("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"))
-	wantCluster(t, api3, "watari", "watari", "prod-watari")
+	wantCluster(t, api3, "watari", "watari", "prod-watari-watari")
 }
 
 // An explicit spec.peers.cluster wins over a held default; removed again, the
@@ -157,10 +152,10 @@ func TestHeldDefaultYieldsToSpecAndClusterName(t *testing.T) {
 	eng.set(engineOK)
 	op := newTestOperator(t, api, eng)
 	// held without the identifier (given while the operator could not read it)
-	a := holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari")
+	a := holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari-watari")
 	b := holding("team-b", "egress", "uid-b", "2026-12-10T10:00:01Z", "team-b-egress")
 	reconcileAll(t, op, api, a, b)
-	wantCluster(t, api, "watari", "watari", "watari")
+	wantCluster(t, api, "watari", "watari", "watari-watari")
 	wantCluster(t, api, "team-b", "egress", "team-b-egress")
 
 	a = api.egress(t, "watari", "watari")
@@ -170,12 +165,12 @@ func TestHeldDefaultYieldsToSpecAndClusterName(t *testing.T) {
 	a = api.egress(t, "watari", "watari")
 	a.Spec.Peers.Cluster = ""
 	reconcileAll(t, op, api, a)
-	wantCluster(t, api, "watari", "watari", "watari-3fa9c1")
+	wantCluster(t, api, "watari", "watari", "watari-watari-3fa9c1")
 
 	named := newTestOperator(t, api, eng)
 	named.opt.ClusterName = "prod"
 	reconcileAll(t, named, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "egress"))
-	wantCluster(t, api, "watari", "watari", "prod-watari")
+	wantCluster(t, api, "watari", "watari", "prod-watari-watari")
 	wantCluster(t, api, "team-b", "egress", "prod-team-b-egress")
 }
 
@@ -195,7 +190,7 @@ func TestClusterIDForbidden(t *testing.T) {
 	b := egressIn("team-b", "watari", "uid-b", "2026-12-10T10:00:01Z")
 	reconcileAll(t, op, api, a, b)
 	reconcileAll(t, op, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "watari"))
-	wantCluster(t, api, "watari", "watari", "watari")
+	wantCluster(t, api, "watari", "watari", "watari-watari")
 	wantCluster(t, api, "team-b", "watari", "team-b-watari")
 	if n := strings.Count(logs.String(), "no cluster identifier"); n != 1 {
 		t.Fatalf("the log line about the missing identifier: %d times\n%s", n, logs.String())
@@ -208,7 +203,7 @@ func TestClusterIDForbidden(t *testing.T) {
 	allowed := newTestOperator(t, api, eng)
 	c := egressIn("team-c", "watari", "uid-c", "2026-12-10T10:00:02Z")
 	reconcileAll(t, allowed, api, api.egress(t, "watari", "watari"), api.egress(t, "team-b", "watari"), c)
-	wantCluster(t, api, "watari", "watari", "watari")
+	wantCluster(t, api, "watari", "watari", "watari-watari")
 	wantCluster(t, api, "team-b", "watari", "team-b-watari")
 	wantCluster(t, api, "team-c", "watari", "team-c-watari-3fa9c1")
 }
@@ -236,13 +231,13 @@ func TestClusterIDRetried(t *testing.T) {
 		}
 		delete(api.fail, "GET "+kubeSystemPath)
 		reconcileAll(t, op, api, a)
-		wantCluster(t, api, "watari", "watari", "watari-3fa9c1")
+		wantCluster(t, api, "watari", "watari", "watari-watari-3fa9c1")
 	}
 }
 
 // Coinciding defaults are still caught by the conflict check: "a"/"b-c" and
-// "a-b"/"c", "x"/"y" and "x-y"/"x-y" (a namespace named as the object gives
-// the name alone), and a new object against one that holds the cluster.
+// "a-b"/"c", "x"/"y-z" and "x-y"/"z", and a
+// new object against one that holds the cluster.
 func TestDefaultCoincidencesConflict(t *testing.T) {
 	conflict := func(t *testing.T, api *fakeAPI, ns, name, other, cluster string) {
 		t.Helper()
@@ -266,33 +261,33 @@ func TestDefaultCoincidencesConflict(t *testing.T) {
 		op := newTestOperator(t, api, eng)
 		reconcileAll(t, op, api,
 			egressIn("a", "b-c", "uid-1", "2026-12-10T10:00:00Z"), egressIn("a-b", "c", "uid-2", "2026-12-10T10:00:01Z"),
-			egressIn("x", "y", "uid-3", "2026-12-10T10:00:02Z"), egressIn("x-y", "x-y", "uid-4", "2026-12-10T10:00:03Z"))
+			egressIn("x", "y-z", "uid-3", "2026-12-10T10:00:02Z"), egressIn("x-y", "z", "uid-4", "2026-12-10T10:00:03Z"))
 		wantCluster(t, api, "a", "b-c", "a-b-c"+suffix)
 		conflict(t, api, "a-b", "c", "a/b-c", "a-b-c"+suffix)
-		wantCluster(t, api, "x", "y", "x-y"+suffix)
-		conflict(t, api, "x-y", "x-y", "x/y", "x-y"+suffix)
+		wantCluster(t, api, "x", "y-z", "x-y-z"+suffix)
+		conflict(t, api, "x-y", "z", "x/y-z", "x-y-z"+suffix)
 
-		// An object that holds "watari-watari": another one asking for that
+		// An object that holds "team-f-out": another one asking for that
 		// value (explicitly, or by its own default when there is no
 		// identifier) does not get it, whatever its age.
-		h := holding("watari", "watari", "uid-5", "2026-12-10T10:00:04Z", "watari-watari")
-		h.Spec.Peers.Cluster = "watari-watari"
+		h := holding("watari", "watari", "uid-5", "2026-12-10T10:00:04Z", "team-f-out")
+		h.Spec.Peers.Cluster = "team-f-out"
 		reconcileAll(t, op, api, h)
-		wantCluster(t, api, "watari", "watari", "watari-watari")
+		wantCluster(t, api, "watari", "watari", "team-f-out")
 		e := egressIn("team-e", "out", "uid-6", "2026-12-01T00:00:00Z")
-		e.Spec.Peers.Cluster = "watari-watari"
-		f := egressIn("watari-watari", "watari-watari", "uid-7", "2026-12-01T00:00:01Z")
+		e.Spec.Peers.Cluster = "team-f-out"
+		f := egressIn("team-f", "out", "uid-7", "2026-12-01T00:00:01Z")
 		reconcileAll(t, op, api, e, f)
-		conflict(t, api, "team-e", "out", "watari/watari", "watari-watari")
+		conflict(t, api, "team-e", "out", "watari/watari", "team-f-out")
 		if uid == "" {
 			// (the message names the first object in its way, here team-e/out)
-			conflict(t, api, "watari-watari", "watari-watari", "", "watari-watari")
+			conflict(t, api, "team-f", "out", "", "team-f-out")
 		} else {
-			wantCluster(t, api, "watari-watari", "watari-watari", "watari-watari"+suffix)
+			wantCluster(t, api, "team-f", "out", "team-f-out"+suffix)
 		}
 		// the holder is not disturbed by them
 		reconcileAll(t, op, api, api.egress(t, "watari", "watari"))
-		wantCluster(t, api, "watari", "watari", "watari-watari")
+		wantCluster(t, api, "watari", "watari", "team-f-out")
 	}
 }
 
@@ -303,8 +298,8 @@ func TestFinalizeReleasesHeldCluster(t *testing.T) {
 	api, eng := newFakeAPI(t), newFakeEngine(t)
 	api.setKubeSystem(testKubeUID)
 	eng.set(engineOK)
-	reconcileAll(t, newTestOperator(t, api, eng), api, holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari"))
-	wantCluster(t, api, "watari", "watari", "watari")
+	reconcileAll(t, newTestOperator(t, api, eng), api, holding("watari", "watari", "uid-a", "2026-12-10T10:00:00Z", "watari-watari"))
+	wantCluster(t, api, "watari", "watari", "watari-watari")
 	del := api.egress(t, "watari", "watari")
 	ts := "2026-12-10T11:59:00Z"
 	del.Metadata.DeletionTimestamp = &ts
@@ -316,7 +311,7 @@ func TestFinalizeReleasesHeldCluster(t *testing.T) {
 		if _, err := op.reconcile(t.Context(), "watari", "watari"); err != nil {
 			t.Fatal(err)
 		}
-		if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: watari\n") {
+		if cm := appliedControllerConfig(t, api, "watari", "watari"); !strings.Contains(cm, "decommission: true") || !strings.Contains(cm, "cluster: watari-watari\n") {
 			t.Fatalf("cluster name %q: deletion must release the held cluster:\n%s", name, cm)
 		}
 	}
@@ -331,24 +326,25 @@ func TestHeldDefaultWithIDKeptWithoutIdentifier(t *testing.T) {
 	api.setKubeSystem(testKubeUID)
 	eng.set(engineOK)
 	op := newTestOperator(t, api, eng)
-	long := "a-very-long-namespace-name-for-the-team"
+	long := "team-payments-prod"
 	reconcileAll(t, op, api, egressIn("watari", "watari", "uid-a", "2026-12-10T10:00:00Z"),
-		egressIn(long, "egress-europe-primary", "uid-b", "2026-12-10T10:00:01Z"))
-	wantCluster(t, api, "watari", "watari", "watari-"+testKubeID)
-	longHeld := api.egress(t, long, "egress-europe-primary").Status.Peers.Cluster
-	if !strings.HasSuffix(longHeld, "-"+testKubeID) {
+		egressIn(long, "egress-europe", "uid-b", "2026-12-10T10:00:01Z"))
+	wantCluster(t, api, "watari", "watari", "watari-watari-"+testKubeID)
+	longHeld := api.egress(t, long, "egress-europe").Status.Peers.Cluster
+	if longHeld != long+"-egress-europe-"+testKubeID {
 		t.Fatalf("long default: %q", longHeld)
 	}
 
 	api.forbid["GET "+kubeSystemPath] = true
 	denied := newTestOperator(t, api, eng)
-	reconcileAll(t, denied, api, api.egress(t, "watari", "watari"), api.egress(t, long, "egress-europe-primary"))
-	wantCluster(t, api, "watari", "watari", "watari-"+testKubeID)
-	wantCluster(t, api, long, "egress-europe-primary", longHeld)
+	reconcileAll(t, denied, api, api.egress(t, "watari", "watari"), api.egress(t, long, "egress-europe"))
+	wantCluster(t, api, "watari", "watari", "watari-watari-"+testKubeID)
+	wantCluster(t, api, long, "egress-europe", longHeld)
 
 	for held, want := range map[string]bool{
-		"watari-3fa9c1": true, "watari-000000": true,
-		"watari-3fa9c": false, "watari-3fa9cz": false, "other-3fa9c1": false, "watari3fa9c1": false, "3fa9c1": false,
+		"watari-watari-3fa9c1": true, "watari-watari-000000": true,
+		"watari-watari-3fa9c": false, "watari-watari-3fa9cz": false, "watari-3fa9c1": false, "other-watari-3fa9c1": false,
+		"watari-watari3fa9c1": false, "3fa9c1": false,
 	} {
 		if got := heldDefaultWithID(held, "watari", "watari"); got != want {
 			t.Errorf("heldDefaultWithID(%q) = %v, want %v", held, got, want)
@@ -394,5 +390,45 @@ func TestClusterIDForbiddenRetried(t *testing.T) {
 	now = now.Add(kubeIDRetry)
 	if id := resolve(); id != testKubeID {
 		t.Fatalf("identifier after the permission was given: %q, want %q", id, testKubeID)
+	}
+}
+
+// A default peers cluster longer than the agent allows is not shortened: the
+// object is not applied (InvalidSpec naming spec.peers.cluster and the
+// value), and an explicit spec.peers.cluster makes it work. Deleted while it
+// was never applied, it goes at once: there is nothing to release.
+func TestDefaultPeersClusterTooLong(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setKubeSystem(testKubeUID)
+	eng.set(engineOK)
+	op := newTestOperator(t, api, eng)
+	const ns, name = "team-payments-production", "egress-europe"
+	reconcileAll(t, op, api, egressIn(ns, name, "uid-a", "2026-12-10T10:00:00Z"))
+	got := api.egress(t, ns, name)
+	c := condition(got.Status, v1.CondReconciled)
+	want := ns + "-" + name + "-" + testKubeID
+	if c == nil || c.Status != "False" || c.Reason != ReasonInvalidSpec || !strings.Contains(c.Message, "spec.peers.cluster") || !strings.Contains(c.Message, want) {
+		t.Fatalf("Reconciled: %+v", c)
+	}
+	if api.get(nsPath(ns, "", "configmaps", cmName(name+"-controller-config"))) != nil || (got.Status.Peers != nil && got.Status.Peers.Cluster != "") {
+		t.Fatalf("applied with a cluster the agent refuses: %+v", got.Status.Peers)
+	}
+
+	got.Spec.Peers.Cluster = "payments-eu"
+	reconcileAll(t, op, api, got)
+	wantCluster(t, api, ns, name, "payments-eu")
+
+	// never applied, then deleted: no wait for a controller that never ran
+	other := egressIn(ns, "egress-america", "uid-b", "2026-12-10T10:00:01Z")
+	reconcileAll(t, op, api, other)
+	del := api.egress(t, ns, "egress-america")
+	ts := op.now().Format(time.RFC3339)
+	del.Metadata.DeletionTimestamp = &ts
+	api.setEgress(t, del)
+	if after, err := op.reconcile(t.Context(), ns, "egress-america"); err != nil || after != 0 {
+		t.Fatalf("deletion waits: %v %v", after, err)
+	}
+	if fin := api.egress(t, ns, "egress-america").Metadata.Finalizers; len(fin) != 0 {
+		t.Fatalf("finalizer kept: %v", fin)
 	}
 }

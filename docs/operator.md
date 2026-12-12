@@ -73,12 +73,12 @@ Object names for an `Egress` named `X`:
 | Instance / controller NetworkPolicy | `X-clients` / `X-controller` | operator (by default) |
 | Secret with the peers client key pair | `X-peers-client` | created by the operator unless `peers.clientSecretName` is set; if it is deleted, created again within a minute (a new key pair, event `ClientKeyGenerated`) |
 | Secret with the web UI session key | `X-controller-ui-session` | created by the operator unless `ui.sessionSecretRef` is set; if it is deleted, created again within a minute |
-| Controller ServiceAccount and its RoleBinding to the controller role | `watari-controller-X` | created once by the operator (never changed) |
+| Controller ServiceAccount and its RoleBinding to the controller role | `X-controller` | created once by the operator (never changed) |
 
 All of them are in the namespace of the Egress and have `ownerReferences`
 pointing to it: delete the object and Kubernetes removes everything. The
 only cluster-wide trace of an object is its controller's entry in the
-node-reader ClusterRoleBinding of the chart (a subject `<namespace>/watari-controller-X`);
+node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
 the operator adds it with the object and removes it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
 name is at most 40 characters (a CRD rule).
@@ -146,12 +146,14 @@ kubectl -n watari apply -f egress.yaml
 # 4. Register the cluster at the agent: the status has the ready command with the
 #    controller's client fingerprint (the operator created the key pair) and the slot
 #    cluster (spec.peers.cluster; by default the operator makes it up)
+#    (`egress` is the short name, fine for reading; commands that change or delete
+#    use the full egresses.watari.ifzenelse.space, see "Operations")
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
-# bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source <address>
+# bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source <address>
 #    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
 #    run it on the VPN server (as root) with <address> replaced by the address the
 #    cluster connects from (the controller cannot know it), for example:
-#      bannin client add -name watari-3fa9c1 -key sha256:… -cluster watari-3fa9c1 -source 198.51.100.7/32
+#      bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 #    until then the object says NotRegisteredAtAgent or AgentSourceNotAdmitted, with this command
 
 # 5. Done when the verdict is ok (a minute or two after step 4, 50–100 s in test
@@ -171,7 +173,7 @@ kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
 
 # 7. After any upgrade of the chart the instances wait for promotion (Operations, "Instance rollout"):
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<new version> --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<new version> --overwrite
 ```
 
 The full state is available from the controller (`docs/reference.md`, "The
@@ -188,12 +190,12 @@ join token"):
 ```sh
 # on the VPN server (as root): the cluster from status.peers.cluster (step 4: yours ends differently),
 # the address the cluster connects from
-bannin token create -cluster watari-3fa9c1 -source 198.51.100.7/32
+bannin token create -cluster watari-watari-3fa9c1 -max-slots 2 -source 198.51.100.7/32
 # bnj_5d0c2a9e41b7f3a8.Qm9…          (shown once)
 
 # in the cluster: the token as a Secret, and a reference to it in the object
 kubectl -n watari create secret generic vpn-1-join --from-literal=token='bnj_5d0c2a9e41b7f3a8.Qm9…'
-kubectl -n watari patch egress watari --type=json -p \
+kubectl -n watari patch egresses.watari.ifzenelse.space watari --type=json -p \
   '[{"op":"add","path":"/spec/servers/0/agent/joinTokenSecretRef","value":{"name":"vpn-1-join"}}]'
 
 kubectl -n watari get events --field-selector reason=AgentJoined
@@ -273,7 +275,7 @@ API server (CRD schema) and by the operator, identically.
 | `tunnels.dnsFromServer` | `false` | `true` with `tunnels.dns` empty: managed tunnels use the DNS servers the bannin agent reports (`server.dns` of the agent). Only with the NetworkPolicy of the object in force: whoever reaches the instances' service port can then replace the DNS ([threat model](#threat-model-what-a-stolen-token-allows)) |
 | `tunnels.mtu`, `endpointResolveInterval` | `0` (from server parameters, or 1280), `5m` | |
 | `tunnels.keysSecretName` | | Secret with key files; required if any `keySource: file` |
-| `peers.cluster` | `<name>-<id>`, e.g. `watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: the object name — `<namespace>-<name>` when the namespace is not named as the object — and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<name>` instead; a running object keeps the default it holds when the permission to read the identifier changes ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
+| `peers.cluster` | `<namespace>-<name>-<id>`, e.g. `watari-watari-3fa9c1` | the cluster part of slot names at the agent (`[a-z0-9-]{1,40}`). The default is made by the operator: `<namespace>-<name>` of the object and a 6-character identifier of this Kubernetes cluster; with the operator option `clusterName` it is `<clusterName>-<namespace>-<name>` instead; a default longer than 40 characters is not shortened: the object is not applied (`InvalidSpec`) until `spec.peers.cluster` is set; a running object keeps the default it holds when the permission to read the identifier changes ([The peers cluster](#multiple-objects), [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). The value in use is `status.peers.cluster`. Egress objects using the same agent need different values ([Multiple objects](#multiple-objects)). `spec.peers` itself may be omitted: every field has a default |
 | `peers.clientSecretName` | — | `kubernetes.io/tls` Secret with the controller's client key pair; empty — the operator creates a self-signed one (`X-peers-client`) |
 | `peers.caSecretRef` | — | CA used to verify agents (instead of or together with `pins`) |
 | `peers.interval`, `renewInterval`, `orphanAfter`, `activeHandshake`, `pendingGrace`, `requestTimeout`, `label` | `30s`, `1h`, `30m`, `3m`, `2m`, `15s`, — | `interval` is also the first step of the retry backoff after an agent error; its limit (`retry_max` of the controller, 5 min) has no field here — see [Retries after an agent failure](reference.md#retries-after-an-agent-failure) |
@@ -357,12 +359,104 @@ still tell every step;
 `reason` is the same machine code. The ready commands in `status.rollout.hint`
 and in the events carry the object's namespace (`kubectl -n <ns> …`).
 
+### Several exit points
+
+One operator manages any number of `Egress` objects, in one namespace or in
+several (within its [watch mode](#layout-and-watch-modes)). Each object is an
+exit point of its own and gets, next to itself:
+
+| | Of the object `nl` in namespace `egress` |
+|---|---|
+| instances (StatefulSet or DaemonSet) and their PDB, NetworkPolicy | `nl`, `nl-node`, `nl-clients` |
+| proxy Service | `nl`: `http://nl.egress.svc:8888` (HTTP CONNECT), `socks5://nl.egress.svc:1080` |
+| controller (Deployment, Service, ServiceAccount, RoleBinding) | `nl-controller` |
+| client key for the bannin agents | Secret `nl-peers-client`, `status.peers.clientKeyFingerprint` |
+| peers cluster (slot names at the agents) | `egress-nl-<id>`, `status.peers.cluster` |
+| web UI (with `spec.ui.enabled`) | Service `nl-controller-ui` |
+
+Nothing is shared between objects but the operator: a fault, a rollout or a
+change of the number of instances of one exit does not touch another.
+Applications choose the exit by the proxy address. Two exits in the
+namespace `egress`, each through its own VPN server (`bannin egress` on each
+server prints its entry of `spec.servers`):
+
+```sh
+kubectl create namespace egress
+for x in nl de; do
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
+done
+kubectl -n egress apply -f nl.yaml -f de.yaml
+```
+
+**Registration is per object.** Each object has its own client key and its
+own peers cluster, so each is registered at each of its agents by its own
+command — `status.peers.registerCommand` of that object (or by its own join
+token in `servers[].agent.joinTokenSecretRef`):
+
+```sh
+kubectl -n egress get egress nl -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # on vpn-nl, as root
+kubectl -n egress get egress de -o jsonpath='{.status.peers.registerCommand}{"\n"}'   # on vpn-de, as root
+```
+
+Several objects may use the same VPN server (both list it in
+`spec.servers`, for example as a second server for failover): each is a
+client of that agent of its own and takes its own slots there — as many as
+it has instances (`clients[].max_slots` limits each client separately,
+`peers.max_slots` all of them together; see the slot table in [Several
+Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)).
+The default peers clusters (`egress-nl-3fa9c1`, `egress-de-3fa9c1`) differ
+by themselves. Two objects must not share a peers cluster at one agent —
+each controller would delete the other's slots — so the operator does not
+apply the newer of two such objects (`Reconciled=False`, reason
+`PeersClusterConflict`, see [Multiple objects](#multiple-objects)).
+
+**Seeing them.** `kubectl get egress -A` lists every exit with its verdict.
+The pods of one object (instances and controller):
+`kubectl -n egress get pods -l app.kubernetes.io/instance=nl`; its
+instances only: add `app.kubernetes.io/name=watari`; the pods of all
+objects: `kubectl get pods -A -l app.kubernetes.io/part-of=watari`.
+Notifications name the object (`notifications.telegram.prefix` defaults to
+the object name).
+
+**Clients in other namespaces.** The NetworkPolicy of each object admits
+the pods of the object's own namespace; list other namespaces in
+`spec.proxy.networkPolicy.from` of each object that should serve them.
+
+**Web UI of several objects from outside.** The chart values `uiIngress`
+and `uiHTTPRoute` publish the web UI of one object each (`egressName`,
+`egressNamespace`), and a second release of the chart would install a
+second operator. For the other objects create the Ingress (or HTTPRoute) by
+hand, one per object, pointing at its Service `<object>-controller-ui`
+port `ui`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: de-controller-ui
+  namespace: egress
+spec:
+  tls: [{secretName: de-ui-tls, hosts: [de.watari.example.com]}]
+  rules:
+    - host: de.watari.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: de-controller-ui, port: {name: ui}}}
+```
+
+The same rules as for `uiIngress` apply: TLS at the Ingress, and
+`spec.ui.trustedProxies` (or `spec.ui.secureCookies: always`) in that
+object ([Web UI](#web-ui)).
+
 ### Multiple objects
 
 Objects are independent (their own instances, controller, ServiceAccount,
 names), in one namespace or in different ones; two objects with the same
 name in different namespaces do not clash (the only cluster-wide entry is
-the subject `<namespace>/watari-controller-<name>` in the node-reader
+the subject `<namespace>/<name>-controller` in the node-reader
 binding). Restrictions: names of derived objects must not clash with
 someone else's or with objects that belong to nothing, such as a
 file-based installation (then `OwnedByOther`, nothing is touched).
@@ -403,13 +497,13 @@ is always taken as is):
 
 | | Default | Example: object `watari` in namespace `watari` / in `team-a` |
 |---|---|---|
-| no `clusterName` (the chart default) | `<base>-<id>` | `watari-3fa9c1` / `team-a-watari-3fa9c1` |
-| operator option `clusterName: east` | `<clusterName>-<base>` | `east-watari` / `east-team-a-watari` |
-| no `clusterName`, and the operator may not read the identifier | `<base>` | `watari` / `team-a-watari` |
+| no `clusterName` (the chart default) | `<base>-<id>` | `watari-watari-3fa9c1` / `team-a-watari-3fa9c1` |
+| operator option `clusterName: east` | `<clusterName>-<base>` | `east-watari-watari` / `east-team-a-watari` |
+| no `clusterName`, and the operator may not read the identifier | `<base>` | `watari-watari` / `team-a-watari` |
 
-- `<base>` is the object name when its namespace has the same name
-  (`watari` in `watari` gives `watari`, not `watari-watari`), otherwise
-  `<namespace>-<name>`; lowercase, dots of the name become dashes;
+- `<base>` is always `<namespace>-<name>` (also when the namespace has the
+  object's name: `watari` in `watari` gives `watari-watari`), so the value
+  tells which object a slot belongs to;
 - `<id>` is a short identifier of the Kubernetes cluster: the first 6 hex
   characters of the UID of its `kube-system` namespace. It never changes
   for the life of the cluster and differs between clusters, so two
@@ -427,9 +521,13 @@ is always taken as is):
   alone, the operator log says so once ("no cluster identifier"), and
   separating Kubernetes clusters is up to `clusterName` or
   `spec.peers.cluster`;
-- a value longer than 40 characters is shortened in the `<base>` part, which
-  gets a hash at its end; `clusterName` and `<id>` always survive
-  (`a-very-long-namespace-na-1b2c3d-3fa9c1`).
+- the agent allows at most 40 characters. A longer default is not
+  shortened (a cut name could coincide with another object's and would no
+  longer say whose it is): the object is not applied, `Reconciled=False`
+  with the reason `InvalidSpec` and a message that names the value and asks
+  for `spec.peers.cluster`. With the identifier `<namespace>` and `<name>`
+  together may have 32 characters (`team-payments-prod` + `egress-europe`
+  fits); with `clusterName` 39 minus its length.
 
 **A running object keeps its value.** A default given without the
 identifier stays when the permission to read it appears later, and a
@@ -450,7 +548,7 @@ about the other, so the separation is set up by hand, in three places.
 the other Kubernetes cluster, so the values themselves must differ:
 
 - with nothing set they already do: the default ends with the identifier of
-  the Kubernetes cluster (`watari-3fa9c1` here, `watari-0b77e4` there; [The
+  the Kubernetes cluster (`watari-watari-3fa9c1` here, `watari-watari-0b77e4` there; [The
   peers cluster](#multiple-objects)). Not so in two cases: an operator that
   may not read the identifier (`watch.mode: own` or `list` with
   `controllerNodeAccess: false`), and explicit `spec.peers.cluster` values
@@ -458,11 +556,11 @@ the other Kubernetes cluster, so the values themselves must differ:
 - for readable values give every operator the name of its Kubernetes
   cluster: chart value `clusterName` (flag `-cluster-name`, variable
   `WATARI_CLUSTER_NAME`; `[a-z0-9-]{1,20}`, the operator does not start with
-  another value). The default becomes `<clusterName>-<name>` —
-  `east-watari` and `west-watari` (`<clusterName>-<namespace>-<name>` when
-  the namespace is not named as the object) — lowercase, dots to dashes, a
-  value longer than 40 characters is shortened with a hash, the cluster name
-  is always kept. The names are yours to keep different;
+  another value). The default becomes `<clusterName>-<namespace>-<name>` —
+  `east-watari-watari` and `west-watari-watari` for the object `watari` in
+  namespace `watari`; a value longer than 40 characters is not shortened
+  (the object asks for `spec.peers.cluster`, see above). The names are yours
+  to keep different;
 - or set `spec.peers.cluster` in every object. An explicit value is taken as
   is: neither `clusterName` nor the identifier is added to it.
 
@@ -475,8 +573,9 @@ own entry in `clients` with its own `clusters` — `bannin client add` writes
 it as a file of its own, one per cluster. The agent does not accept a
 config where one cluster value is listed under two clients — two controllers
 of one cluster would delete each other's slots — so a coincidence of names
-that slipped through step 1 (also `east` + `eu-watari` against `east-eu` +
-`watari`) shows up as a config error at the agent, not as lost tunnels.
+that slipped through step 1 (also `east` + `eu-a`/`b` against `east-eu` +
+`a`/`b`: both `east-eu-a-b`) shows up as a config error at the agent, not as
+lost tunnels.
 
 **3. A slot limit per client.** `peers.max_slots` of the agent (32) is one
 limit for everyone: without anything else one cluster can take every slot
@@ -491,7 +590,14 @@ object of that Kubernetes cluster that uses the server:
 | switching the mode | both sets exist for a while: `count` + nodes (`docs/reference.md`, "Slots on VPN servers") |
 
 So a safe limit is the largest number of instances plus the other set of a
-mode switch; the sum of the limits should fit into `peers.max_slots` and
+mode switch. That is what the command in `status.peers.registerCommand`
+carries as `-max-slots`: `copies.count` plus the nodes eligible now (count
+alone while the controller cannot read the nodes), at most 250 — so a
+client registered by it has its own limit and the agent does not warn
+about an unlimited one. It is computed per object; several objects of one
+Kubernetes cluster at one server are several clients, each with its own
+limit. Raise it (the new command from the status, with `-update`) after
+raising `copies.count` or adding nodes. The sum of the limits should fit into `peers.max_slots` and
 into the free addresses of the server's subnet (every slot takes one
 address, next to people's entries). A refused slot does not interrupt
 anything: the new instance does not become healthy, the others keep working,
@@ -503,8 +609,8 @@ whole config first and applies the new file by itself within 10 s:
 
 ```sh
 # in cluster east: kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'
-bannin client add -name east -key sha256:… -cluster east-watari -max-slots 12
-bannin client add -name west -key sha256:… -cluster west-watari -max-slots 12
+bannin client add -name east -key sha256:… -cluster east-watari-watari -max-slots 12
+bannin client add -name west -key sha256:… -cluster west-watari-watari -max-slots 12
 bannin client list
 ```
 
@@ -513,8 +619,8 @@ cluster gets its own token with its own cluster, limit and source address
 and puts it into the Secret of `servers[].agent.joinTokenSecretRef`:
 
 ```sh
-bannin token create -name east -cluster east-watari -max-slots 12 -source 198.51.100.7/32
-bannin token create -name west -cluster west-watari -max-slots 12 -source 203.0.113.9/32
+bannin token create -name east -cluster east-watari-watari -max-slots 12 -source 198.51.100.7/32
+bannin token create -name west -cluster west-watari-watari -max-slots 12 -source 203.0.113.9/32
 bannin token list
 ```
 
@@ -532,17 +638,17 @@ peers:
 clients:
   - name: east
     public_key_sha256: ["sha256:…"]      # status.peers.clientKeyFingerprint in cluster east
-    clusters: [east-watari]       # status.peers.cluster in cluster east
+    clusters: [east-watari-watari]       # status.peers.cluster in cluster east
     max_slots: 12
   - name: west
     public_key_sha256: ["sha256:…"]
-    clusters: [west-watari]
+    clusters: [west-watari-watari]
     max_slots: 12
 ```
 
 **Setting `clusterName` on a running installation** changes the wanted
 peers cluster of every object without `spec.peers.cluster`
-(`watari-3fa9c1` becomes `east-watari`) — for the
+(`watari-watari-3fa9c1` becomes `east-watari-watari`) — for the
 operator this is the same as editing `spec.peers.cluster` of each of them
 (the same conflict check, the controller gets the new cluster in its config
 and is rolled, `status.peers.cluster` follows; an object deleted in the
@@ -550,10 +656,10 @@ meantime still releases the cluster it holds). Objects with an explicit
 `spec.peers.cluster` are not affected. Order:
 
 1. at every agent add the new value next to the old one in the `clusters`
-   of the same client (`clusters: [watari-3fa9c1, east-watari]`, where
+   of the same client (`clusters: [watari-watari-3fa9c1, east-watari-watari]`, where
    the first is the current `status.peers.cluster`; for
    a client registered with the command: `bannin client add -update -name
-   east -key sha256:… -cluster watari-3fa9c1 -cluster east-watari`) —
+   east -key sha256:… -cluster watari-watari-3fa9c1 -cluster east-watari-watari`) —
    before the change, otherwise the controller gets `forbidden_cluster`;
 2. set `clusterName` (`helm upgrade`); check `status.peers.cluster`;
 3. the slots are created anew under the new names, and the old ones have to
@@ -562,7 +668,7 @@ meantime still releases the cluster it holds). Objects with an explicit
    renews the old slots any more, so the agent deletes them when the lease
    runs out (24 h) and the controller then registers the new ones. To do it
    at a chosen time, on the VPN server:
-   `bannin delete -cluster watari-3fa9c1 -yes` — the controller registers
+   `bannin delete -cluster watari-watari-3fa9c1 -yes` — the controller registers
    the new slots at its next attempt. Either way the tunnels to that server
    are re-created: do it server by server;
 4. remove the old value from `clusters`.
@@ -690,7 +796,7 @@ validates the values: a mistyped key is an error.
 | `rbac.aggregate` | `true` | ClusterRoles `<base>-egress-edit` and `<base>-egress-view`, rendered with the CRD ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `controllerNodeAccess` | `true` | the controllers read nodes (daemonset mode and capacity): a node-reader ClusterRole and a ClusterRoleBinding whose subjects the operator maintains |
 | `allowUnsafeSecurityContext` | `false` | `true` (`WATARI_ALLOW_UNSAFE_SECURITY_CONTEXT`): an Egress whose `spec.copies.securityContext` / `podSecurityContext` asks for `privileged`, added capabilities and the like is applied as written instead of being refused; write access to Egress is then node-level access ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
-| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<name>` (`<clusterName>-<namespace>-<name>` when the namespace is not named as the object) instead of `<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
+| `clusterName` | `""` | name of this Kubernetes cluster, `[a-z0-9-]{1,20}` (`WATARI_CLUSTER_NAME`): the default peers cluster is `<clusterName>-<namespace>-<name>` instead of `<namespace>-<name>-<id>` with the identifier the operator reads from the cluster. Not required for several Kubernetes clusters on one VPN server (the identifiers already differ), it gives readable values; on a running installation it changes the peers cluster of the objects without `spec.peers.cluster` ([Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)) |
 | `lang`, `logLevel` | `en`, `info` | the operator's language (conditions, events, `status.message`) and the default `spec.language` for objects that do not set it |
 | `extraArgs`, `extraEnv` | `[]` | extra flags of `watari operator` (for example `-resync=30s`) and extra environment variables of its container |
 | `resources` | 10m/32Mi, limit 128Mi | `requests` and `limits` with `cpu`, `memory`, `ephemeral-storage` |
@@ -704,7 +810,7 @@ validates the values: a mistyped key is an error.
 | `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
 | `networkPolicy.enabled`, `metricsFrom` | `false` | NetworkPolicy for the operator pods |
 | `admissionPolicy.enabled` | `false` | ValidatingAdmissionPolicies for the controllers and the operator ([Admission policies](#admission-policies-optional)) |
-| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS |
+| `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS. Further objects: an Ingress by hand per object ([Several exit points](#several-exit-points)) |
 | `uiHTTPRoute.enabled`, `egressName`, `egressNamespace`, `parentRefs`, `hostnames` | disabled | the same through the Gateway API; `egressName`, `egressNamespace` and `parentRefs` are required (TLS is the Gateway listener's) |
 
 **The CRD is a template, not in `crds/`.** Helm installs the `crds/`
@@ -803,6 +909,20 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
   --reset-then-reuse-values
 ```
 
+**Coming from an installation with another API group (earlier
+versions).** Nothing is upgraded in place: the operator of this version
+does not see objects of another API group, so `helm upgrade` of the old
+release is not the way. Install the new version **beside** the old one:
+its own release name and its own operator namespace (cluster-wide objects
+are named after the release, and the API groups differ, so the CRDs and the
+objects do not clash). Create the `Egress` objects anew — in other
+namespaces or under other names than the old ones, whose derived objects
+would otherwise have the same names — and register them at the agents (new
+client keys, new peers clusters). Switch the applications to the new proxy
+addresses (`http://<object>.<namespace>.svc:8888`), and only then delete
+the old objects, with the old operator still running so that their slots
+are released, and the old release.
+
 **Which values.** Give your values again (`-f values.yaml`, as a GitOps
 tool does) or let Helm reuse those of the release with
 `--reset-then-reuse-values` (Helm ≥ 3.14): the defaults of the new chart
@@ -829,7 +949,7 @@ What happens, in order:
 
    ```sh
    kubectl get egress -A                                   # which objects wait
-   kubectl -n <ns> annotate egress <name> watari.ifzenelse.space/promote=v<new version> --overwrite
+   kubectl -n <ns> annotate egresses.watari.ifzenelse.space <name> watari.ifzenelse.space/promote=v<new version> --overwrite
    ```
 
    The ready command is in `status.rollout.hint`. `spec.rollout.promote:
@@ -874,7 +994,7 @@ deleted, because deleting an object releases its slots on the VPN servers.
 
 ```sh
 # 1. the objects, and wait until they are gone
-kubectl delete egress --all -A --wait
+kubectl delete egresses.watari.ifzenelse.space --all -A --wait
 # 2. the operator
 helm uninstall watari -n watari-system
 # 3. optional: the CRD (kept by helm.sh/resource-policy: keep while crds.keep is true)
@@ -889,6 +1009,25 @@ the controller is already gone (its namespace is being deleted), at most
 30 s. After that the object is removed in any case, with a Warning event,
 and whatever is left at the agent expires with the lease (24 h).
 
+The wait is only for agents where something can be released. Each agent
+is asked at once when the deletion starts; it is done when
+
+- it answers and the cluster's slots there are released (or there were
+  none);
+- it refuses the controller's key (`NotRegisteredAtAgent`): the key is not
+  a client there, so it owns nothing there — and could release nothing;
+- it does not answer, or refuses the controller's address
+  (`AgentSourceNotAdmitted`), and the cluster has never had a slot there:
+  neither the controller nor `status.peers.slotsHeldAt` (the servers where
+  the controller has reported slots, kept for the life of the object)
+  knows of one.
+
+So an object that was never registered at its agents is deleted in
+seconds. An agent that does not answer where the cluster did have slots is
+waited for up to the timeout; the `SlotsReleaseTimeout` event then names the
+servers and the command that removes what is left, on each of them as root:
+`runuser -u bannin -- bannin delete -cluster <status.peers.cluster> -yes`.
+
 If something is stuck:
 
 - **Slots need not be released** (the VPN server is gone, or you will clean
@@ -896,7 +1035,7 @@ If something is stuck:
   object; it goes at once.
 
   ```sh
-  kubectl -n <ns> patch egress <name> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <name> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
   ```
 
 - **The operator is not running** (it was uninstalled first), and the
@@ -905,7 +1044,7 @@ If something is stuck:
   finalizer by hand:
 
   ```sh
-  kubectl -n <ns> patch egress <name> --type merge -p '{"metadata":{"finalizers":null}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <name> --type merge -p '{"metadata":{"finalizers":null}}'
   ```
 
   The same applies to `kubectl delete crd` hanging: it waits for the
@@ -940,7 +1079,10 @@ metadata: {name: watari, namespace: watari-system}
 spec:
   interval: 1h
   url: oci://ghcr.io/ifzenelse-team/charts/watari
-  ref: {semver: "1.8.x"}
+  ref: {tag: <version>}                   # an exact version, see below
+  layerSelector:                          # a Helm chart: hand the chart archive to the HelmRelease as it is
+    mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
+    operation: copy
   verify:                                 # optional: the cosign signature of the chart
     provider: cosign
     matchOIDCIdentity:
@@ -954,7 +1096,8 @@ spec:
   interval: 1h
   chartRef: {kind: OCIRepository, name: watari}
   values:
-    clusterName: prod
+    image:
+      digest: sha256:<image digest>       # after cosign verify of the image by hand (Verifying signatures)
 ---
 # in the repository of the cluster: two Kustomizations
 apiVersion: kustomize.toolkit.fluxcd.io/v1
@@ -977,6 +1120,22 @@ spec:
   prune: true                             # removing an object from git deletes it and releases its slots
   sourceRef: {kind: GitRepository, name: cluster}
 ```
+
+- **An exact version** in `ref.tag`, not a range such as `semver: "1.8.x"`:
+  every new chart starts a rollout of every egress (and waits for
+  promotion), so an upgrade is a change you make on purpose — edit the tag
+  in git.
+- **`layerSelector`** is needed for a Helm chart in an OCI repository: the
+  default selector looks for a Flux artifact layer and extracts it, while
+  the HelmRelease needs the chart archive (`.tgz`) as it is.
+- **`verify` covers the chart only.** The image is not verified by Flux:
+  verify it with `cosign verify` by hand ([Verifying signatures, air-gapped
+  install](#verifying-signatures-air-gapped-install)) and pin the verified
+  digest with `image.digest`; update the tag and the digest together.
+- No `clusterName` here: it is not required (the default peers clusters
+  already differ between Kubernetes clusters); set it only for readable
+  values at a VPN server shared by several Kubernetes clusters ([Several
+  Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)).
 
 To remove the installation, delete `watari-objects` first and wait for the
 objects to go, then `watari-operator`.
@@ -1067,7 +1226,7 @@ policies add.
 | `statefulsets`, `deployments`, `poddisruptionbudgets` | get, create, patch | instances, controller, PDB, all by server-side apply (`patch`); no `update`. No delete: the garbage collector removes them |
 | `secrets` | **create** | create only: the peers client key pair and the web UI session key. The operator cannot read Secrets — the key pair fingerprint is reported by the controller |
 | `events` | create | events on objects |
-| `serviceaccounts` | get, create | the controller's ServiceAccount `watari-controller-<name>` (owned by the Egress) |
+| `serviceaccounts` | get, create | the controller's ServiceAccount `<name>-controller` (owned by the Egress) |
 | `rolebindings` | get, create | its RoleBinding to the controller role. Never update or delete: an existing binding is not changed |
 | `clusterroles` (`all`) / `roles` (`own`, `list`) | **bind** by name | only the controller role `<release>-operator-controller` can be bound: the API server refuses a binding to any other role whose permissions the operator does not hold itself (RBAC escalation check) |
 
@@ -1109,7 +1268,7 @@ authorizer does not even know the name); RBAC does not look at labels,
 owners or object contents. The operator needs no permissions on CRDs — the
 chart installs the CRD.
 
-### Controller (ServiceAccount `watari-controller-<name>`, one per Egress)
+### Controller (ServiceAccount `<name>-controller`, one per Egress)
 
 The operator creates it in the object's namespace together with a
 RoleBinding to the controller role `<release>-operator-controller`
@@ -1117,7 +1276,9 @@ RoleBinding to the controller role `<release>-operator-controller`
 controller acts only in its own namespace even though the role is a
 ClusterRole: `statefulsets` list/watch, `statefulsets/scale` get/update,
 `daemonsets` list/watch/create/update/delete, `pods` list/watch,
-`pods/eviction` create, `configmaps` list/watch — the same as in a
+`pods/eviction` create, `configmaps` list/watch, and the marker verb
+`watari-controller` on `egresses` (no API server acts on it; the admission
+policies recognize a controller by it) — the same as in a
 file-based installation (`docs/reference.md`, "Controller permissions"),
 without `resourceNames` (names depend on the Egress name). The controller
 uses `configmaps` only for its own configuration: it watches the ConfigMap
@@ -1274,13 +1435,17 @@ what RBAC cannot:
   `procMount` other than `Default`, no `Unconfined` seccomp or AppArmor
   profile (so with the policies on, such a `spec.copies.securityContext` is
   denied even when the operator runs with `allowUnsafeSecurityContext`); the controller
-  Deployment runs as its own ServiceAccount `watari-controller-<name>` only;
+  Deployment runs as its own ServiceAccount `<name>-controller` only;
   the instance StatefulSet without a ServiceAccount token. Secrets: only
   `kubernetes.io/tls` and `Opaque` (not ServiceAccount tokens). RoleBindings:
-  only `watari-controller-<x>` binding the ServiceAccount of the same name in
+  only `<x>-controller` binding the ServiceAccount of the same name in
   the same namespace to the controller role.
-- **Controller** (ServiceAccounts named `watari-controller-*`, and
-  `watari-controller` of a file-based installation): only the instance
+- **Controller** (a ServiceAccount named `<name>-controller` —
+  `watari-controller` of a file-based installation too — that holds the
+  marker verb `watari-controller` on `egresses`, which only the controller
+  role grants, and may not delete namespaces: the name alone is common,
+  other software has `*-controller` accounts, and the marker alone is held
+  by every administrator with all verbs): only the instance
   DaemonSets (owner annotation, set label, name `*-node`), and their pod
   template is held to the same rules as the operator's pod templates above,
   without a ServiceAccount token (`automountServiceAccountToken: false`, no
@@ -1295,7 +1460,7 @@ dropped during the end-to-end run. What remains with the policies on:
 in an allowed namespace (without `namespaceLabel`: any but the denied
 ones), a stolen operator token can still run a non-privileged pod
 (briefly, until the garbage collector removes it, if no Egress owns it)
-under a ServiceAccount named `watari-controller-…`, with any image and any
+under a ServiceAccount named `…-controller`, with any image and any
 Secret of that namespace mounted, and change or delete the egress objects
 there. A stolen controller token can still run a non-privileged pod
 without a ServiceAccount token on every node of its namespace's reach (a
@@ -1329,7 +1494,7 @@ waiting_promotion`, condition `Progressing` with reason
 `RolloutWaitingPromotion`, a ready-to-run command in `status.rollout.hint`):
 
 ```sh
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
 # or in git (GitOps): spec.rollout.promote: v1.6.0
 kubectl -n watari get egress watari -w        # ROLLOUT: promoting → done
 ```
@@ -1400,11 +1565,12 @@ them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
 (Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
 
-**Deletion.** `kubectl delete egress X`: the finalizer
+**Deletion.** `kubectl delete egresses.watari.ifzenelse.space X`: the finalizer
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the
 controller (release all of its cluster's slots at the agents — the cluster
 in `status.peers.cluster`), waits for `accounts.decommissioned` (up to
-`deletion.timeout`, 5 min), then removes itself; the objects (with the
+`deletion.timeout`, 5 min; agents where nothing can be released are not
+waited for, see [Uninstall](#uninstall)), then removes itself; the objects (with the
 controller's ServiceAccount and RoleBinding) are removed by the Kubernetes
 garbage collector, the node-reader entry by the operator. To skip releasing
 slots, set `spec.deletion.releaseSlots: false`. If the controller's
@@ -1452,9 +1618,13 @@ were seen); retrying every error with a short connect timeout (`curl
 `--retry-connrefused` alone does not retry a timeout) or a readiness delay
 is enough, and a long-running client never notices.
 If the cluster has another CRD of kind `Egress` (plural `egresses`) in a
-different API group, such as Antrea's `egresses.crd.antrea.io`, `kubectl`
-may take `egress` for that one: use the full name
-`egresses.watari.ifzenelse.space` in the commands of this document instead
+different API group, such as Antrea's `egresses.crd.antrea.io` or an earlier
+installation with another group, `kubectl` may take `egress` for that one.
+Every command in this documentation that changes or deletes objects, and
+every command the product prints (`status.rollout.hint`, the promote
+command in conditions, events and the web UI), therefore uses the full name
+`egresses.watari.ifzenelse.space`; read-only examples keep the short
+`egress` — in such a cluster use the full name there too
 (`kubectl get egresses.watari.ifzenelse.space -A`).
 
 ### Metrics

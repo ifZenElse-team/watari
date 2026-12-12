@@ -1897,7 +1897,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note; critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
-| `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
+| `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
 | `agent_not_asked_yet` | unknown, only while no tunnel is healthy and the instances of this upstream wait for their slots | the controller has just started and has not asked the agent yet (it does so right after the first poll of the instances) |
 | `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens, or the token file exists but cannot be read (`join_token_unreadable`: permissions, not a token); the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
@@ -2087,7 +2087,8 @@ registration).
 | `servers`, `servers_reachable` | number | agents in the config / that answered |
 | `tunnels_managed`, `tunnels_active` | number | tunnels on a managed key on reachable instances / of them in order (`active`) |
 | `client_key_fingerprint` | string | the fingerprint of the controller's own pair (`tls.cert_file`) — agents in pinned/mixed mode pin it |
-| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -source <address>`, where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it) |
+| `register_command` | string; absent without the fingerprint | the command that registers this cluster at a bannin agent, run on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, where `<address>` is the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it); `<n>` is `register_slots` |
+| `register_slots` | number; absent without the fingerprint | the slot limit in `register_command`: the most slots this cluster can hold at one agent — the instance count plus the eligible nodes (both sets exist while the mode is switched; the count alone while the nodes are unknown), at most 250 |
 | `client_cert_not_after`, `client_cert_self_signed`, `client_cert_error` | time / null, bool, string | the expiry of its own certificate, whether it is self-signed, a file read error |
 | `agents_ca` | bool | an agents' CA is set (`tls.ca_file`) |
 | `server_pins_file` | object / null | the fingerprints file (`null` — not set): `path`, `ok` (the last read succeeded), `loaded`, `loaded_at`, `upstreams` (upstreams in the file), `error`, `error_at` (an invalid file is not applied — the previous fingerprints stay in effect) |
@@ -2423,6 +2424,8 @@ accounts:                      # managed connections; no block = observation onl
       pins: []                 # fingerprints of the agent's key (sha256:…); combined with the file
       join_token_file: ""      # file with a one-time join token (bannin token create): presented once when the
                                # agent does not know the controller's key; read when needed, absent/empty = none
+      held: false              # slots of the cluster were seen at this agent (the operator writes it on deletion from
+                               # status.peers.slotsHeldAt): decommission waits for this agent while it does not answer
   interval: 30s                # reconciliation
   renew_interval: 1h           # lease renewal (1m … 6h)
   orphan_after: 30m            # an unused slot is deleted after this (not less than 1m)
@@ -2432,6 +2435,9 @@ accounts:                      # managed connections; no block = observation onl
   retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
                                # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
+  decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
+                               # (/status accounts.decommissioned) when every agent has released them, refuses the key
+                               # (it owns nothing there), or does not answer and never had a slot of the cluster (held)
 ui:                            # web UI, read-only (see "Web UI"); no block = off
   enabled: false
   listen: ":8080"              # a separate port
@@ -3318,6 +3324,7 @@ reading nodes (ClusterRole). Each right serves a single purpose:
 | `pods/eviction` (Role) | create | rollout: recreate an instance by eviction. Eviction rather than DELETE: it respects the PDB, so even a controller bug cannot bring down more instances than the budget allows (429 means a retry after 15 s, with the reason in `rollout.blocked_by: pdb`). It cannot be restricted by name (DaemonSet pod names are random); any pod in the namespace can be evicted, including the controller's (the worst case is its restart) |
 | `nodes` (ClusterRole) | list, watch | daemonset: where an instance must be, nodes under maintenance; fixed: capacity (`respect_capacity`) and maintenance. In `fixed` everything works as before without the ClusterRole |
 | `configmaps`, `resourceNames: [watari-controller-config]` (Role) | list, watch | its own configuration (`WATARI_CONFIGMAP`): a change applies within seconds, not when the kubelet refreshes the mounted file. The list uses `fieldSelector=metadata.name=…`, so the name restriction applies. Without the right (or the variable) the file alone is used |
+| `watari.ifzenelse.space/egresses` (Role) | `watari-controller` | a marker, not a right: no API server acts on this verb. The chart's admission policies (`admissionPolicy.enabled`) recognize a controller by its ServiceAccount name (`<object>-controller`) together with this verb, and hold its DaemonSets to the instance rules |
 
 **The instances' PDB uses `minAvailable` as an integer**, not
 `maxUnavailable`: the PDB also selects DaemonSet instances, and for

@@ -251,6 +251,11 @@ ClusterRole; own/list: a Role in each namespace).
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [list, watch]
+  # Marker: a verb no API server acts on; the admission policies recognize
+  # a watari controller by it (extras.yaml).
+  - apiGroups: [{{ include "watari.apiGroup" . }}]
+    resources: [egresses]
+    verbs: [{{ include "watari.controllerMarkerVerb" . }}]
 {{- end }}
 {{- if $all }}
 ---
@@ -290,7 +295,7 @@ rules:
     verbs: [list, watch]
 ---
 # The operator keeps the subjects equal to the controllers of the Egress
-# objects it sees (ServiceAccount watari-controller-<name> in the object's
+# objects it sees (ServiceAccount <name>-controller in the object's
 # namespace): added with the object, removed with it. The chart leaves the
 # subjects field out on purpose: the list belongs to the operator, and a field
 # the chart does not set is not contested on helm upgrade (with server-side

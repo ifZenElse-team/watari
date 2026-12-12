@@ -343,7 +343,7 @@ No config yet: the service is not started. Next (README, "Quick start"):
   3. bannin egress     (the entry of this server for spec.servers of the Egress object)
   4. runuser -u bannin -- bannin check
   5. systemctl enable --now bannin
-  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -source CIDR (or bannin token create)
+  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -max-slots S -source CIDR (or bannin token create)
 EOF
   exit 0
 fi

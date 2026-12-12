@@ -9,7 +9,7 @@ metadata:
   namespace: watari
   annotations:
     # Rollout promotion (overrides spec.rollout.promote), set by a person:
-    #   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
+    #   kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
     # watari.ifzenelse.space/promote: v1.6.0
 spec:
   image:

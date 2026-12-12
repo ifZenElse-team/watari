@@ -22,6 +22,7 @@ func init() {
 		"op.spec.agent_unverified":        "servers[{server}]: агент не проверяется ничем — нужны agent.pins или peers.caSecretRef",
 		"op.spec.unsafe_security_context": "{field}: {value} не допускается: это дало бы подам копий больше, чем нужно прокси (администратор кластера может разрешить настройкой оператора {option})",
 		"op.spec.security_context_object": "{field}: должен быть объектом",
+		"op.spec.cluster_too_long":        "нужен spec.peers.cluster: кластер peers по умолчанию {cluster} ({length} символов, «<namespace>-<name>» с идентификатором или именем кластера) длиннее, чем допускает агент ({max}); задайте spec.peers.cluster — имя не длиннее {max} символов (a-z, 0-9, «-»), которое не занято другим Egress на тех же агентах",
 		"op.spec.language":                "{field}: язык {lang} не поддерживается (есть: en, ru)",
 
 		// Events.
@@ -46,10 +47,12 @@ func init() {
 
 		// Deletion (finalizer).
 		"op.slots_releasing":         "объект удаляется: места копий снимаются у агентов bannin ({text})",
-		"op.slots_released":          "места копий у агентов bannin сняты — объект удаляется",
-		"op.slots_release_timeout":   "места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_released":          "места копий у агентов bannin сняты ({text}) — объект удаляется",
+		"op.slots_release_timeout":   "места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента; {left}",
+		"op.slots_left":              "места могли остаться на {servers}: чтобы снять их сразу, выполните на каждом из этих серверов от root: {command}",
+		"op.slots_left_none":         "контроллер не сообщал о местах ни у одного агента",
 		"op.slots_release_skipped":   "места у агентов не снимаются (spec.deletion.releaseSlots: false, связи с агентами нет или кластер мест ещё не применялся)",
-		"op.slots_release_abandoned": "Deployment контроллера копий удалён (удаляется namespace или удаление с foreground), места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента",
+		"op.slots_release_abandoned": "Deployment контроллера копий удалён (удаляется namespace или удаление с foreground), места у агентов не сняты за {timeout} ({text}) — объект удаляется всё равно, оставшиеся снимет аренда агента; {left}",
 		"op.slots_release_waiting":   "контроллер копий получает команду снять места",
 
 		// `watari operator` command line.

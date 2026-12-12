@@ -362,7 +362,7 @@ spec:
                   type: object
                   properties:
                     cluster:
-                      description: 'Cluster in the slot name at the agent ("<cluster>/<instance>"); the agent config must allow it for the controller''s client (clients[].clusters). Empty: the operator derives it. "<name>" of this object, or "<namespace>-<name>" when the namespace has another name (dots become dashes), and at the end a 6-character identifier of this Kubernetes cluster, for example "watari-3fa9c1"; with the operator option clusterName: "<clusterName>-<name>" instead; longer than 40 characters: shortened, with a hash in the middle. An object that already holds an earlier default keeps it. The value in use is in status.peers.cluster. Egress objects that share an agent must use different clusters: the operator does not apply an object whose cluster is already used by another Egress with a common agent (condition Reconciled, reason PeersClusterConflict). Several Kubernetes clusters on one agent: the operator only sees its own cluster; the defaults differ by the identifier or by clusterName, explicit values must be chosen different.'
+                      description: 'Cluster in the slot name at the agent ("<cluster>/<instance>"); the agent config must allow it for the controller''s client (clients[].clusters). Empty: the operator derives it: "<namespace>-<name>" of this object and at the end a 6-character identifier of this Kubernetes cluster, for example "watari-watari-3fa9c1"; with the operator option clusterName: "<clusterName>-<namespace>-<name>" instead. A default longer than 40 characters is not shortened: the object is not applied (reason InvalidSpec) until this field is set. An object that holds a default keeps it when the operator''s permission to read the identifier changes. The value in use is in status.peers.cluster. Egress objects that share an agent must use different clusters: the operator does not apply an object whose cluster is already used by another Egress with a common agent (condition Reconciled, reason PeersClusterConflict). Several Kubernetes clusters on one agent: the operator only sees its own cluster; the defaults differ by the identifier or by clusterName, explicit values must be chosen different.'
                       type: string
                       pattern: ^[a-z0-9-]{1,40}$
                     clientSecretName:
@@ -1139,10 +1139,15 @@ spec:
                       description: 'Fingerprint of the controller''s client key: register it with the agent (clients[].public_key_sha256).'
                       type: string
                     registerCommand:
-                      description: 'The command that registers this cluster at a bannin agent: run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
+                      description: 'The command that registers this cluster at a bannin agent, with its slot limit (-max-slots: the most slots the object can hold at one agent, count plus eligible nodes): run it on the VPN server as root, with <address> replaced by the address the cluster connects from (the controller cannot know it). Kept when every agent accepts the cluster: it is also the command for a server added later; whether one is needed now is told by unregistered.'
                       type: string
                     unregistered:
                       description: 'Servers whose bannin agent answers but does not let this cluster in yet (its key is not registered there, or its address is not admitted): run registerCommand on them. Empty: nothing to register.'
+                      type: array
+                      items:
+                        type: string
+                    slotsHeldAt:
+                      description: Servers at whose bannin agent the controller has reported slots of this object's cluster, kept for the life of the object. On deletion an agent that does not answer is waited for (spec.deletion.timeout) only if it is listed here; at any other agent that does not answer or does not know the controller's key there is nothing to release, and deletion does not wait for it.
                       type: array
                       items:
                         type: string

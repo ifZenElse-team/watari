@@ -2,6 +2,119 @@
 
 ## Unreleased
 
+## v1.8.0-rc.16 — 2026-12-12
+
+### Changed
+
+- **The default peers cluster is always `<namespace>-<name>-<id>`.** An
+  object whose namespace had its own name got the name alone (`watari/watari`
+  → `watari-3fa9c1`, while `watari/second` → `watari-second-3fa9c1`): one
+  form for some objects, another for the rest, and a cluster that did not
+  say which object it belonged to. Now every object gets
+  `<namespace>-<name>-<id>` (`watari-watari-3fa9c1`); with the operator
+  option `clusterName` `<clusterName>-<namespace>-<name>`, without the
+  identifier `<namespace>-<name>`; an explicit `spec.peers.cluster` is taken
+  as is. A default longer than the 40 characters the agent allows is no
+  longer shortened with a hash (a name that is not the object's own): the
+  object is not applied, `Reconciled=False` with the reason `InvalidSpec`
+  and a message that names the value and asks for `spec.peers.cluster`.
+- **The controller's ServiceAccount and RoleBinding are `<object>-controller`.**
+  They were `watari-controller-<object>` while every other derived name is
+  `<object>-…` (the controller's Deployment, Service, PDB and NetworkPolicy
+  are `<object>-controller`; different kinds share a name without a clash).
+  The node-reader ClusterRoleBinding lists `<namespace>/<object>-controller`.
+  The chart's admission policies follow: the controller Deployment must run
+  as `<Egress>-controller`, a controller RoleBinding is `*-controller`. As
+  the name alone is no longer distinctive (other software has `*-controller`
+  accounts), the controller role carries a marker verb, `watari-controller`
+  on `egresses`, that no API server acts on: the DaemonSet policy applies to
+  a ServiceAccount named `*-controller` that holds the marker and may not
+  delete namespaces (administrators with every verb are not mistaken for a
+  controller). `deploy/k8s` has the marker too.
+- **Commands that change or delete Egress objects use the full resource
+  name `egresses.watari.ifzenelse.space`.** The short name `egress` may
+  name the kind of another API group installed in the same cluster (another
+  product, an installation with an earlier group): a `kubectl delete egress
+  --all -A` could hit those objects. The promote command the product prints
+  (`status.rollout.hint`, conditions, events, the web UI) is now `kubectl -n
+  <ns> annotate egresses.watari.ifzenelse.space <name> …` (built from
+  `internal/apigroup`), and so are the annotate, patch and delete commands
+  in the README, the docs, the chart README, NOTES.txt and the examples;
+  read-only examples keep `egress`, with a note at its first use.
+- **The registration command carries a slot limit.** `status.peers.registerCommand`
+  (and the controller's `accounts.register_command` and refusal texts)
+  registered the client without `-max-slots`, while the agent warns about
+  clients without a limit when several share a server. The command now
+  ends with `-max-slots <n>`, computed by the controller for the object
+  (`accounts.register_slots`): `copies.count` plus the eligible nodes —
+  the most slots it can hold at one agent, both sets existing while the
+  mode is switched; a rollout needs no extra slot; count alone while the
+  nodes cannot be read; at most 250. A client registered by the documented
+  command therefore has its own limit. The docs say how the number is
+  derived and to run the new command with `-update` after raising
+  `copies.count` or adding nodes.
+
+### Added
+
+- **Documentation: several exit points.** README (section "Several exit
+  points") and `docs/operator.md` describe one operator with many `Egress`
+  objects in one or several namespaces: what each object gets (its own
+  controller, instances, proxy address `http://<object>.<namespace>.svc:8888`,
+  key, registration at each agent, web UI), a two-object example, peers
+  cluster names, several objects on one VPN server, the conflict rule,
+  `kubectl get egress -A` and the labels that select the pods of one or of
+  all objects, and how to publish the web UI of more than one object (the
+  chart's `uiIngress`/`uiHTTPRoute` serve one object: an Ingress by hand for
+  the others).
+- **Documentation: coming from an installation with another API group.**
+  `docs/operator.md`, "Upgrade": nothing is upgraded in place; the new
+  version is installed beside the old one (its own release and operator
+  namespace), the objects are created and registered anew, applications
+  move to the new proxy addresses, and only then are the old objects (with
+  the old operator running) and the old release removed.
+
+### Fixed
+
+- **Deleting an object that holds no slots no longer waits for
+  `spec.deletion.timeout`.** Three objects that their agent never let in
+  (`AgentSourceNotAdmitted`, no slot ever created) took the full 5 minutes
+  each: the operator waited for the controller to release slots that did
+  not exist. On deletion the controller now asks every agent at once
+  (whatever backoff earlier failures left) and registers nothing, a join
+  with a token included; an agent is done when its slots are released,
+  when it refuses the controller's key (the key is not a client there, so
+  it owns nothing there), or when it does not answer or refuses the address
+  and the cluster has never had a slot there. Where slots were seen is kept
+  in the new `status.peers.slotsHeldAt` (and passed to the controller as
+  `accounts.servers[].held` on deletion), so a restarted controller still
+  knows which agents to wait for. Waiting for such an agent ends at the
+  timeout as before; the `SlotsReleaseTimeout` event and the controller's
+  text now name the servers, the slots and the command that removes them
+  (`runuser -u bannin -- bannin delete -cluster <cluster> -yes`).
+  `hack/e2e-k3d.sh` deletes an object the agent never let in within 30 s.
+- **bannin README: updating vs installing again.** The README described an
+  in-place update (`install.sh -v <new version> -u …`, "to go back, run
+  install.sh with the previous version") while release candidates are not
+  upgraded. The rule is stated once: from 1.8.0 an agent is updated in place
+  by `install.sh -v <new version>` (config, keys, state and slots kept); a
+  release candidate of 1.8.0 is removed and installed anew. "Removing the
+  agent" separates removing for good (the firewall rule too) from removing
+  to install again (keep the firewall rule, a unit drop-in and cosign).
+- **bannin quick start verifies `install.sh`.** It ran the downloaded script
+  unchecked while the installation details said to verify it first. The
+  quick start now downloads `SHA256SUMS` and its signature, verifies the
+  signature with cosign and `install.sh` against `SHA256SUMS`, runs it with
+  `-S`, and says what `-S` covers (the release files, not the running
+  script) and what is checked without cosign.
+- **The Flux example works with a Helm chart in OCI.** The `OCIRepository`
+  had no `layerSelector` (`application/vnd.cncf.helm.chart.content.v1.tar+gzip`,
+  `operation: copy`), which a HelmRelease `chartRef` needs for a Helm chart;
+  it followed `semver: "1.8.x"` (every new chart starts a rollout of every
+  egress: now an exact `tag`); it set `clusterName: prod`, which the docs
+  call not required (removed, with when to set it). The docs now say that
+  Flux `verify` covers the chart only and the image is pinned by
+  `image.digest` after `cosign verify` by hand.
+
 ## v1.8.0-rc.15 — 2026-12-12
 
 ### Fixed

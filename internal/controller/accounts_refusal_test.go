@@ -45,6 +45,35 @@ func TestAgentRefusalKinds(t *testing.T) {
 	}
 }
 
+// TestRegisterSlots — the slot limit of the registration: the most slots
+// the cluster can hold at one agent (count + eligible nodes: both sets
+// during a mode switch), count alone while the nodes are unknown, the
+// expected instances without a scaling block, at most what the agent
+// accepts; the command carries it, and leaves it out when it is 0.
+func TestRegisterSlots(t *testing.T) {
+	for _, c := range []struct {
+		cfg   Config
+		nodes int
+		want  int
+	}{
+		{Config{ExpectedInstances: 2}, 5, 2},
+		{Config{Scaling: &Scaling{Mode: "fixed", Count: 3}}, 0, 3},
+		{Config{Scaling: &Scaling{Mode: "fixed", Count: 3}}, 4, 7},
+		{Config{Scaling: &Scaling{Mode: "daemonset", Count: 3}}, 10, 13},
+		{Config{Scaling: &Scaling{Mode: "daemonset", Count: 64}}, 400, 250},
+	} {
+		if got := RegisterSlots(&c.cfg, c.nodes); got != c.want {
+			t.Errorf("%+v, %d nodes: %d, want %d", c.cfg.Scaling, c.nodes, got, c.want)
+		}
+	}
+	if got := RegisterCommand("sha256:x", "egress-nl-3fa9c1", 7); got != "bannin client add -name egress-nl-3fa9c1 -key sha256:x -cluster egress-nl-3fa9c1 -max-slots 7 -source <address>" {
+		t.Fatalf("with a limit: %q", got)
+	}
+	if got := RegisterCommand("", "c", 0); got != "bannin client add -name c -key sha256:… -cluster c -source <address>" {
+		t.Fatalf("without: %q", got)
+	}
+}
+
 // refusalEnv — a controller with one instance whose only upstream (vpn-1,
 // managed key) waits for its slot, and a fake agent; no tunnel is healthy.
 func refusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile bool) (*testCtl, *peerstest.Agent) {
@@ -91,7 +120,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.SetClientMode(peerstest.ModePinned, peerstest.RandomPin(t))
 	rep := tc.round(t)
 	pin := rep.Accounts.ClientKeyFingerprint
-	cmd := "bannin client add -name cluster-a -key " + pin + " -cluster cluster-a -source <address>"
+	cmd := "bannin client add -name cluster-a -key " + pin + " -cluster cluster-a -max-slots 1 -source <address>"
 	if pin == "" || rep.Accounts.RegisterCommand != cmd {
 		t.Fatalf("register_command %q, want %q", rep.Accounts.RegisterCommand, cmd)
 	}

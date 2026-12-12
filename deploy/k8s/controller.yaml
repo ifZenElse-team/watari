@@ -436,6 +436,13 @@ rules:
     resources: ["configmaps"]
     resourceNames: ["watari-controller-config"]
     verbs: ["list", "watch"]
+  # Marker: a verb no API server acts on. With the chart's admission
+  # policies (admissionPolicy.enabled) a controller is recognized by its
+  # ServiceAccount name (<object>-controller) together with this permission,
+  # so the DaemonSet rules apply to this controller too.
+  - apiGroups: ["watari.ifzenelse.space"]
+    resources: ["egresses"]
+    verbs: ["watari-controller"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

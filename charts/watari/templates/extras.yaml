@@ -57,9 +57,12 @@ controller's DaemonSets). They need the variable t = object.spec.template.spec.
 # the same rules as the instances' StatefulSet: no host namespaces, hostPath,
 # privileged or init containers, no privilege escalation, added
 # capabilities, procMount or Unconfined profiles, no ServiceAccount token
-# (docs/operator.md, "Permissions and threat model"). Controllers are
-# recognized by their ServiceAccount name (watari-controller-<Egress>;
-# watari-controller of a file-based installation).
+# (docs/operator.md, "Permissions and threat model"). A controller is a
+# ServiceAccount named <Egress>-controller (watari-controller of a
+# file-based installation) that holds the marker verb of the controller role
+# on egresses and may not delete namespaces: the name alone is common
+# (other software has *-controller accounts), the marker alone is held by
+# every administrator with all verbs.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -77,7 +80,9 @@ spec:
   matchConditions:
     - name: from-watari-controller
       expression: >-
-        request.userInfo.username.matches('^system:serviceaccount:[^:]+:watari-controller(-[^:]+)?$')
+        request.userInfo.username.matches('^system:serviceaccount:[^:]+:[^:]+{{ include "watari.controllerSASuffix" . }}$') &&
+        authorizer.group('{{ $group }}').resource('egresses').namespace(request.namespace).check('{{ include "watari.controllerMarkerVerb" . }}').allowed() &&
+        !authorizer.group('').resource('namespaces').check('delete').allowed()
   variables:
     - name: t
       expression: object.spec.template.spec
@@ -177,8 +182,8 @@ spec:
     - expression: >-
         request.resource.resource != 'deployments' ||
         (has(variables.t.serviceAccountName) && has(object.metadata.labels) &&
-        variables.t.serviceAccountName == '{{ include "watari.controllerSAPrefix" $ }}' + object.metadata.labels[?'{{ include "watari.apiGroup" $ }}/egress'].orValue('-'))
-      message: the egress controller Deployment must run as its own ServiceAccount (watari-controller-<Egress>)
+        variables.t.serviceAccountName == object.metadata.labels[?'{{ include "watari.apiGroup" $ }}/egress'].orValue('-') + '{{ include "watari.controllerSASuffix" $ }}')
+      message: the egress controller Deployment must run as its own ServiceAccount (<Egress>-controller)
     - expression: >-
         request.resource.resource != 'statefulsets' ||
         (has(variables.t.automountServiceAccountToken) && !variables.t.automountServiceAccountToken &&
@@ -191,7 +196,7 @@ spec:
   {{- else }}
   validations:
     - expression: >-
-        object.roleRef.name == '{{ include "watari.controllerRole" $ }}' && object.metadata.name.startsWith('{{ include "watari.controllerSAPrefix" $ }}') &&
+        object.roleRef.name == '{{ include "watari.controllerRole" $ }}' && object.metadata.name.endsWith('{{ include "watari.controllerSASuffix" $ }}') &&
         size(object.subjects) == 1 && object.subjects[0].kind == 'ServiceAccount' &&
         object.subjects[0].name == object.metadata.name && object.subjects[0].namespace == object.metadata.namespace
       message: the watari operator may only bind a controller ServiceAccount of the same name to the controller role
