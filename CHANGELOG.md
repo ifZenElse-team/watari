@@ -284,6 +284,15 @@ only gain fields.
   unknown key it tolerates) and forgets the server as before; the operator
   then stops at the timeout with the Warning. The web UI lists the servers
   being removed. Closes #43.
+- A controller replica that did not evict a pod itself (the follower, of
+  the two the chart runs) could report an instance being recreated by a
+  rollout as missing (`instances_missing`, verdict degraded, a Warning
+  `InstancesMissing` on the object) for up to one evaluation interval: when
+  the old pod was gone before that replica's next evaluation and the
+  successor was not created yet. Seen in the end-to-end upgrade of a
+  daemonset-mode object during the promotion. The report now covers the
+  instances whose pod an active controller-run rollout is replacing by the
+  fresh pod list (terminating or gone), in both modes.
 
 ## v1.8.0 — 2026-12-12
 

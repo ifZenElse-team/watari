@@ -433,6 +433,9 @@ type scalingView struct {
 	expSrc  string
 	stsN    int                  // expected number of StatefulSet instances (without the DaemonSet)
 	created map[string]time.Time // instance -> creation of its current pod
+	// gaps: instances of a controller-run rollout whose pod is being
+	// replaced by the fresh pod list (rolloutGapsLocked).
+	gaps    map[string]transitRec
 	planned plannedSnap
 	ro      rolloutMemory
 	health  healthSnap
@@ -460,6 +463,7 @@ func (s *scaler) view(cfg *Config) scalingView {
 	v.enabled, v.ns, v.lead, v.leadAt, v.plan, v.evalAt, v.kcErr = s.enabled, s.ns, s.lead, s.leadAt, s.plan, s.evalAt, s.kcErr
 	v.actions = slices.Clone(s.actions)
 	v.planned = s.pl.snap(cfg.Scaling)
+	v.gaps = s.rolloutGapsLocked(cfg, s.c.now())
 	if exists, ours, ex := s.dsLiveLocked(); exists && ours && (cfg.Scaling == nil || cfg.Scaling.Mode != ScaleDaemonSet) {
 		for _, n := range ex {
 			if !slices.Contains(v.planned.prevDSExpected, n) {

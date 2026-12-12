@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/ifZenElse-team/watari/internal/i18n"
@@ -144,6 +145,65 @@ func (s *scaler) applyEvict(ctx context.Context, cfg *Config, plan scalePlan) {
 		s.mu.Unlock()
 	}
 	s.record(act, err)
+}
+
+// rolloutGapsLocked are the instances whose pod a controller-run rollout is
+// replacing, by the fresh pod list: expected in the set being rolled out,
+// with the pod terminating or gone (the successor is not there yet). Only
+// while the last evaluation says the rollout is in progress; nil otherwise
+// (under s.mu). See plannedTransit.
+func (s *scaler) rolloutGapsLocked(cfg *Config, now time.Time) map[string]transitRec {
+	ro := s.plan.RO
+	if cfg.Scaling == nil || s.pods == nil || ro.Mode != "controller" || !ro.active() {
+		return nil
+	}
+	var expected []string
+	switch {
+	case ro.Set == SetDaemonSet:
+		expected = s.plan.DS.Expected
+	case s.plan.StatefulSet != nil:
+		for i := range s.plan.StatefulSet.replicas() {
+			expected = append(expected, cfg.Scaling.StatefulSet+"-"+strconv.Itoa(i))
+		}
+	}
+	if len(expected) == 0 {
+		return nil
+	}
+	pods, _ := s.pods.snapshot()
+	byName := map[string]*kPod{}
+	for i := range pods {
+		p := &pods[i]
+		name := p.Metadata.Name
+		if ro.Set == SetDaemonSet {
+			if p.Metadata.Labels[LabelCopies] != CopiesDaemonSet {
+				continue
+			}
+			name = podNodeIntent(p)
+		} else if ordinal(cfg.Scaling.StatefulSet, name) < 0 {
+			continue
+		}
+		if q := byName[name]; q == nil || q.Metadata.DeletionTimestamp != nil {
+			byName[name] = p // a running pod wins over a terminating one
+		}
+	}
+	grace := max(s.pl.stopGrace+s.pl.startGrace, s.pl.rolloutGrace)
+	out := map[string]transitRec{}
+	for _, name := range expected {
+		p := byName[name]
+		switch {
+		case p == nil:
+			out[name] = newRolloutTransit(ro.Version, now, now.Add(grace))
+		case p.Metadata.DeletionTimestamp != nil:
+			since := now
+			if p.Metadata.DeletionTimestamp.Before(now) {
+				since = *p.Metadata.DeletionTimestamp
+			}
+			r := newRolloutTransit(ro.Version, since, since.Add(grace))
+			r.setPhase(i18n.M("planned.phase.stopping_update"))
+			out[name] = r
+		}
+	}
+	return out
 }
 
 // ipNames maps a pod address to the instance name (for the StatefulSet the
