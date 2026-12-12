@@ -149,6 +149,8 @@ kubectl -n watari apply -f egress.yaml
 # 4. Регистрация кластера у агента: в статусе готовая команда с отпечатком клиента
 #    контроллера (оператор создал пару сам) и кластером мест (spec.peers.cluster; по
 #    умолчанию его составляет оператор)
+#    (`egress` — короткое имя, для чтения годится; команды, которые меняют или удаляют,
+#    пишут полное egresses.watari.ifzenelse.space, см. «Эксплуатация»)
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
 # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
 #    (хвост, здесь 3fa9c1, обозначает ваш кластер Kubernetes: у вас он другой)
@@ -175,7 +177,7 @@ kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
 
 # 7. После любого обновления чарта копии ждут подтверждения (Эксплуатация, «Выпуск версии копий»):
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<новая версия> --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<новая версия> --overwrite
 ```
 
 Полное состояние — у контроллера копий (`docs/reference.ru.md`, «Контракт
@@ -197,7 +199,7 @@ bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
 
 # в кластере: токен в Secret и ссылка на него в объекте
 kubectl -n watari create secret generic vpn-1-join --from-literal=token='bnj_5d0c2a9e41b7f3a8.Qm9…'
-kubectl -n watari patch egress watari --type=json -p \
+kubectl -n watari patch egresses.watari.ifzenelse.space watari --type=json -p \
   '[{"op":"add","path":"/spec/servers/0/agent/joinTokenSecretRef","value":{"name":"vpn-1-join"}}]'
 
 kubectl -n watari get events --field-selector reason=AgentJoined
@@ -922,7 +924,7 @@ Helm отрисовывает новый чарт со значениями по
 
    ```sh
    kubectl get egress -A                                   # какие объекты ждут
-   kubectl -n <ns> annotate egress <имя> watari.ifzenelse.space/promote=v<новая версия> --overwrite
+   kubectl -n <ns> annotate egresses.watari.ifzenelse.space <имя> watari.ifzenelse.space/promote=v<новая версия> --overwrite
    ```
 
    Готовая команда — в `status.rollout.hint`. С `spec.rollout.promote: auto`
@@ -965,7 +967,7 @@ kubectl annotate crd egresses.watari.ifzenelse.space --overwrite \
 
 ```sh
 # 1. объекты; дождаться, пока исчезнут
-kubectl delete egress --all -A --wait
+kubectl delete egresses.watari.ifzenelse.space --all -A --wait
 # 2. оператор
 helm uninstall watari -n watari-system
 # 3. по желанию: CRD (его хранит helm.sh/resource-policy: keep, пока crds.keep включён)
@@ -1004,7 +1006,7 @@ kubectl delete namespace watari-system
   уйдёт сразу.
 
   ```sh
-  kubectl -n <ns> patch egress <имя> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <имя> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
   ```
 
 - **Оператор не работает** (его удалили первым), и объект остаётся в
@@ -1012,7 +1014,7 @@ kubectl delete namespace watari-system
   дайте ему закончить, либо снимите финализатор вручную:
 
   ```sh
-  kubectl -n <ns> patch egress <имя> --type merge -p '{"metadata":{"finalizers":null}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <имя> --type merge -p '{"metadata":{"finalizers":null}}'
   ```
 
   То же, если зависает `kubectl delete crd`: он ждёт объекты, а они —
@@ -1149,7 +1151,7 @@ spec:
   `kubectl annotate`. Средства GitOps не убирают аннотацию, которую не
   ставили, так что она остаётся и продолжает перекрывать
   `spec.rollout.promote`: следующей версии нужно новое значение, либо
-  снимите её: `kubectl -n <ns> annotate egress <имя>
+  снимите её: `kubectl -n <ns> annotate egresses.watari.ifzenelse.space <имя>
   watari.ifzenelse.space/promote-`.
 
 ## Права и модель угроз
@@ -1439,7 +1441,7 @@ waiting_promotion`, условие `Progressing` с причиной
 `RolloutWaitingPromotion`, в `status.rollout.hint` — готовая команда):
 
 ```sh
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
 # или в git (GitOps): spec.rollout.promote: v1.6.0
 kubectl -n watari get egress watari -w        # ROLLOUT: promoting → done
 ```
@@ -1507,7 +1509,7 @@ WebSocket) через эту копию поэтому рвётся пример
 срока завершения). Выпуск трогает копии по одной, так что при двух и более
 копиях новым соединениям всегда есть куда идти.
 
-**Удаление.** `kubectl delete egress X`: финализатор
+**Удаление.** `kubectl delete egresses.watari.ifzenelse.space X`: финализатор
 `watari.ifzenelse.space/release-slots` включает у контроллера `accounts.decommission`
 (снять все места своего кластера у агентов — кластера из
 `status.peers.cluster`), ждёт `accounts.decommissioned` (до
@@ -1560,10 +1562,14 @@ Egress, потом namespace) (пока оператор работает; бе�
 не повторяет истечение времени) или задержки готовности, а долгоживущий
 клиент этого не замечает.
 Если в кластере есть другой CRD вида `Egress` (во множественном числе
-`egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea,
-`kubectl` может понять `egress` как его: тогда пишите в командах этого
-документа полное имя `egresses.watari.ifzenelse.space`
-(`kubectl get egresses.watari.ifzenelse.space -A`).
+`egresses`) из другой группы API, например `egresses.crd.antrea.io` у Antrea
+или прежняя установка с другой группой, `kubectl` может понять `egress` как
+его. Поэтому каждая команда этой документации, которая меняет или удаляет
+объекты, и каждая команда, которую печатает сам продукт
+(`status.rollout.hint`, команда подтверждения в условиях, событиях и
+веб-интерфейсе), использует полное имя `egresses.watari.ifzenelse.space`;
+примеры только для чтения оставляют короткое `egress` — в таком кластере и
+там пишите полное имя (`kubectl get egresses.watari.ifzenelse.space -A`).
 
 ### Метрики
 

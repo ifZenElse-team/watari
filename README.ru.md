@@ -114,6 +114,9 @@ NET_ADMIN, без root), несколько серверов одновреме�
 
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # (egress — короткое имя, для чтения годится; команды, которые меняют или
+   #  удаляют, пишут полное egresses.watari.ifzenelse.space: вид Egress может
+   #  быть и у другой группы API)
    # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
    #   (watari-watari-3fa9c1: <namespace>-<имя>-<id>; хвост обозначает ваш кластер Kubernetes, у вас он другой)
    ```
@@ -179,7 +182,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    который заменяет одну копию и затем **ждёт подтверждения**:
 
    ```sh
-   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<новая версия> --overwrite
+   kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<новая версия> --overwrite
    ```
 
    (готовая команда — в `status.rollout.hint`; с `spec.rollout.promote:
@@ -189,7 +192,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
 версии) — это один Secret и две строки `spec.ui`:
 [Веб-интерфейс](docs/operator.ru.md#веб-интерфейс).
 
-Чтобы убрать всё, удаляйте объекты раньше оператора: `kubectl delete egress
+Чтобы убрать всё, удаляйте объекты раньше оператора: `kubectl delete egresses.watari.ifzenelse.space
 --all -A --wait`, затем `helm uninstall watari -n watari-system`
 ([Удаление](docs/operator.ru.md#удаление)).
 

@@ -105,7 +105,7 @@ func TestLayoutObjectsInOtherNamespaces(t *testing.T) {
 			t.Fatalf("%s: controller ServiceAccount %v", ns, sa)
 		}
 		cm := api.get(nsPath(ns, "", "configmaps", cmName("egress-controller-config")))["data"].(map[string]any)["controller.yaml"].(string)
-		if !strings.Contains(cm, "cluster: "+ns+"-egress") || !strings.Contains(cm, "kubectl -n "+ns+" annotate egress egress") {
+		if !strings.Contains(cm, "cluster: "+ns+"-egress") || !strings.Contains(cm, "kubectl -n "+ns+" annotate "+Resource+" egress") {
 			t.Fatalf("%s: controller config:\n%s", ns, cm)
 		}
 		np := api.get(nsPath(ns, "networking.k8s.io", "networkpolicies", "egress-controller"))

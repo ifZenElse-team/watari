@@ -20,3 +20,9 @@ const Group = "watari.ifzenelse.space"
 // Key returns a label or annotation key in the project namespace:
 // "<group>/<name>".
 func Key(name string) string { return Group + "/" + name }
+
+// Resource is the full kubectl resource name of the Egress kind,
+// "egresses.<group>": unlike the short name "egress" it cannot name the kind
+// of another API group installed in the same cluster. Commands that change
+// or delete objects use it.
+const Resource = "egresses." + Group

@@ -63,7 +63,7 @@ Next steps (<ns> is the namespace of your Egress object; its instances and contr
 4. A new version of the instances awaits promotion once the canary instance is verified, also
    after every upgrade of this chart (the ready command is in status.rollout.hint):
 
-     kubectl -n <ns> annotate egress <name> {{ include "watari.apiGroup" . }}/promote=<version> --overwrite
+     kubectl -n <ns> annotate egresses.{{ include "watari.apiGroup" . }} <name> {{ include "watari.apiGroup" . }}/promote=<version> --overwrite
 
 5. Language: conditions, events and status.message are in {{ ternary "Russian" "English" (eq .Values.lang "ru") }} (chart value lang).
    Instances and the controller use spec.language of each Egress (empty: the same language);

@@ -129,7 +129,7 @@ func TestRenderDecommissionAndPromote(t *testing.T) {
 	if cfg.Rollout.PromoteSource != controller.PromoteSourceSpec {
 		t.Fatalf("rollout.promote_source: %q", cfg.Rollout.PromoteSource)
 	}
-	if want := "kubectl -n egress annotate egress egress " + AnnPromote + "={version} --overwrite"; cfg.Rollout.PromoteHint != want {
+	if want := "kubectl -n egress annotate egresses.watari.ifzenelse.space egress " + AnnPromote + "={version} --overwrite"; cfg.Rollout.PromoteHint != want {
 		t.Fatalf("rollout.promote_hint: %q, want %q", cfg.Rollout.PromoteHint, want)
 	}
 	// The annotation the controller's texts name is the one the operator reads.

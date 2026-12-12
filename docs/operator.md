@@ -146,6 +146,8 @@ kubectl -n watari apply -f egress.yaml
 # 4. Register the cluster at the agent: the status has the ready command with the
 #    controller's client fingerprint (the operator created the key pair) and the slot
 #    cluster (spec.peers.cluster; by default the operator makes it up)
+#    (`egress` is the short name, fine for reading; commands that change or delete
+#    use the full egresses.watari.ifzenelse.space, see "Operations")
 kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
 # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
 #    (the end, 3fa9c1 here, identifies your Kubernetes cluster: yours is different)
@@ -171,7 +173,7 @@ kubectl -n watari run curl --rm -it --restart=Never --image=curlimages/curl -- \
 #   curl --socks5-hostname watari.watari.svc:1080 https://example.com/
 
 # 7. After any upgrade of the chart the instances wait for promotion (Operations, "Instance rollout"):
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<new version> --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<new version> --overwrite
 ```
 
 The full state is available from the controller (`docs/reference.md`, "The
@@ -193,7 +195,7 @@ bannin token create -cluster watari-watari-3fa9c1 -source 198.51.100.7/32
 
 # in the cluster: the token as a Secret, and a reference to it in the object
 kubectl -n watari create secret generic vpn-1-join --from-literal=token='bnj_5d0c2a9e41b7f3a8.Qm9…'
-kubectl -n watari patch egress watari --type=json -p \
+kubectl -n watari patch egresses.watari.ifzenelse.space watari --type=json -p \
   '[{"op":"add","path":"/spec/servers/0/agent/joinTokenSecretRef","value":{"name":"vpn-1-join"}}]'
 
 kubectl -n watari get events --field-selector reason=AgentJoined
@@ -926,7 +928,7 @@ What happens, in order:
 
    ```sh
    kubectl get egress -A                                   # which objects wait
-   kubectl -n <ns> annotate egress <name> watari.ifzenelse.space/promote=v<new version> --overwrite
+   kubectl -n <ns> annotate egresses.watari.ifzenelse.space <name> watari.ifzenelse.space/promote=v<new version> --overwrite
    ```
 
    The ready command is in `status.rollout.hint`. `spec.rollout.promote:
@@ -971,7 +973,7 @@ deleted, because deleting an object releases its slots on the VPN servers.
 
 ```sh
 # 1. the objects, and wait until they are gone
-kubectl delete egress --all -A --wait
+kubectl delete egresses.watari.ifzenelse.space --all -A --wait
 # 2. the operator
 helm uninstall watari -n watari-system
 # 3. optional: the CRD (kept by helm.sh/resource-policy: keep while crds.keep is true)
@@ -1012,7 +1014,7 @@ If something is stuck:
   object; it goes at once.
 
   ```sh
-  kubectl -n <ns> patch egress <name> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <name> --type merge -p '{"spec":{"deletion":{"releaseSlots":false}}}'
   ```
 
 - **The operator is not running** (it was uninstalled first), and the
@@ -1021,7 +1023,7 @@ If something is stuck:
   finalizer by hand:
 
   ```sh
-  kubectl -n <ns> patch egress <name> --type merge -p '{"metadata":{"finalizers":null}}'
+  kubectl -n <ns> patch egresses.watari.ifzenelse.space <name> --type merge -p '{"metadata":{"finalizers":null}}'
   ```
 
   The same applies to `kubectl delete crd` hanging: it waits for the
@@ -1451,7 +1453,7 @@ waiting_promotion`, condition `Progressing` with reason
 `RolloutWaitingPromotion`, a ready-to-run command in `status.rollout.hint`):
 
 ```sh
-kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
+kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v1.6.0 --overwrite
 # or in git (GitOps): spec.rollout.promote: v1.6.0
 kubectl -n watari get egress watari -w        # ROLLOUT: promoting → done
 ```
@@ -1522,7 +1524,7 @@ them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
 (Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
 
-**Deletion.** `kubectl delete egress X`: the finalizer
+**Deletion.** `kubectl delete egresses.watari.ifzenelse.space X`: the finalizer
 `watari.ifzenelse.space/release-slots` turns on `accounts.decommission` in the
 controller (release all of its cluster's slots at the agents — the cluster
 in `status.peers.cluster`), waits for `accounts.decommissioned` (up to
@@ -1575,9 +1577,13 @@ were seen); retrying every error with a short connect timeout (`curl
 `--retry-connrefused` alone does not retry a timeout) or a readiness delay
 is enough, and a long-running client never notices.
 If the cluster has another CRD of kind `Egress` (plural `egresses`) in a
-different API group, such as Antrea's `egresses.crd.antrea.io`, `kubectl`
-may take `egress` for that one: use the full name
-`egresses.watari.ifzenelse.space` in the commands of this document instead
+different API group, such as Antrea's `egresses.crd.antrea.io` or an earlier
+installation with another group, `kubectl` may take `egress` for that one.
+Every command in this documentation that changes or deletes objects, and
+every command the product prints (`status.rollout.hint`, the promote
+command in conditions, events and the web UI), therefore uses the full name
+`egresses.watari.ifzenelse.space`; read-only examples keep the short
+`egress` — in such a cluster use the full name there too
 (`kubectl get egresses.watari.ifzenelse.space -A`).
 
 ### Metrics

@@ -115,6 +115,9 @@ The whole path from nothing to a working proxy. What it assumes:
 
    ```sh
    kubectl -n watari get egress watari -o jsonpath='{.status.peers.registerCommand}{"\n"}'
+   # (egress is the short name, fine for reading; commands that change or
+   #  delete use the full egresses.watari.ifzenelse.space: another API group
+   #  may have a kind Egress too)
    # bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -source <address>
    #   (watari-watari-3fa9c1: <namespace>-<name>-<id>; the end identifies your Kubernetes cluster, yours differs)
    ```
@@ -180,7 +183,7 @@ The whole path from nothing to a working proxy. What it assumes:
    a rollout that replaces one instance and then **waits for promotion**:
 
    ```sh
-   kubectl -n watari annotate egress watari watari.ifzenelse.space/promote=v<new version> --overwrite
+   kubectl -n watari annotate egresses.watari.ifzenelse.space watari watari.ifzenelse.space/promote=v<new version> --overwrite
    ```
 
    (the ready command is in `status.rollout.hint`; `spec.rollout.promote:
@@ -190,7 +193,7 @@ A read-only web page of the egress (verdict, instances, tunnels, rollout)
 is one Secret and two lines of `spec.ui` away: [Web UI](docs/operator.md#web-ui).
 
 To remove everything, delete the objects before the operator: `kubectl
-delete egress --all -A --wait`, then `helm uninstall watari -n watari-system`
+delete egresses.watari.ifzenelse.space --all -A --wait`, then `helm uninstall watari -n watari-system`
 ([Uninstall](docs/operator.md#uninstall)).
 
 The chart in a checkout (`charts/watari`) has the placeholder image

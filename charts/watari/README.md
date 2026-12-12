@@ -122,7 +122,7 @@ helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari --version <new ve
   replaced and verified, the rest wait for
 
   ```sh
-  kubectl -n <ns> annotate egress <name> watari.ifzenelse.space/promote=v<new version> --overwrite
+  kubectl -n <ns> annotate egresses.watari.ifzenelse.space <name> watari.ifzenelse.space/promote=v<new version> --overwrite
   ```
 
   (the ready command is in `status.rollout.hint`), unless the object has
@@ -143,7 +143,7 @@ Order matters: the operator must be running while the objects are deleted,
 because it releases their slots on the VPN servers.
 
 ```sh
-kubectl delete egress --all -A --wait        # slots are released; at most spec.deletion.timeout (5 min) per object
+kubectl delete egresses.watari.ifzenelse.space --all -A --wait        # slots are released; at most spec.deletion.timeout (5 min) per object
 helm uninstall watari -n watari-system
 kubectl delete crd egresses.watari.ifzenelse.space   # optional: the CRD is kept (crds.keep)
 ```

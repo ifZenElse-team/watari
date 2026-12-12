@@ -29,6 +29,16 @@
   a ServiceAccount named `*-controller` that holds the marker and may not
   delete namespaces (administrators with every verb are not mistaken for a
   controller). `deploy/k8s` has the marker too.
+- **Commands that change or delete Egress objects use the full resource
+  name `egresses.watari.ifzenelse.space`.** The short name `egress` may
+  name the kind of another API group installed in the same cluster (another
+  product, an installation with an earlier group): a `kubectl delete egress
+  --all -A` could hit those objects. The promote command the product prints
+  (`status.rollout.hint`, conditions, events, the web UI) is now `kubectl -n
+  <ns> annotate egresses.watari.ifzenelse.space <name> …` (built from
+  `internal/apigroup`), and so are the annotate, patch and delete commands
+  in the README, the docs, the chart README, NOTES.txt and the examples;
+  read-only examples keep `egress`, with a note at its first use.
 
 ### Added
 

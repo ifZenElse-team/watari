@@ -468,7 +468,9 @@ func controllerConfig(in *renderInput) (string, error) {
 	if in.promoteAnnotated {
 		ro["promote_source"] = controller.PromoteSourceAnnotation
 	}
-	ro["promote_hint"] = fmt.Sprintf("kubectl -n %s annotate egress %s %s={version} --overwrite", n.ns, in.eg.Metadata.Name, AnnPromote)
+	// The full resource name: a short "egress" may name the kind of another
+	// API group installed in the same cluster.
+	ro["promote_hint"] = fmt.Sprintf("kubectl -n %s annotate %s %s %s={version} --overwrite", n.ns, Resource, in.eg.Metadata.Name, AnnPromote)
 	cfg["rollout"] = ro
 	text, err := toYAML(cfg)
 	if err != nil {

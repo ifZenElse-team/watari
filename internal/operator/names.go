@@ -21,6 +21,8 @@ import (
 var (
 	// LabelEgress carries the Egress name on every object created for it.
 	LabelEgress = apigroup.Key("egress")
+	// Resource is the full kubectl resource name of Egress.
+	Resource = apigroup.Resource
 	// AnnPromote is the rollout promotion on the Egress object (overrides
 	// spec.rollout.promote).
 	AnnPromote = controller.PromoteAnnotation
