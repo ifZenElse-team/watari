@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v1.8.0-rc.16 — 2026-12-12
+
 ### Changed
 
 - **The default peers cluster is always `<namespace>-<name>-<id>`.** An
