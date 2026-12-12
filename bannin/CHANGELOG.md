@@ -51,6 +51,12 @@ version.
   `client_ca_file` line ready, commented out, and one `sed` line switches
   them to `tls.mode: ca`. The hint of `install.sh` names the choice of mode.
 
+### Fixed
+
+- **README: the update command checks the signature** (#36): the closing
+  note gave `sh install.sh -v <new version>`; it is `sh install.sh -S -v
+  <new version>` everywhere now.
+
 ## [1.8.0] — 2026-12-12
 
 **Renamed to bannin and moved into the watari repository** (`bannin/`); the

@@ -2240,7 +2240,8 @@ is unknown.
 ### `GET /check`: yes/no for automation
 
 200: the condition is met; 503: it is not (including `unknown`); 400: an
-invalid parameter; 429: too many concurrent waits. Body (real output, a
+invalid or unknown parameter (the answer lists the known ones, those of the
+table below; before 1.9.0 an unknown one was ignored); 429: too many concurrent waits. Body (real output, a
 local run, `?instance=watari-0&level=degraded`; only the first entry of
 `selection.issues` is shown):
 

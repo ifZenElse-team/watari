@@ -2,7 +2,43 @@
 
 ## Unreleased
 
+**Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with
+`--reset-then-reuse-values`, then promote the canary of every object (the
+command is in `status.rollout.hint`). Nothing is registered again: the peers
+cluster, the controller's client key and the slots at the agents stay; an
+object whose client certificate comes from a CA, registered by hand with
+`-uri` under 1.8.0, keeps that registration and now prints the `-uri`
+command itself. The agents on the VPN servers are updated whenever it
+suits (`sh install.sh -S -v <version>`): a 1.8.0 agent works with this
+controller, which then repeats its own identification in the `-update`
+commands. **On by default after the upgrade:** the admission policies, in
+`[Warn, Audit]` (they report and never refuse), and the operator
+NetworkPolicy (ingress to port 9090 only). To keep them off set
+`admissionPolicy.enabled=false` and `networkPolicy.enabled=false`; an
+install with namespace rights only must set `admissionPolicy.enabled=false`;
+a release that had `admissionPolicy.enabled: true` (then `Deny`) sets
+`admissionPolicy.validationActions={Deny}` to keep denying. **Removed:**
+`scaling.mode: per-node` and the rollout scheme with `RollingUpdate` and
+`partition`. Neither is reachable under the operator, so an installation
+under it is not affected; in an installation without the operator a
+controller configuration that still says `per-node` is refused (`-check`
+fails, the controller does not start with it, a running one keeps its
+previous configuration on reload), and a StatefulSet with an update
+strategy other than `OnDelete` gets `rollout.blocked_by: update_strategy`
+and the warning `statefulset_update_strategy` while Kubernetes keeps
+updating it by itself (see Removed for how to move). `/check` answers 400
+to a parameter it does not know. New waiting states instead of failures:
+`AwaitingRegistration` for an agent that has not registered the cluster
+yet, `introducing` for a server being added. `/status` and the CRD status
+only gain fields.
+
 ### Changed
+
+- **`/check` answers 400 to a parameter it does not know** (it used to
+  ignore it): a misspelt parameter no longer yields a false ok (#29). The
+  accepted parameters are `level`, `wait`, `instance`, `upstream`,
+  `version`, `converged`, `settled`, `rollout`, `release` and `lang`; the
+  400 answer lists them.
 
 - **A client certificate from a CA is registered by its identity, not its
   key** (#30). The controller decides by its own certificate: a
@@ -105,13 +141,26 @@
   default order) upgrades a release of the **published** chart
   `E2E_FROM_VERSION` (1.8.0), installed with default values, to the chart and
   image of the tree with `helm upgrade --reset-then-reuse-values`, with a
-  fixed and a daemonset object carrying traffic: no failed request through
-  the proxies, no new registration at the agent (peers cluster, client key,
-  slots unchanged), promotion with the command of `status.rollout.hint`, the
-  old ConfigMaps retired, no unexpected Warning event, the admission
-  policies of the defaults never refuse or warn. `E2E_OLD_AGENT=1` runs the
-  released agent (checked against the release's `SHA256SUMS`) with the
-  tree's controller. The e2e workflow has the inputs `from_version`,
+  fixed and a daemonset object carrying traffic, the fixed one in CA mode as
+  production runs it (a client certificate from a CA, the agent in mixed
+  mode, registered by hand with `-uri`; `E2E_UPGRADE_CA=0` keeps everything
+  pinned): no failed request through the proxies, no new registration at
+  the agent (peers cluster, client key, slots unchanged; the `-uri`
+  registration survives and is now printed), promotion with the command of
+  `status.rollout.hint`, the old ConfigMaps retired, no unexpected Warning
+  event, the admission policies of the defaults never refuse or warn. When
+  the released chart or image cannot be pulled the step is skipped and the
+  final line says so; `E2E_REQUIRE_UPGRADE=1` makes that a failure.
+  `E2E_OLD_AGENT=1` runs the released agent (checked against the
+  release's `SHA256SUMS`) with the tree's controller. New steps `ca` (a
+  client certificate from a throw-away CA: `AwaitingRegistration`, the
+  `-uri` command works as printed, a reissue with a new key changes
+  nothing) and `addserver` (a second VPN server added to a healthy object:
+  no Warning event, one `ServerAdded` and one `ServerIntroduced`). The run
+  waits for a usable cluster (every node Ready, CoreDNS available and a
+  name resolved from a pod), retries every image and chart pull (5 times,
+  15 s apart) and can have the nodes pull docker.io images through a mirror
+  (`E2E_REGISTRY_MIRROR`). The e2e workflow has the inputs `from_version`,
   `upgrade_modes` and `old_agent`, and runs every step when `steps` is
   empty (its default now).
 
