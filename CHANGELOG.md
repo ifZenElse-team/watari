@@ -92,6 +92,11 @@ version skew").
   pod with the controller's labels in the namespace of an Egress can do
   (pose as the leader, reach the service port of the instances: denial of
   service) and what it cannot.
+- **Vulnerabilities are reported privately through GitHub** (the "Report a
+  vulnerability" button on the repository's Security tab,
+  `https://github.com/ifZenElse-team/watari/security/advisories/new`), for
+  the operator, the chart and the agent alike; `SECURITY.md` says what to
+  include and what to expect.
 
 ### Changed
 
