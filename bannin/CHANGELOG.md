@@ -27,6 +27,29 @@ Public home: `github.com/ifZenElse-team/watari`.
   `github.com/ifZenElse-team/watari/bannin/client` (the module path of the
   repository changed).
 
+Quick start and operations (v1.8.0-rc.12):
+
+- `bannin egress [-json]`: this server as an entry of `spec.servers` of a
+  watari Egress object (`name`, `endpoint` with the detected port,
+  `serverPublicKey` from the live interface, `agent.url`, `agent.pins`),
+  indented to paste under `servers:`. Reads only; works in `read_only`,
+  without clients, as root or as the service user; clear errors for a
+  stopped container, a missing `server.endpoint` or agent certificate.
+- The quick start: config first (two `sed` lines for `server.name` and
+  `server.endpoint`, tested against both example configs), then
+  `bannin egress`, then the first start with the log of this start only
+  (`_SYSTEMD_INVOCATION_ID`), going live with a `sed` line; `install.sh` is
+  downloaded in step 1. `install.sh` prints the new order.
+- "Removing the agent": the cluster first, then the server, and what the
+  commands leave (firewall rule, unit drop-in, `install.sh`, journal,
+  cosign).
+- The summary of refused connections names its period (`from`, `to`),
+  reads `rejected: source address not allowed: further connections in this
+  period, not logged one by one`, and leaves out addresses admitted by the
+  end of the period (a cluster registered meanwhile).
+- A bracketed IPv6 `server.endpoint` without a port was handed out as
+  `[[…]]:port`.
+
 Join tokens (README, "Registering a cluster with a join token"):
 
 - **A cluster registers itself with a one-time join token**, like a CI

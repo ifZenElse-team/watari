@@ -2,8 +2,57 @@
 
 ## Unreleased
 
+### Changed
+
+- **Before the cluster is registered at a bannin agent, the Egress object
+  says why and what to run**, instead of `NoHealthyTunnels`:
+  `NotRegisteredAtAgent` (the agent does not know the controller's key: TLS
+  handshake rejected or 403 `unauthenticated`), `AgentSourceNotAdmitted`
+  (the cluster's address is not admitted: connection closed before TLS or
+  403 `forbidden_source`) or `AgentUnreachable` (no connection). The
+  message carries the ready `bannin client add` command with the
+  controller's fingerprint and cluster; it is also in the new
+  `status.peers.registerCommand`, the controller's
+  `accounts.register_command` and the web UI. `<address>` stays to be filled
+  in: the controller cannot know the address the server sees. One Warning
+  event per cause, not one per cycle. New controller issues
+  `not_registered_at_agent`, `agent_source_not_admitted`,
+  `agent_not_asked_yet` and `upstreams[].agent.refused`. While no tunnel is
+  healthy and instances wait for slots, an agent issue (also
+  `agent_unreachable`) is critical and heads the report; with healthy
+  tunnels it stays degraded. The first reconciliation with the agents runs
+  right after the first poll.
+- **The quick starts build the object from `bannin egress`.** The agent
+  quick start writes the config first (step 3, with two `sed` lines that
+  set `server.name` and `server.endpoint` in the shipped example, so no
+  editor is needed), then prints the server's entry for the object (step 4),
+  then starts the service (step 5), goes live (step 6, a `sed` line too) and
+  registers the cluster (step 7). The root quick start (and
+  `docs/operator.md`) writes the object as a short header followed by the
+  lines of `bannin egress` (`ssh … bannin egress >> egress.yaml`, or paste)
+  instead of three values edited into the example; `examples/minimal.yaml`
+  says to replace its server entry with them, and its `bannin client add`
+  line has `-source`. The log of the first start is read by invocation id,
+  so a reinstall does not show the previous installation's lines.
+  Registration to `ok` takes a minute or two (50–100 s in test runs).
+- **"Removing the agent" leaves nothing behind**: it starts in the cluster
+  (delete the Egress object or the server entry, so the controller removes
+  its slots) and lists what the five commands leave on the server (the
+  firewall rule, a unit drop-in, `install.sh`, the journal, cosign) with the
+  commands for each.
+
 ### Added
 
+- **`bannin egress`** prints this server as an entry of `spec.servers` of
+  an Egress object, ready to paste under `servers:`: `name` (from
+  `server.name`), `endpoint` (`server.endpoint` with the detected AmneziaWG
+  port), `serverPublicKey` (from the live interface), `agent.url` (the host
+  of `server.endpoint`, the port of `listen.api`) and `agent.pins` (the
+  agent fingerprint; none in `ca` mode); `-json` for the same as JSON. It
+  detects the container and the interface like `bannin check`, changes
+  nothing, and works in `read_only`, without clients, as root or as the
+  service user; a stopped container, a missing `server.endpoint` or agent
+  certificate are errors that say what to do.
 - **An operator replica that is not ready says why.** `/readyz` answers 503
   with every watch scope (all namespaces, or a namespace of `watch.mode:
   own`/`list`) whose `Egress` objects it has not listed yet and the last
@@ -15,6 +64,25 @@
   `kube-system`, current and previous, events by time, `helm list -A`, the
   `Egress` objects, the bannin agent log); the e2e workflow uploads it as
   the artifact `e2e-diag`.
+
+### Fixed
+
+- **The Egress status follows the controller within seconds while the
+  egress is not at its target** (instances starting or not ready, a rollout
+  step or planned change, a verdict other than `ok`, the controller
+  restarting): the object is then reconciled every 5 s instead of only at
+  the 15 s resync. A steady egress, or one waiting for promotion, keeps the
+  15 s resync; a state that stays off target without any change for 10
+  minutes falls back to it too. After a scale-up `READY 1/2` had stayed for
+  a minute and more after the controller reported 2 of 2.
+- **bannin: the summary of refused connections says which period it
+  covers** (`from`, `to`), reads `rejected: source address not allowed:
+  further connections in this period, not logged one by one`, and leaves out
+  the connections of addresses that the config admits by the end of the
+  period: a cluster registered in the meantime no longer gets a summary that
+  reads like a fresh refusal.
+- **bannin: a bracketed IPv6 `server.endpoint` without a port** was handed
+  to instances as `[[2001:db8::1]]:port`.
 
 ## v1.8.0-rc.11 — 2026-12-12
 
