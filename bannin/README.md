@@ -234,9 +234,22 @@ run on the VPN server as root.
    is a release without `v`, the same as the watari chart (`1.8.0`; a
    release candidate such as `1.8.0-rc.12` also needs `-p`):
    ```sh
-   curl -fsSLO https://github.com/ifZenElse-team/watari/releases/download/v<version>/install.sh
-   sh install.sh -v <version>      # -S: refuse to install without a verified release signature (needs cosign)
+   V=<version>
+   base=https://github.com/ifZenElse-team/watari/releases/download/v$V
+   curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
+   # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity https://github.com/ifZenElse-team/watari/.github/workflows/release.yml@refs/tags/v$V \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+   sha256sum -c --ignore-missing SHA256SUMS        # install.sh: OK
+   sh install.sh -S -v $V
    ```
+   `-S` makes `install.sh` refuse release files (binary, unit, examples)
+   without a verified signature; it cannot vouch for `install.sh` itself —
+   that is already running — hence the two checks before it. Without cosign
+   run `sh install.sh -v $V`: the files are then checked only against
+   `SHA256SUMS` from the same source (a corrupted download, not a
+   compromised source; [Release signature](#installation-details)).
    This creates the system user `bannin` (member of `docker`), installs
    `/usr/local/bin/bannin`, the unit and `/etc/bannin/config.example.yaml`,
    and creates `/etc/bannin/tls` and `/etc/bannin/clients.d`. It also prints
@@ -1290,8 +1303,12 @@ the firewall.
   or by scripts) are foreign to the agent: it never touches them. After the
   controller has created its slots through the agent and replicas switched to
   them, remove the old entries the usual way (app or script).
-- **Update:** `sh install.sh -v <new version> -u …` (the service restarts in
-  seconds; the startup grace protects slots).
+- **Update:** from 1.8.0 on, `sh install.sh -S -v <new version>` updates
+  the agent in place: the config, the keys, the state and the slots are
+  kept; the service restarts in seconds and the startup grace protects the
+  slots. A release candidate of 1.8.0 is not updated: remove it to install
+  again ([Removing the agent](#removing-the-agent)) and install the release
+  anew.
 - **Change the config:** edit `/etc/bannin/config.yaml` (or a file in
   `/etc/bannin/clients.d`), `systemctl reload bannin` (or wait 10 s); the log says `config reloaded and applied` or
   `new config not applied; keeping the previous one` with the reason.
@@ -1305,6 +1322,16 @@ the firewall.
   closer than a day, growth of `bannin_rejected_total`.
 
 ### Removing the agent
+
+Two purposes:
+
+- **to remove it for good**: steps 1–3 below, everything goes, the
+  firewall rule included;
+- **to install it again** (a release candidate replaced by the release):
+  steps 1 and 2; keep the firewall rule, a unit drop-in and cosign, and
+  skip step 3. The new installation has a new agent key and no clients:
+  put its `bannin egress` lines into the objects again (`agent.pins`) and
+  register the clusters again.
 
 The cluster first, then the server, so that nothing is left behind and the
 cluster stops calling an agent that is gone:
@@ -1325,7 +1352,8 @@ cluster stops calling an agent that is gone:
    Without the first command the agent's entries stay on the server as
    ordinary clients (people can delete them with the app — nobody reconciles
    them any more).
-3. **What those commands leave**, to remove as well:
+3. **What those commands leave**, to remove as well when the agent goes for
+   good:
    - **The firewall rule** for the agent port, if you opened one
      ([Network](#network)): remove it the way it was added, for example
      `ufw status numbered` and `ufw delete <number>`, `firewall-cmd
@@ -1457,7 +1485,11 @@ sh install.sh -p -v 1.2.3-rc.1
 Everything else is the same as for a release: the files of the tag
 `v1.2.3-rc.1`, the checksums, the signature of the release workflow at that
 tag, the version reported by the binary (`bannin v1.2.3-rc.1`), idempotence.
-To go back, run `install.sh` with the previous version.
+A release candidate is for trying, not for keeping: it is not updated in
+place to another candidate or to the release — remove it to install again
+([Removing the agent](#removing-the-agent)) and install the new version.
+From 1.8.0 on, a release is updated in place by `install.sh -v <new
+version>` (config, state and slots are kept).
 
 ## Compatibility
 

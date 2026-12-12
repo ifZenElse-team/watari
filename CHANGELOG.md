@@ -78,6 +78,20 @@
   text now name the servers, the slots and the command that removes them
   (`runuser -u bannin -- bannin delete -cluster <cluster> -yes`).
   `hack/e2e-k3d.sh` deletes an object the agent never let in within 30 s.
+- **bannin README: updating vs installing again.** The README described an
+  in-place update (`install.sh -v <new version> -u …`, "to go back, run
+  install.sh with the previous version") while release candidates are not
+  upgraded. The rule is stated once: from 1.8.0 an agent is updated in place
+  by `install.sh -v <new version>` (config, keys, state and slots kept); a
+  release candidate of 1.8.0 is removed and installed anew. "Removing the
+  agent" separates removing for good (the firewall rule too) from removing
+  to install again (keep the firewall rule, a unit drop-in and cosign).
+- **bannin quick start verifies `install.sh`.** It ran the downloaded script
+  unchecked while the installation details said to verify it first. The
+  quick start now downloads `SHA256SUMS` and its signature, verifies the
+  signature with cosign and `install.sh` against `SHA256SUMS`, runs it with
+  `-S`, and says what `-S` covers (the release files, not the running
+  script) and what is checked without cosign.
 
 ## v1.8.0-rc.15 — 2026-12-12
 
