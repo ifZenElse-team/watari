@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v1.9.0-rc.2 — 2026-12-13
+
+Findings of the first round on 1.9.0-rc.1 (a real cluster and VPN server,
+both modes). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
+from rc.1 it is the same `helm upgrade` and promotion. The agents are
+updated whenever it suits (`sh install.sh -p -S -v 1.9.0-rc.2`); with an
+agent of 1.8.0 or rc.1 everything works, but while a cluster waits for its
+registration that agent logs each refused handshake (this controller asks
+every 10 s), which the agent of this version rate-limits. `/status` and the
+CRD status only gain fields; `kubectl get egress` gains the REASON column.
+
 ### Changed
 
 - **`kubectl get egress` shows REASON by default** (the reason of the
