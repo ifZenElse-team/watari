@@ -10,12 +10,15 @@
 #      ValidatingAdmissionPolicies in Deny, so every step runs under them);
 #   3. the VPN server is an amneziavpn/amneziawg-go container in the cluster
 #      network (awg0 interface with obfuscation, NAT) with a real bannin agent
-#      inside it (pinned mode: keys pinned on both sides);
+#      inside it (pinned mode: keys pinned on both sides; mixed mode while
+#      a step has given it a client CA: upgrade with E2E_UPGRADE_CA, ca);
 #   steps (E2E_STEPS, all by default):
 #   upgrade   - runs first, on a cluster without a watari release: the
 #               PUBLISHED chart E2E_FROM_VERSION (1.8.0) with its default
 #               values and image, an Egress in e2e-up-fixed (fixed, 2
-#               instances) and one in e2e-up-ds (daemonset), registered and
+#               instances; a client certificate from a CA, registered by hand
+#               with -uri, the agent in mixed mode: E2E_UPGRADE_CA) and one
+#               in e2e-up-ds (daemonset, the pinned key), registered and
 #               ok; a 1 req/s probe through each proxy; `helm upgrade
 #               --reset-then-reuse-values` to the chart and image of this
 #               tree with default values; the rollout gate, promotion with
@@ -24,9 +27,15 @@
 #               the agent's clients and the slot names unchanged, no Warning
 #               event outside an allow-list, the old ConfigMaps retired,
 #               VERDICT/READY sane at every sample, the admission policies
-#               of the tree's defaults never refuse or warn. Then the release
-#               and its objects are removed (the CRD stays), so the other
-#               steps start as on a clean cluster; (fixed, 2 instances, keySource: managed, the
+#               of the tree's defaults never refuse or warn, the registration
+#               by -uri survives (registerCommand now prints -uri). Then the
+#               release and its objects are removed (the CRD stays) and the
+#               agent is back in pinned mode, so the other steps start as on
+#               a clean cluster. Skipped (with a line saying so and on the
+#               final line) when the chart or image of E2E_FROM_VERSION
+#               cannot be pulled; E2E_REQUIRE_UPGRADE=1 fails instead;
+#   install   - helm install of this tree's chart (the policies in Deny);
+#   managed   - an Egress in e2e-a (fixed, 2 instances, keySource: managed, the
 #               default peers cluster, which ends with the identifier of this
 #               Kubernetes cluster): objects, slots, HTTPS through the
 #               proxy, the controller NetworkPolicy (the operator from another
@@ -75,6 +84,14 @@
 #     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
 #     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and imported);
 #   E2E_UPGRADE_MODES ("fixed daemonset"): the objects of the upgrade step;
+#   E2E_UPGRADE_CA (1): the fixed object of the upgrade step in CA mode (0:
+#     every object and the agent pinned);
+#   E2E_REQUIRE_UPGRADE=1: a skipped upgrade step (the released chart or
+#     image cannot be pulled) fails the run;
+#   E2E_REGISTRY_MIRROR (e.g. https://mirror.gcr.io): the nodes pull docker.io
+#     images (coredns, metrics-server, local-path-provisioner, pause) through
+#     it (a k3s registries.yaml, k3d --registry-config);
+#   every docker pull and helm pull is tried 5 times, 15 s apart;
 #   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
 #   E2E_OLD_AGENT=1: the VPN server runs the RELEASED agent of
 #     E2E_FROM_VERSION (bannin-linux-amd64 of the GitHub release, checked
@@ -123,6 +140,29 @@ wait_for() {
   done
   echo "  ok: $what ($((t - end + SECONDS))s)"
 }
+# with_retry <log file> <command...>: a fetch from a public registry (docker
+# pull, helm pull from OCI), up to RETRY_ATTEMPTS attempts RETRY_PAUSE
+# seconds apart; the output of the last attempt is in the log file. On a
+# failure RETRY_DONE says how many attempts were made.
+RETRY_ATTEMPTS=5 RETRY_PAUSE=15
+with_retry() {
+  local logf=$1 i; shift
+  for ((i = 1; i <= RETRY_ATTEMPTS; i++)); do
+    RETRY_DONE=$i
+    "$@" >"$logf" 2>&1 && return 0
+    echo "  attempt $i/$RETRY_ATTEMPTS failed: $* ($(tail -1 "$logf"))" >&2
+    [ "$i" -lt "$RETRY_ATTEMPTS" ] && sleep "$RETRY_PAUSE"
+  done
+  return 1
+}
+# pull_image <image> [platform]: present on the host, pulled with retries otherwise.
+pull_image() {
+  docker image inspect "$1" >/dev/null 2>&1 && return 0
+  with_retry "$WORK/pull.log" docker pull -q ${2:+--platform "$2"} "$1" ||
+    fail "the image $1 cannot be pulled after $RETRY_DONE attempts: $(tail -1 "$WORK/pull.log")"
+}
+# SKIPPED: the steps skipped for a reason outside the tree (the final line names them).
+SKIPPED=()
 jp() { K -n "$1" get egress "$2" -o jsonpath="$3"; }
 has() { [[ " $STEPS " == *" $1 "* ]]; }
 GROUP=$(awk -F'"' '/^const Group/{print $2}' internal/apigroup/apigroup.go)
@@ -151,6 +191,12 @@ diag() {
     done
   docker exec e2e-awg cat /var/log/peers.log > "$d/bannin-agent.log" 2>&1
   docker exec e2e-awg awg show > "$d/awg-show.txt" 2>&1
+  docker exec e2e-awg cat /etc/bannin/config.yaml > "$d/bannin-config.yaml" 2>&1
+  # The second VPN server of the addserver step, while it exists.
+  if docker inspect e2e-awg2 >/dev/null 2>&1; then
+    docker exec e2e-awg2 cat /var/log/peers.log > "$d/bannin-agent-2.log" 2>&1
+    docker exec e2e-awg2 awg show > "$d/awg-show-2.txt" 2>&1
+  fi
   # The upgrade step: its samples, probe results and policy checks.
   if [ -d "$WORK/up" ]; then
     cp -R "$WORK/up" "$d/upgrade" 2>/dev/null
@@ -176,6 +222,7 @@ cleanup() {
 trap cleanup EXIT
 
 log "watari image"
+pull_image "$GO_IMAGE"
 TAG1=e2e-$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 IMG=watari.local/watari
 sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
@@ -210,31 +257,77 @@ fi
 
 log "k3d cluster $CL"
 k3d cluster delete "$CL" >/dev/null 2>&1 || true
-k3d cluster create "$CL" --image "$K3S_IMAGE" --agents 3 --no-lb --subnet "$SUBNET" \
+pull_image "$K3S_IMAGE"
+pull_image "$CURL_IMAGE"
+pull_image "$AWG_IMAGE" linux/amd64
+# E2E_REGISTRY_MIRROR: the nodes pull the cluster's own images (coredns,
+# metrics-server, local-path-provisioner, pause: all on docker.io) through
+# this mirror (containerd falls back to docker.io when the mirror fails).
+REG_ARGS=()
+if [ -n "${E2E_REGISTRY_MIRROR:-}" ]; then
+  cat > "$WORK/registries.yaml" <<REG
+mirrors:
+  docker.io:
+    endpoint:
+      - "$E2E_REGISTRY_MIRROR"
+REG
+  REG_ARGS=(--registry-config "$WORK/registries.yaml")
+  echo "  docker.io mirrored by $E2E_REGISTRY_MIRROR"
+fi
+k3d cluster create "$CL" --image "$K3S_IMAGE" --agents 3 --no-lb --subnet "$SUBNET" "${REG_ARGS[@]}" \
   --k3s-arg '--disable=traefik@server:0' --kubeconfig-update-default=false --kubeconfig-switch-context=false --wait >/dev/null
 k3d kubeconfig get "$CL" > "$KUBECONFIG"
 CL_UP=1 # from here on a failure collects diagnostics (diag)
-docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 k3d image import "${IMAGES[@]}" "$CURL_IMAGE" -c "$CL" >/dev/null
 # The cluster is usable only when every node is Ready and the cluster DNS
 # answers: k3s brings CoreDNS up as an add-on after the API, and on a day of
 # slow pulls from the public registries that takes minutes. A step that
 # starts earlier fails on DNS (the operator cannot resolve the controller
-# Services), not on what it tests.
+# Services), not on what it tests. Strict on purpose: the Deployment's
+# Available condition is no evidence (k3s's coredns has maxUnavailable 1, so
+# it is True with no pod available), so the predicate wants
+#   - at least one node, every node Ready;
+#   - the coredns Deployment present with status.availableReplicas >= 1 (an
+#     absent Deployment or one without status yet reads as "", which fails
+#     the numeric test);
+#   - a name resolved from inside the cluster: a pod of the curl image
+#     (imported, never pulled) reaches https://kubernetes.default.svc, and
+#     any HTTP status proves the lookup and the Service network (000 is
+#     curl's "no answer"; exit 6 a failed lookup).
+DNSPOD=e2e-dnscheck
+dns_answers() {
+  local code
+  if ! K -n default get pod $DNSPOD >/dev/null 2>&1; then
+    K -n default run $DNSPOD --image="$CURL_IMAGE" --image-pull-policy=IfNotPresent --restart=Never --command -- sleep 3600 >/dev/null 2>&1
+    return 1
+  fi
+  [ "$(K -n default get pod $DNSPOD -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ] || return 1
+  code=$(K -n default exec $DNSPOD -- curl -sk -o /dev/null -m 5 -w '%{http_code}' https://kubernetes.default.svc/version 2>/dev/null) || true
+  [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]
+}
 cluster_ready() {
-  local notready
-  notready=$(K get nodes --no-headers 2>/dev/null | awk '$2 != "Ready" {print $1}')
-  [ -z "$notready" ] && [ -n "$(K get nodes --no-headers 2>/dev/null)" ] &&
-    [ "$(K -n kube-system get deploy coredns -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null)" = True ]
+  local nodes avail
+  nodes=$(K get nodes --no-headers 2>/dev/null) || return 1
+  [ -n "$nodes" ] && [ -z "$(awk '$2 != "Ready" {print $1}' <<<"$nodes")" ] || return 1
+  avail=$(K -n kube-system get deploy coredns -o jsonpath='{.status.availableReplicas}' 2>/dev/null) || return 1
+  [[ "$avail" =~ ^[0-9]+$ ]] && [ "$avail" -ge 1 ] || return 1
+  dns_answers
 }
 cluster_not_ready() {
   echo "  not ready yet:"
   K get nodes --no-headers 2>&1 | awk '$2 != "Ready" {print "    node " $1 ": " $2}'
-  K -n kube-system get deploy coredns -o jsonpath='    coredns: {.status.readyReplicas}/{.spec.replicas} ready, Available={.status.conditions[?(@.type=="Available")].status}{"\n"}' 2>&1 || true
+  if K -n kube-system get deploy coredns >/dev/null 2>&1; then
+    K -n kube-system get deploy coredns -o jsonpath='    coredns: {.status.availableReplicas} available of {.spec.replicas} (empty: none){"\n"}' 2>&1 || true
+  else
+    echo "    coredns: no Deployment yet"
+  fi
   K -n kube-system get pods --no-headers 2>&1 | awk '$3 != "Running" && $3 != "Completed" {print "    kube-system pod " $1 ": " $3}'
+  echo "    DNS check pod: $(K -n default get pod $DNSPOD -o jsonpath='{.status.phase} {.status.containerStatuses[0].state.waiting.reason}' 2>&1)"
+  echo "    lookup from inside: $(K -n default exec $DNSPOD -- curl -sSk -o /dev/null -m 5 -w '%{http_code}' https://kubernetes.default.svc/version 2>&1 | tail -1)"
 }
 t0=$SECONDS
-WAIT_EXPLAIN=cluster_not_ready wait_for 600 "the cluster is usable: every node Ready, coredns Available" cluster_ready
+WAIT_EXPLAIN=cluster_not_ready wait_for 600 "the cluster is usable: every node Ready, coredns available, a name resolved from a pod" cluster_ready
+K -n default delete pod $DNSPOD --wait=false >/dev/null 2>&1 || true
 echo "  cluster usable $((SECONDS - t0))s after k3d returned"
 K get nodes
 NODES=$(K get nodes --no-headers | wc -l | tr -d ' ')
@@ -373,6 +466,39 @@ op_sa=system:serviceaccount:$OPNS:watari-operator
 ALLOW=e2e.example.com/egress=allowed
 helm_new() { helm --kube-context "k3d-$CL" "$@" --set image.repository=$IMG --set image.tag="$TAG1"; }
 
+# A throw-away client CA (openssl), as a production installation in CA mode
+# has one: the controller's client certificate is issued by it with a URI
+# SAN and reissued with a new key, and the agent (mixed mode) admits the
+# CA's certificates by that URI (`bannin client add -uri`).
+# ca_make <dir> <uri>: the CA in <dir> and the extensions of its client certificates.
+ca_make() {
+  mkdir -p "$1"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1/ca.key" -out "$1/ca.crt" \
+    -days 2 -subj "/CN=e2e throw-away CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null ||
+    fail "openssl: the CA in $1"
+  printf 'subjectAltName=URI:%s\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\n' "$2" > "$1/ext"
+}
+# ca_issue <dir> <n>: client certificate <dir>/c<n>.crt (key c<n>.key) of the
+# CA with the URI SAN and a new key (as a daily reissue).
+ca_issue() {
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1/c$2.key" -out "$1/c$2.csr" -subj "/CN=watari-ca" 2>/dev/null &&
+    openssl x509 -req -in "$1/c$2.csr" -CA "$1/ca.crt" -CAkey "$1/ca.key" -CAcreateserial -days 1 \
+      -extfile "$1/ext" -out "$1/c$2.crt" 2>/dev/null || fail "openssl: client certificate $2 of $1"
+}
+# agent_client_ca <CA file | "">: the agent gets this client CA and runs in
+# mixed mode (hack/e2e/awg-server.sh decides by the file), or, with "", has
+# none and runs in pinned mode.
+agent_client_ca() {
+  if [ -n "$1" ]; then
+    docker cp "$1" e2e-awg:/etc/bannin/tls/client-ca.crt
+  else
+    docker exec e2e-awg rm -f /etc/bannin/tls/client-ca.crt
+  fi
+  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}"
+}
+# agent_mode: the agent's tls.mode as configured (pinned, mixed).
+agent_mode() { docker exec e2e-awg awk '$1 == "mode:" {print $2; exit}' /etc/bannin/config.yaml; }
+
 # --- upgrade: from the released version, in place --------------------------
 # Self-contained: its own functions (up_*), namespaces (e2e-up-*), object
 # name (up) and work directory ($WORK/up, copied into diag/ on a failure).
@@ -392,6 +518,29 @@ for m in ${E2E_UPGRADE_MODES:-fixed daemonset}; do
   esac
 done
 up_mode() { if [ "$1" = e2e-up-ds ]; then echo daemonset; else echo fixed; fi; }
+# E2E_UPGRADE_CA (1): the fixed object runs as a production installation in
+# CA mode does: its client certificate is issued by a CA (a URI SAN) and the
+# agent runs in mixed mode with that CA, the registration made by hand with
+# `-uri` (the 1.8.0 controller only prints `-key`); the daemonset object
+# keeps the pinned key the operator created, as the installations of the
+# release candidates had. 0: every object pinned, the agent in pinned mode.
+UP_CA_NS=
+if [ "${E2E_UPGRADE_CA:-1}" = 1 ] && [[ " ${UP_NS[*]} " == *" e2e-up-fixed "* ]]; then UP_CA_NS=e2e-up-fixed; fi
+UP_CA_URI=spiffe://example.com/ns/e2e-up-fixed/watari
+# up_register <ns>: as register, but the CA object by its URI.
+up_register() {
+  if [ "$1" != "$UP_CA_NS" ]; then register "$1" up; return; fi
+  WAIT_EXPLAIN="egress_conditions $1 up" wait_for 240 "$1/up: controller client fingerprint and peers cluster in status" fingerprint_known "$1" up
+  local old cmd
+  old=$(jp "$1" up '{.status.peers.registerCommand}')
+  echo "  $1/up: v$FROM_VERSION prints: $old"
+  [[ "$old" == *" -key sha256:"* ]] || fail "$1/up: the registerCommand of v$FROM_VERSION was expected with -key: $old"
+  # The person's registration: the printed command with -uri for -key, the
+  # source left out (the common allowed_sources admit the cluster here).
+  cmd=$(sed -E "s# -key [^ ]+# -uri $UP_CA_URI#; s# -source .*##" <<<"$old")
+  echo "  $1/up: registered by hand: $cmd"
+  docker exec e2e-awg sh -c "$cmd -config /etc/bannin/config.yaml"
+}
 # up_put / up_get <ns> <key> [value]: values recorded before the upgrade (files, not
 # associative arrays: bash 3.2 of macOS has none).
 up_put() { printf '%s\n' "$3" > "$WORK/up/$1.$2"; }
@@ -404,13 +553,15 @@ up_expect() { if [ "$(up_mode "$1")" = daemonset ]; then echo "$NODES"; else ech
 # four daemonset instances short; it is not what the probe depends on (an
 # instance is replaced only after the previous one is ready).
 up_yaml() {
+  local extra=
+  if [ "$1" = "$UP_CA_NS" ]; then extra=", clientSecretName: up-client"; fi
   cat <<YAML
 apiVersion: $GROUP/v1alpha1
 kind: Egress
 metadata: {name: up, namespace: $1}
 spec:
   copies: {mode: $(up_mode "$1"), count: 2, changeInterval: 20s, minReadySeconds: 15}
-  peers: {interval: 10s}
+  peers: {interval: 10s$extra}
   rollout: {soak: 20s, pause: 5s}
   servers:
     - name: vpn-1
@@ -605,14 +756,28 @@ if has upgrade; then
   # image that is already on the node.
   UP_IMAGE=ghcr.io/ifzenelse-team/watari:v$FROM_VERSION
   up_skip=
-  if ! helm pull "$UP_CHART" --version "$FROM_VERSION" -d "$WORK/up" >"$WORK/up/pull.txt" 2>&1; then
-    up_skip="the chart $UP_CHART:$FROM_VERSION cannot be pulled ($(tail -1 "$WORK/up/pull.txt"))"
-  elif ! docker image inspect "$UP_IMAGE" >/dev/null 2>&1 && ! docker pull -q "$UP_IMAGE" >"$WORK/up/pull-image.txt" 2>&1; then
-    up_skip="the image $UP_IMAGE cannot be pulled ($(tail -1 "$WORK/up/pull-image.txt"))"
+  if ! with_retry "$WORK/up/pull.txt" helm pull "$UP_CHART" --version "$FROM_VERSION" -d "$WORK/up"; then
+    up_skip="the chart $UP_CHART:$FROM_VERSION cannot be pulled after $RETRY_DONE attempts ($(tail -1 "$WORK/up/pull.txt"))"
+  elif ! docker image inspect "$UP_IMAGE" >/dev/null 2>&1 && ! with_retry "$WORK/up/pull-image.txt" docker pull -q "$UP_IMAGE"; then
+    up_skip="the image $UP_IMAGE cannot be pulled after $RETRY_DONE attempts ($(tail -1 "$WORK/up/pull-image.txt"))"
   fi
   if [ -n "$up_skip" ]; then
+    # The compatibility check with the released version: E2E_REQUIRE_UPGRADE=1
+    # makes its absence a failure.
+    if [ "${E2E_REQUIRE_UPGRADE:-}" = 1 ]; then fail "upgrade: $up_skip (E2E_REQUIRE_UPGRADE=1)"; fi
     echo "  SKIPPED: upgrade: $up_skip"
+    SKIPPED+=(upgrade)
   else
+    # The agent: pinned mode unless an object runs in CA mode (then mixed,
+    # as the production agent with a client CA).
+    if [ -n "$UP_CA_NS" ]; then
+      ca_make "$WORK/up/ca" "$UP_CA_URI"
+      ca_issue "$WORK/up/ca" 1
+      agent_client_ca "$WORK/up/ca/ca.crt"
+    else
+      agent_client_ca ""
+    fi
+    echo "  the agent's tls.mode: $(agent_mode)${UP_CA_NS:+ ($UP_CA_NS/up has a client certificate from a CA)}"
     t0=$SECONDS
     k3d image import "$UP_IMAGE" -c "$CL" >/dev/null
     echo "  $UP_IMAGE imported into the nodes ($((SECONDS - t0))s)"
@@ -624,9 +789,12 @@ if has upgrade; then
     echo "  operator image: $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
     for ns in "${UP_NS[@]}"; do
       K create namespace "$ns" >/dev/null
+      if [ "$ns" = "$UP_CA_NS" ]; then
+        K -n "$ns" create secret tls up-client --cert="$WORK/up/ca/c1.crt" --key="$WORK/up/ca/c1.key" >/dev/null
+      fi
       up_yaml "$ns" | K apply -f -
     done
-    for ns in "${UP_NS[@]}"; do register "$ns" up; done
+    for ns in "${UP_NS[@]}"; do up_register "$ns"; done
     for ns in "${UP_NS[@]}"; do wait_ok "$ns" up "$(up_expect "$ns")/$(up_expect "$ns")" 600; done
     for ns in "${UP_NS[@]}"; do
       c=$(pc "$ns" up)
@@ -715,6 +883,18 @@ if has upgrade; then
     done
     [ "$(up_agent_clients)" = "$UP_CLIENTS" ] || fail "the agent's client configuration changed during the upgrade"
     echo "  the agent's clients unchanged: no new registration"
+    if [ -n "$UP_CA_NS" ]; then
+      # The registration by -uri made under v$FROM_VERSION survived, and this
+      # tree's controller now says so itself.
+      [ "$(jp "$UP_CA_NS" up '{.status.peers.clientIdentityKind} {.status.peers.clientIdentity}')" = "uri $UP_CA_URI" ] ||
+        fail "$UP_CA_NS/up after the upgrade: status.peers identity $(jp "$UP_CA_NS" up '{.status.peers}')"
+      cmd=$(jp "$UP_CA_NS" up '{.status.peers.registerCommand}')
+      [[ "$cmd" == *" -uri $UP_CA_URI -cluster "* && "$cmd" != *" -key "* ]] ||
+        fail "$UP_CA_NS/up after the upgrade: registerCommand does not identify the client by -uri: $cmd"
+      [ -z "$(jp "$UP_CA_NS" up '{.status.peers.unregistered}')" ] ||
+        fail "$UP_CA_NS/up after the upgrade: unregistered at $(jp "$UP_CA_NS" up '{.status.peers.unregistered}')"
+      echo "  $UP_CA_NS/up: the registration by -uri survived the upgrade; registerCommand now: $cmd"
+    fi
     up_warnings > "$WORK/up/warnings-after.txt"
     awk -F'|' 'NR == FNR {seen[$1 "|" $2 "|" $3] = 1; next} !seen[$1 "|" $2 "|" $3]' \
       "$WORK/up/warnings-before.txt" "$WORK/up/warnings-after.txt" > "$WORK/up/warnings-new.txt"
@@ -741,6 +921,8 @@ if has upgrade; then
     done
     helm --kube-context "k3d-$CL" uninstall watari -n $OPNS --wait >/dev/null
     for ns in "${UP_NS[@]}"; do K delete namespace "$ns" --wait=false >/dev/null; done
+    if [ -n "$UP_CA_NS" ]; then docker exec e2e-awg rm -f "/etc/bannin/clients.d/$(up_get "$UP_CA_NS" pc).yaml"; fi
+    agent_client_ca "" # the other steps start with the agent in pinned mode
     echo "  upgrade from $FROM_VERSION passed"
   fi
 fi
@@ -859,20 +1041,10 @@ if has ca; then
   log "client certificate from a CA: $NS/ca registered by -uri, the agent pinned by fingerprint (mixed mode)"
   CADIR=$WORK/ca
   CA_URI=spiffe://example.com/ns/$NS/watari-ca
-  mkdir -p "$CADIR"
-  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$CADIR/ca.key" -out "$CADIR/ca.crt" \
-    -days 2 -subj "/CN=e2e throw-away CA" -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null ||
-    fail "openssl: the CA"
-  printf 'subjectAltName=URI:%s\nextendedKeyUsage=clientAuth\nkeyUsage=critical,digitalSignature\n' "$CA_URI" > "$CADIR/ext"
-  # issue_client <n>: a client certificate of the CA with the URI SAN and a new key (as a daily reissue).
-  issue_client() {
-    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$CADIR/c$1.key" -out "$CADIR/c$1.csr" -subj "/CN=watari-ca" 2>/dev/null &&
-      openssl x509 -req -in "$CADIR/c$1.csr" -CA "$CADIR/ca.crt" -CAkey "$CADIR/ca.key" -CAcreateserial -days 1 \
-        -extfile "$CADIR/ext" -out "$CADIR/c$1.crt" 2>/dev/null || fail "openssl: client certificate $1"
-  }
+  ca_make "$CADIR" "$CA_URI"
+  issue_client() { ca_issue "$CADIR" "$1"; }
   issue_client 1
-  docker cp "$CADIR/ca.crt" e2e-awg:/etc/bannin/tls/client-ca.crt
-  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}" # mixed mode with the client CA
+  agent_client_ca "$CADIR/ca.crt" # mixed mode with the client CA
   K -n $NS create secret tls ca-client --cert="$CADIR/c1.crt" --key="$CADIR/c1.key" >/dev/null
   egress_yaml $NS ca fixed 1 "clientSecretName: ca-client" | K apply -f -
   wait_for 240 "$NS/ca: Ready reason AwaitingRegistration" reason_now $NS ca AwaitingRegistration
@@ -902,8 +1074,8 @@ if has ca; then
   K -n $NS delete egress ca --timeout=120s
   [ "$(slots "$CL_CA")" = 0 ] || fail "$CL_CA: slots left after deletion"
   K -n $NS delete secret ca-client >/dev/null
-  docker exec e2e-awg rm -f "/etc/bannin/clients.d/$CL_CA.yaml" /etc/bannin/tls/client-ca.crt
-  docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}" # back to pinned
+  docker exec e2e-awg rm -f "/etc/bannin/clients.d/$CL_CA.yaml"
+  agent_client_ca "" # back to pinned
 fi
 
 if has addserver; then
@@ -1299,4 +1471,11 @@ if has modes; then
   wait_for 60 "e2e-x/e2e (never handled) deleted at once" gone -n e2e-x get egress e2e
 fi
 
-log "done: all steps ($STEPS) passed"
+if [ "${#SKIPPED[@]}" -gt 0 ]; then
+  # A skipped step is not a pass: said last, where a reader of the run looks.
+  echo
+  echo "!!! SKIPPED: ${SKIPPED[*]} (see the SKIPPED line above; E2E_REQUIRE_UPGRADE=1 makes a skipped upgrade a failure)"
+  log "done: all steps ($STEPS) passed except the skipped: ${SKIPPED[*]}"
+else
+  log "done: all steps ($STEPS) passed"
+fi
