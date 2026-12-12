@@ -53,7 +53,7 @@ version.
 
 ### Fixed
 
-- **README: the update command checks the signature** (#36): the closing
+- **README: the update command checks the signature**: the closing
   note gave `sh install.sh -v <new version>`; it is `sh install.sh -S -v
   <new version>` everywhere now.
 
