@@ -361,9 +361,15 @@ func refusalSeverity(kind string) string {
 }
 
 // refusalShort is a refusal in a few words (tunnel status, planned change).
-func refusalShort(kind, code string) i18n.Message {
+// id is how the agents are to recognise this controller: one recognised by
+// its certificate's URI SAN or Common Name is not "a key the agent does not
+// know".
+func refusalShort(kind, code string, id ClientIdentity) i18n.Message {
 	switch kind {
 	case IssueNotRegisteredAtAgent:
+		if id.Kind == IdentityURI || id.Kind == IdentityCN {
+			return i18n.M("accounts.refusal.short.not_registered_identity", "identity", id.Value)
+		}
 		return i18n.M("accounts.refusal.short.not_registered")
 	case IssueSourceNotAdmitted:
 		return i18n.M("accounts.refusal.short.source_not_admitted")

@@ -592,7 +592,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			// The agent answers and knows this controller, but turns the
 			// slot down: say why instead of "waiting for registration".
 			ta.Refused = refused
-			ta.State, ta.StatusText = AccountPendingRegistration, i18n.T(l, "accounts.status.refused", "why", refusalShort(refused, ss.code))
+			ta.State, ta.StatusText = AccountPendingRegistration, i18n.T(l, "accounts.status.refused", "why", refusalShort(refused, ss.code, id))
 			byKind := refusals[t.Upstream]
 			if byKind == nil {
 				byKind = map[string]*refusalAgg{}

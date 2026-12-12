@@ -236,6 +236,12 @@ only gain fields.
 - Documentation: the agent is updated with `sh install.sh -S -v <new
   version>` (the signature checked) everywhere; `docs/operator.md` and the
   closing note of `bannin/README.md` gave it without `-S`.
+- A tunnel whose slot the agent refuses because it does not know this
+  cluster said "the agent does not know this cluster's key" in its status
+  and in the planned-change phase even when the agents recognise the
+  controller by its certificate's URI SAN or Common Name (CA mode): the
+  short text now names the certificate identity
+  (`accounts.client_identity_kind`).
 
 ## v1.8.0 — 2026-12-12
 

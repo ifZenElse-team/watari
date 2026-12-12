@@ -1215,6 +1215,7 @@ func phases(ps plannedSnap, names []string, refused map[string]i18n.Message, l i
 // agent at vpn-1 refuses its slot: the slot limit … is reached".
 func refusedPhases(rep *Report) map[string]i18n.Message {
 	out := map[string]i18n.Message{}
+	id := ClientIdentity{Kind: rep.Accounts.ClientIdentityKind, Value: rep.Accounts.ClientIdentity}
 	for _, t := range rep.Tunnels {
 		a := t.Account
 		if a == nil || a.Refused == "" || a.Refused == IssueAgentBusy {
@@ -1234,7 +1235,7 @@ func refusedPhases(rep *Report) map[string]i18n.Message {
 				}
 			}
 		}
-		out[t.Instance] = i18n.M("planned.phase.refused", "upstream", t.Upstream, "why", refusalShort(a.Refused, code))
+		out[t.Instance] = i18n.M("planned.phase.refused", "upstream", t.Upstream, "why", refusalShort(a.Refused, code, id))
 	}
 	return out
 }
