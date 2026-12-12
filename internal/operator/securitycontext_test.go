@@ -115,3 +115,41 @@ func TestReconcileRejectsUnsafeSecurityContext(t *testing.T) {
 		t.Fatalf("the security context was not passed through: %s", b)
 	}
 }
+
+// The beta AppArmor annotation "unconfined" in spec.copies.podAnnotations is
+// refused like an Unconfined appArmorProfile (the chart's admission policy
+// refuses it too), with the same InvalidSpec text; other profiles and other
+// annotations are left alone.
+func TestUnsafeAppArmorAnnotation(t *testing.T) {
+	var s v1.EgressSpec
+	s.Copies.PodAnnotations = map[string]string{
+		"container.apparmor.security.beta.kubernetes.io/watari": "unconfined",
+		"container.apparmor.security.beta.kubernetes.io/other":  "runtime/default",
+		"example.com/note": "unconfined",
+	}
+	errs := unsafeSecurityContexts(&s)
+	if len(errs) != 1 {
+		t.Fatalf("%d errors, want 1: %v", len(errs), errs)
+	}
+	text := i18n.Text(i18n.EN, specErrors(errs))
+	if !strings.Contains(text, "spec.copies.podAnnotations[container.apparmor.security.beta.kubernetes.io/watari]") ||
+		!strings.Contains(text, AllowUnsafeSecurityContextOption) {
+		t.Fatalf("text: %s", text)
+	}
+
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	op := newTestOperator(t, api, eng)
+	eg := sampleEgress()
+	eg.Spec.Copies.PodAnnotations = map[string]string{"container.apparmor.security.beta.kubernetes.io/watari": "unconfined"}
+	api.setEgress(t, eg)
+	if _, err := op.reconcile(t.Context(), "egress", "egress"); err != nil {
+		t.Fatal(err)
+	}
+	c := condition(api.egress(t, "egress", "egress").Status, v1.CondReconciled)
+	if c == nil || c.Status != "False" || c.Reason != ReasonInvalidSpec || !strings.Contains(c.Message, "podAnnotations") {
+		t.Fatalf("condition: %+v", c)
+	}
+	if api.get(path("apps", "statefulsets", "egress")) != nil {
+		t.Fatal("objects of a rejected Egress were applied")
+	}
+}

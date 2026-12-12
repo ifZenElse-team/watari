@@ -267,7 +267,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `copies.respectCapacity` | `true` | fixed: не больше копий, чем нод может их принять (одна копия на ноду) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | размещение и метаданные подов копий |
 | `copies.resources` | 50m/64Mi, предел памяти 256Mi | ресурсы контейнера копии |
-| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
+| `copies.podSecurityContext`, `securityContext` | строгие | не root (65534), seccomp RuntimeDefault, только чтение корня, без capabilities. Значение заменяет умолчание целиком. Оператор не применяет объект (условие `Reconciled`, причина `InvalidSpec`, событие Warning), если в этих контекстах есть `privileged: true`, `allowPrivilegeEscalation: true`, что-либо в `capabilities.add`, `procMount` не `Default`, профиль seccomp или AppArmor `Unconfined` (и аннотация `container.apparmor.security.beta.kubernetes.io/*: unconfined` в `copies.podAnnotations`) или `windowsOptions.hostProcess: true` — пока администратор кластера не задал значение чарта `allowUnsafeSecurityContext: true` ([Кто может создавать и менять объекты Egress](#кто-может-создавать-и-менять-объекты-egress)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | сроки плановых изменений (`docs/reference.ru.md`, «Управление копиями») |
 | `servers[]` (обязательно, 1…16, ключ — `name`) | | серверы-выходы |
@@ -1422,7 +1422,8 @@ namespace — **равносильно администрированию это
 хоста, нет `hostPath`, а передаваемые `spec.copies.securityContext` /
 `podSecurityContext` отклоняются, если просят `privileged`,
 `allowPrivilegeEscalation`, добавленные capabilities, `procMount` не по
-умолчанию, профили seccomp/AppArmor `Unconfined` или `hostProcess` в Windows
+умолчанию, профили seccomp/AppArmor `Unconfined` (AppArmor — и аннотацией
+пода `unconfined` в `spec.copies.podAnnotations`) или `hostProcess` в Windows
 (объект получает `Reconciled=False`, причина `InvalidSpec`, поле названо, и
 из него ничего не применяется; уже работающие объекты продолжают работать
 как были). Администратор кластера снимает этот отказ для всего оператора

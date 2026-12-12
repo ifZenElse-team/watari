@@ -264,7 +264,7 @@ API server (CRD schema) and by the operator, identically.
 | `copies.respectCapacity` | `true` | fixed: no more instances than nodes can take (one instance per node) |
 | `copies.nodeSelector`, `tolerations`, `priorityClassName`, `podLabels`, `podAnnotations` | — | placement and metadata of instance pods |
 | `copies.resources` | 50m/64Mi, memory limit 256Mi | instance container resources |
-| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile, or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
+| `copies.podSecurityContext`, `securityContext` | strict | non-root (65534), seccomp RuntimeDefault, read-only root, no capabilities. A value replaces the default as a whole. The operator does not apply an object (condition `Reconciled`, reason `InvalidSpec`, a Warning event) whose contexts ask for `privileged: true`, `allowPrivilegeEscalation: true`, anything in `capabilities.add`, a `procMount` other than `Default`, the `Unconfined` seccomp or AppArmor profile (also as the annotation `container.apparmor.security.beta.kubernetes.io/*: unconfined` in `copies.podAnnotations`), or `windowsOptions.hostProcess: true` — unless the cluster administrator set the chart value `allowUnsafeSecurityContext: true` ([Who may create and change Egress objects](#who-may-create-and-change-egress-objects)) |
 | `copies.terminationGracePeriodSeconds`, `minReadySeconds` | `35`, `60` | |
 | `copies.changeInterval`, `switchGrace`, `startGrace`, `maintenanceGrace` | `2m`, `20m`, `3m`, `30m` | planned change time limits (`docs/reference.md`, "Scaling") |
 | `servers[]` (required, 1…16, key `name`) | | upstream servers |
@@ -1429,8 +1429,9 @@ that namespace could have anyway: the instances have no ServiceAccount
 token, no host namespaces, no `hostPath`, and the passed-through
 `spec.copies.securityContext` / `podSecurityContext` are refused when they
 ask for `privileged`, `allowPrivilegeEscalation`, added capabilities, a
-non-default `procMount`, `Unconfined` seccomp/AppArmor profiles or Windows
-`hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
+non-default `procMount`, `Unconfined` seccomp/AppArmor profiles (the AppArmor
+one also as an `unconfined` pod annotation in `spec.copies.podAnnotations`)
+or Windows `hostProcess` (the object gets `Reconciled=False`, reason `InvalidSpec`,
 with the field named, and nothing of it is applied; objects already running
 keep running as they were). The cluster administrator lifts this refusal
 for the whole operator with the chart value `allowUnsafeSecurityContext:

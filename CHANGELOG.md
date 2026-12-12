@@ -242,6 +242,13 @@ only gain fields.
   controller by its certificate's URI SAN or Common Name (CA mode): the
   short text now names the certificate identity
   (`accounts.client_identity_kind`).
+- Operator: an Egress with the AppArmor annotation
+  `container.apparmor.security.beta.kubernetes.io/*: unconfined` in
+  `spec.copies.podAnnotations` was applied and then refused by the chart's
+  admission policy, so the object did not say why its pods did not change.
+  The operator now refuses it itself (`Reconciled=False`, reason
+  `InvalidSpec`, the same text as the other unsafe security-context
+  settings) unless `allowUnsafeSecurityContext` is on.
 
 ## v1.8.0 — 2026-12-12
 
