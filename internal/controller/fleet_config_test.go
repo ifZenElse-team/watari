@@ -40,19 +40,43 @@ func TestFleetConfigValidation(t *testing.T) {
 	if len(lines) != 2 || !strings.Contains(lines[0], "DaemonSet watari-node") || !strings.Contains(lines[1], "v1.5.0") || len(warns) != 0 {
 		t.Fatalf("-check: %v %v", lines, warns)
 	}
-	// per-node works, but with a deprecation warning.
-	cfg, err = ParseConfig([]byte(base + "scaling: {mode: per-node}\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, warns := ScalingCheckLinesIn(cfg, i18n.EN); len(warns) != 1 || !strings.Contains(warns[0], "per-node") {
-		t.Fatalf("per-node warning: %v", warns)
-	}
-	// The former production configuration (without rollout) is accepted unchanged.
-	if _, err := ParseConfig([]byte(base + "scaling: {mode: per-node, manage: true, statefulset: egress, change_interval: 2m, node_grace: 2m}\n")); err != nil {
-		t.Fatal(err)
+	// per-node was removed in 1.9.0: the configuration (also the former
+	// production one) is refused with a message naming daemonset and the
+	// changelog, in both languages, by the strict and the tolerant parser.
+	for _, text := range []string{"scaling: {mode: per-node}\n",
+		"scaling: {mode: per-node, manage: true, statefulset: egress, change_interval: 2m, node_grace: 2m}\n"} {
+		_, err := ParseConfig([]byte(base + text))
+		want := "scaling.mode: per-node was removed in 1.9.0: set scaling.mode: daemonset (one instance on every eligible node, " +
+			"a real DaemonSet run by the controller); how to move: CHANGELOG.md, 1.9.0, \"Removed\""
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q: %v", text, err)
+		}
+		if ru := i18n.Text(i18n.RU, err); !strings.Contains(ru, i18n.T(i18n.RU, "scaling.config.per_node_removed")) {
+			t.Fatalf("ru: %s", ru)
+		}
+		if _, _, err := ParseConfigTolerant([]byte(base + text)); err == nil || !strings.Contains(err.Error(), "per-node was removed") {
+			t.Fatalf("tolerant %q: %v", text, err)
+		}
 	}
 	if DefaultRollout().Promote != PromoteManual {
 		t.Fatal("the default must be manual")
+	}
+}
+
+// A running controller that meets the removed mode per-node on reload keeps
+// its previous configuration and says why (controller.config_error and the
+// issue controller_config_error), as with any refused reload.
+func TestReloadRefusesPerNode(t *testing.T) {
+	f := newFake(t, "egress-0", "v1", allUp)
+	tc := newCtlOpts(t, staticConfig(1, f.addr()), Options{})
+	wantVerdict(t, tc.cycleNow(t), VerdictOK, "")
+	writeConfig(t, tc.path, staticConfig(2, f.addr())+"scaling: {mode: per-node, manage: true}\n")
+	tc.reloadOnce()
+	r := tc.cycleNow(t)
+	// expected_instances: 1 of the previous configuration is still in force.
+	wantVerdict(t, r, VerdictOK, "")
+	if !strings.Contains(r.Controller.ConfigError, "per-node was removed in 1.9.0: set scaling.mode: daemonset") ||
+		len(issuesOf(r, IssueControllerConfigError)) != 1 || r.Scaling.Enabled {
+		t.Fatalf("controller: %+v\nissues: %+v", r.Controller, r.Issues)
 	}
 }

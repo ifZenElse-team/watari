@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Removed
+
+- **`scaling.mode: per-node`** (#28), deprecated in 1.8.0. It is reachable
+  only through the controller configuration of an installation without the
+  operator (the `Egress` API offers `fixed` and `daemonset`). A
+  configuration that still says `per-node` is refused: `-check` fails, the
+  controller does not start with it, and a running controller that meets
+  it on reload keeps its previous configuration (`controller.config_error`
+  says why). With it go the warning `scaling_mode_deprecated` and the
+  `blocked_by` codes `nodes_unknown`, `nodes_stale`, `no_gain`, the issues
+  `scaling_clamped`, `scaling_nodes_stale`. The `/status` fields
+  `scaling.deprecated` and `scaling.clamped` stay (fields are only added)
+  and are always `""`. **How to move:** set `scaling.mode: daemonset` (one
+  instance on every suitable node, a real DaemonSet derived from the
+  StatefulSet template and run by the controller); `min` and
+  `node_selector` keep their meaning, remove `max`. The switch happens
+  without an interruption (`docs/reference.md`, "Switching modes"); an
+  installation under the operator is not affected.
+
 ## v1.8.0 — 2026-12-12
 
 **Upgrading.** 1.8.0 is installed from scratch: there is no upgrade path

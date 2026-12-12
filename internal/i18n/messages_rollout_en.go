@@ -111,7 +111,6 @@ func init() {
 		// controller -check.
 		"rollout.check.daemonset": "daemonset mode: the instances are DaemonSet {daemonset} (created and managed by the controller; " +
 			"needs permissions on daemonsets and list nodes, docs/reference.md, \"Controller permissions\"), StatefulSet {statefulset} — 0 instances",
-		"rollout.check.per_node_deprecated": "scaling.mode: per-node is deprecated and will be removed in the next version — switch to daemonset (docs/reference.md, \"Moving from per-node to daemonset\")",
 		"rollout.check.rollout": "rollout: run by the controller if the StatefulSet has updateStrategy OnDelete (always for a DaemonSet); " +
 			"{promote}; soak {soak}, pause {pause}, verify_timeout {verify_timeout}",
 		"rollout.check.auto_warning": "rollout.promote: auto — after the canary the rollout continues without a human",
@@ -127,13 +126,10 @@ func init() {
 
 		// Causes of a planned change (planned.changes[].cause).
 		"planned.cause.mode_switch_from_ds": "mode switch from daemonset to {mode} ({setting})",
-		"planned.cause.list":                "{list}",
-		"planned.cause.clamped":             "scaling.min / max limits",
 		"planned.cause.node_fits":           "a node can take an instance: {capacity} (requested {requested})",
 		"planned.cause.fewer_nodes":         "fewer nodes than instances: {capacity} (requested {requested})",
 		"planned.cause.count":               "{setting} setting: {count} (controller configuration)",
 		"planned.cause.count_egress":        "{setting} setting: {count} (Egress object)",
-		"planned.cause.node_free":           "node {node} is suitable and free",
 		"planned.cause.manual_replicas":     "StatefulSet spec.replicas changed outside the controller: {replicas}",
 		"planned.cause.replicas":            "StatefulSet spec.replicas: {replicas}",
 		"planned.cause.rollout_detail":      "rollout: {detail}",
@@ -150,10 +146,7 @@ func init() {
 		"planned.cause.ds_node_fits":        "node {node} is suitable for an instance",
 
 		// A node in words.
-		"planned.node.gone":        "node {node} disappeared from the cluster",
 		"planned.node.maintenance": "node {node} is under maintenance",
-		"planned.node.not_ready":   "node {node} is not ready",
-		"planned.node.unsuitable":  "node {node} is no longer suitable",
 
 		"planned.note.stale_api": "StatefulSet or pod data from the Kubernetes API is stale or missing — planned changes are not recognized, states are shown as they are",
 		"planned.note.disabled":  "scaling is off (no scaling block): planned changes are not recognized",

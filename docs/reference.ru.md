@@ -1814,16 +1814,13 @@ JSON, `Content-Type: application/json`. Соглашения:
 | `scaling_api_error` | degraded при `scaling.manage: true`, иначе note | API Kubernetes недоступен или данные StatefulSet устарели — число копий не меняется |
 | `scaling_forbidden` | degraded при `scaling.manage: true`, иначе note | нет прав в API Kubernetes (401/403) — число копий не меняется |
 | `instance_stuck` | degraded | копия завершается на недоступной ноде, а StatefulSet её не пересоздаст, пока нода не вернётся или под не удалят принудительно |
-| `scaling_pending` | note | число копий отличается от желаемого, изменение отложено (в тексте — почему: сухой режим, выкатка, интервал, неготовые копии, перестановка без пользы…) |
+| `scaling_pending` | note | число копий отличается от желаемого, изменение отложено (в тексте — почему: сухой режим, выкатка, интервал, неготовые копии…) |
 | `scaling_failed` | note | последнее изменение числа копий не удалось (у ведущей копии контроллера) |
-| `scaling_clamped` | note | желаемое упёрлось в `scaling.min` / `max` |
-| `scaling_nodes_stale` | note | данные о нодах устарели — уменьшение не делается |
 | `instance_unschedulable` | note | копия Pending: нет подходящей ноды (ждёт места); текст — понятной строкой («ждёт ноду: node-c на обслуживании, свободных подходящих нод нет»), сырой текст планировщика — в `scaling.pods[].scheduler_message` |
 | `planned_change` | note | идёт плановое изменение («Плановые операции»): что, кто инициировал, сколько длится и до какого срока; одна запись на изменение (= `planned.changes[]`) |
 | `node_maintenance` | note | нода на обслуживании (cordon или taint обслуживания) либо закрыта для новых копий другим taint, появившимся на памяти контроллера, и что будет с копией на ней. Нода control plane сюда не попадает никогда: это роль ноды, она «не для копий» |
 | `account_cleanup` | note | место штатно остановленной копии снимается с VPN-сервера (обычно — секунды; висит, если агент недоступен) |
 | `scaling_capacity` | **warning** | fixed: запрошено больше копий, чем можно разместить по правилу «одна копия на ноду» — «запрошено 5, размещается 3: подходящих нод 3 (…) — уменьшите scaling.count до 3 или добавьте рабочую ноду. Не в счёт: cp-1 — нода control plane (taint …, шаблон пода не терпит)» (настройка в тексте названа `spec.copies.count`, если контроллером управляет оператор, см. `setting_names`; нод, которые не в счёт, названо не больше пяти, с причиной); daemonset: подходящих нод меньше `scaling.min` |
-| `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` — устарел, будет удалён в следующей версии; перевести на `daemonset` («Переход per-node → daemonset») |
 | `daemonset_node_name` | **warning** | daemonset: нода подходит для копии, но её имя не годится для имени копии (место на VPN-сервере — `[a-z0-9-]{1,63}`, или совпадает с `watari-N`) — копии на ней нет |
 | `daemonset_foreign` | degraded при `manage: true`, иначе note | режим daemonset, а DaemonSet с этим именем создан не контроллером (нет аннотации `watari.ifzenelse.space/owner`) — контроллер его не трогает, режим не включается |
 | `mode_switch_stalled` | degraded | переключение режима (fixed ↔ daemonset) не закончилось за `scaling.switch_grace`; в тексте — какие новые копии не исправны и почему (выход работает на старых) |
@@ -2337,7 +2334,7 @@ ui:                            # веб-интерфейс, только про�
   password_file: /etc/watari-controller/ui/password
   session_secret_file: /etc/watari-controller/ui/session-secret
 scaling:                       # число копий; нет блока — не управляет (см. «Управление копиями»)
-  mode: fixed                  # fixed | daemonset (per-node — устарел)
+  mode: fixed                  # fixed | daemonset
   count: 3
   manage: false                # false — сухой режим
   # остальное — «Режимы: fixed и daemonset» и «Плановые операции»: daemonset,
@@ -2782,12 +2779,12 @@ Service предел действует на каждую отдельно (вд
 
 ```sh
 WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
-# ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
+# ok | degraded | critical | unknown | empty | scaling-dry | scaling-rollout
 # | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
-# | config-wait | planned-pernode | cycle (по кругу раз в 20 с); пароль — testPassword (helpers_test.go)
+# | config-wait | cycle (по кругу раз в 20 с); пароль — testPassword (helpers_test.go)
 # отчёты настоящего контроллера (подставной API Kubernetes, testdata/fleet — пишет
 # WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
-# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
+# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance
 # | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
 ```
 
@@ -2800,9 +2797,9 @@ WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDev
 ведёт сам), и проводит **выпуск версии** («Выпуск версии»). Режим —
 одна настройка `scaling.mode`; переключение — одной её правкой, без перерыва
 выхода («Переключение режимов»). Без блока копиями он не занимается и к API
-Kubernetes не обращается (как раньше). `per-node` (прежняя имитация «по
-копии на ноду» через StatefulSet) — устарел, работает как раньше, удаляется в
-следующей версии («Переход per-node → daemonset»).
+Kubernetes не обращается (как раньше). Любой другой `scaling.mode` —
+ошибка конфигурации (`-check`; работающий контроллер остаётся на прежней
+конфигурации).
 
 **Механизм.** Источник истины — шаблон пода StatefulSet `watari` в git
 (образ, конфигурация, тома, пробы, securityContext); остальной манифест ведёт
@@ -2833,17 +2830,17 @@ Kubernetes; контроллеру остаётся решать, *когда* �
 
 ```yaml
 scaling:
-  mode: fixed          # fixed | daemonset (per-node — устарел)
+  mode: fixed          # fixed | daemonset
   count: 3             # fixed: ровно столько
   min: 1               # не меньше (по умолчанию 1); fixed: count в пределах min…max; daemonset: меньше подходящих нод — предупреждение, копии StatefulSet не убираются
-  max: 0               # fixed/per-node: не больше; 0 — без предела (в daemonset не задаётся)
-  node_selector: {}    # daemonset/per-node: метки подходящей ноды (вдобавок к шаблону пода; в daemonset — в nodeSelector DaemonSet)
+  max: 0               # fixed: не больше; 0 — без предела (в daemonset не задаётся)
+  node_selector: {}    # daemonset: метки подходящей ноды (вдобавок к шаблону пода; в nodeSelector DaemonSet)
   manage: false        # false — сухой режим: только считает и показывает
   statefulset: watari  # = accounts.instance_prefix (имена копий <statefulset>-N)
   daemonset: watari-node # daemonset: имя DaemonSet (по умолчанию <statefulset>-node)
   switch_grace: 20m    # срок переключения режима; дольше — degraded mode_switch_stalled (1m … 24h)
   change_interval: 2m  # не чаще одного изменения за этот срок
-  node_grace: 2m       # per-node: выдержка на изменение пригодности ноды
+  node_grace: 2m       # выдержка на изменение пригодности ноды
   respect_capacity: true # fixed: не больше копий, чем нод может их принять («одна копия на ноду» из шаблона)
   start_grace: 3m      # плановые операции: запуск и регистрация копии (10s … 1h)
   stop_grace: 0s       # штатная остановка; 0 — terminationGracePeriodSeconds шаблона + 30 с
@@ -2864,14 +2861,12 @@ scaling:
   подходящей ноде; у StatefulSet — 0 копий (он остаётся в git — источник
   шаблона). Подробно — «Режим daemonset». Желаемое для `scaling.desired` — 0
   (это про StatefulSet); копии DaemonSet — `scaling.daemonset.expected_nodes`.
-- **per-node** (устарел; `-check` и `/status` предупреждают,
-  `scaling_mode_deprecated`). **Подходящая нода** — Ready, не cordon, без taint с
-  `NoSchedule`/`NoExecute`, которого не терпят `tolerations` шаблона пода,
-  подходит под `node_selector`, `nodeSelector` и обязательную `nodeAffinity`
-  шаблона (In, NotIn, Exists, DoesNotExist, Gt, Lt, `matchFields
-  metadata.name`). Желаемое = число подходящих, в пределах `min`…`max`. На
-  cluster-a: три рабочие ноды; ноды control plane с taint `control-plane:NoSchedule` не
-  подходят.
+- **Подходящая нода** (`scaling.nodes[]`, `eligible_nodes`) — Ready, не
+  cordon, без taint с `NoSchedule`/`NoExecute`, которого не терпят
+  `tolerations` шаблона пода, подходит под `node_selector`, `nodeSelector` и
+  обязательную `nodeAffinity` шаблона (In, NotIn, Exists, DoesNotExist, Gt,
+  Lt, `matchFields metadata.name`). Ноды control plane с taint
+  `control-plane:NoSchedule` не подходят.
 - **fixed: ёмкость** (`respect_capacity`, по умолчанию `true`). Если шаблон
   пода требует «не больше одной копии на ноду» — обязательная
   `podAntiAffinity` по `kubernetes.io/hostname` с селектором, под который
@@ -2896,7 +2891,7 @@ scaling:
   момента, когда контроллер это увидел). Кратковременный NotReady перестановок
   не вызывает. Первый список нод после запуска контроллера принимается сразу.
 - **`expected_instances`** при блоке `scaling` не задаётся (задан и не равен
-  `count`, или задан при `per-node` — ошибка проверки конфигурации). Ожидаемое
+  `count`, или задан при `daemonset` — ошибка проверки конфигурации). Ожидаемое
   для вердикта (`summary.instances_expected`) — `spec.replicas` StatefulSet
   (сколько Kubernetes сейчас обязан держать: при `manage: true` следует за
   желаемым, а в сухом режиме вердикт не портится «хотелками»); пока
@@ -3027,13 +3022,13 @@ fixed → daemonset                              daemonset → fixed
   `podManagementPolicy: Parallel`).
 - **Уменьшение** — **по одной копии** за изменение, и только если: все
   остающиеся копии готовы дольше `minReadySeconds` (по данным API); вердикт не
-  `critical` и не `unknown`; данные о подах (и нодах — `per-node`) свежие.
+  `critical` и не `unknown`; данные о подах свежие.
 - Для обоих: не чаще `change_interval` — время прошлого изменения берётся из
   `managedFields` StatefulSet (запись менеджера `watari-controller`,
   подресурс `scale`), поэтому интервал общий для обеих копий контроллера и
   переживает перезапуск. Интервал гасит изменения, о которых никто не просил
-  поштучно: число нод (`per-node`), вместимость нод (`fixed` с
-  `respect_capacity`) и шаги уменьшения. **`count`, изменённый человеком в
+  поштучно: вместимость нод (`fixed` с `respect_capacity`) и шаги
+  уменьшения. **`count`, изменённый человеком в
   режиме `fixed` после прошлого изменения, выполняется сразу**
   (`plan.manual: true`): человек просил именно это изменение, а ожидание до
   `change_interval` его лишь прятало. Уменьшение по-прежнему идёт по одной
@@ -3068,25 +3063,18 @@ fixed → daemonset                              daemonset → fixed
 `partition` > 0 при одинаковых ревизиях (откат пробной копии без смены
 `partition`) выкаткой не считается.
 
-#### per-node: уход ноды и перестановки
+#### Уменьшение: зависшие и ждущие копии
 
-StatefulSet при уменьшении всегда убирает копию **с наибольшим номером**, а
-копия с ушедшей ноды (обязательная anti-affinity: одна копия на ноду) остаётся
-Pending, пока число не уменьшится. Что делает контроллер (по копиям, которые
-остаются после уменьшения):
+StatefulSet при уменьшении всегда убирает копию **с наибольшим номером**.
+Что делает контроллер (по копиям, которые остаются после уменьшения):
 
 | Ситуация | Решение |
 |---|---|
-| ушла нода с копией с наибольшим номером | уменьшение убирает именно её — исправные копии не трогаются |
-| нода NotReady дольше выдержки, копия на ней ещё «Terminating» (StatefulSet не пересоздаст её, пока нода не вернётся или под не удалят принудительно) | **не уменьшать** (`not_ready`): уменьшение убрало бы исправную копию, а зависшая не уйдёт; `issues[]` `instance_stuck` (degraded) |
-| нода cordon / taint, копия в середине **ещё работает** на ней | **не уменьшать** (`no_gain`): уменьшение убрало бы исправную копию на подходящей ноде, а работающая так и осталась бы на неподходящей — перестановка без пользы |
-| копия ушла с ноды (drain, нода удалена) и ждёт места (Pending, `Unschedulable`) | **перестановка**: уменьшение на одну; копия с наибольшим номером освобождает подходящую ноду, ждущая занимает её (`scaling.plan.replacement: true`, в журнале — кто кому). Цена — один перезапуск исправной копии; пока ждущая стартует (секунды), исправных копий на одну меньше |
-| ждущая копия есть, но уменьшение не освобождает подходящую ноду | уменьшение без перестановки |
+| нода NotReady, копия на ней ещё «Terminating» (StatefulSet не пересоздаст её, пока нода не вернётся или под не удалят принудительно) | **не уменьшать** (`not_ready`): уменьшение убрало бы исправную копию, а зависшая не уйдёт; `issues[]` `instance_stuck` (degraded) |
+| копия ждёт места (Pending, `Unschedulable`), а копия с наибольшим номером готова | **перестановка**: уменьшение на одну (`scaling.plan.replacement: true`, в журнале — какая ждёт). Пока ждущая стартует, исправных копий на одну меньше |
 
-Итого при уходе ноды с копией в середине — ровно один перезапуск исправной
-копии, и только когда без него Pending не рассосётся; без ухода нод —
-ни одного. Pending-копия видна как `instance_unschedulable` (note), её нода —
-в `scaling.nodes[].instances` пуста.
+Pending-копия видна как `instance_unschedulable` (note), её нода — в
+`scaling.nodes[].instances` пуста.
 
 #### Уборка подключений на VPN-серверах
 
@@ -3099,8 +3087,8 @@ Pending, пока число не уменьшится. Что делает ко
 просто завершается), — без `orphan_after` и без ожидания устаревания
 рукопожатия (`active_handshake` защищает живое подключение, а живого процесса
 с этим ключом достоверно нет), сверка у агентов запускается в тот же момент.
-Неважно, кто уменьшил число (контроллер, человек через `kubectl scale`, уход
-ноды в `per-node`), — важно, что копия вне желаемого набора и пода нет. В
+Неважно, кто уменьшил число (контроллер, человек через `kubectl scale`), —
+важно, что копия вне желаемого набора и пода нет. В
 состоянии: `upstreams[].agent.orphan_slots[].planned: true`, причина «убирается:
 копия остановлена штатно», запись `account_cleanup` (не `account_orphan`);
 после удаления — строка в `planned.recent` («подключения watari-2 сняты с
@@ -3151,7 +3139,7 @@ watari-controller`, `automountServiceAccountToken: true` (без блока `sca
 | Отказ | Что происходит |
 |---|---|
 | контроллер лежит (обе копии) | копии работают; число не меняется (Kubernetes держит последнее `spec.replicas`); уход ноды — копия Pending до возвращения контроллера |
-| API Kubernetes недоступен / watch оборван | ничего не делается; `issues[]` `scaling_api_error` (degraded при `manage: true`, иначе note); данные старше `stale_after` — уменьшать нельзя (`scaling_nodes_stale`); переподключение с отступом до 15 с, затем watch по `resourceVersion` или новый list |
+| API Kubernetes недоступен / watch оборван | ничего не делается; `issues[]` `scaling_api_error` (degraded при `manage: true`, иначе note); данные старше `stale_after` — уменьшать нельзя; переподключение с отступом до 15 с, затем watch по `resourceVersion` или новый list |
 | нет прав (401/403) | ничего не делается; `scaling_forbidden`; изменение без права `update` на `scale` — `last_action.result: error`, `scaling_failed` |
 | две ведущие (сбой выбора) | `resourceVersion`: вторая получает 409 и пересчитывает; при ошибке DNS копий не меняет никто |
 
@@ -3161,29 +3149,27 @@ watari-controller`, `automountServiceAccountToken: true` (без блока `sca
 
 #### Контракт: `/status` → `scaling` (только добавление)
 
-Пример — прогон теста на подставном API Kubernetes (`per-node`, ноды
-node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon, копия на ней ещё
-работает); из `pods` и `nodes` показано по одному-два элемента, `api` сокращено:
+Пример — прогон теста на подставном API Kubernetes (`fixed`, `count`
+уменьшен с 3 до 2 через минуту после прошлого изменения; ноды node-a,
+node-b, node-c, нода control plane cp-1 с taint); из `pods` и `nodes`
+показано по одному-два элемента, `api` сокращено:
 
 ```json
 {
   "enabled": true,
-  "mode": "per-node",
+  "mode": "fixed",
   "manage": true,
   "statefulset": "watari",
   "namespace": "watari",
   "leader": true,
   "leader_note": "копия контроллера одна (replicas.dns не задан)",
   "desired": 2,
-  "desired_source": "nodes",
-  "desired_text": "подходящих нод 2: node-a, node-c",
+  "desired_source": "count",
+  "desired_text": "scaling.count 2",
   "min": 1,
   "max": null,
   "clamped": "",
-  "eligible_nodes": [
-    "node-a",
-    "node-c"
-  ],
+  "eligible_nodes": [],
   "expected_instances": 3,
   "expected_source": "statefulset",
   "actual": {
@@ -3229,15 +3215,13 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
     },
     {
       "name": "node-b",
-      "eligible": false,
-      "eligible_now": false,
+      "eligible": true,
+      "eligible_now": true,
       "change_at": null,
-      "reasons": [
-        "cordon (unschedulable)"
-      ],
+      "reasons": [],
       "present": true,
       "ready": true,
-      "schedulable": false,
+      "schedulable": true,
       "instances": [
         "watari-1"
       ]
@@ -3251,13 +3235,13 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
     "action": "scale_down",
     "from": 3,
     "to": 2,
-    "reason": "уменьшить 3 → 2 (желаемое 2: подходящих нод 2: node-a, node-c)",
+    "reason": "уменьшить 3 → 2 (желаемое 2: scaling.count 2)",
     "replacement": false,
     "blocked": true,
-    "blocked_by": "no_gain",
-    "blocked_text": "watari-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную watari-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уйдёт с ноды (drain) и будет ждать места",
-    "next_allowed_at": null,
-    "last_change_at": null
+    "blocked_by": "interval",
+    "blocked_text": "прошлое изменение 1 мин назад, следующее — не раньше чем через 1 мин (change_interval 2 мин)",
+    "next_allowed_at": "2026-12-09T12:03:01Z",
+    "last_change_at": "2026-12-09T12:01:01Z"
   },
   "last_action": null,
   "actions": [],
@@ -3285,12 +3269,13 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
 
 | Поле | Тип | Что |
 |---|---|---|
-| `enabled`, `mode`, `manage` | bool, строка, bool | блок есть; `fixed` / `per-node`; `false` — сухой режим |
+| `enabled`, `mode`, `manage` | bool, строка, bool | блок есть; `fixed` / `daemonset`; `false` — сухой режим |
 | `statefulset`, `namespace` | строка | чем управляет |
 | `leader`, `leader_note` | bool, строка | эта копия контроллера может менять число копий (ведущая и уверена в этом); почему |
-| `desired`, `desired_source`, `desired_text` | число / null, строка, строка | желаемое (`null` — неизвестно: нет списка нод); `count` / `nodes`; словами |
-| `min`, `max`, `clamped` | число, число / null, строка | пределы; `clamped` — желаемое упёрлось в предел |
-| `eligible_nodes` | [строка] | подходящие сейчас ноды (с учётом выдержки) |
+| `desired`, `desired_source`, `desired_text` | число / null, строка, строка | желаемое (`null` — ещё не рассчитано); `count` / `daemonset`; словами |
+| `min`, `max` | число, число / null | пределы |
+| `clamped` | строка | **устарело**, всегда `""`: говорило, что желаемое удалённого режима `per-node` упёрлось в `min`/`max` (оставлено, потому что поля только добавляются) |
+| `eligible_nodes` | [строка] | daemonset: подходящие сейчас ноды (с учётом выдержки); в `fixed` — `[]` |
 | `expected_instances`, `expected_source` | число, строка | ожидаемое для вердикта (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | объект / null | StatefulSet по API: `spec`, `current` (подов), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` — не прочитан |
 | `pods[]` | объект | копии по API (и недостающие по `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (дольше `minReadySeconds`), `revision`, `scheduler_message` (сырой текст планировщика у Pending), `planned` (копия в плановом переходе) |
@@ -3303,16 +3288,14 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
 | `pods[].set`, `pods[].instance`, `pods[].version`, `pods[].on_target` | строка, строка, строка, bool | набор (`statefulset` / `daemonset`); имя копии (у StatefulSet — имя пода, у DaemonSet — нода; `name` у копии DaemonSet — имя пода, `""` пока пода нет); версия (тег образа, если на версии из git) и на ней ли. Копии DaemonSet — в том же списке, `ordinal: -1` |
 | `daemonset` | объект / null | DaemonSet копий (`null` — список DaemonSet не читается): `name`, `known`, `exists`, `managed`, `foreign`, `expected_nodes` (где должна быть копия), `excluded`, `bad_names`, `desired_scheduled`, `current_scheduled`, `ready`, `available`, `updated_scheduled`, `misscheduled`, `maintenance` (ожидаемые ноды на обслуживании), `update_strategy`, `template_hash` (из какого шаблона выведен), `target_hash` (шаблон в git), `synced`, `created_at`, `error`, `plan` (`action`: `""`/`create`/`update`/`exclude`/`delete`, `node`, `reason`, `blocked`, `blocked_by`, `blocked_text`) |
 | `switch` | объект | переключение режима: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
-| `deprecated` | строка | режим устарел (per-node): что сделать; `""` — нет |
+| `deprecated` | строка | **устарело**, всегда `""`: называло устаревший режим `per-node`, удалённый в 1.9.0 (оставлено, потому что поля только добавляются) |
 | `api.daemonset` | объект | список DaemonSet — как `api.statefulset` |
 
 Коды `plan.blocked_by`: `dry_run` (manage: false), `follower` (ведомая),
 `leader_unknown` (ошибка DNS копий контроллера), `api_unavailable`,
-`forbidden`, `statefulset_not_found`, `nodes_unknown` (списка нод ещё нет),
-`nodes_stale`, `rollout`, `converging` (прошлое изменение не сошлось),
-`interval`, `verdict` (critical/unknown — не уменьшать), `not_ready`
-(остающиеся копии не готовы), `no_gain` (перестановка без пользы),
-`config_wait`, `pdb` (у `rollout.blocked_by`: PDB отклонил выселение), `switch_wait` (переключение режима: ждём, пока новые копии
+`forbidden`, `statefulset_not_found`, `rollout`, `converging` (прошлое
+изменение не сошлось), `interval`, `verdict` (critical/unknown — не
+уменьшать), `not_ready` (остающиеся копии не готовы), `config_wait`, `pdb` (у `rollout.blocked_by`: PDB отклонил выселение), `switch_wait` (переключение режима: ждём, пока новые копии
 будут исправны), `daemonset_foreign`, `daemonset_error` (DaemonSet не
 выводится из шаблона), `affinity_conflict` (anti-affinity шаблона выбирает
 копии DaemonSet), `mode_switch` (у `rollout.blocked_by`: идёт переключение).
@@ -3333,9 +3316,9 @@ StatefulSet и готовые, выкатка; строка нод (✅/⛔, к�
 последнее изменение. Пример (тот же прогон):
 
 ```
-копии (per-node, управление включено; эта копия контроллера — ведущая): желаемое 2 (подходящих нод 2: node-a, node-c) · StatefulSet 3, готовы 3 · выкатка: нет
-  ноды: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (шаблон пода не терпит)) · ✅ node-a — watari-0 · ⛔ node-b — watari-1 (cordon (unschedulable)) · ✅ node-c — watari-2
-  сделал бы: уменьшить 3 → 2 (желаемое 2: подходящих нод 2: node-a, node-c); не делает: watari-1 (нода node-b) ещё работает на неподходящей ноде; уменьшение убрало бы исправную watari-2 на подходящей — перестановка без пользы. Уменьшу, когда копия уй…
+копии (fixed, управление включено; эта копия контроллера — ведущая): желаемое 2 (scaling.count 2) · StatefulSet 3, готовы 3 · выкатка: нет
+  ноды: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (шаблон пода не терпит)) · ✅ node-a — watari-0 · ✅ node-b — watari-1 · ✅ node-c — watari-2
+  сделал бы: уменьшить 3 → 2 (желаемое 2: scaling.count 2); не делает: прошлое изменение 1 мин назад, следующее — не раньше чем через 1 мин (change_interval 2 мин)
 ```
 
 Метрики: `watari_controller_scaling_desired`,
@@ -3343,7 +3326,7 @@ StatefulSet и готовые, выкатка; строка нод (✅/⛔, к�
 `watari_controller_scaling_manage`, `watari_controller_scaling_leader`,
 `watari_controller_scaling_api_up`, `watari_controller_scaling_pending` (желаемое ≠
 spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей причины),
-`watari_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`watari_controller_scaling_nodes{kind=total|eligible}` (daemonset),
 `watari_controller_scaling_actions_total{action,result}`,
 `watari_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
 
@@ -3361,7 +3344,7 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 
 | Что | Когда плановое | Срок | Как выглядит |
 |---|---|---|---|
-| копия **останавливается** | номер копии вне желаемого набора `max(spec.replicas, желаемое)` (уменьшение — контроллером, вручную, уход ноды в per-node) | `stop_grace` (по умолчанию `terminationGracePeriodSeconds` + 30 с) | сразу уходит из `instances[]`, `tunnels[]`, `matrix`, счётчиков; `planned.changes[]` `scale_down` «число копий 3 → 2 (настройка scaling.count: 2 …): watari-2 останавливается штатно, 5 с»; ни `instance_stopping`, ни `instances_extra`, ни `instance_gone` |
+| копия **останавливается** | номер копии вне желаемого набора `max(spec.replicas, желаемое)` (уменьшение — контроллером или вручную) | `stop_grace` (по умолчанию `terminationGracePeriodSeconds` + 30 с) | сразу уходит из `instances[]`, `tunnels[]`, `matrix`, счётчиков; `planned.changes[]` `scale_down` «число копий 3 → 2 (настройка scaling.count: 2 …): watari-2 останавливается штатно, 5 с»; ни `instance_stopping`, ни `instances_extra`, ни `instance_gone` |
 | копия **остановлена** | пода нет | — | строка в `planned.recent` «watari-2 остановлена штатно: …» на `recent_keep`; места на VPN-серверах снимаются сразу («Уборка подключений») |
 | новая копия **запускается** | после увеличения `spec.replicas` (контроллером или вручную) | `start_grace` (3 мин) от изменения | строка копии со спокойным «запускается»; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` по ней не выставляются; в сводку выходов не входит; готова и все туннели исправны — переход закончен (`planned.recent` «watari-2 запущена и готова … за 34 с») |
 | **выпуск версии** (ведёт контроллер) | копия выселена контроллером, пересоздаётся и проверяется («Выпуск версии») | `rollout.verify_timeout` (10 мин) от выселения | одна строка `rollout` на весь выпуск — этап словами: «выпуск v1.5.0: пробная копия node-c — исправна 40 с из 2 мин», «… ждёт подтверждения» (**без срока**: ожидание человека — не авария), «продвижение, обновлено 2 из 3»; копия в переходе — «обновляется». Не стала исправной в срок — `overdue`, `rollout_failed` (degraded) |
@@ -3416,10 +3399,7 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 - **daemonset**: копия работает, пока нода жива (DaemonSet терпит cordon,
   `drain --ignore-daemonsets` её не выселяет) — заметка «копия … работает до
   выключения ноды», без degraded; нода выключена на время обслуживания —
-  плановое в пределах `maintenance_grace` («Режим daemonset»);
-- **per-node** (устарел): та же общая формулировка «на обслуживании»;
-  остальное — как раньше (выдержка `node_grace`, затем плановая остановка
-  копии с инициатором «нода»).
+  плановое в пределах `maintenance_grace` («Режим daemonset»).
 
 **Две копии контроллера: неодновременная конфигурация.** ConfigMap доезжает
 до копий до минуты. Пока хеши конфигурации у отвечающих копий разные **и** их
@@ -3483,7 +3463,6 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 | `kind` | Когда | Что сделать |
 |---|---|---|
 | `scaling_capacity` | fixed: `count` больше, чем нод может принять копию («запрошено 5, размещается 3: подходящих нод 3 (node-a, node-b, node-c)») | уменьшить запрошенное число (`spec.copies.count` объекта Egress; без оператора — `scaling.count`) до числа нод или добавить рабочую ноду |
-| `scaling_mode_deprecated` | `scaling.mode: per-node` | перевести на `daemonset` («Переход per-node → daemonset») |
 | `daemonset_node_name` | daemonset: имя подходящей ноды не годится для имени копии | переименовать ноду или исключить её меткой (`node_selector`) |
 | `rollout_single_copy` | выпуск при одной копии — перерыв неизбежен | добавить копию или ноду |
 
@@ -3599,10 +3578,7 @@ PDB; `/check?rollout=…&release=…`; ведомая показывает вы�
 рабочие ноды; StatefulSet из подов-заглушек `pause`, подставные `/status`
 копий; контроллер снаружи кластера с токеном ServiceAccount и ролями из
 `deploy/k8s`): сухой режим; `fixed` 3 → 2 → 3 → 2 → 1 (уменьшение по одной,
-интервал); `per-node`: нода control plane исключена, новая нода — после выдержки 3 → 4,
-удаление ноды — 4 → 3 (ушла копия с этой ноды), cordon ноды с копией в
-середине — `no_gain`, после drain — перестановка 3 → 2 (ждущая копия заняла
-освободившуюся ноду), uncordon — 2 → 3; остановка API-сервера — `scaling_api_error`, число не меняется,
+интервал); остановка API-сервера — `scaling_api_error`, число не меняется,
 после возврата — новый list после 410 и работа дальше. Права проверены
 запросами с токеном (см. «Права»), передача владения `spec.replicas` — server-side
 apply.

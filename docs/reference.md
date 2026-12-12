@@ -1918,16 +1918,13 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
 | `scaling_forbidden` | degraded with `scaling.manage: true`, otherwise note | no permissions in the Kubernetes API (401/403) — the number of instances does not change |
 | `instance_stuck` | degraded | the instance is terminating on an unreachable node, and the StatefulSet will not recreate it until the node comes back or the pod is force-deleted |
-| `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready, a rearrangement with no benefit…) |
+| `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready…) |
 | `scaling_failed` | note | the last change of the number of instances failed (on the leader controller replica) |
-| `scaling_clamped` | note | the desired number hit `scaling.min` / `max` |
-| `scaling_nodes_stale` | note | node data is stale — no scaling down |
 | `instance_unschedulable` | note | the instance is Pending: no suitable node (waiting for room); the text is a clear line ("waiting for a node: node-c is under maintenance, no free suitable nodes"), the scheduler's raw text is in `scaling.pods[].scheduler_message` |
 | `planned_change` | note | a planned change is in progress ([Planned operations](#planned-operations)): what, who initiated it, how long it has been running and its deadline; one entry per change (= `planned.changes[]`) |
 | `node_maintenance` | note | a node is under maintenance (cordon or a maintenance taint), or closed for new instances by another taint that appeared while the controller was watching, and what will happen to the instance on it. Never a control-plane node: that is the node's role, it is "not for instances" |
 | `account_cleanup` | note | the slot of a normally stopped instance is being removed from the VPN server (usually seconds; stays if the agent is unreachable) |
 | `scaling_capacity` | **warning** | fixed: more instances requested than can be placed under the "one instance per node" rule — "requested 5, fits 3: 3 suitable nodes (…); reduce scaling.count to 3 or add a worker node. Not counted: cp-1 — control-plane node (taint …, not tolerated by the pod template)" (the text names the setting as `spec.copies.count` under the operator, see `setting_names`, and up to five nodes that do not count, with the reason); daemonset: fewer suitable nodes than `scaling.min` |
-| `scaling_mode_deprecated` | **warning** | `scaling.mode: per-node` is deprecated and will be removed in the next version; switch to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | **warning** | daemonset: a node is suitable for an instance, but its name is not usable as an instance name (the slot on the VPN server is `[a-z0-9-]{1,63}`, or it coincides with `watari-N`) — there is no instance on it |
 | `daemonset_foreign` | degraded with `manage: true`, otherwise note | daemonset mode, but the DaemonSet with this name was not created by the controller (no `watari.ifzenelse.space/owner` annotation) — the controller does not touch it, the mode is not enabled |
 | `mode_switch_stalled` | degraded | a mode switch (fixed ↔ daemonset) did not finish within `scaling.switch_grace`; the text says which new instances are unhealthy and why (the upstream works on the old ones) |
@@ -2460,7 +2457,7 @@ ui:                            # web UI, read-only (see "Web UI"); no block = of
   password_file: /etc/watari-controller/ui/password
   session_secret_file: /etc/watari-controller/ui/session-secret
 scaling:                       # number of instances; no block = not managed (see "Scaling")
-  mode: fixed                  # fixed | daemonset (per-node is deprecated)
+  mode: fixed                  # fixed | daemonset
   count: 3
   manage: false                # false = dry run
   # the rest is in "Modes: fixed and daemonset" and "Planned operations": daemonset,
@@ -2963,12 +2960,12 @@ screenshots in either language:
 
 ```sh
 WATARI_WEBUI_DEV=127.0.0.1:8099 WATARI_WEBUI_SCENARIO=cycle go test -run TestDevServer -timeout 0 ./internal/webui/
-# ok | degraded | critical | unknown | empty | scaling-dry | scaling-pernode | scaling-rollout
+# ok | degraded | critical | unknown | empty | scaling-dry | scaling-rollout
 # | follower | follower-unknown | planned-down | planned-up | capacity | maint-fixed | maint-wait
-# | config-wait | planned-pernode | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
+# | config-wait | cycle (rotating every 20 s); password: testPassword (helpers_test.go)
 # reports of the real controller (fake Kubernetes API, testdata/fleet, written by
 # WATARI_DUMP_FLEET=1 go test -run TestDumpFleetScenarios ./internal/controller/):
-# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance | fleet-per-node-deprecated
+# fleet-switch-to-daemonset | fleet-switch-blocked | fleet-daemonset-maintenance
 # | fleet-rollout-verify | fleet-rollout-waiting | fleet-rollout-promoting | fleet-rollout-stopped
 ```
 
@@ -2983,9 +2980,8 @@ derives from the StatefulSet template and manages itself), and it runs the
 `scaling.mode`; switching is a single edit of it, without an egress
 interruption (see [Switching modes](#switching-modes)). Without the block
 it does not manage instances and does not talk to the Kubernetes API (as
-before). `per-node` (the former imitation of "one instance per node"
-through a StatefulSet) is deprecated, works as before and will be removed in
-the next version ("Moving from per-node to daemonset").
+before). Any other `scaling.mode` is a configuration error (`-check`; a
+running controller keeps its previous configuration).
 
 **Mechanism.** The source of truth is the pod template of the `watari`
 StatefulSet in git (image, configuration, volumes, probes,
@@ -3021,17 +3017,17 @@ to decide *when* to recreate instances.
 
 ```yaml
 scaling:
-  mode: fixed          # fixed | daemonset (per-node is deprecated)
+  mode: fixed          # fixed | daemonset
   count: 3             # fixed: exactly this many
   min: 1               # at least (default 1); fixed: count within min…max; daemonset: fewer suitable nodes = a warning, StatefulSet instances are not removed
-  max: 0               # fixed/per-node: at most; 0 = no limit (not set in daemonset)
-  node_selector: {}    # daemonset/per-node: labels of a suitable node (in addition to the pod template; in daemonset, into the DaemonSet's nodeSelector)
+  max: 0               # fixed: at most; 0 = no limit (not set in daemonset)
+  node_selector: {}    # daemonset: labels of a suitable node (in addition to the pod template; into the DaemonSet's nodeSelector)
   manage: false        # false = dry run: only computes and shows
   statefulset: watari  # = accounts.instance_prefix (instance names <statefulset>-N)
   daemonset: watari-node # daemonset: DaemonSet name (default <statefulset>-node)
   switch_grace: 20m    # time limit for a mode switch; longer = degraded mode_switch_stalled (1m … 24h)
   change_interval: 2m  # at most one change in this period
-  node_grace: 2m       # per-node: grace period for a change in node suitability
+  node_grace: 2m       # grace period for a change in node suitability
   respect_capacity: true # fixed: no more instances than nodes can take ("one instance per node" from the template)
   start_grace: 3m      # planned operations: instance start and registration (10s … 1h)
   stop_grace: 0s       # normal stop; 0 = the template's terminationGracePeriodSeconds + 30 s
@@ -3053,14 +3049,12 @@ scaling:
   template source). Details in [Daemonset mode](#daemonset-mode). The desired
   value for `scaling.desired` is 0 (it is about the StatefulSet); the
   DaemonSet instances are in `scaling.daemonset.expected_nodes`.
-- **per-node** (deprecated; `-check` and `/status` warn,
-  `scaling_mode_deprecated`). A **suitable node** is Ready, not cordoned,
-  without a `NoSchedule`/`NoExecute` taint that the pod template's
+- A **suitable node** (`scaling.nodes[]`, `eligible_nodes`) is Ready, not
+  cordoned, without a `NoSchedule`/`NoExecute` taint that the pod template's
   `tolerations` do not tolerate, and matches `node_selector`, `nodeSelector`
   and the template's required `nodeAffinity` (In, NotIn, Exists,
-  DoesNotExist, Gt, Lt, `matchFields metadata.name`). Desired = the number
-  of suitable nodes, within `min`…`max`. On cluster-a: three worker nodes;
-  masters with the `control-plane:NoSchedule` taint are not suitable.
+  DoesNotExist, Gt, Lt, `matchFields metadata.name`). Masters with the
+  `control-plane:NoSchedule` taint are not suitable.
 - **fixed: capacity** (`respect_capacity`, default `true`). If the pod
   template requires "at most one instance per node" (a required
   `podAntiAffinity` on `kubernetes.io/hostname` with a selector that matches
@@ -3087,7 +3081,7 @@ scaling:
   reshuffling. The first node list after the controller starts is accepted
   at once.
 - **`expected_instances`** is not set with a `scaling` block (set and not
-  equal to `count`, or set with `per-node`, is a config check error). The
+  equal to `count`, or set with `daemonset`, is a config check error). The
   expected value for the verdict (`summary.instances_expected`) is the
   StatefulSet's `spec.replicas` (how many Kubernetes is currently obliged to
   keep: with `manage: true` it follows the desired value, and in dry run the
@@ -3231,14 +3225,13 @@ gets one entry per change of reason.
 - **Scale down**: **one instance** per change, and only if all remaining
   instances have been ready for longer than `minReadySeconds` (per API
   data); the verdict is neither `critical` nor `unknown`; the data about
-  pods (and nodes, for `per-node`) is fresh.
+  pods is fresh.
 - For both: no more often than `change_interval` (the time of the previous
   change is taken from the StatefulSet's `managedFields`, the entry of the
   `watari-controller` manager, `scale` subresource, so the interval is
   shared by both controller replicas and survives a restart). The interval
-  damps the changes nobody asks for one by one: the node count
-  (`per-node`), the capacity of the nodes (`fixed` with
-  `respect_capacity`) and the steps of a scale-down. **A `count` edited by
+  damps the changes nobody asks for one by one: the capacity of the nodes
+  (`fixed` with `respect_capacity`) and the steps of a scale-down. **A `count` edited by
   a person in `fixed` mode after the previous change is acted on at once**
   (`plan.manual: true`): the person asked for exactly this change, and
   making them wait up to `change_interval` for it only hid it. A
@@ -3279,27 +3272,19 @@ waits for `deploy-all` (or a rollback) and is visible as
 rolled back without changing `partition`) is not considered a rolling
 update.
 
-#### per-node: node departure and replacements
+#### Scaling down: stuck and waiting instances
 
 When scaling down, a StatefulSet always removes the instance **with the
-highest ordinal**, and an instance from a departed node (required
-anti-affinity: one instance per node) stays Pending until the number goes
-down. What the controller does (in terms of the instances that remain after
-scaling down):
+highest ordinal**. What the controller does (in terms of the instances
+that remain after scaling down):
 
 | Situation | Decision |
 |---|---|
-| the node with the highest-ordinal instance left | scaling down removes exactly that one; healthy instances are not touched |
-| the node is NotReady longer than the grace period, the instance on it is still "Terminating" (the StatefulSet will not recreate it until the node returns or the pod is force-deleted) | **do not scale down** (`not_ready`): scaling down would remove a healthy instance, and the stuck one would not go away; `issues[]` `instance_stuck` (degraded) |
-| the node is cordoned / tainted, an instance in the middle **is still running** on it | **do not scale down** (`no_gain`): scaling down would remove a healthy instance on a suitable node, and the running one would stay on the unsuitable node: a replacement with no benefit |
-| the instance left its node (drain, node deleted) and waits for a place (Pending, `Unschedulable`) | **replacement**: scale down by one; the highest-ordinal instance frees a suitable node and the waiting one takes it (`scaling.plan.replacement: true`; the log says which replaces which). The cost is one restart of a healthy instance; while the waiting one starts (seconds), there is one healthy instance fewer |
-| there is a waiting instance, but scaling down does not free a suitable node | scale down without a replacement |
+| a node is NotReady, the instance on it is still "Terminating" (the StatefulSet will not recreate it until the node returns or the pod is force-deleted) | **do not scale down** (`not_ready`): scaling down would remove a healthy instance, and the stuck one would not go away; `issues[]` `instance_stuck` (degraded) |
+| an instance waits for a place (Pending, `Unschedulable`) and the highest-ordinal one is ready | **replacement**: scale down by one (`scaling.plan.replacement: true`; the log says which waits). While the waiting one starts there is one healthy instance fewer |
 
-In total, when a node with an instance in the middle leaves: exactly one
-restart of a healthy instance, and only when the Pending one would not
-resolve otherwise; without node departures, none. A Pending instance is
-visible as `instance_unschedulable` (note); its node has an empty
-`scaling.nodes[].instances`.
+A Pending instance is visible as `instance_unschedulable` (note); its node
+has an empty `scaling.nodes[].instances`.
 
 #### Cleaning up connections on VPN servers
 
@@ -3315,7 +3300,7 @@ waiting for the handshake to go stale (`active_handshake` protects a live
 connection, and there is certainly no live process with this key), and
 reconciliation with the agents starts at the same moment. It does not
 matter who reduced the number (the controller, a person with
-`kubectl scale`, a node leaving in `per-node`); what matters is that the
+`kubectl scale`); what matters is that the
 instance is outside the desired set and there is no pod. In the state:
 `upstreams[].agent.orphan_slots[].planned: true`, reason "being removed:
 the instance was stopped normally", an `account_cleanup` entry (not
@@ -3370,7 +3355,7 @@ rules with this list: nothing beyond it).
 | Failure | What happens |
 |---|---|
 | the controller is down (both replicas) | instances keep working; the number does not change (Kubernetes keeps the last `spec.replicas`); if a node leaves, its instance stays Pending until the controller returns |
-| the Kubernetes API is unreachable / watch broken | nothing is done; `issues[]` `scaling_api_error` (degraded with `manage: true`, otherwise a note); data older than `stale_after` means no scaling down (`scaling_nodes_stale`); reconnection with a backoff of up to 15 s, then watch by `resourceVersion` or a new list |
+| the Kubernetes API is unreachable / watch broken | nothing is done; `issues[]` `scaling_api_error` (degraded with `manage: true`, otherwise a note); data older than `stale_after` means no scaling down; reconnection with a backoff of up to 15 s, then watch by `resourceVersion` or a new list |
 | no rights (401/403) | nothing is done; `scaling_forbidden`; a change without the `update` right on `scale` gives `last_action.result: error`, `scaling_failed` |
 | two leaders (election failure) | `resourceVersion`: the second gets 409 and recomputes; on a DNS error for the replicas nobody changes anything |
 
@@ -3380,32 +3365,29 @@ value. Completely: remove the `scaling` block.
 
 #### Contract: `/status` → `scaling` (additions only)
 
-Example: a test run against a fake Kubernetes API (`per-node`, nodes
-node-a, node-b, node-c, master cp-1 with a taint; node-b is cordoned, its
-instance is still running); one or two elements of `pods` and `nodes` are
-shown, `api` is abbreviated. Human-readable fields (`leader_note`,
+Example: a test run against a fake Kubernetes API (`fixed`, `count`
+lowered from 3 to 2 a minute after the previous change; nodes node-a,
+node-b, node-c, master cp-1 with a taint); one or two elements of `pods`
+and `nodes` are shown, `api` is abbreviated. Human-readable fields (`leader_note`,
 `desired_text`, `status_text`, `reasons`, `reason`, `blocked_text`) are in
 the request language; the example is in English:
 
 ```json
 {
   "enabled": true,
-  "mode": "per-node",
+  "mode": "fixed",
   "manage": true,
   "statefulset": "watari",
   "namespace": "watari",
   "leader": true,
   "leader_note": "single controller replica (replicas.dns is not set)",
   "desired": 2,
-  "desired_source": "nodes",
-  "desired_text": "suitable nodes 2: node-a, node-c",
+  "desired_source": "count",
+  "desired_text": "scaling.count 2",
   "min": 1,
   "max": null,
   "clamped": "",
-  "eligible_nodes": [
-    "node-a",
-    "node-c"
-  ],
+  "eligible_nodes": [],
   "expected_instances": 3,
   "expected_source": "statefulset",
   "actual": {
@@ -3451,15 +3433,13 @@ the request language; the example is in English:
     },
     {
       "name": "node-b",
-      "eligible": false,
-      "eligible_now": false,
+      "eligible": true,
+      "eligible_now": true,
       "change_at": null,
-      "reasons": [
-        "cordon (unschedulable)"
-      ],
+      "reasons": [],
       "present": true,
       "ready": true,
-      "schedulable": false,
+      "schedulable": true,
       "instances": [
         "watari-1"
       ]
@@ -3473,13 +3453,13 @@ the request language; the example is in English:
     "action": "scale_down",
     "from": 3,
     "to": 2,
-    "reason": "scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c)",
+    "reason": "scale down 3 → 2 (desired 2: scaling.count 2)",
     "replacement": false,
     "blocked": true,
-    "blocked_by": "no_gain",
-    "blocked_text": "watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance leaves the node (drain) and waits for a place",
-    "next_allowed_at": null,
-    "last_change_at": null
+    "blocked_by": "interval",
+    "blocked_text": "previous change 1m ago, the next one not earlier than in 1m (change_interval 2m)",
+    "next_allowed_at": "2026-12-09T12:03:01Z",
+    "last_change_at": "2026-12-09T12:01:01Z"
   },
   "last_action": null,
   "actions": [],
@@ -3507,12 +3487,13 @@ the request language; the example is in English:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `manage` | bool, string, bool | the block is present; `fixed` / `per-node`; `false` = dry run |
+| `enabled`, `mode`, `manage` | bool, string, bool | the block is present; `fixed` / `daemonset`; `false` = dry run |
 | `statefulset`, `namespace` | string | what it manages |
 | `leader`, `leader_note` | bool, string | this controller replica may change the number of instances (it is the leader and is sure of it); why |
-| `desired`, `desired_source`, `desired_text` | number / null, string, string | the desired value (`null` = unknown: no node list); `count` / `nodes`; in words |
-| `min`, `max`, `clamped` | number, number / null, string | limits; `clamped`: the desired value hit a limit |
-| `eligible_nodes` | [string] | nodes suitable now (taking the grace period into account) |
+| `desired`, `desired_source`, `desired_text` | number / null, string, string | the desired value (`null` = not computed yet); `count` / `daemonset`; in words |
+| `min`, `max` | number, number / null | limits |
+| `clamped` | string | **deprecated**, always `""`: it said that the desired value of the removed `per-node` mode hit `min`/`max` (kept because fields are only added) |
+| `eligible_nodes` | [string] | daemonset: nodes suitable now (taking the grace period into account); `[]` in `fixed` |
 | `expected_instances`, `expected_source` | number, string | the expected value for the verdict (= `summary.instances_expected`): `statefulset` / `desired` / `min` |
 | `actual` | object / null | the StatefulSet per API: `spec`, `current` (pods), `ready`, `available`, `updated`, `current_revision`, `update_revision`, `partition`, `generation`, `observed_generation`, `min_ready_seconds`, `pod_management_policy`; `null` = not read |
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
@@ -3525,16 +3506,15 @@ the request language; the example is in English:
 | `pods[].set`, `pods[].instance`, `pods[].version`, `pods[].on_target` | string, string, string, bool | the set (`statefulset` / `daemonset`); the instance name (for a StatefulSet, the pod name; for a DaemonSet, the node; `name` of a DaemonSet instance is the pod name, `""` while there is no pod); the version (image tag, if on the version from git) and whether it is on it. DaemonSet instances are in the same list, `ordinal: -1` |
 | `daemonset` | object / null | the instances' DaemonSet (`null` = the DaemonSet list is not read): `name`, `known`, `exists`, `managed`, `foreign`, `expected_nodes` (where an instance must be), `excluded`, `bad_names`, `desired_scheduled`, `current_scheduled`, `ready`, `available`, `updated_scheduled`, `misscheduled`, `maintenance` (expected nodes under maintenance), `update_strategy`, `template_hash` (which template it was derived from), `target_hash` (the template in git), `synced`, `created_at`, `error`, `plan` (`action`: `""`/`create`/`update`/`exclude`/`delete`, `node`, `reason`, `blocked`, `blocked_by`, `blocked_text`) |
 | `switch` | object | mode switch: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
-| `deprecated` | string | the mode is deprecated (per-node): what to do; `""` = no |
+| `deprecated` | string | **deprecated**, always `""`: it named the deprecated `per-node` mode, removed in 1.9.0 (kept because fields are only added) |
 | `api.daemonset` | object | the DaemonSet list, like `api.statefulset` |
 
 `plan.blocked_by` codes: `dry_run` (manage: false), `follower` (follower),
 `leader_unknown` (DNS error for the controller replicas),
-`api_unavailable`, `forbidden`, `statefulset_not_found`, `nodes_unknown`
-(no node list yet), `nodes_stale`, `rollout`, `converging` (the previous
-change has not converged), `interval`, `verdict` (critical/unknown: do not
-scale down), `not_ready` (the remaining instances are not ready), `no_gain`
-(a replacement with no benefit), `config_wait`, `pdb` (in
+`api_unavailable`, `forbidden`, `statefulset_not_found`, `rollout`,
+`converging` (the previous change has not converged), `interval`, `verdict`
+(critical/unknown: do not scale down), `not_ready` (the remaining instances
+are not ready), `config_wait`, `pdb` (in
 `rollout.blocked_by`: the PDB refused an eviction), `switch_wait` (mode
 switch: waiting for the new instances to become healthy),
 `daemonset_foreign`, `daemonset_error` (the DaemonSet cannot be derived from
@@ -3559,9 +3539,9 @@ do: … not doing: …" or "doing: …"; the last change. Example (the same
 run):
 
 ```
-instances (per-node, scaling enabled; this controller replica is the leader): desired 2 (suitable nodes 2: node-a, node-c) · StatefulSet 3, ready 3 · rolling update: no
-  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — watari-0 · ⛔ node-b — watari-1 (cordon (unschedulable)) · ✅ node-c — watari-2
-  would do: scale down 3 → 2 (desired 2: suitable nodes 2: node-a, node-c); not doing: watari-1 (node node-b) is still running on an unsuitable node; scaling down would remove the healthy watari-2 on a suitable one: a replacement with no benefit. Will scale down when the instance le…
+instances (fixed, manage on; this controller replica: leader): desired 2 (scaling.count 2) · StatefulSet 3, 3 ready · rolling update: no
+  nodes: ⛔ cp-1 (taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)) · ✅ node-a — watari-0 · ✅ node-b — watari-1 · ✅ node-c — watari-2
+  would do: scale down 3 → 2 (desired 2: scaling.count 2); not doing it: previous change 1m ago, the next one not earlier than in 1m (change_interval 2m)
 ```
 
 Metrics: `watari_controller_scaling_desired`,
@@ -3569,7 +3549,7 @@ Metrics: `watari_controller_scaling_desired`,
 `watari_controller_scaling_manage`, `watari_controller_scaling_leader`,
 `watari_controller_scaling_api_up`, `watari_controller_scaling_pending` (desired ≠
 spec.replicas), `watari_controller_scaling_blocked{reason}` (1 for the current reason),
-`watari_controller_scaling_nodes{kind=total|eligible}` (per-node),
+`watari_controller_scaling_nodes{kind=total|eligible}` (daemonset),
 `watari_controller_scaling_actions_total{action,result}`,
 `watari_controller_scaling_api_errors_total{resource=statefulset|pods|nodes|scale}`.
 
@@ -3587,7 +3567,7 @@ state of the StatefulSet, pods and nodes from the API:
 
 | What | When it is planned | Time limit | How it looks |
 |---|---|---|---|
-| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller, by hand, or a node leaving in per-node) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): watari-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
+| an instance **is stopping** | the instance ordinal is outside the desired set `max(spec.replicas, desired)` (scaled down by the controller or by hand) | `stop_grace` (default `terminationGracePeriodSeconds` + 30 s) | it leaves `instances[]`, `tunnels[]`, `matrix` and the counters at once; `planned.changes[]` `scale_down` "number of instances 3 → 2 (setting scaling.count: 2 …): watari-2 is stopping normally, 5s"; no `instance_stopping`, `instances_extra` or `instance_gone` |
 | an instance **has stopped** | there is no pod | — | a line in `planned.recent` "watari-2 stopped normally: …" for `recent_keep`; its slots on the VPN servers are released at once (see [Cleaning up connections on VPN servers](#cleaning-up-connections-on-vpn-servers)) |
 | a new instance **is starting** | after `spec.replicas` grew (by the controller or by hand) | `start_grace` (3 min) from the change | the instance row with a calm "starting"; `instances_missing`, `instance_never_answered`, `instance_not_ready`, `upstream_partial`, `account_pending` are not raised for it; it is not included in the upstream summary; once ready with all tunnels healthy, the transition is over (`planned.recent` "watari-2 started and ready … in 34s") |
 | **rollout** (driven by the controller) | the instance was evicted by the controller and is being recreated and verified (see [Rollout](#rollout)) | `rollout.verify_timeout` (10 min) from the eviction | one `rollout` line for the whole rollout, the phase in words: "rollout v1.5.0: canary node-c healthy for 40s of 2m", "… awaiting promotion" (**no time limit**: waiting for a human is not an outage), "progressing, 2 of 3 updated"; an instance in transition shows "updating". Not healthy in time: `overdue`, `rollout_failed` (degraded) |
@@ -3648,10 +3628,7 @@ not among them: such a node is "not for instances" and gets no note. Note
   tolerates cordon, `drain --ignore-daemonsets` does not evict it): note
   "instance … works until the node is shut down", no degraded; a node shut
   down for maintenance is planned within `maintenance_grace` (see
-  [Daemonset mode](#daemonset-mode));
-- **per-node** (deprecated): the same generic wording "under maintenance";
-  the rest is as before (grace period `node_grace`, then a planned stop of
-  the instance with the initiator "node").
+  [Daemonset mode](#daemonset-mode).
 
 **Two controller replicas: configuration arriving at different times.** A
 ConfigMap takes up to a minute to reach the replicas. While the answering
@@ -3722,7 +3699,6 @@ as a bar above the verdict.
 | `kind` | When | What to do |
 |---|---|---|
 | `scaling_capacity` | fixed: `count` is more than the nodes can take ("requested 5, fits 3: suitable nodes 3 (node-a, node-b, node-c)") | reduce the requested number (`spec.copies.count` of the Egress object; without the operator, `scaling.count`) to the number of nodes or add a worker node |
-| `scaling_mode_deprecated` | `scaling.mode: per-node` | move to `daemonset` ("Moving from per-node to daemonset") |
 | `daemonset_node_name` | daemonset: the name of a suitable node cannot be used as an instance name | rename the node or exclude it with a label (`node_selector`) |
 | `rollout_single_copy` | a rollout with a single instance: an interruption is unavoidable | add an instance or a node |
 
@@ -3849,12 +3825,8 @@ Live (10.12.2026, k3d: k3s v1.36.6, a server with the `control-plane` taint
 and three worker nodes; a StatefulSet of `pause` placeholder pods, fake
 instance `/status`; the controller outside the cluster with a
 ServiceAccount token and the roles from `deploy/k8s`): dry run; `fixed`
-3 → 2 → 3 → 2 → 1 (scaling down one at a time, the interval); `per-node`:
-the master is excluded, a new node gives 3 → 4 after the grace period,
-deleting a node gives 4 → 3 (the instance from that node left), cordoning
-a node with an instance in the middle gives `no_gain`, after drain a
-replacement 3 → 2 (the waiting instance took the freed node), uncordon
-gives 2 → 3; stopping the API server gives `scaling_api_error` and the
+3 → 2 → 3 → 2 → 1 (scaling down one at a time, the interval); stopping
+the API server gives `scaling_api_error` and the
 number does not change, after it returns a new list after 410 and work
 continues. The rights were checked with requests using the token (see
 [Controller permissions](#controller-permissions)); the handover of

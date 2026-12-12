@@ -18,8 +18,6 @@ const (
 	IssueScalingForbidden      = "scaling_forbidden"      // no permission in the API (401/403) (degraded with manage: true, else note)
 	IssueScalingPending        = "scaling_pending"        // note: the number of instances differs from the desired one, the change is postponed (why: in the text)
 	IssueScalingFailed         = "scaling_failed"         // note: the last change of the number of instances failed (on the leader)
-	IssueScalingClamped        = "scaling_clamped"        // note: the desired number is limited by min/max
-	IssueScalingNodesStale     = "scaling_nodes_stale"    // note: node data is stale, no scaling down
 	IssueInstanceUnschedulable = "instance_unschedulable" // note: an instance is Pending, no suitable node
 	IssueInstanceStuck         = "instance_stuck"         // degraded: an instance is terminating on an unavailable node, the StatefulSet will not recreate it
 )
@@ -32,24 +30,26 @@ const (
 // render them in its reader's language.
 type ScalingInfo struct {
 	Enabled     bool   `json:"enabled"` // the scaling block is in the configuration
-	Mode        string `json:"mode"`    // fixed | per-node | daemonset | ""
+	Mode        string `json:"mode"`    // fixed | daemonset | ""
 	Manage      bool   `json:"manage"`  // false: dry run
 	StatefulSet string `json:"statefulset"`
 	Namespace   string `json:"namespace"`
 	Leader      bool   `json:"leader"` // this controller replica may change the number of instances
 	LeaderNote  string `json:"leader_note"`
 
-	Desired           *int           `json:"desired"`        // null: unknown (no node list)
-	DesiredSource     string         `json:"desired_source"` // count | nodes | ""
+	Desired           *int           `json:"desired"`        // null: not evaluated yet
+	DesiredSource     string         `json:"desired_source"` // count | daemonset | ""
 	DesiredText       string         `json:"desired_text"`
 	DesiredTextCode   string         `json:"desired_text_code,omitempty"`
 	DesiredTextParams map[string]any `json:"desired_text_params,omitempty"`
 	Min               int            `json:"min"`
 	Max               *int           `json:"max"` // null: no limit
-	Clamped           string         `json:"clamped"`
-	ClampedCode       string         `json:"clamped_code,omitempty"`
-	ClampedParams     map[string]any `json:"clamped_params,omitempty"`
-	EligibleNodes     []string       `json:"eligible_nodes"` // nodes eligible now (after the grace period)
+	// Clamped (and its code): deprecated, always "" (the min/max limit of
+	// the removed per-node mode); kept because /status fields are only added.
+	Clamped       string         `json:"clamped"`
+	ClampedCode   string         `json:"clamped_code,omitempty"`
+	ClampedParams map[string]any `json:"clamped_params,omitempty"`
+	EligibleNodes []string       `json:"eligible_nodes"` // nodes eligible now (after the grace period)
 	// Capacity (fixed, respect_capacity): requested is the count setting;
 	// capacity is how many nodes can take an instance under the "one
 	// instance per node" rule (null: not taken into account or unknown, why:
@@ -70,7 +70,7 @@ type ScalingInfo struct {
 
 	Actual  *ScalingReplicas `json:"actual"` // the StatefulSet by the API data; null: not read
 	Pods    []ScalingPod     `json:"pods"`
-	Nodes   []ScalingNode    `json:"nodes"` // per-node; [] in fixed
+	Nodes   []ScalingNode    `json:"nodes"` // the nodes (daemonset, fixed capacity); [] if not read
 	Rollout ScalingRollout   `json:"rollout"`
 	Plan    ScalingPlan      `json:"plan"`
 	// PlanSource is whose plan this is: self (this replica) or leader (on a
@@ -92,7 +92,8 @@ type ScalingInfo struct {
 	DaemonSet *ScalingDaemonSet `json:"daemonset"`
 	// Switch is the mode switch fixed <-> daemonset.
 	Switch ScalingSwitch `json:"switch"`
-	// Deprecated: the mode is deprecated (per-node): what to do; "" if not.
+	// Deprecated: deprecated field, always "" (it named the deprecated mode
+	// per-node, removed in 1.9.0); kept because /status fields are only added.
 	Deprecated string `json:"deprecated"`
 }
 
@@ -211,7 +212,7 @@ func (p ScalingPod) StatusMsg() i18n.Message {
 	return p.status
 }
 
-// ScalingNode is a node (per-node, daemonset, fixed capacity).
+// ScalingNode is a node (daemonset, fixed capacity).
 type ScalingNode struct {
 	Name        string     `json:"name"`
 	Eligible    bool       `json:"eligible"`     // counted as eligible (after the grace period)
@@ -510,11 +511,6 @@ func localizeNode(l i18n.Lang, n ScalingNode) ScalingNode {
 	return n
 }
 
-// scalingIssue is an issue text of the scaling area: "scaling: <text>".
-func scalingIssue(l i18n.Lang, text any) string {
-	return i18n.T(l, "scaling.issue.prefixed", "text", text)
-}
-
 // applyScaling fills the scaling block and its issues[] entries, with the
 // texts in in.lang.
 func applyScaling(rep *Report, in buildInput) {
@@ -544,7 +540,6 @@ func applyScaling(rep *Report, in buildInput) {
 	}
 	info.DesiredSource = p.DesiredSource
 	info.DesiredText, info.DesiredTextCode, info.DesiredTextParams = wireText(l, p.desired())
-	info.Clamped, info.ClampedCode, info.ClampedParams = wireText(l, p.clamped())
 	info.EligibleNodes = nonNil(p.Eligible)
 	if sc.Mode == ScaleFixed {
 		info.Requested = intp(p.Requested)
@@ -618,8 +613,6 @@ func applyScaling(rep *Report, in buildInput) {
 			info.Desired, info.DesiredSource, info.Requested, info.Capacity = ls.Desired, ls.DesiredSource, ls.Requested, ls.Capacity
 			info.DesiredText = relayText(l, ls.DesiredTextCode, ls.DesiredTextParams, ls.DesiredText)
 			info.DesiredTextCode, info.DesiredTextParams = ls.DesiredTextCode, ls.DesiredTextParams
-			info.Clamped = relayText(l, ls.ClampedCode, ls.ClampedParams, ls.Clamped)
-			info.ClampedCode, info.ClampedParams = ls.ClampedCode, ls.ClampedParams
 			info.CapacityText = relayText(l, ls.CapacityTextCode, ls.CapacityTextParams, ls.CapacityText)
 			info.CapacityTextCode, info.CapacityTextParams = ls.CapacityTextCode, ls.CapacityTextParams
 			info.CapacityNodes = nonNil(ls.CapacityNodes)
@@ -649,7 +642,7 @@ func applyScaling(rep *Report, in buildInput) {
 	if v.dsSt != nil {
 		info.API.DaemonSet = listInfo(l, *v.dsSt, now, stale)
 	}
-	info.API.OK = info.API.Error == "" && info.API.StatefulSet.Fresh && (sc.Mode != ScalePerNode || info.API.Nodes.Fresh) &&
+	info.API.OK = info.API.Error == "" && info.API.StatefulSet.Fresh &&
 		(sc.Mode != ScaleDaemonSet || info.API.DaemonSet.Fresh && info.API.Nodes.Fresh)
 	applyFleet(rep, in)
 
@@ -669,12 +662,6 @@ func applyScaling(rep *Report, in buildInput) {
 			why = i18n.T(l, "scaling.issue.sts_stale")
 		}
 		rep.add(sev, IssueScalingAPIError, i18n.T(l, "scaling.issue.api", "error", oneline.SummaryIn(l, why)), nil, nil)
-	}
-	if sc.Mode == ScalePerNode && v.nodesSt != nil && v.nodesSt.synced && !info.API.Nodes.Fresh {
-		rep.add(SeverityNote, IssueScalingNodesStale, i18n.T(l, "scaling.issue.nodes_stale"), nil, nil)
-	}
-	if c := p.clamped(); !c.IsZero() {
-		rep.add(SeverityNote, IssueScalingClamped, scalingIssue(l, c), nil, nil)
 	}
 	if p.Action != ScaleNone && p.Blocked != "" && p.Blocked != BlockAPI && p.Blocked != BlockForbidden && p.Blocked != BlockConfigWait {
 		rep.add(SeverityNote, IssueScalingPending, i18n.T(l, "scaling.issue.pending", "reason", p.Reason,
@@ -894,7 +881,7 @@ var (
 	descScPending = prometheus.NewDesc("watari_controller_scaling_pending",
 		"The desired number differs from spec.replicas (1/0).", nil, nil)
 	descScNodes = prometheus.NewDesc("watari_controller_scaling_nodes",
-		"per-node, daemonset: nodes kind=total|eligible.", []string{"kind"}, nil)
+		"daemonset: nodes kind=total|eligible.", []string{"kind"}, nil)
 )
 
 var descPlanned = prometheus.NewDesc("watari_controller_planned_changes",
@@ -952,7 +939,7 @@ func collectScaling(r Report, g func(d *prometheus.Desc, v float64, l ...string)
 	if s.Plan.Action != ScaleNone && s.Plan.BlockedBy != "" {
 		g(descScBlocked, 1, s.Plan.BlockedBy)
 	}
-	if s.Mode == ScalePerNode || s.Mode == ScaleDaemonSet {
+	if s.Mode == ScaleDaemonSet {
 		g(descScNodes, float64(len(s.Nodes)), "total")
 		g(descScNodes, float64(len(s.EligibleNodes)), "eligible")
 	}

@@ -10,8 +10,7 @@ import (
 
 // The report: DaemonSet, mode switch, rollout.
 
-// applyFleet fills scaling.daemonset, scaling.switch, scaling.deprecated,
-// the DaemonSet instances in scaling.pods and the issues[] entries (called
+// applyFleet fills scaling.daemonset, scaling.switch, the DaemonSet instances in scaling.pods and the issues[] entries (called
 // from applyScaling), with the texts in in.lang.
 func applyFleet(rep *Report, in buildInput) {
 	sc := in.cfg.Scaling
@@ -20,9 +19,6 @@ func applyFleet(rep *Report, in buildInput) {
 	l := in.lang
 	info := &rep.Scaling
 	info.Switch = ScalingSwitch{NotReady: []string{}}
-	if sc.Mode == ScalePerNode {
-		info.Deprecated = i18n.T(l, "fleet.deprecated.per_node")
-	}
 	if v.dsSt == nil {
 		return
 	}
@@ -97,9 +93,6 @@ func applyFleet(rep *Report, in buildInput) {
 		why := oneline.SummaryIn(l, cmpOr(strings.Join(info.Switch.NotReady, "; "), cmpOr(a.BlockedText.In(l), p.BlockedText.In(l))))
 		rep.add(SeverityDegraded, IssueModeSwitchStalled, i18n.T(l, "fleet.issue.switch_stalled", "from", info.Switch.From, "to", info.Switch.To,
 			"grace", i18n.Age(sc.SwitchGrace.D()), "why", cmpOr(why, info.Switch.Text)), info.Switch.NotReady, nil)
-	}
-	if info.Deprecated != "" {
-		rep.add(SeverityWarning, IssueScalingDeprecated, scalingIssue(l, info.Deprecated), nil, nil)
 	}
 }
 

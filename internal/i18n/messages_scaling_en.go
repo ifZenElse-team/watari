@@ -9,12 +9,13 @@ func init() {
 		"scaling.config.count_required":       "scaling.count: required in fixed mode, at least 1",
 		"scaling.config.count_below_min":      "scaling.count: {count} is less than min {min}",
 		"scaling.config.count_above_max":      "scaling.count: {count} is greater than max {max}",
-		"scaling.config.node_selector_mode":   "scaling.node_selector: only for the daemonset and per-node modes",
+		"scaling.config.node_selector_mode":   "scaling.node_selector: only for daemonset mode",
 		"scaling.config.expected_vs_count":    "expected_instances: {expected} contradicts scaling.count {count}: with a scaling block the expected number is derived from it; remove expected_instances",
 		"scaling.config.count_mode":           "scaling.count: only for fixed mode (in {mode} the number follows the eligible nodes)",
 		"scaling.config.expected_vs_mode":     "expected_instances: {expected} contradicts scaling.mode {mode}: the number of instances is derived from the eligible nodes; remove expected_instances",
 		"scaling.config.max_daemonset":        "scaling.max: not set in daemonset mode: there is an instance on every eligible node (limit the nodes with node_selector)",
-		"scaling.config.mode":                 "scaling.mode: {mode}: allowed are fixed and daemonset (per-node is deprecated)",
+		"scaling.config.mode":                 "scaling.mode: {mode}: allowed are fixed and daemonset",
+		"scaling.config.per_node_removed":     "scaling.mode: per-node was removed in 1.9.0: set scaling.mode: daemonset (one instance on every eligible node, a real DaemonSet run by the controller); how to move: CHANGELOG.md, 1.9.0, \"Removed\"",
 		"scaling.config.min":                  "scaling.min: at least 1 (zero instances is not an egress)",
 		"scaling.config.setting_names":        "scaling.setting_names: {value}: allowed are config and egress",
 		"scaling.config.max":                  "scaling.max: 0 (no limit) or at least min",
@@ -81,20 +82,14 @@ func init() {
 		"scaling.err_suffix": ": {error}",
 
 		// Desired number of instances and its limits.
-		"scaling.desired.count":      "{setting} {count}",
-		"scaling.desired.daemonset":  "daemonset mode: the instances are DaemonSet {daemonset}, the StatefulSet has 0",
-		"scaling.desired.nodes":      "{eligible} eligible {eligible:node|nodes}",
-		"scaling.desired.nodes_list": "{eligible} eligible {eligible:node|nodes}: {nodes}",
-		"scaling.clamped.min":        "{eligible} eligible {eligible:node|nodes}, less than min {min}: desired {desired} (the extra instances will wait for a node)",
-		"scaling.clamped.max":        "{eligible} eligible {eligible:node|nodes}, more than max {max}: desired {desired}",
+		"scaling.desired.count":     "{setting} {count}",
+		"scaling.desired.daemonset": "daemonset mode: the instances are DaemonSet {daemonset}, the StatefulSet has 0",
 
 		// What the plan would do (scaling.plan.reason).
-		"scaling.reason.desired_unknown":  "desired number unknown",
 		"scaling.reason.current_unknown":  "actual number unknown",
 		"scaling.reason.matches":          "the number of instances matches the desired one ({n})",
 		"scaling.reason.up":               "scale up {from} → {to}: {desired}",
 		"scaling.reason.down":             "scale down {from} → {to} (desired {desired}: {desired_text})",
-		"scaling.reason.with_clamped":     "{reason}; {clamped}",
 		"scaling.reason.with_replacement": "{reason}; replacement: {removed} frees node {node} for the waiting {waiting}",
 
 		// Why the plan is not carried out (scaling.plan.blocked_text).
@@ -104,7 +99,6 @@ func init() {
 		"scaling.block.sts_not_read":        "StatefulSet not read from the API yet{err}",
 		"scaling.block.sts_not_found":       "StatefulSet {name} not found",
 		"scaling.block.sts_stale":           "StatefulSet data is stale (watch broken){err}",
-		"scaling.block.nodes_unknown":       "node list not received yet{err}",
 		"scaling.block.dry_run":             "dry run ({setting}: false): showing only",
 		"scaling.block.rollout":             "a rolling update is in progress: {rollout}; the number of instances does not change until it ends",
 		"scaling.block.generation":          "the StatefulSet controller has not processed the change yet (generation {generation}, observedGeneration {observed})",
@@ -113,13 +107,10 @@ func init() {
 		"scaling.block.interval":            "previous change {ago} ago, the next one not earlier than in {next} (change_interval {interval})",
 		"scaling.block.verdict_down":        "verdict {verdict}: not scaling down",
 		"scaling.block.pods_stale_down":     "pod state from the API is unknown or stale: not scaling down{err}",
-		"scaling.block.nodes_stale_down":    "node data is stale (watch broken): not scaling down{err}",
 		"scaling.block.not_ready":           "the remaining instances are not ready: {list}",
 		"scaling.block.none_ready_left":     "no ready instance would be left after scaling down",
-		"scaling.block.no_gain":             "{misplaced} still runs on an ineligible node; scaling down would remove the healthy {removed} on an eligible one: a reshuffle with no gain. Will scale down once the instance leaves the node (drain) and waits for a place",
 		"scaling.remaining.missing":         "{name} not created yet",
 		"scaling.remaining.status":          "{name}: {status}",
-		"scaling.remaining.misplaced":       "{name} (node {node})",
 
 		// Rolling update of the StatefulSet (scaling.rollout.text).
 		"scaling.rollout.updated": "{updated} of {total} updated",
@@ -165,12 +156,10 @@ func init() {
 		"scaling.config_wait.expired": "the other controller replica ({peer}) did not get the new configuration within {wait}: the number of instances follows the leader's configuration",
 
 		// issues[] of the scaling area.
-		"scaling.issue.prefixed":    "scaling: {text}",
-		"scaling.issue.forbidden":   "scaling: no permission in the Kubernetes API, the number of instances does not change: {error}",
-		"scaling.issue.sts_stale":   "StatefulSet data is stale",
-		"scaling.issue.api":         "scaling: Kubernetes API unavailable, the number of instances does not change: {error}",
-		"scaling.issue.nodes_stale": "scaling: node data is stale, no scaling down",
-		"scaling.issue.pending":     "scaling: {reason}; not done: {why}",
+		"scaling.issue.forbidden": "scaling: no permission in the Kubernetes API, the number of instances does not change: {error}",
+		"scaling.issue.sts_stale": "StatefulSet data is stale",
+		"scaling.issue.api":       "scaling: Kubernetes API unavailable, the number of instances does not change: {error}",
+		"scaling.issue.pending":   "scaling: {reason}; not done: {why}",
 		// Why a change of the number of instances waits, for people
 		// (scaling.plan.waiting): one sentence per blocked_by code.
 		"scaling.waiting.interval":              "at least {interval} between changes ({setting})",
@@ -179,15 +168,12 @@ func init() {
 		"scaling.waiting.converging":            "the previous change is still being carried out (an instance is still starting or being removed)",
 		"scaling.waiting.verdict":               "the egress is not healthy now (verdict critical or unknown); an instance is removed only from a healthy egress",
 		"scaling.waiting.not_ready":             "not all remaining instances are ready yet; an instance is removed only when the others are",
-		"scaling.waiting.no_gain":               "an instance still runs on an unsuitable node; removing a healthy one now would only reshuffle instances",
 		"scaling.waiting.dry_run":               "{setting} is false: the controller only shows what it would do",
 		"scaling.waiting.follower":              "this controller replica is not the leader and has not heard from it; the leader decides",
 		"scaling.waiting.leader_unknown":        "the controller replicas are not found in DNS, so none of them changes the number of instances",
 		"scaling.waiting.api_unavailable":       "the Kubernetes API is unavailable or its data is stale",
 		"scaling.waiting.forbidden":             "the controller has no permission for this in the Kubernetes API",
 		"scaling.waiting.statefulset_not_found": "the StatefulSet {name} does not exist",
-		"scaling.waiting.nodes_unknown":         "the node list has not been received yet",
-		"scaling.waiting.nodes_stale":           "the node data is stale; instances are not removed on stale data",
 		"scaling.waiting.affinity_conflict":     "the anti-affinity of the pod template does not let the two sets of instances share a node",
 		"scaling.waiting.switch_wait":           "the mode switch waits for the new instances to become healthy",
 		"scaling.waiting.mode_switch":           "a mode switch is in progress",
@@ -283,7 +269,6 @@ func init() {
 		"fleet.node.bad_name":          "not usable: node name",
 
 		// Report: DaemonSet, deprecation, rollout.
-		"fleet.deprecated.per_node":   "per-node mode is deprecated and will be removed in the next version: switch to scaling.mode: daemonset (docs/reference.md, \"Moving from per-node to daemonset\")",
 		"fleet.issue.foreign":         "scaling: DaemonSet {name} was not created by the controller: daemonset mode is not enabled and the DaemonSet is not touched (delete it or set another scaling.daemonset)",
 		"fleet.issue.ds_api":          "scaling: the DaemonSet list cannot be read: daemonset mode is not run: {error}",
 		"fleet.issue.bad_names":       "scaling: nodes {nodes} are eligible for instances, but their names cannot be instance names (a slot on a VPN server is [a-z0-9-]{1,63}): no instances on them; rename the nodes or exclude them by label ({setting})",

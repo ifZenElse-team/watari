@@ -293,12 +293,6 @@ func (k *fakeKube) deletePodLocked(name string) {
 	k.emitLocked("pods", "DELETED", p)
 }
 
-func (k *fakeKube) podNames() []string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return sortedKeysOf(k.pods)
-}
-
 // schedulableLocked picks a node for a new pod: Ready, not cordoned, no
 // NoSchedule/NoExecute (the template in tests tolerates no taint), not taken
 // by another instance (required anti-affinity, as deployed).

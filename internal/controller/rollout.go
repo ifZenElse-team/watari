@@ -58,7 +58,6 @@ const (
 	IssueModeSwitchStalled = "mode_switch_stalled" // degraded: the mode switch did not finish within switch_grace
 	IssueDaemonSetForeign  = "daemonset_foreign"   // degraded (manage) / note: a DaemonSet with this name belongs to someone else
 	IssueDaemonSetNodeName = "daemonset_node_name" // warning: a node name is not usable as an instance name
-	IssueScalingDeprecated = "scaling_mode_deprecated"
 )
 
 // BlockPDB: the eviction was rejected by a PodDisruptionBudget (429).

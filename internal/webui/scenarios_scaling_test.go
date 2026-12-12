@@ -98,29 +98,6 @@ func scalingDry(rep *controller.Report) {
 	rep.Notes = append(rep.Notes, rep.Issues[len(rep.Issues)-1].Text)
 }
 
-// scalingPerNode: per-node — a master with a taint and a cordoned node with a running instance.
-func scalingPerNode(rep *controller.Report) {
-	withScaling(rep)
-	now := rep.GeneratedAt
-	s := &rep.Scaling
-	s.Mode, s.Desired, s.DesiredSource, s.DesiredText = controller.ScalePerNode, ip(2), "nodes", "eligible nodes 2: node-a, node-c"
-	s.EligibleNodes = []string{"node-a", "node-c"}
-	s.Nodes = []controller.ScalingNode{
-		{Name: "master-1", Present: true, Ready: true, Schedulable: true, Instances: []string{},
-			Reasons: []string{"taint node-role.kubernetes.io/control-plane:NoSchedule (not tolerated by the pod template)"}},
-		{Name: "node-a", Eligible: true, EligibleNow: true, Present: true, Ready: true, Schedulable: true, Instances: []string{"egress-0"}, Reasons: []string{}},
-		{Name: "node-b", Present: true, Ready: true, Schedulable: false, Instances: []string{"egress-1"}, Reasons: []string{"cordon (unschedulable)"}},
-		{Name: "node-c", Eligible: true, EligibleNow: true, Present: true, Ready: true, Schedulable: true, Instances: []string{"egress-2"}, Reasons: []string{}},
-		{Name: "node-d", Eligible: true, EligibleNow: false, ChangeAt: tp(now.Add(90 * time.Second)), Present: true, Ready: false, Schedulable: true,
-			Instances: []string{}, Reasons: []string{"NotReady"}},
-	}
-	s.API.Nodes = s.API.Pods
-	s.Plan = controller.ScalingPlan{Action: controller.ScaleDown, From: ip(3), To: ip(2), Reason: "scale down 3 → 2 (desired 2: eligible nodes 2: node-a, node-c)",
-		Blocked: true, BlockedBy: controller.BlockNoGain,
-		BlockedText: "egress-1 (node node-b) still runs on an ineligible node; scaling down would remove the healthy egress-2 on an eligible one — a replacement with no gain. Will scale down when the instance leaves the node (drain) and waits for a place",
-		LastChange:  s.Plan.LastChange}
-}
-
 // scalingRollout: a rolling update is in progress (canary): scaling up waits for deploy-all.
 func scalingRollout(rep *controller.Report) {
 	withScaling(rep)

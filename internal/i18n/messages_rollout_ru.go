@@ -108,7 +108,6 @@ func init() {
 		// controller -check.
 		"rollout.check.daemonset": "режим daemonset: копии — DaemonSet {daemonset} (создаёт и ведёт контроллер; " +
 			"нужны права на daemonsets и list nodes, README «Права контроллера»), StatefulSet {statefulset} — 0 копий",
-		"rollout.check.per_node_deprecated": "scaling.mode: per-node устарел и будет удалён в следующей версии — переведите на daemonset (README, «Переход per-node → daemonset»)",
 		"rollout.check.rollout": "выпуск версии: ведёт контроллер, если у StatefulSet updateStrategy OnDelete (у DaemonSet — всегда); " +
 			"{promote}; soak {soak}, pause {pause}, verify_timeout {verify_timeout}",
 		"rollout.check.auto_warning": "rollout.promote: auto — после пробной копии выпуск идёт дальше без человека",
@@ -124,13 +123,10 @@ func init() {
 
 		// Causes of a planned change (planned.changes[].cause).
 		"planned.cause.mode_switch_from_ds": "переключение режима с daemonset на {mode} ({setting})",
-		"planned.cause.list":                "{list}",
-		"planned.cause.clamped":             "пределы scaling.min / max",
 		"planned.cause.node_fits":           "нода может принять копию: {capacity} (запрошено {requested})",
 		"planned.cause.fewer_nodes":         "нод меньше, чем копий: {capacity} (запрошено {requested})",
 		"planned.cause.count":               "настройка {setting}: {count} (конфигурация контроллера)",
 		"planned.cause.count_egress":        "настройка {setting}: {count} (объект Egress)",
-		"planned.cause.node_free":           "нода {node} подходит и свободна",
 		"planned.cause.manual_replicas":     "spec.replicas StatefulSet изменено не контроллером: {replicas}",
 		"planned.cause.replicas":            "spec.replicas StatefulSet: {replicas}",
 		"planned.cause.rollout_detail":      "выпуск версии: {detail}",
@@ -147,10 +143,7 @@ func init() {
 		"planned.cause.ds_node_fits":        "нода {node} подходит для копии",
 
 		// A node in words.
-		"planned.node.gone":        "нода {node} пропала из кластера",
 		"planned.node.maintenance": "нода {node} на обслуживании",
-		"planned.node.not_ready":   "нода {node} не готова",
-		"planned.node.unsuitable":  "нода {node} больше не подходит",
 
 		"planned.note.stale_api": "данные StatefulSet или подов из API Kubernetes устарели или не получены — плановые изменения не различаются, состояния показываются как есть",
 		"planned.note.disabled":  "управление копиями выключено (нет блока scaling): плановые изменения не различаются",

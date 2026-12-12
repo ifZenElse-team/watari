@@ -68,8 +68,6 @@ var enWants = map[string][]string{
 	"empty":   {"UNKNOWN", "No instances or servers visible", "No servers in the report", "No tunnels in the report", "Disabled in the configuration", "Scaling is disabled"},
 	"scaling-dry": {"dry run — only shows", "of 2 desired", "would act, but does not", "scale down 3 → 2", "dry run (manage: false)",
 		"dry_run", "scaling_pending"},
-	"scaling-pernode": {"per-node — one instance per eligible node", "master-1", "not eligible", "control-plane:NoSchedule", "cordon (unschedulable)",
-		"node-d", "settling", "replacement brings no gain", "no_gain", `href="#i-egress-1"`},
 	"scaling-rollout": {"rolling update in progress", "updated 1 of 3 (partition 2)", "scale up 3 → 4", "egress-7c9a1e2f5", "partition 2"},
 	"planned-down": {"OK", "planned change in progress", "Planned changes", "egress-2 is stopping gracefully", "initiated by: configuration in git",
 		"egress-3 stopped gracefully", "connections of egress-3 removed from vpn-1, vpn-2, vpn-3", "planned_change"},
@@ -77,10 +75,9 @@ var enWants = map[string][]string{
 	"capacity": {"Configuration warning", "5 instances requested, 3 can be placed — not enough nodes", "lower the requested number to 3",
 		"add a worker node", "The service is fine", "cp-1 — taint", "of 5 — not enough nodes", `id="w-scaling_capacity"`, "warning",
 		`href="#w-scaling_capacity" data-open="w-scaling_capacity"`},
-	"maint-fixed":     {"under maintenance", "which is under maintenance (stays until evicted)", "node_maintenance"},
-	"maint-wait":      {"waiting for a node: node-c under maintenance, no free eligible nodes", "scheduler message", "didn&#39;t match pod anti-affinity", "waiting for a node (maintenance)"},
-	"config-wait":     {"waiting for the second controller replica", "config_wait"},
-	"planned-pernode": {"node node-c under maintenance", "initiated by: node"},
+	"maint-fixed": {"under maintenance", "which is under maintenance (stays until evicted)", "node_maintenance"},
+	"maint-wait":  {"waiting for a node: node-c under maintenance, no free eligible nodes", "scheduler message", "didn&#39;t match pod anti-affinity", "waiting for a node (maintenance)"},
+	"config-wait": {"waiting for the second controller replica", "config_wait"},
 	"follower": {"follower", "replicas differ", "controller_config_split", "from the leader replica egress-controller-7d9f-x2k4q", "leader actions come from the leader",
 		"sha256:9e8d7c6b5a4f…", "renewal — leader's data"},
 	"follower-unknown": {"leader data unknown", "unknown: the leader replica did not answer", "older version", "leader's renewal unknown",
@@ -90,7 +87,6 @@ var enWants = map[string][]string{
 		"instance name = node name", "mode switch in progress", "mode switch", "DaemonSet", "StatefulSet", "Rollout"},
 	"fleet-switch-blocked":        {"would act, but does not", "anti-affinity blocks the switch", "watari.ifzenelse.space/copies DoesNotExist", "affinity_conflict"},
 	"fleet-daemonset-maintenance": {"daemonset — one instance on every eligible node", "under maintenance: node-c — the instance runs until the node is shut down", "node_maintenance", "OnDelete"},
-	"fleet-per-node-deprecated":   {"Configuration warning", "scaling_mode_deprecated", "deprecated: switch to daemonset"},
 	"fleet-rollout-verify":        {"verifying the updated instance", "v1.5.0", "Verification of node-c", "canary, on the new version"},
 	"fleet-rollout-waiting": {"Awaiting promotion", "awaiting promotion", "rollout.promote", "rollout_waiting", `canary <a href="#i-node-c">node-c</a>`,
 		"the others run the previous version", "on the previous version", `class="actionbar"`},
@@ -473,10 +469,17 @@ func TestRenderScalingPartial(t *testing.T) {
 			r.Scaling = controller.ScalingInfo{Enabled: true, Mode: controller.ScaleFixed, Plan: controller.ScalingPlan{Action: controller.ScaleNone,
 				Blocked: true, BlockedBy: controller.BlockAPI, BlockedText: "Kubernetes API unreachable"}}
 		},
-		"per-node without nodes": func(r *controller.Report) {
-			r.Scaling = controller.ScalingInfo{Enabled: true, Mode: controller.ScalePerNode, Manage: true, Nodes: []controller.ScalingNode{{Name: "x"}},
+		"daemonset without nodes": func(r *controller.Report) {
+			r.Scaling = controller.ScalingInfo{Enabled: true, Mode: controller.ScaleDaemonSet, Manage: true, Nodes: []controller.ScalingNode{{Name: "x"}},
 				Pods: []controller.ScalingPod{{Name: "egress-0", State: controller.PodMissing}}, ActionsSource: controller.SourceUnknown,
 				API: controller.ScalingAPI{Forbidden: true, Error: "403"}}
+		},
+		// A follower shows the plan of a 1.8.0 leader that still runs the
+		// removed per-node mode: codes this version does not know.
+		"leader of 1.8.0": func(r *controller.Report) {
+			r.Scaling.PlanSource, r.Scaling.DesiredSource = controller.SourceLeader, "nodes"
+			r.Scaling.Plan = controller.ScalingPlan{Action: controller.ScaleDown, From: ip(3), To: ip(2), Reason: "scale down 3 → 2",
+				Blocked: true, BlockedBy: "no_gain", BlockedText: "a replacement with no gain"}
 		},
 		"older controller": func(r *controller.Report) {
 			r.Controller = controller.ControllerInfo{Version: "v1.2.0"}
@@ -511,7 +514,10 @@ func TestRenderScalingPartial(t *testing.T) {
 				if name == "older controller" && (!strings.Contains(secs["head"], "egress-controller-fallback") || !strings.Contains(secs["ctl"], w["fallback"])) {
 					t.Errorf("fallback replica name and empty replica list:\n%s", secs["head"])
 				}
-				if name == "per-node without nodes" && (!strings.Contains(secs["scaling"], w["forbidden"]) || !strings.Contains(secs["scaling"], w["unknown"])) {
+				if name == "leader of 1.8.0" && (!strings.Contains(secs["scaling"], "no_gain") || !strings.Contains(secs["scaling"], "a replacement with no gain")) {
+					t.Errorf("the 1.8.0 leader's plan:\n%s", secs["scaling"])
+				}
+				if name == "daemonset without nodes" && (!strings.Contains(secs["scaling"], w["forbidden"]) || !strings.Contains(secs["scaling"], w["unknown"])) {
 					t.Errorf("instances section:\n%s", secs["scaling"])
 				}
 			})
