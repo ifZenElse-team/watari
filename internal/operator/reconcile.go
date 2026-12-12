@@ -603,6 +603,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	o.transitionEvents(ctx, eg, in.n, st, msgs)
 	o.flushStartEvent(ctx, eg, in.n, st, msgs)
 	o.joinEvents(ctx, eg, st)
+	o.pendingEvent(ctx, eg, st)
 	if reason != ReasonReconciled {
 		return 30 * time.Second, nil
 	}
@@ -754,6 +755,25 @@ func (o *Operator) joinEvents(ctx context.Context, eg *v1.Egress, st *v1.EgressS
 			o.eventText(ctx, eg, "Warning", ReasonAgentJoinFailed, m.In(o.opt.Lang), m.In(i18n.EN))
 		}
 	}
+}
+
+// pendingEvent writes one Normal event ScalingPostponed when a change of the
+// number of instances starts to wait (status.copies.pending appears, or now
+// names another change): kubectl describe tells that the change was
+// accepted, why it waits and until when. A change that keeps waiting (its
+// reason or time may move) writes nothing more.
+func (o *Operator) pendingEvent(ctx context.Context, eg *v1.Egress, st *v1.EgressStatus) {
+	pc := st.Copies.Pending
+	if pc == nil {
+		return
+	}
+	if eg.Status != nil {
+		if prev := eg.Status.Copies.Pending; prev != nil && prev.From == pc.From && prev.To == pc.To {
+			return
+		}
+	}
+	// The text came from the controller, already in the operator language.
+	o.eventText(ctx, eg, "Normal", ReasonScalingPostponed, pc.Message, pc.Message)
 }
 
 // finalize handles deletion: the controller releases the slots at the agents

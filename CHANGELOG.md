@@ -2,6 +2,57 @@
 
 ## Unreleased
 
+## v1.8.0-rc.14 — 2026-12-12
+
+### Changed
+
+- **An edit of `spec.copies.count` (fixed mode) no longer waits for
+  `copies.changeInterval`.** On a cluster, count 3 → 2 and 50 s later 2 → 3
+  waited 70 s for the interval. The interval damps changes nobody asked
+  for one by one — the node count (per-node), the capacity of the nodes,
+  the further steps of a scale-down — not a person's edit: a count edited
+  after the previous change is acted on at once (`scaling.plan.manual:
+  true`). Everything that makes a change unsafe still applies (a previous
+  change Kubernetes is still carrying out, a rollout, the readiness of the
+  remaining instances, one instance at a time for a scale-down, whose
+  further steps keep the interval), and a controller that has just
+  restarted keeps the interval (it does not know whether the count was just
+  edited). `hack/e2e-k3d.sh` changes the count 3 → 2 → 3 back to back with
+  `changeInterval: 5m` and requires each within 20 s.
+
+### Added
+
+- **A change of the number of instances that waits is visible everywhere,
+  with the reason and the time.** Before, VERDICT `ok`, READY `2/3`, "no
+  planned changes" and nothing else told that the third instance was
+  accepted and coming. Now: the new `status.copies.pending` (`from`, `to`,
+  `blockedBy`, `notBefore`, `message`), `status.message` (with verdict
+  `ok`), the `Progressing` condition with the new reason `ScalingPostponed`
+  (not for a dry run), one Normal event `ScalingPostponed` per postponed
+  change (not per reconciliation, not again when only its reason moves);
+  in the controller's `/status` `scaling.plan.waiting` (one sentence per
+  `blocked_by` code, en and ru, naming the setting as the person knows it:
+  "at least 2m between changes (spec.copies.changeInterval)"),
+  `scaling.plan.not_before` and the new `planned.waiting[]` ("instance count
+  2 → 3: waiting, not earlier than 14:02:10 UTC — …"; on a follower the
+  leader's reason, not `follower`); the text view and the web UI ("Planned
+  changes" lists it with a "waiting" badge instead of "No planned changes
+  right now"). A waiting change does not set `changing`.
+
+### Fixed
+
+- **The rollout phase no longer reads `off` for a few seconds while the
+  controller restarts** (an operator upgrade replaces it: `kubectl get
+  egress` showed ROLLOUT `done` → `off` → `canary`). A controller that has
+  not evaluated yet, or has not read the StatefulSet from the API (or cannot
+  reach the API), now reports the new phase and mode `unknown` with a text
+  that says so, in `/status`, the text view and the web UI; `off` stays for
+  "no scaling block" and "no StatefulSet". The operator keeps the last known
+  `status.rollout` (and `status.version`) while the controller reports
+  `unknown`, the same way it keeps the other fields while the controller
+  starts; an object without a previous phase shows `unknown` and is
+  followed closely until the controller tells it.
+
 ## v1.8.0-rc.13 — 2026-12-12
 
 ### Changed

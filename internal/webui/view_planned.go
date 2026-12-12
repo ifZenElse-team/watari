@@ -85,6 +85,7 @@ type plannedEventView struct {
 type plannedView struct {
 	P       *controller.PlannedInfo
 	Changes []plannedChangeView
+	Waiting []plannedChangeView // accepted, not started yet
 	Recent  []plannedEventView
 	Keep    string
 	From    string // on a follower: recent events come from the leader
@@ -129,6 +130,13 @@ func buildPlannedView(l i18n.Lang, rep *controller.Report, egress bool) plannedV
 			}
 		}
 		v.Changes = append(v.Changes, cv)
+	}
+	for _, c := range p.Waiting {
+		st := stateView{"waiting", i18n.T(l, "ui.planned.state_waiting"), "⏸", "info"}
+		if c.BlockedBy == controller.BlockDryRun {
+			st = stateView{"not_done", i18n.T(l, "ui.planned.state_not_done"), "–", "muted"}
+		}
+		v.Waiting = append(v.Waiting, plannedChangeView{C: c, Initiator: initiatorLabel(l, c.Initiator, egress), State: st})
 	}
 	for _, e := range p.Recent {
 		v.Recent = append(v.Recent, plannedEventView{E: e, Initiator: initiatorLabel(l, e.Initiator, egress)})

@@ -3213,7 +3213,17 @@ gets one entry per change of reason.
 - For both: no more often than `change_interval` (the time of the previous
   change is taken from the StatefulSet's `managedFields`, the entry of the
   `watari-controller` manager, `scale` subresource, so the interval is
-  shared by both controller replicas and survives a restart); not during a
+  shared by both controller replicas and survives a restart). The interval
+  damps the changes nobody asks for one by one: the node count
+  (`per-node`), the capacity of the nodes (`fixed` with
+  `respect_capacity`) and the steps of a scale-down. **A `count` edited by
+  a person in `fixed` mode after the previous change is acted on at once**
+  (`plan.manual: true`): the person asked for exactly this change, and
+  making them wait up to `change_interval` for it only hid it. A
+  scale-down still goes one instance at a time, and its further steps wait
+  for the interval. A controller replica that has just started does not
+  know whether the count was just edited and keeps the interval; so does a
+  change limited by the capacity of the nodes. Not during a
   rolling update; not while the previous change has not converged
   (`observedGeneration` < `generation`, `status.replicas` ≠
   `spec.replicas`, extra pods not yet deleted); not above `max`, not below
@@ -3485,7 +3495,7 @@ the request language; the example is in English:
 | `pods[]` | object | instances per API (and missing ones per `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (longer than `minReadySeconds`), `revision`, `scheduler_message` (the raw scheduler text for Pending), `planned` (the instance is in a planned transition) |
 | `nodes[]` | object | nodes (in both modes; in `fixed` without the right to list nodes, `[]`): `name`, `eligible` (counted), `eligible_now` (per current data), `change_at` (when `eligible` will catch up with `eligible_now`; `null` = they match), `reasons` (why it is not suitable), `present`, `ready`, `schedulable`, `instances` (instances on the node), `state`/`status_text` ("suitable", "under maintenance" or, with the same `state: maintenance`, "closed by a taint", "not ready", "not for instances", "not in the cluster"), `capable` (will take an instance once maintenance is over) |
 | `rollout` | object | `in_progress`, `text`: a rolling update is in progress (criterion above) |
-| `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
+| `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null` when it does not apply), `last_change_at`, `manual` (the count was edited after the previous change: no `change_interval`), `waiting` (why the change waits, for people: one sentence per `blocked_by` code, the setting named as the person knows it), `not_before` (the earliest time it can be made, when known in advance: `interval`; `null` otherwise) |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
 | `api` | object | `ok`, `error`, `forbidden`; per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
 | `evaluated_at` | time / null | the last computation |
@@ -3508,7 +3518,9 @@ switch: waiting for the new instances to become healthy),
 the template), `affinity_conflict` (the template's anti-affinity selects
 DaemonSet instances), `mode_switch` (in `rollout.blocked_by`: a switch is in
 progress). With `action: none` and `blocked: true`, it cannot be computed
-(no data).
+(no data). Each code has its own sentence in `plan.waiting` (and in
+`planned.waiting[].text`); on a follower the plan is the leader's, so the
+reason shown is the leader's, not `follower`.
 
 `actions[].action`, besides `scale_up`/`scale_down`: `daemonset_create`,
 `daemonset_update`, `daemonset_exclude`, `daemonset_delete`, `rollout_evict`
@@ -3648,6 +3660,7 @@ maintenance, disappearance, a free node), `rollout` (a rollout), `manual`
 | `enabled`, `note` | bool, string | planned changes are recognized (a `scaling` block and fresh API data); why not |
 | `changing` | bool | = the top-level `changing` |
 | `changes[]` | object | in progress: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (for `cleanup`), `from`/`to` (number of instances), `text`, `since`, `deadline` (`null` = no time limit), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
+| `waiting[]` | object | accepted, not started yet: a change of the number of instances that waits (at most one; the leader's plan on a follower). The fields of `changes[]` plus `blocked_by` (the code of `scaling.plan.blocked_by`) and `not_before` (when known); `text`: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)", "… (on the way to 1)" for a scale-down of several steps, "…: not done — …" for a dry run. It does not make `changing` true and is not a `planned_change` note (the `scaling_pending` note tells it) |
 | `recent[]` | object | finished within `recent_keep`, newest first (up to 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. One line per instance: a scale-up or a rollout is listed as its instances' `instance_started` / `instance_updated`, a scale-down as `instance_stopped` (and `slots_removed`). Kept in the memory of the controller replicas: it starts empty after they restart |
 | `recent_source` | string | `self` or `leader` (on a follower, the leader's recent entries — the leader releases the slots — completed with the follower's own: a change the leader has not seen, because it restarted or took over after it, is still listed) |
 | `start_grace_seconds`, `stop_grace_seconds`, `recent_keep_seconds` | number / null | the effective time limits |
@@ -4062,8 +4075,8 @@ version is running.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`) or not at all (`off`) |
-| `phase`, `phase_text` | string | `off`, `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
+| `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), by the previous scheme (`partition`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable) |
+| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `partition`, `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch); in words |
 | `set` | string | `statefulset` / `daemonset` |
 | `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |

@@ -5,6 +5,7 @@ package i18n
 func init() {
 	register(RU, "rollout", map[string]string{
 		// Rollout mode (rollout.mode_text).
+		"rollout.mode.unknown":          "пока неизвестно: контроллер ещё не прочитал StatefulSet копий из Kubernetes API (только что запущен или API недоступен)",
 		"rollout.mode.no_statefulset":   "StatefulSet не прочитан — выпуск не ведётся",
 		"rollout.mode.controller_short": "выпуск ведёт контроллер",
 		"rollout.mode.partition":        "прежняя схема: StatefulSet RollingUpdate — копии обновляет Kubernetes по partition (deploy-canary / deploy-all); контроллер только показывает",
@@ -196,6 +197,10 @@ func init() {
 		"planned.change.cleanup":        "подключения {instances} снимаются с {upstreams}: копия остановлена штатно",
 		"planned.change.overdue":        "{text} — срок вышел ({limit}), проблемы копии снова учитываются в вердикте",
 		"planned.change.config_wait":    "новая конфигурация применяется: ждём вторую копию контроллера, {elapsed} из {wait}",
+		"planned.waiting.text":          "число копий {from} → {to}{target}: ждёт — {why}",
+		"planned.waiting.until":         "число копий {from} → {to}{target}: ждёт, не раньше {at} — {why}",
+		"planned.waiting.not_done":      "число копий {from} → {to}{target}: не делается — {why}",
+		"planned.waiting.target":        " (на пути к {desired})",
 		"planned.change.config_overdue": "новая конфигурация доехала не до всех копий контроллера за {wait} — изменения числа копий применены по конфигурации ведущей",
 		"planned.issue":                 "плановое изменение — {text}",
 	})

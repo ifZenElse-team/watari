@@ -44,11 +44,27 @@ type CopiesStatus struct {
 	Total int32 `json:"total"`
 	// Instances ready.
 	Ready int32 `json:"ready"`
+	// A change of the number of instances that is accepted but waits (the controller's reason and, when known, the time); absent when nothing waits.
+	Pending *PendingChange `json:"pending,omitempty"`
+}
+
+// PendingChange is a change of the number of instances that waits.
+type PendingChange struct {
+	// Number of instances now.
+	From int32 `json:"from"`
+	// Number of instances after this step (a scale-down goes one instance at a time).
+	To int32 `json:"to"`
+	// Why it waits: the controller's code (scaling.plan.blocked_by: interval, converging, rollout, not_ready, verdict, config_wait, dry_run, ...).
+	BlockedBy string `json:"blockedBy"`
+	// Not earlier than this time (RFC 3339), when known in advance (spec.copies.changeInterval); empty otherwise.
+	NotBefore string `json:"notBefore,omitempty"`
+	// The change, why it waits and until when, in the operator's language.
+	Message string `json:"message,omitempty"`
 }
 
 // RolloutStatus describes the rollout.
 type RolloutStatus struct {
-	// Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off.
+	// Phase: idle, canary, verify, waiting_promotion, promoting, done, stopped, blocked, off (no rollouts: no StatefulSet), unknown (the controller has just started and has not read the StatefulSet yet; the operator keeps the last known phase meanwhile).
 	Phase string `json:"phase,omitempty"`
 	// Version being rolled out.
 	Target string `json:"target,omitempty"`

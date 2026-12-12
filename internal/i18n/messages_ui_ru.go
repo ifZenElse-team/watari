@@ -191,6 +191,8 @@ func init() {
 		"ui.planned.from_leader":      "от ведущей копии контроллера и этой",
 		"ui.planned.state_running":    "идёт",
 		"ui.planned.state_overdue":    "срок вышел",
+		"ui.planned.state_waiting":    "ждёт",
+		"ui.planned.state_not_done":   "не делается",
 		"ui.planned.in_progress":      "идёт плановое изменение",
 		"ui.planned.and_more":         "и ещё {n}",
 		"ui.initiator.config":         "настройка в git",
@@ -454,6 +456,7 @@ func init() {
 		"ui.rollout.phase.stopped":     "остановлен: новая версия не стала исправной",
 		"ui.rollout.phase.blocked":     "ждёт (переключение режима)",
 		"ui.rollout.phase.partition":   "прежняя схема: partition",
+		"ui.rollout.phase.unknown":     "пока неизвестно (контроллер только что запущен)",
 		"ui.rollout.phase.off":         "контроллер выпуск не ведёт",
 
 		// Servers and bannin agents.

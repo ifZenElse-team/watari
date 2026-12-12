@@ -38,6 +38,12 @@ import (
 // restart); not during a rolling update and not until the previous change has
 // converged. No block, no API access, manage: false: the number does not
 // change, the instances keep working.
+//
+// change_interval damps changes that nobody asked for one by one: the node
+// count (per-node), the capacity of the nodes (fixed with respect_capacity)
+// and the steps of a scale-down. A person who edits the count in fixed mode
+// has asked for exactly that change: its first step does not wait for the
+// interval (the remaining steps of a scale-down do).
 
 // Plan actions.
 const (
@@ -142,6 +148,12 @@ type scaler struct {
 	actions    []ScalingAction // newest first
 	ownChange  time.Time
 	lastLogged string // the last reason for inaction written to the log
+
+	// countSeen, countKnown, countAt: the fixed count of the configuration
+	// and when this replica saw it change (a person edited it).
+	countSeen  int
+	countKnown bool
+	countAt    time.Time
 
 	pl plannedTracker // planned operations (planned.go)
 
@@ -360,6 +372,9 @@ type scaleInput struct {
 	verdict string
 	own     time.Time // the last change by this replica
 	ns      string
+	// countAt: when this replica saw the fixed count change (zero: not since
+	// it started).
+	countAt time.Time
 
 	dsList     []kDaemonSet
 	dsSt       refState
@@ -398,6 +413,12 @@ type scalePlan struct {
 	// Cause, Initiator: why the change is needed and who initiated it.
 	Cause     i18n.Message
 	Initiator string
+	// ByCount: the change is what the fixed count asks for (not the capacity
+	// of the nodes, not a mode switch).
+	ByCount bool
+	// Manual: ByCount, and the count was edited after the previous change:
+	// change_interval does not apply.
+	Manual bool
 	// ConfigWait: waiting for the other controller replica (or the wait has
 	// expired).
 	ConfigWait i18n.Message
@@ -689,7 +710,10 @@ func decide(in scaleInput) (p scalePlan) {
 	case int(sts.Status.Replicas) != p.Current || len(extra) > 0:
 		p.block(BlockConverging, notConverged(p.Current, int(sts.Status.Replicas), extra))
 	}
-	if !p.LastChange.IsZero() {
+	// A count edited by a person after the previous change is acted on
+	// without change_interval (see the top of the file).
+	p.Manual = p.ByCount && !p.LastChange.IsZero() && in.countAt.After(p.LastChange)
+	if !p.LastChange.IsZero() && !p.Manual {
 		p.NextAllowed = p.LastChange.Add(sc.ChangeInterval.D())
 		if in.now.Before(p.NextAllowed) {
 			p.block(BlockInterval, intervalText(in.now.Sub(p.LastChange), p.NextAllowed.Sub(in.now), sc.ChangeInterval.D()))
@@ -1011,6 +1035,7 @@ func (s *scaler) step(ctx context.Context) {
 	}
 	s.enabled = true
 	s.ensure(sc)
+	s.trackCountLocked(sc)
 	in := s.inputLocked(cfg)
 	s.mu.Unlock()
 	in.verdict = verdict
@@ -1111,11 +1136,26 @@ func scaleLeaderNote(l leadership) i18n.Message {
 	return i18n.M("scaling.leader.leader")
 }
 
+// trackCountLocked remembers when the fixed count changed (under s.mu). The
+// first count seen after a start, or after another mode, is not a change:
+// a restart does not know whether the count was just edited, and keeps
+// change_interval.
+func (s *scaler) trackCountLocked(sc *Scaling) {
+	if sc.Mode != ScaleFixed {
+		s.countKnown, s.countAt = false, time.Time{}
+		return
+	}
+	if s.countKnown && s.countSeen != sc.Count {
+		s.countAt = s.c.now()
+	}
+	s.countSeen, s.countKnown = sc.Count, true
+}
+
 // inputLocked is the snapshot for decide (under s.mu); it keeps the node
 // grace periods.
 func (s *scaler) inputLocked(cfg *Config) scaleInput {
 	sc := cfg.Scaling
-	in := scaleInput{now: s.c.now(), sc: sc, kcErr: s.kcErr, own: s.ownChange, tracks: map[string]nodeTrack{}, ns: s.ns,
+	in := scaleInput{now: s.c.now(), sc: sc, kcErr: s.kcErr, own: s.ownChange, countAt: s.countAt, tracks: map[string]nodeTrack{}, ns: s.ns,
 		health: s.health, ro: cfg.rollout(), roMem: s.ro.view(), dsChangeAt: s.dsChangeAt, dsErrAt: s.dsErrAt, dsErr: s.dsErr}
 	if s.sts != nil {
 		in.stsList, in.stsSt = s.sts.snapshot()

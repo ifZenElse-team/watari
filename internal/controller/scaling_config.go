@@ -115,6 +115,7 @@ var egressSettings = map[string]string{
 	"manage":           "manage",
 	"respect_capacity": "respectCapacity",
 	"node_selector":    "nodeSelector",
+	"change_interval":  "changeInterval",
 }
 
 // setting returns the name of a setting of the scaling block as the person

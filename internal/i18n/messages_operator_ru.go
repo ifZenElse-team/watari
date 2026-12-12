@@ -39,6 +39,8 @@ func init() {
 		"op.rollout_in_progress":    "выпуск версии {version}: {phase}",
 		"op.rollout_waiting":        "выпуск версии {version}: пробная копия {canary} проверена и ждёт подтверждения — {hint}",
 		"op.change_in_progress":     "идёт плановое изменение: {text}",
+		"op.scaling_postponed":      "принято, ещё не сделано: {text}",
+		"op.with_pending":           "{message}; {pending}",
 		"op.stable":                 "изменений нет",
 		"op.capacity_fits":          "запрошенное число копий помещается на нодах",
 

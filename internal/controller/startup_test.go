@@ -347,3 +347,48 @@ func TestStartupNoRepollWhenAnswered(t *testing.T) {
 		t.Errorf("poll cycles: %d, want 1", cycles)
 	}
 }
+
+// A controller that has just started does not know the rollout phase yet:
+// before its first evaluation the phase is "unknown", never "off" (which
+// reads as "rollouts are switched off"); the code of its text travels with
+// it (a follower rebuilds the text). Once the StatefulSet is read, the real
+// phase.
+func TestStartupRolloutPhaseUnknown(t *testing.T) {
+	e := newScaleEnv(t, 2, "  mode: fixed\n  count: 2\n  manage: true\n", []string{"n1", "n2"})
+	e.kube.reconcile()
+	r := e.tc.Report()
+	if r.Rollout.Phase != RolloutUnknown || r.Rollout.Mode != RolloutUnknown || r.Rollout.ModeText == "" {
+		t.Fatalf("before the first evaluation: mode %q, phase %q, mode_text %q", r.Rollout.Mode, r.Rollout.Phase, r.Rollout.ModeText)
+	}
+	if r.Rollout.ModeTextCode != "rollout.mode.unknown" {
+		t.Errorf("mode_text_code %q", r.Rollout.ModeTextCode)
+	}
+	// The same block goes to a follower (/v1/replica): it shows the leader's.
+	if ro := e.tc.ownReplicaState().Scaling.Rollout; ro == nil || ro.Phase != RolloutUnknown || ro.ModeTextCode != "rollout.mode.unknown" {
+		t.Fatalf("relayed to a follower: %+v", ro)
+	}
+	r = e.step(t)
+	if r.Rollout.Phase == RolloutUnknown || r.Rollout.Phase == RolloutOff {
+		t.Fatalf("after the StatefulSet is read: phase %q", r.Rollout.Phase)
+	}
+}
+
+// decideRollout: the StatefulSet not read yet (or the API unavailable) is
+// "unknown"; read and absent is "off".
+func TestRolloutPhaseUnknownUntilRead(t *testing.T) {
+	sc := &Scaling{StatefulSet: "egress", Mode: ScaleFixed, Count: 2}
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		in   scaleInput
+		want string
+	}{
+		{"not read yet", scaleInput{now: now, sc: sc}, RolloutUnknown},
+		{"API unavailable", scaleInput{now: now, sc: sc, kcErr: io.ErrUnexpectedEOF, stsSt: refState{synced: true}}, RolloutUnknown},
+		{"read, no StatefulSet", scaleInput{now: now, sc: sc, stsSt: refState{synced: true, lastGood: now}}, RolloutOff},
+	} {
+		if p := decide(tt.in); p.RO.Phase != tt.want {
+			t.Errorf("%s: phase %q, want %q", tt.name, p.RO.Phase, tt.want)
+		}
+	}
+}

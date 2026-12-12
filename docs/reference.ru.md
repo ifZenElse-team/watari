@@ -3009,7 +3009,16 @@ fixed → daemonset                              daemonset → fixed
 - Для обоих: не чаще `change_interval` — время прошлого изменения берётся из
   `managedFields` StatefulSet (запись менеджера `watari-controller`,
   подресурс `scale`), поэтому интервал общий для обеих копий контроллера и
-  переживает перезапуск; не во время выкатки версии; не пока прошлое изменение
+  переживает перезапуск. Интервал гасит изменения, о которых никто не просил
+  поштучно: число нод (`per-node`), вместимость нод (`fixed` с
+  `respect_capacity`) и шаги уменьшения. **`count`, изменённый человеком в
+  режиме `fixed` после прошлого изменения, выполняется сразу**
+  (`plan.manual: true`): человек просил именно это изменение, а ожидание до
+  `change_interval` его лишь прятало. Уменьшение по-прежнему идёт по одной
+  копии, и следующие его шаги ждут интервал. Только что запущенная копия
+  контроллера не знает, менялось ли число только что, и интервал соблюдает;
+  так же — изменение, ограниченное вместимостью нод. Не во время выкатки
+  версии; не пока прошлое изменение
   не сошлось (`observedGeneration` < `generation`, `status.replicas` ≠
   `spec.replicas`, ещё не удалённые лишние поды); не выше `max`, не ниже `min`
   (и никогда не 0).
@@ -3264,7 +3273,7 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
 | `pods[]` | объект | копии по API (и недостающие по `spec.replicas`): `name`, `ordinal`, `node`, `phase`, `state` (`ready`, `starting`, `unschedulable`, `pending`, `terminating`, `stuck`, `failed`, `missing`), `status_text`, `ready`, `available` (дольше `minReadySeconds`), `revision`, `scheduler_message` (сырой текст планировщика у Pending), `planned` (копия в плановом переходе) |
 | `nodes[]` | объект | ноды (в обоих режимах; в `fixed` без права list nodes — `[]`): `name`, `eligible` (учитывается), `eligible_now` (по текущим данным), `change_at` (когда `eligible` догонит `eligible_now`; `null` — совпадают), `reasons` (почему не подходит), `present`, `ready`, `schedulable`, `instances` (копии на ноде), `state`/`status_text` («подходит», «на обслуживании» или, с тем же `state: maintenance`, «закрыта по taint», «не готова», «не для копий», «нет в кластере»), `capable` (примет копию, когда обслуживание пройдёт) |
 | `rollout` | объект | `in_progress`, `text` — идёт выкатка версии (критерий выше) |
-| `plan` | объект | что сделал бы сейчас: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`), `last_change_at` |
+| `plan` | объект | что сделал бы сейчас: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null`, когда он не действует), `last_change_at`, `manual` (число изменено после прошлого изменения: без `change_interval`), `waiting` (почему изменение ждёт — для людей: по фразе на каждый код `blocked_by`, настройка названа так, как её знает человек), `not_before` (самое раннее время, когда оно возможно, если известно заранее: `interval`; иначе `null`) |
 | `last_action`, `actions[]` | объект / null, [объект] | изменения этой копии контроллера (новые первыми, до 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (под контроллера), `result` (`ok`/`error`), `error` |
 | `api` | объект | `ok`, `error`, `forbidden`; по спискам `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (list после 410), `forbidden` |
 | `evaluated_at` | время / null | последний расчёт |
@@ -3284,7 +3293,9 @@ node-a, node-b, node-c, нода control plane cp-1 с taint; node-b — cordon,
 будут исправны), `daemonset_foreign`, `daemonset_error` (DaemonSet не
 выводится из шаблона), `affinity_conflict` (anti-affinity шаблона выбирает
 копии DaemonSet), `mode_switch` (у `rollout.blocked_by`: идёт переключение).
-При `action: none` и `blocked: true` — посчитать нельзя (нет данных).
+При `action: none` и `blocked: true` — посчитать нельзя (нет данных). У
+каждого кода своя фраза в `plan.waiting` (и в `planned.waiting[].text`); на
+ведомой план — ведущей, поэтому видна причина ведущей, а не `follower`.
 
 `actions[].action` — кроме `scale_up`/`scale_down`: `daemonset_create`,
 `daemonset_update`, `daemonset_exclude`, `daemonset_delete`, `rollout_evict`
@@ -3413,6 +3424,7 @@ spec.replicas), `watari_controller_scaling_blocked{reason}` (1 у текущей
 | `enabled`, `note` | bool, строка | плановые изменения различаются (блок `scaling` и свежие данные API); почему нет |
 | `changing` | bool | = верхний `changing` |
 | `changes[]` | объект | идущие: `kind` (`scale_down`, `scale_up`, `rollout`, `maintenance`, `cleanup`, `config`, `mode_switch`), `initiator`, `cause`, `instances`, `upstreams` (для `cleanup`), `from`/`to` (число копий), `text`, `since`, `deadline` (`null` — без срока), `elapsed_seconds`/`elapsed_text`, `overdue`, `suppressed` |
+| `waiting[]` | объект | принято, но ещё не начато: изменение числа копий, которое ждёт (не больше одного; на ведомой — по плану ведущей). Поля `changes[]` и ещё `blocked_by` (код `scaling.plan.blocked_by`) и `not_before` (если известно); `text`: «число копий 2 → 3: ждёт, не раньше 14:02:10 UTC — между изменениями не меньше 2 мин (spec.copies.changeInterval)», «… (на пути к 1)» — для уменьшения в несколько шагов, «…: не делается — …» — для пробного режима. `changing` не включает и заметкой `planned_change` не является (об этом говорит заметка `scaling_pending`) |
 | `recent[]` | объект | завершённые за `recent_keep`, новые первыми (до 30): `at`, `kind` (`instance_stopped`, `instance_started`, `instance_updated`, `slots_removed`), `instance`, `upstreams`, `initiator`, `text`. Строка на копию: увеличение числа копий и выпуск версии видны как `instance_started` / `instance_updated` их копий, уменьшение — как `instance_stopped` (и `slots_removed`). Хранится в памяти копий контроллера: после их перезапуска начинается заново |
 | `recent_source` | строка | `self` или `leader` (у ведомой — недавние ведущей: снятие мест делает она, — дополненные своими: изменение, которого ведущая не видела, потому что перезапустилась или стала ведущей позже, всё равно в списке) |
 | `start_grace_seconds`, `stop_grace_seconds`, `recent_keep_seconds` | число / null | действующие сроки |
@@ -3770,8 +3782,8 @@ Flux/CI, как раньше, — задание `promote` записывает 
 
 | Поле | Тип | Что |
 |---|---|---|
-| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), прежняя схема (`partition`) или не ведётся (`off`) |
-| `phase`, `phase_text` | строка | `off`, `partition`, `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима); словами |
+| `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), прежняя схема (`partition`), не ведётся (`off`: нет блока scaling, нет StatefulSet) или пока неизвестно (`unknown`: контроллер только что запущен и ещё не прочитал StatefulSet из API или API недоступен) |
+| `phase`, `phase_text` | строка | `off`, `unknown` (как в `mode`: пока неизвестно; не показывается как `off`), `partition`, `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима); словами |
 | `set` | строка | `statefulset` / `daemonset` |
 | `target` | объект | версия из git: `version` (тег образа или начало digest), `image`, `template_hash`, `revision` |
 | `from` | строка | с какой версии (по памяти ведущей или сборка копий) |

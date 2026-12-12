@@ -5,6 +5,7 @@ package i18n
 func init() {
 	register(EN, "rollout", map[string]string{
 		// Rollout mode (rollout.mode_text).
+		"rollout.mode.unknown":          "not known yet: the controller has not read the instances' StatefulSet from the Kubernetes API (it has just started, or the API is unavailable)",
 		"rollout.mode.no_statefulset":   "StatefulSet not read — no rollout is run",
 		"rollout.mode.controller_short": "the controller runs the rollout",
 		"rollout.mode.partition":        "legacy scheme: StatefulSet RollingUpdate — Kubernetes updates the instances by partition (deploy-canary / deploy-all); the controller only reports",
@@ -199,6 +200,10 @@ func init() {
 		"planned.change.cleanup":        "connections of {instances} are being removed from {upstreams}: the instance stopped normally",
 		"planned.change.overdue":        "{text} — time limit exceeded ({limit}), the instance's problems count in the verdict again",
 		"planned.change.config_wait":    "new configuration being applied: waiting for the second controller replica, {elapsed} of {wait}",
+		"planned.waiting.text":          "instance count {from} → {to}{target}: waiting — {why}",
+		"planned.waiting.until":         "instance count {from} → {to}{target}: waiting, not earlier than {at} — {why}",
+		"planned.waiting.not_done":      "instance count {from} → {to}{target}: not done — {why}",
+		"planned.waiting.target":        " (on the way to {desired})",
 		"planned.change.config_overdue": "the new configuration did not reach all controller replicas within {wait} — instance count changes were applied per the leader's configuration",
 		"planned.issue":                 "planned change — {text}",
 	})

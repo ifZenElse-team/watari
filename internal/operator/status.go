@@ -66,6 +66,16 @@ type engineReport struct {
 		Changes []struct {
 			Text string `json:"text"`
 		} `json:"changes"`
+		// Waiting: a change of the number of instances that is accepted
+		// but waits (the leader's reason on a follower).
+		Waiting []struct {
+			Kind      string     `json:"kind"`
+			From      *int       `json:"from"`
+			To        *int       `json:"to"`
+			Text      string     `json:"text"`
+			BlockedBy string     `json:"blocked_by"`
+			NotBefore *time.Time `json:"not_before"`
+		} `json:"waiting"`
 	} `json:"planned"`
 	Rollout struct {
 		Phase       string `json:"phase"`
@@ -240,6 +250,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	// the number goes down the denominator stays the current one ("4/4",
 	// then "3/3", never "4/3").
 	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, max(st.Copies.Desired, st.Copies.Requested))
+	st.Copies.Pending = pendingOf(r)
 	if r.Rollout.Target != nil {
 		st.Version = r.Rollout.Target.Version
 	}
@@ -250,6 +261,16 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		Total: int32(r.Rollout.Total), Hint: r.Rollout.PromoteHint, Message: r.Rollout.PhaseText}
 	if r.Rollout.Target != nil {
 		st.Rollout.Target = r.Rollout.Target.Version
+	}
+	if r.Rollout.Phase == controller.RolloutUnknown && in.prev != nil && in.prev.Rollout.Phase != "" {
+		// The controller has just started and has not read the StatefulSet
+		// yet (an upgrade of the operator replaces it): the rollout is where
+		// it was a moment ago, so the last known phase stays until the
+		// controller tells it again.
+		st.Rollout = in.prev.Rollout
+		if st.Version == "" {
+			st.Version = in.prev.Version
+		}
 	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances)}
@@ -302,6 +323,12 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		}
 		set(v1.CondReady, "True", ReasonAllHealthy, m)
 		set(v1.CondDegraded, "False", ReasonAllHealthy, m)
+		if pc := st.Copies.Pending; pc != nil {
+			// "2 of 2 ready" next to READY 2/3 says nothing about the third:
+			// the message tells that it is accepted and waits, why and until
+			// when.
+			st.Message = i18n.M("op.with_pending", "message", m, "pending", pc.Message).In(in.lang)
+		}
 	default:
 		reason := camel(top)
 		if reason == "" {
@@ -331,7 +358,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		set(v1.CondCapacityLimited, "False", ReasonCapacityFits, i18n.M("op.capacity_fits"))
 	}
 	// Progressing: a rollout or a planned change.
-	switch ph := r.Rollout.Phase; {
+	switch ph := st.Rollout.Phase; {
 	case ph == "waiting_promotion":
 		set(v1.CondProgressing, "True", ReasonRolloutWaiting, i18n.M("op.rollout_waiting", "version", st.Rollout.Target, "canary", st.Rollout.Canary, "hint", st.Rollout.Hint))
 	case ph == "canary" || ph == "verify" || ph == "promoting" || ph == "blocked":
@@ -342,11 +369,34 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 			t = r.Planned.Changes[0].Text
 		}
 		set(v1.CondProgressing, "True", ReasonChangeInProgress, i18n.M("op.change_in_progress", "text", t))
+	case st.Copies.Pending != nil && st.Copies.Pending.BlockedBy != blockedDryRun:
+		set(v1.CondProgressing, "True", ReasonScalingPostponed, i18n.M("op.scaling_postponed", "text", st.Copies.Pending.Message))
 	default:
 		set(v1.CondProgressing, "False", ReasonStable, i18n.M("op.stable"))
 	}
 	st.Conditions = conds
 	return st
+}
+
+// blockedDryRun is the controller's blocked_by of a change that is not made
+// because spec.copies.manage is false (controller.BlockDryRun; a test keeps
+// them equal): it does not wait for anything.
+const blockedDryRun = "dry_run"
+
+// pendingOf is the change of the number of instances that the controller
+// accepted but that waits (planned.waiting); nil when none.
+func pendingOf(r *engineReport) *v1.PendingChange {
+	for _, w := range r.Planned.Waiting {
+		if w.From == nil || w.To == nil {
+			continue
+		}
+		pc := &v1.PendingChange{From: int32(*w.From), To: int32(*w.To), BlockedBy: w.BlockedBy, Message: w.Text}
+		if w.NotBefore != nil {
+			pc.NotBefore = w.NotBefore.UTC().Format(time.RFC3339)
+		}
+		return pc
+	}
+	return nil
 }
 
 // registerCommand fills status.peers.registerCommand from the fingerprint
@@ -450,11 +500,14 @@ func atTarget(st *v1.EgressStatus) bool {
 	c := st.Copies
 	want := max(c.Desired, c.Requested)
 	switch st.Rollout.Phase {
-	case "canary", "verify", "promoting", "blocked":
+	case "canary", "verify", "promoting", "blocked", controller.RolloutUnknown:
 		return false
 	}
 	if p := condition(st, v1.CondProgressing); p != nil && p.Status == "Unknown" {
 		return false // the controller is restarting: its state comes back soon
+	}
+	if c.Pending != nil && c.Pending.BlockedBy != blockedDryRun {
+		return false // accepted and waiting: the change comes by itself
 	}
 	return st.Verdict == "ok" && !st.Changing && c.Ready >= want && c.Total == c.Desired
 }

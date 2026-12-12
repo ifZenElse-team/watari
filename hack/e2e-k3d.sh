@@ -318,7 +318,16 @@ if has managed; then
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":3}}}'
   wait_for 20 "StatefulSet e2e: spec.replicas 3 within 20 s of the change" sts_replicas_are 3
   wait_ok $NS e2e 3/3
-  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2}}}'
+  # An edit of the count is acted on at once, whatever changeInterval says
+  # (the interval damps changes nobody asked for one by one): 3 -> 2 -> 3
+  # back to back with an interval of 5 minutes, each within 20 s.
+  log "spec.copies.count 3 -> 2 -> 3 back to back, changeInterval 5m: each edit acted on within 20 s"
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2,"changeInterval":"5m"}}}'
+  wait_for 20 "StatefulSet e2e: spec.replicas 2 within 20 s of the change" sts_replicas_are 2
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":3}}}'
+  wait_for 20 "StatefulSet e2e: spec.replicas 3 within 20 s of the second change" sts_replicas_are 3
+  wait_ok $NS e2e 3/3
+  K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2,"changeInterval":"20s"}}}'
   wait_ok $NS e2e 2/2
   echo "  status.rollout.hint / promote command: $(K -n $NS get cm "$(K -n $NS get deploy e2e-controller -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
 fi

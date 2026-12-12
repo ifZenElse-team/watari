@@ -156,7 +156,7 @@ type CopiesSpec struct {
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty" egress:"min=1;max=600;default=35"`
 	// minReadySeconds: an instance counts as updated after being ready continuously for this many seconds.
 	MinReadySeconds int32 `json:"minReadySeconds,omitempty" egress:"min=0;max=3600;default=60"`
-	// At most one change of the number of instances per this interval.
+	// At most one change of the number of instances per this interval: it damps changes nobody asked for one by one (node capacity, the further steps of a scale-down); an edit of count is acted on at once.
 	ChangeInterval Duration `json:"changeInterval,omitempty" egress:"duration;default=\"2m\""`
 	// Time allowed for switching between fixed and daemonset mode; longer is degraded.
 	SwitchGrace Duration `json:"switchGrace,omitempty" egress:"duration;default=\"20m\""`
