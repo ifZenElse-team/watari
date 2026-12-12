@@ -154,9 +154,12 @@ type scaler struct {
 
 	pl plannedTracker // planned operations (planned.go)
 
-	health      healthSnap // instance health by the last report
-	dsChangeAt  time.Time  // the last DaemonSet change by this replica
-	dsErrAt     time.Time  // the last failed attempt to change the DaemonSet (backoff)
+	health healthSnap // instance health by the last report
+	// healthyPods: pod UIDs whose instance has been ready since the pod
+	// was created (noteHealthyLocked).
+	healthyPods map[string]bool
+	dsChangeAt  time.Time // the last DaemonSet change by this replica
+	dsErrAt     time.Time // the last failed attempt to change the DaemonSet (backoff)
 	dsErr       error
 	ro          rolloutMemory // rollout: phases and history (the leader's memory)
 	switchSince time.Time     // a mode switch has been in progress since then

@@ -21,7 +21,9 @@
 #               in e2e-up-ds (daemonset, the pinned key), registered and
 #               ok; a 1 req/s probe through each proxy; `helm upgrade
 #               --reset-then-reuse-values` to the chart and image of this
-#               tree with default values; the rollout gate, promotion with
+#               tree with default values (the VPN server applies new
+#               peers late until the rollout is done:
+#               E2E_UPGRADE_PEER_DELAY); the rollout gate, promotion with
 #               the command of status.rollout.hint, done. Asserted: no failed
 #               probe request, the peers cluster, the client fingerprint,
 #               the agent's clients and the slot names unchanged, no Warning
@@ -96,6 +98,9 @@
 #     it (a k3s registries.yaml, k3d --registry-config);
 #   every docker pull and helm pull is tried 5 times, 15 s apart;
 #   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
+#   E2E_UPGRADE_PEER_DELAY (8): during the upgrade and its rollout the VPN
+#     server applies a new peer this many seconds late (a new tunnel comes up
+#     slowly, as on a real server; hack/e2e/docker-shim.sh); 0: at once;
 #   E2E_OLD_AGENT=1: the VPN server runs the RELEASED agent of
 #     E2E_FROM_VERSION (bannin-linux-amd64 of the GitHub release, checked
 #     against its SHA256SUMS) with this tree's operator and controller; the
@@ -512,6 +517,7 @@ agent_mode() { docker exec e2e-awg awk '$1 == "mode:" {print $2; exit}' /etc/ban
 # proxy throughout.
 UP_CHART=oci://ghcr.io/ifzenelse-team/charts/watari
 UP_SLOW=${E2E_UPGRADE_SLOW:-3}
+UP_PEER_DELAY=${E2E_UPGRADE_PEER_DELAY:-8}
 UP_NS=()
 for m in ${E2E_UPGRADE_MODES:-fixed daemonset}; do
   case $m in
@@ -822,6 +828,13 @@ if has upgrade; then
     up_warnings > "$WORK/up/warnings-before.txt"
     up_vap_decisions > "$WORK/up/vap-before.txt"
 
+    # A slow VPN server from here to the end of the rollout: a new slot's
+    # tunnel comes up only UP_PEER_DELAY seconds after its registration
+    # (hack/e2e/docker-shim.sh), so every canary and successor is seen
+    # starting, not ready, by both controller replicas, including ones that
+    # have just been replaced by the upgrade; none of it may be a Warning.
+    docker exec e2e-awg sh -c "echo $UP_PEER_DELAY > /etc/bannin/e2e-peer-delay"
+    echo "  the VPN server applies new peers ${UP_PEER_DELAY}s late until the rollout is done"
     log "upgrade: helm upgrade --reset-then-reuse-values to this tree (chart and image $IMG:$TAG1)"
     t0=$SECONDS
     helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
@@ -857,6 +870,7 @@ if has upgrade; then
       K "${cmd[@]:1}" >/dev/null
     done
     for ns in "${UP_NS[@]}"; do wait_for 900 "$ns/up: rollout done, every instance on $TAG1, verdict ok" up_done "$ns"; done
+    docker exec e2e-awg rm -f /etc/bannin/e2e-peer-delay
 
     log "upgrade: the evidence"
     for ns in "${UP_NS[@]}"; do K -n "$ns" exec up-probe -- touch /tmp/stop; done

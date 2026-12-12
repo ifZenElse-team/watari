@@ -22,8 +22,41 @@ const (
 // setHealth stores the instance health snapshot after a poll cycle.
 func (s *scaler) setHealth(hs healthSnap) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.health = hs
-	s.mu.Unlock()
+	s.noteHealthyLocked(hs)
+}
+
+// noteHealthyLocked remembers the pods whose instance has been ready since
+// the pod was created (by pod UID; pods no longer listed are forgotten): a
+// successor that has been ready once is no longer starting
+// (startingGapsLocked), the rule of the tracker.
+func (s *scaler) noteHealthyLocked(hs healthSnap) {
+	sc := s.c.cfg.Load().Scaling
+	if sc == nil || s.pods == nil {
+		s.healthyPods = nil
+		return
+	}
+	pods, _ := s.pods.snapshot()
+	next := make(map[string]bool, len(pods))
+	for i := range pods {
+		p := &pods[i]
+		uid := p.Metadata.UID
+		if uid == "" || p.Metadata.DeletionTimestamp != nil {
+			continue
+		}
+		name := p.Metadata.Name
+		if ordinal(sc.StatefulSet, name) < 0 {
+			if p.Metadata.Labels[LabelCopies] != CopiesDaemonSet {
+				continue
+			}
+			name = podNodeIntent(p)
+		}
+		if h, ok := hs.copies[name]; s.healthyPods[uid] || name != "" && ok && h.Fresh && h.Ready && !staleProcess(h, p) {
+			next[uid] = true
+		}
+	}
+	s.healthyPods = next
 }
 
 // record appends an action (failed if err is set) to the history.
@@ -147,15 +180,40 @@ func (s *scaler) applyEvict(ctx context.Context, cfg *Config, plan scalePlan) {
 	s.record(act, err)
 }
 
-// rolloutGapsLocked are the instances whose pod a controller-run rollout is
-// replacing, by the fresh pod list: expected in the set being rolled out,
-// with the pod terminating or gone (the successor is not there yet). Only
-// while the last evaluation says the rollout is in progress; nil otherwise
-// (under s.mu). See plannedTransit.
+// rolloutGapsLocked are the instances a controller-run rollout is replacing,
+// by the fresh lists (under s.mu; see plannedTransit):
+//
+//   - expected in the set being rolled out, with the pod terminating or gone
+//     (the successor is not there yet), while the last evaluation says the
+//     rollout is in progress;
+//   - with a successor pod that is starting: on the target version and
+//     created within the start grace, while the last evaluation says the
+//     rollout is in progress, or the fresh lists show it (other pods of the
+//     set are still on another version). The second needs no evaluation of
+//     this process: a follower between two of its evaluations, or a
+//     controller that has just started (an upgrade replaces the controller
+//     pods seconds before the canary is evicted), sees the canary starting
+//     from its first poll.
 func (s *scaler) rolloutGapsLocked(cfg *Config, now time.Time) map[string]transitRec {
-	ro := s.plan.RO
-	if cfg.Scaling == nil || s.pods == nil || ro.Mode != "controller" || !ro.active() {
+	if cfg.Scaling == nil || s.pods == nil {
 		return nil
+	}
+	pods, st := s.pods.snapshot()
+	if !st.fresh(now, cfg.Scaling.Kubernetes.StaleAfter.D()) {
+		return nil
+	}
+	out := s.missingGapsLocked(cfg, now, pods)
+	s.startingGapsLocked(cfg, now, pods, out)
+	return out
+}
+
+// missingGapsLocked: the instances of a rollout in progress whose pod is
+// terminating or gone (rolloutGapsLocked).
+func (s *scaler) missingGapsLocked(cfg *Config, now time.Time, pods []kPod) map[string]transitRec {
+	out := map[string]transitRec{}
+	ro := s.plan.RO
+	if ro.Mode != "controller" || !ro.active() {
+		return out
 	}
 	var expected []string
 	switch {
@@ -167,9 +225,8 @@ func (s *scaler) rolloutGapsLocked(cfg *Config, now time.Time) map[string]transi
 		}
 	}
 	if len(expected) == 0 {
-		return nil
+		return out
 	}
-	pods, _ := s.pods.snapshot()
 	byName := map[string]*kPod{}
 	for i := range pods {
 		p := &pods[i]
@@ -187,7 +244,6 @@ func (s *scaler) rolloutGapsLocked(cfg *Config, now time.Time) map[string]transi
 		}
 	}
 	grace := max(s.pl.stopGrace+s.pl.startGrace, s.pl.rolloutGrace)
-	out := map[string]transitRec{}
 	for _, name := range expected {
 		p := byName[name]
 		switch {
@@ -204,6 +260,100 @@ func (s *scaler) rolloutGapsLocked(cfg *Config, now time.Time) map[string]transi
 		}
 	}
 	return out
+}
+
+// startingGapsLocked adds to out the instances whose successor pod a
+// rollout has just started (rolloutGapsLocked): not terminating, on the
+// target version, created within the start grace (with a controller-run
+// rollout, the verification time if longer: the tracker gives the same), not
+// ready by the last poll and never ready since the pod was created, and the
+// rollout is seen in progress: by the fresh lists (another pod of the set is
+// still on another version: the canary and the instances updated before the
+// last one), or by the last evaluation, which named the instance as the one
+// being verified, evicted or next (the last instance of a rollout, whose
+// pods are then all on the target).
+func (s *scaler) startingGapsLocked(cfg *Config, now time.Time, pods []kPod, out map[string]transitRec) {
+	sc := cfg.Scaling
+	ro := s.plan.RO
+	named := func(set, name string) bool {
+		return ro.Mode == "controller" && ro.active() && ro.Set == set && name != "" &&
+			(name == ro.Focus || name == ro.Next || name == ro.EvictCopy)
+	}
+	grace := max(sc.StartGrace.D(), cfg.rollout().VerifyTimeout.D())
+	stale := sc.Kubernetes.StaleAfter.D()
+	add := func(name string, p *kPod, version string) {
+		if _, ok := out[name]; ok || name == "" || p.Metadata.CreationTimestamp == nil || s.healthyPods[p.Metadata.UID] {
+			return
+		}
+		if h, ok := s.health.copies[name]; ok && h.Fresh && h.Ready && !staleProcess(h, p) {
+			return // it works: nothing to cover, and its tunnels count
+		}
+		created := *p.Metadata.CreationTimestamp
+		if now.Sub(created) >= grace || created.After(now) {
+			return
+		}
+		if ro.Version != "" && ro.active() {
+			version = ro.Version
+		}
+		r := newRolloutTransit(version, created, created.Add(grace))
+		r.setPhase(i18n.M("planned.phase.starting_updated"))
+		out[name] = r
+	}
+	type cand struct {
+		name string
+		p    *kPod
+	}
+	// StatefulSet: the target is its update revision.
+	if s.sts != nil {
+		items, st := s.sts.snapshot()
+		if len(items) == 1 && st.fresh(now, stale) && items[0].Spec.UpdateStrategy.Type == "OnDelete" && items[0].Status.UpdateRevision != "" {
+			target, n := items[0].Status.UpdateRevision, items[0].replicas()
+			mixed := false
+			var onTarget []cand
+			for i := range pods {
+				p := &pods[i]
+				ord := ordinal(sc.StatefulSet, p.Metadata.Name)
+				if ord < 0 || ord >= n || p.Metadata.DeletionTimestamp != nil {
+					continue
+				}
+				if p.Metadata.Labels["controller-revision-hash"] != target {
+					mixed = true
+					continue
+				}
+				onTarget = append(onTarget, cand{p.Metadata.Name, p})
+			}
+			for _, c := range onTarget {
+				if mixed || named(SetStatefulSet, c.name) {
+					add(c.name, c.p, labelRevision+target)
+				}
+			}
+		}
+	}
+	// DaemonSet: the target is the template hash the controller wrote on it.
+	if s.ds != nil {
+		items, st := s.ds.snapshot()
+		if len(items) == 1 && st.fresh(now, stale) && items[0].ours() && items[0].Metadata.Annotations[AnnTemplateHash] != "" {
+			target := items[0].Metadata.Annotations[AnnTemplateHash]
+			mixed := false
+			var onTarget []cand
+			for i := range pods {
+				p := &pods[i]
+				if p.Metadata.Labels[LabelCopies] != CopiesDaemonSet || p.Metadata.DeletionTimestamp != nil {
+					continue
+				}
+				if p.Metadata.Annotations[AnnTemplateHash] != target {
+					mixed = true
+					continue
+				}
+				onTarget = append(onTarget, cand{podNodeIntent(p), p})
+			}
+			for _, c := range onTarget {
+				if mixed || named(SetDaemonSet, c.name) {
+					add(c.name, c.p, labelTemplate+target)
+				}
+			}
+		}
+	}
 }
 
 // ipNames maps a pod address to the instance name (for the StatefulSet the

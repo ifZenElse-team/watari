@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A starting instance of a rollout read as broken** for a few seconds
+  (verdict `degraded`, READY 1/2, a Warning `InstanceNotReady: … no
+  healthy tunnels`): seen during the operator upgrade on a real server,
+  where the canary's tunnel takes a few seconds to come up. The successor
+  pod existed and was starting, and the report of a controller replica that
+  had not evaluated since (the follower between two of its evaluations, or a
+  controller just replaced by the upgrade, which had not evaluated at all)
+  did not know it was part of a rollout. The report now derives it from the
+  fresh lists in both modes: a pod on the target version, created within
+  the start grace (the verification time with a controller-run rollout),
+  not ready and never ready since its creation, while other pods of the set
+  are still on another version, or while the last evaluation named it as
+  the instance being verified, evicted or next. A pod recreated outside a
+  rollout is still reported at once. The end-to-end upgrade step now runs
+  with a VPN server that applies new peers late (`E2E_UPGRADE_PEER_DELAY`,
+  8 s), so it would catch this.
+
 ## v1.9.0-rc.1 — 2026-12-13
 
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with

@@ -854,6 +854,14 @@ func plannedTransit(ps plannedSnap, now time.Time, expected int, actions []Scali
 	gaps map[string]transitRec) map[string]transitRec {
 	out := map[string]transitRec{}
 	if !ps.ok {
+		// No computation yet (a controller that has just started) or a
+		// stale one: the gaps come from fresh lists and need none.
+		for name, r := range gaps {
+			if ps.transit != nil && !now.After(r.deadline) {
+				ps.transit[name] = r
+				out[name] = r
+			}
+		}
 		return out
 	}
 	for name, r := range gaps {
@@ -963,7 +971,12 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 		pi.RecentSource = SourceSelf // the leader did not answer — our own (without slot removal)
 	}
 	if !ps.ok {
-		return
+		if len(transit) == 0 {
+			return
+		}
+		// No computation of its own yet: only what the fresh lists show
+		// (plannedTransit), nothing remembered from an older computation.
+		ps.transit, ps.depart = transit, nil
 	}
 	// Instances whose slot an agent refuses are not "starting": waiting does
 	// not help them (the cause is on the server), so their phase says so
