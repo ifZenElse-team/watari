@@ -30,6 +30,33 @@ version.
   that is already registered and now connects from a new address — the same
   command with `-update` and all its addresses (`-source` may be repeated).
 
+- **`bannin egress` decides by the agent certificate, not by `tls.mode`**
+  (#30): a self-signed certificate (`bannin keygen`) is always printed with
+  `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a
+  client certificate from a CA (`tls.mode: ca`) with the agent's own key
+  pinned by the cluster. A certificate issued by a CA gets no pins outside
+  `pinned` mode and the hint about `spec.peers.caSecretRef`.
+- **Repeated refusals of a client are logged once a minute.** A watari
+  controller of 1.9.0-rc.2 asks an agent that refuses it every 10 s while a
+  person registers it (or fixes a limit). `rejected: client not allowed`
+  for the same key, `rejected: source address not allowed for this client`
+  for the same client and address, and the audit record of a slot refused
+  for `slot_limit`, `read_only`, `address_exhausted` or `forbidden_cluster`
+  for the same client and slot are now one record a minute, the next one
+  with `repeated`: how many were left out. An address whose connections were
+  closed before TLS in the previous minute too gets no record of its own
+  again, only the minute's summary: a steady stream is one line a minute.
+  The metrics count every refusal as before; `bannin rejected` counts every
+  connection (its hint says that a waiting controller connects about every
+  10 s).
+- **`install.sh` says what an update replaced**: `updated bannin v1.8.0 →
+  v1.9.0-rc.2 (/usr/local/bin/bannin)` instead of the line of a first
+  installation, then that the configuration, the keys, the registered
+  clients and the state were not touched; on the version already running,
+  `already at bannin v<version> and running: nothing replaced, nothing
+  restarted` (it said `no changes: version … is already installed and
+  running`).
+
 ### Added
 
 - **The list tells a client how it is identified** (#30): `limits` of
@@ -71,33 +98,6 @@ version.
   them, so with `2>&1` the fingerprint could come first. When stderr is a
   pipe of its own the command now pauses briefly after the explanation;
   stdout still holds the fingerprint alone.
-
-- **`bannin egress` decides by the agent certificate, not by `tls.mode`**
-  (#30): a self-signed certificate (`bannin keygen`) is always printed with
-  `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a
-  client certificate from a CA (`tls.mode: ca`) with the agent's own key
-  pinned by the cluster. A certificate issued by a CA gets no pins outside
-  `pinned` mode and the hint about `spec.peers.caSecretRef`.
-- **Repeated refusals of a client are logged once a minute.** A watari
-  controller of 1.9.0-rc.2 asks an agent that refuses it every 10 s while a
-  person registers it (or fixes a limit). `rejected: client not allowed`
-  for the same key, `rejected: source address not allowed for this client`
-  for the same client and address, and the audit record of a slot refused
-  for `slot_limit`, `read_only`, `address_exhausted` or `forbidden_cluster`
-  for the same client and slot are now one record a minute, the next one
-  with `repeated`: how many were left out. An address whose connections were
-  closed before TLS in the previous minute too gets no record of its own
-  again, only the minute's summary: a steady stream is one line a minute.
-  The metrics count every refusal as before; `bannin rejected` counts every
-  connection (its hint says that a waiting controller connects about every
-  10 s).
-- **`install.sh` says what an update replaced**: `updated bannin v1.8.0 →
-  v1.9.0-rc.2 (/usr/local/bin/bannin)` instead of the line of a first
-  installation, then that the configuration, the keys, the registered
-  clients and the state were not touched; on the version already running,
-  `already at bannin v<version> and running: nothing replaced, nothing
-  restarted` (it said `no changes: version … is already installed and
-  running`).
 - **The hint of `install.sh` and the README number the steps alike**: the
   hint said "with -client-ca FILE in step 1" where its own step 1 was the
   key and the README's step 1 is the installation; it now uses the README's
