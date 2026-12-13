@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## v1.9.0-rc.3 — 2026-12-13
+
+rc.2 was tagged but not published; rc.3 = rc.2 + this fix. Upgrading is as
+for rc.2 (see its section).
+
+### Fixed
+
+- **A connection reset during connect from an agent that closes a
+  not-admitted connection was reported as an unreachable agent** (a Warning
+  `AgentUnreachable` instead of awaiting the registration, on Linux): the
+  agent's source filter closes such a connection right after accepting it,
+  and when the reset arrives before the client's `connect()` returns, the
+  dial itself fails with `connect: connection reset by peer`. That form now
+  counts as the source refusal; a refused connect (nothing listens), a
+  timeout, no route and DNS stay unreachable.
+
 ## v1.9.0-rc.2 — 2026-12-13
 
 Findings of the first round on 1.9.0-rc.1 (a real cluster and VPN server,

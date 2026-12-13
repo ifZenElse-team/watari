@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/bannin/client"
 	"github.com/ifZenElse-team/watari/internal/peerstest"
+	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
 // The forms in which a client sees an agent closing the connection, each
@@ -45,7 +48,9 @@ func TestAgentRefusalClosedForms(t *testing.T) {
 		{"broken pipe after the handshake", get(&net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}), true, refusalKey},
 		{"certificate alert", get(&net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")}), true, refusalKey},
 		{"connection refused", get(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}), false, ""},
-		{"dial reset", get(&net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNRESET}), false, ""},
+		{"dial reset (Linux: the agent closed before connect returned)", get(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNRESET)}), false, refusalSource},
+		{"dial refused, as a syscall error", get(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}), false, ""},
+		{"dial timed out, as a syscall error", get(&net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ETIMEDOUT)}), false, ""},
 		{"no route", get(&net.OpError{Op: "read", Net: "tcp", Err: syscall.EHOSTUNREACH}), false, ""},
 		{"DNS", get(&net.OpError{Op: "dial", Err: &net.DNSError{Err: "no such host", Name: "vpn-1.example.com"}}), false, ""},
 		{"timeout", get(context.DeadlineExceeded), true, ""},
@@ -57,14 +62,70 @@ func TestAgentRefusalClosedForms(t *testing.T) {
 	}
 }
 
-// closingAgent accepts connections and closes them as an agent's source
-// filter does, at the moment and in the way mode says.
-func closingAgent(t *testing.T, mode string) string {
+// The Linux form of an agent that closes with a reset right after the
+// accept: the reset arrives before the client's connect() has returned, and
+// the dial itself fails with ECONNRESET. It is the agent closing (the source
+// filter), not an agent that is not there; a refused connect, a timeout and
+// no route stay unreachable. Deterministic on any system: the dialer returns
+// the error Linux gives, through the real client and net/http.
+func TestAgentRefusalResetInConnect(t *testing.T) {
+	connect := func(errno error) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errno)}
+	}
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"connect: reset", connect(syscall.ECONNRESET), refusalSource},
+		{"connect: aborted", connect(syscall.ECONNABORTED), refusalSource},
+		{"connect: reset, text only", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: connection reset by peer")}, refusalSource},
+		{"connect: refused", connect(syscall.ECONNREFUSED), ""},
+		{"connect: timed out", connect(syscall.ETIMEDOUT), ""},
+		{"connect: no route", connect(syscall.EHOSTUNREACH), ""},
+		{"connect: network unreachable", connect(syscall.ENETUNREACH), ""},
+		{"dial: i/o timeout", &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hc := &http.Client{Transport: &http.Transport{
+				ForceAttemptHTTP2: true,
+				DialContext:       func(context.Context, string, string) (net.Conn, error) { return nil, c.err },
+			}}
+			cl, err := client.NewWithHTTPClient("https://192.0.2.10:7443", hc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = cl.List(t.Context(), client.WithoutLive())
+			if err == nil {
+				t.Fatal("a failed dial let the client in")
+			}
+			if got := agentRefusal(err, false); got != c.want {
+				t.Errorf("%v: %q, want %q", err, got, c.want)
+			}
+		})
+	}
+}
+
+// closingServer is a listener that closes every connection it accepts as an
+// agent's source filter does, at the moment and in the way mode says. It
+// serves the connections one at a time and counts them, so a test knows
+// whether an attempt reached it and when it is done with it.
+type closingServer struct {
+	addr             string
+	accepted, closed atomic.Int64
+}
+
+// idle reports that the server has closed every connection it accepted.
+func (s *closingServer) idle() bool { return s.closed.Load() == s.accepted.Load() }
+
+// closingAgent starts a closingServer (see there).
+func closingAgent(t *testing.T, mode string) *closingServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	s := &closingServer{addr: ln.Addr().String()}
 	var wg sync.WaitGroup
 	t.Cleanup(func() { _ = ln.Close(); wg.Wait() })
 	wg.Go(func() {
@@ -73,10 +134,12 @@ func closingAgent(t *testing.T, mode string) string {
 			if err != nil {
 				return
 			}
+			s.accepted.Add(1)
 			tc := c.(*net.TCPConn)
 			switch mode {
 			case "partial", "partial-rst":
-				_ = tc.SetReadDeadline(time.Now().Add(5 * time.Second))
+				// The deadline only bounds a client that never writes.
+				_ = tc.SetReadDeadline(testwait.Deadline(t, testwait.Default))
 				buf := make([]byte, 20) // part of the ClientHello
 				_, _ = io.ReadFull(tc, buf)
 			}
@@ -84,9 +147,10 @@ func closingAgent(t *testing.T, mode string) string {
 				_ = tc.SetLinger(0) // close with RST
 			}
 			_ = tc.Close()
+			s.closed.Add(1)
 		}
 	})
-	return ln.Addr().String()
+	return s
 }
 
 // countingTLS is a client TLS config that counts the handshakes that reached
@@ -98,17 +162,29 @@ func countingTLS(n *atomic.Int64, certs ...tls.Certificate) *tls.Config {
 
 // A real socket closed by the agent at different moments (right after the
 // accept, after part of the ClientHello, with a FIN or an RST): every
-// attempt is the source filter, whatever the transport reports. A key the
-// agent does not accept over HTTP/2 (TLS 1.3: the client's side of the
-// handshake ends before the agent judges the certificate) is always the key.
+// attempt that reached the agent is the source filter, whatever the
+// transport reports — on Linux an RST right after the accept often fails
+// the dial itself ("connect: connection reset by peer"), and that is the
+// refusal too. A key the agent does not accept over HTTP/2 (TLS 1.3: the
+// client's side of the handshake ends before the agent judges the
+// certificate) is always the key.
+//
+// One attempt at a time: the next one starts when the server has closed
+// every connection it accepted. An attempt that never reached the server
+// (it accepted nothing: a SYN the system dropped, a dial timed out on a
+// loaded machine) is not the agent's doing and is retried, but only a few
+// times in a row; the test is bounded in time and fails with what it saw.
 func TestAgentRefusalFromRealSockets(t *testing.T) {
-	const attempts = 30
+	const (
+		attempts = 30
+		misses   = 3 // attempts in a row that may not reach the server
+	)
 	call := func(t *testing.T, url string, tc *tls.Config) error {
 		cl, err := client.New(url, tc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		ctx, cancel := context.WithDeadline(t.Context(), testwait.Deadline(t, testwait.Default))
 		defer cancel()
 		_, err = cl.List(ctx, client.WithoutLive())
 		if err == nil {
@@ -116,31 +192,49 @@ func TestAgentRefusalFromRealSockets(t *testing.T) {
 		}
 		return err
 	}
+	// run makes attempts until want has been seen `attempts` times; reached
+	// tells whether the attempt that just ended reached the agent.
+	run := func(t *testing.T, want string, attempt func() (handshook bool, err error), reached func(err error) bool) {
+		forms := map[string]int{}
+		end := testwait.Deadline(t, 4*testwait.Default)
+		for done, missed := 0, 0; done < attempts; {
+			if time.Now().After(end) {
+				t.Fatalf("out of time after %d of %d attempts: %v", done, attempts, forms)
+			}
+			handshook, err := attempt()
+			if !reached(err) {
+				forms["not reached: "+errForm(err)]++
+				if missed++; missed > misses {
+					t.Fatalf("%d attempts in a row did not reach the agent, last %v: %v", missed, err, forms)
+				}
+				continue
+			}
+			missed = 0
+			done++
+			forms[errForm(err)]++
+			if got := agentRefusal(err, handshook); got != want {
+				t.Fatalf("%v (handshook %v): %q, want %q; seen %v", err, handshook, got, want, forms)
+			}
+		}
+		t.Logf("forms seen: %v", forms)
+	}
 	for _, mode := range []string{"close", "partial", "rst", "partial-rst"} {
 		t.Run(mode, func(t *testing.T) {
-			url := "https://" + closingAgent(t, mode)
-			forms := map[string]int{}
-			for done, tries := 0, 0; done < attempts; tries++ {
-				if tries == 3*attempts {
-					t.Fatalf("only %d of %d connections were made: %v", done, tries, forms)
-				}
+			srv := closingAgent(t, mode)
+			url := "https://" + srv.addr
+			var before int64
+			run(t, refusalSource, func() (bool, error) {
+				testwait.For(t, "the server to close what it accepted", srv.idle)
+				before = srv.accepted.Load()
 				var n atomic.Int64
 				err := call(t, url, countingTLS(&n))
-				var op *net.OpError
-				if errors.As(err, &op) && op.Op == "dial" {
-					// No connection was made (a loaded machine drops a SYN
-					// after a burst of resets): nothing the agent closed,
-					// and rightly unreachable.
-					forms["dial (not counted)"]++
-					continue
-				}
-				done++
-				if got := agentRefusal(err, n.Load() > 0); got != refusalSource {
-					t.Fatalf("%v (handshook %v): %q, want %q", err, n.Load() > 0, got, refusalSource)
-				}
-				forms[errForm(err)]++
-			}
-			t.Logf("forms seen: %v", forms)
+				return n.Load() > 0, err
+			}, func(error) bool {
+				// The client's error comes after the server's close, except a
+				// dial that never reached it; wait for the server to finish.
+				testwait.For(t, "the server to close what it accepted", srv.idle)
+				return srv.accepted.Load() > before
+			})
 		})
 	}
 	t.Run("key over HTTP/2", func(t *testing.T) {
@@ -150,16 +244,16 @@ func TestAgentRefusalFromRealSockets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		forms := map[string]int{}
-		for range attempts {
+		run(t, refusalKey, func() (bool, error) {
 			var n atomic.Int64
 			err := call(t, agent.URL(), countingTLS(&n, pair))
-			if got := agentRefusal(err, n.Load() > 0); got != refusalKey {
-				t.Fatalf("%v (handshook %v): %q, want %q", err, n.Load() > 0, got, refusalKey)
-			}
-			forms[errForm(err)]++
-		}
-		t.Logf("forms seen: %v", forms)
+			return n.Load() > 0, err
+		}, func(err error) bool {
+			// This agent does not count its connections: a dial error that
+			// is not the agent closing (refused, timed out) never reached it.
+			var op *net.OpError
+			return !errors.As(err, &op) || op.Op != "dial" || resetInConnect(err)
+		})
 	})
 	t.Run("stopped listener", func(t *testing.T) {
 		var n atomic.Int64
@@ -191,13 +285,15 @@ func errForm(err error) string {
 func TestRefusalNeverReadsAsUnreachable(t *testing.T) {
 	for _, mode := range []string{"close", "partial", "rst", "partial-rst"} {
 		t.Run(mode, func(t *testing.T) {
-			addr := closingAgent(t, mode)
-			tc, _ := newRefusalEnv(t, func(*peerstest.Agent) string { return "https://" + addr }, false, false)
+			srv := closingAgent(t, mode)
+			tc, _ := newRefusalEnv(t, func(*peerstest.Agent) string { return "https://" + srv.addr }, false, false)
 			for i := range 20 {
+				// One attempt at a time: the server is done with the previous one.
+				testwait.For(t, "the server to close what it accepted", srv.idle)
 				rep := tc.round(t)
 				ag := findUpstream(rep, "vpn-1").Agent
 				if hasIssue(rep, IssueAgentUnreachable) != nil || hasIssue(rep, IssueAwaitingRegistration) == nil || ag.Refused != refusalSource {
-					t.Fatalf("attempt %d: refused %q, issues %v", i+1, ag.Refused, issuesView(rep))
+					t.Fatalf("attempt %d (the server accepted %d connections): refused %q, issues %v", i+1, srv.accepted.Load(), ag.Refused, issuesView(rep))
 				}
 				tc.clk.Add(refusalRetry)
 			}

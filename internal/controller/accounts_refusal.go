@@ -54,6 +54,11 @@ const (
 // judged the certificate, so the refusal arrives as a close, or as the
 // certificate alert when it is read in time).
 //
+// A dial error is a connection never made, except a reset of connect()
+// itself (resetInConnect): the agent accepted and closed at once, which on
+// Linux the client can read before its connect() returns — the source
+// filter.
+//
 // Unreachable (no refusal): the connection was never made (dial: refused
 // — nothing listens —, timeout, no route), the name does not resolve, a
 // timeout, the agent's own certificate rejected by the client (its own
@@ -72,6 +77,9 @@ func agentRefusal(err error, handshook bool) string {
 		}
 		return ""
 	}
+	if resetInConnect(err) {
+		return refusalSource // accepted and closed at once: no TLS reached the agent
+	}
 	if unreachableCause(err) {
 		return ""
 	}
@@ -89,6 +97,38 @@ func agentRefusal(err error, handshook bool) string {
 		return refusalSource
 	}
 	return ""
+}
+
+// connectResetTexts are the system's words for a connection reset or
+// aborted while connect() completed, for a dial error that keeps no errno.
+var connectResetTexts = []string{
+	"connect: connection reset by peer",
+	"connect: software caused connection abort",
+}
+
+// resetInConnect reports a dial error whose cause is a reset (ECONNRESET,
+// ECONNABORTED) of connect() itself: the peer accepted the connection and
+// closed it with a reset before the client's connect() returned. On Linux
+// a listener that closes right after the accept (an agent's source filter)
+// is read so when the reset arrives before the client has looked at the
+// socket; it is the agent closing, not an agent that is not there.
+// Nothing listening is ECONNREFUSED (a reset answering the SYN), which
+// stays unreachable, as do timeouts and no route.
+func resetInConnect(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "dial" || op.Err == nil {
+		return false
+	}
+	if errors.Is(op.Err, syscall.ECONNRESET) || errors.Is(op.Err, syscall.ECONNABORTED) {
+		return true
+	}
+	s := op.Err.Error()
+	for _, t := range connectResetTexts {
+		if strings.Contains(s, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // unreachableCause reports an error where no agent answered at all.
