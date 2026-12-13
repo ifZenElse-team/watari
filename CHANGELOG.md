@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v1.9.0-rc.4 — 2026-12-13
+
+Findings of the second round on 1.9.0-rc.3 (a real VPN server).
+**Upgrading** from 1.8.0 is as for rc.1 (see its section); from an rc it is
+the same `helm upgrade` and promotion (the CRD gains
+`status.servers[].slotsExpireAt`). The agents are updated whenever it suits
+(`sh install.sh -p -S -v 1.9.0-rc.4`); with an older agent everything works,
+but `bannin client add` there is applied by the agent's own 10 s poll and
+`bannin rejected` lags as before. `/status` and the CRD status only gain
+fields; the issue kind `tunnels_starting` (reason `TunnelsStarting`) is new.
+
 ### Changed
 
 - **A silent agent is retried at least once a minute** (`accounts.retry_max`
