@@ -1262,7 +1262,8 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        токены регистрации: действующие, использованные, истёкшие (без самих токенов)
 bannin token revoke  [-config F] [-lang L] ID             удалить токен по идентификатору
 bannin rejected  [-config F] [-json] [-lang L]            адреса, которые служба недавно отклонила (последние
-                32, со временем и числом подключений, <каталог состояния>/rejected.json; адреса
+                32, со временем и числом подключений, <каталог состояния>/rejected.json, пишется не
+                позже секунды после каждого отказа; адреса
                 последних 24 ч переживают перезапуск и обновление): откуда подключается ещё не
                 зарегистрированный кластер; сам ни один не разрешается
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]

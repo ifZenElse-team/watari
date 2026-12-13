@@ -31,6 +31,10 @@
   (404) applies it by its own poll within 10 s; nothing answering is said as
   such and the command still succeeds. The 10 s interval had not changed
   since 1.8.0: the 1.2–1.5 s seen on rc.1 were the phase of the poll.
+- **`bannin rejected` lagged up to a minute** (LAST SEEN, CONNECTIONS): the
+  agent wrote the list it reads only for a new address and once a minute;
+  now within a second of each refusal (at most a write a second), and on
+  shutdown. The log line stays once a minute.
 
 ## v1.9.0-rc.3 — 2026-12-13
 

@@ -19,6 +19,13 @@ version.
   The printed line says what happened: the service was told; an older
   service (404) applies it by its poll within 10 s; nothing answers (not
   running).
+- **`bannin rejected` is current within a second.** The list of refused
+  addresses was written to `rejected.json` (what the command reads) only
+  for a new address and when the log's minute ended, so LAST SEEN and
+  CONNECTIONS lagged up to a minute behind a cluster knocking every 10 s.
+  Every change is now written at most a second after the last write (a scan
+  of the public port is still at most a write a second), and once more when
+  the service stops. The rate-limited log line stays once a minute.
 
 - **`bannin egress` decides by the agent certificate, not by `tls.mode`**
   (#30): a self-signed certificate (`bannin keygen`) is always printed with

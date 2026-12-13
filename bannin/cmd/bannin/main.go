@@ -439,6 +439,7 @@ func (c *cli) serve(args []string) int {
 	defer cancel()
 	_ = hs.Shutdown(sctx)
 	_ = local.Shutdown(sctx)
+	_ = rec.Sync() // the refusals of the last second (errors are logged by the recorder)
 	e.log.Info("bannin stopped")
 	return code
 }

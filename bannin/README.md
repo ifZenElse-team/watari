@@ -1278,7 +1278,8 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
 bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
-                last 32, with times and counts, <state dir>/rejected.json; those of the last 24 h
+                last 32, with times and counts, <state dir>/rejected.json, written within a second
+                of each refusal; those of the last 24 h
                 survive a restart or an update): where a cluster that is not registered yet
                 connects from; nothing in it is ever admitted by itself
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
