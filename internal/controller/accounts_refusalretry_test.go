@@ -134,8 +134,8 @@ func TestRefusalRetryLogs(t *testing.T) {
 }
 
 // An agent that does not answer at all keeps the backoff: the loop wakes
-// only for the full reconciliations, and the attempts are 30 s, 1 m, 2 m,
-// 4 m, then 5 m apart, as before.
+// only for the full reconciliations, and the attempts are 30 s, then 1 m
+// apart (retry_max, 1m since 1.9.0-rc.4).
 func TestRefusalRetryUnreachableBacksOff(t *testing.T) {
 	e := newEnv(t, 1)
 	e.tc.round(t)
@@ -144,9 +144,9 @@ func TestRefusalRetryUnreachableBacksOff(t *testing.T) {
 	start := e.tc.clk.Now()
 	_, turns, fast, _ := loopTurns(t, e.tc, start.Add(time.Hour), func() {}, func() bool { return false }, 20*time.Minute)
 	ag := findUpstream(e.tc.Report(), "vpn-1").Agent
-	// Attempts at 0s, 30s, 1m30s, 3m30s, 7m30s, 12m30s, 17m30s.
-	if fast != 0 || turns != int(20*time.Minute/(30*time.Second))+1 || ag.Attempts != 7 || ag.Refused != "" {
-		t.Fatalf("unreachable agent: %d turns (%d fast), %d attempts, refused %q; want 41 turns, none fast, 7 attempts",
+	// Attempts at 0s, 30s, 1m30s, 2m30s, … 19m30s.
+	if fast != 0 || turns != int(20*time.Minute/(30*time.Second))+1 || ag.Attempts != 21 || ag.Refused != "" {
+		t.Fatalf("unreachable agent: %d turns (%d fast), %d attempts, refused %q; want 41 turns, none fast, 21 attempts",
 			turns, fast, ag.Attempts, ag.Refused)
 	}
 }

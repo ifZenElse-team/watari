@@ -338,8 +338,8 @@ func TestAccountsBackoffFollowsSituation(t *testing.T) {
 	e.tc.acc.mu.Lock()
 	backoff := e.tc.acc.slots["vpn-1/egress-0"].backoff
 	e.tc.acc.mu.Unlock()
-	if backoff != 2*time.Minute {
-		t.Fatalf("backoff after three refusals %s, expected 2 min", backoff)
+	if backoff != time.Minute { // 30s, 1m, then retry_max (1m)
+		t.Fatalf("backoff after three refusals %s, expected 1 min", backoff)
 	}
 	// The same situation — wait.
 	e.tc.round(t)

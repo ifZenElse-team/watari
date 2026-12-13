@@ -129,7 +129,7 @@ data:
       active_handshake: 3m           # a slot with a recent handshake is never deleted
       pending_grace: 2m              # waiting for registration longer: issue account_pending
       request_timeout: 15s
-      retry_max: 5m
+      retry_max: 1m
     # Web UI: read-only, live updates (docs/reference.md, "Web UI"). Disabled:
     # port 8080 is not listened on. Enable it together with the secret
     # watari-controller-ui and the Service watari-controller-ui

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- **A silent agent is retried at least once a minute** (`accounts.retry_max`
+  defaults to `1m`, was `5m`; round 2 measured 4 m 16 s between fixing a
+  firewall and the reconnection). An agent that does not answer at all is
+  retried 30 s, then every minute; the reconnection comes within 1.5 min of
+  the fix. The 10 s retry of an agent that refuses is unchanged; the same
+  limit applies to the per-slot retries. An explicit `retry_max` in a
+  hand-written controller config is kept.
+
 ### Fixed
 
 - **A false `critical` and outage between the registration and the

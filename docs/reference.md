@@ -434,7 +434,7 @@ the log).
 |---|---|
 | the controller is down (both replicas) | working tunnels keep working (the instances have everything); a container restart too (state directory); **new** pods wait (`waiting`; after `managed.alert_after` — ⚠️ in Telegram from the instance through its other healthy tunnels). After `peers.lease_ttl` (24 h) without renewal the agent deletes the slots — the instances lose their tunnels to this server (the price of a lease; slots also go away this way if the cluster disappears completely) |
 | one controller replica | the other one takes over the leader role from the next reconciliation (the leader's `/healthz` does not answer) |
-| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 4m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
+| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 1m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
 | the agent answers but does not let the controller in (the cluster is not registered there, or with another address) | the same retries; instead of `agent_unreachable` the issue says which of the two it is (`not_registered_at_agent`: the key is not registered; `agent_source_not_admitted`: the address is not admitted), `upstreams[].agent.refused`, and gives the `bannin client add` command with the controller's fingerprint and cluster. While no tunnel is healthy it heads the report: the verdict's reason, the object's `Ready` reason and one Warning event |
 | the agent knows the controller but refuses a slot (`slot_limit`, `forbidden_cluster`, `read_only`, `address_pool_exhausted`, `public_key_in_use`…) | every error code the agent may answer to a slot request has a cause of its own (`agent_slot_limit`, `agent_server_full`, `agent_cluster_not_allowed`, `agent_read_only`… — table of codes below): one issue per server and cause naming the instances, with the command for the server where one exists (`bannin client add -update …` for the first two); degraded while other tunnels work, critical and at the head of the report while none is healthy. The object's `Ready` reason (`AgentSlotLimit`…), one Warning event per reason, `status.peers.refused`, `upstreams[].agent.slot_refusals`, `tunnels[].account.refused`, the web UI and the planned change (an instance of a scale-up refused by the agent is not "starting" and the start grace does not cover it). Retries with a backoff; when the agent's list shows that the registration or the limits changed (`-update`, `peers.max_slots`, `read_only`, a freed slot) the refused slots are asked for again at once |
 | the instance rejected the parameters, or a registration failed without an answer of the agent | `tunnels[].account.last_error`, `issues[]` `account_error`, retries with a backoff. The backoff is bound to the situation — the slot, the instance's public key and pod address, the instance version, the server fingerprint, the operation (registration or passing parameters): if any of them changed (pod recreated, instance updated, server parameters changed), an attempt is made in the same reconciliation and the backoff starts over |
@@ -446,11 +446,11 @@ the log).
 
 An agent that does not answer is retried with a backoff: the first retry is
 `accounts.interval` (30 s) after the failure, every next wait is twice as
-long — 30 s, 1 min, 2 min, 4 min — up to `accounts.retry_max` (5 min), and
-stays there until the agent answers. The attempt is made by the first
+long up to `accounts.retry_max` (1 min since 1.9.0-rc.4; it was 5 min) —
+30 s, 1 min, 1 min, … — and stays there until the agent answers. The attempt is made by the first
 reconciliation at or after `next_try_at`, and reconciliations run every
 `accounts.interval`, so **the longest wait between two attempts is
-`retry_max` plus one `interval`** — 5.5 min with the defaults. After a fix on
+`retry_max` plus one `interval`** — 1.5 min with the defaults. After a fix on
 the server (a firewall rule, a restarted service) the controller reconnects
 by itself within that time; nothing has to be restarted.
 
@@ -489,7 +489,7 @@ Where the retries are visible while the agent is unreachable:
   attempt), `attempts` (failed attempts since then), `next_try_at` (the
   earliest time of the next one), next to `last_error`; the three fields are
   absent while the agent answers;
-- `issues[]` `agent_unreachable`: the text ends with "next attempt in 4m",
+- `issues[]` `agent_unreachable`: the text ends with "next attempt in 1m",
   "next attempt in less than a minute" or "retrying now". The countdown is in
   whole minutes rounded up, so the text changes at most once a minute; the
   issue is a note, so it is never the verdict, the `reason`, an alert text or
@@ -2675,7 +2675,7 @@ accounts:                      # managed connections; no block = observation onl
   active_handshake: 3m         # a slot with a recent handshake is not deleted
   pending_grace: 2m            # waiting for registration longer than this = account_pending (not less than interval)
   request_timeout: 15s         # one request to an agent or an instance
-  retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
+  retry_max: 1m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
                                # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
   decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
