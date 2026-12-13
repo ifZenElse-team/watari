@@ -138,6 +138,7 @@ apiVersion: watari.ifzenelse.space/v1alpha1
 kind: Egress
 metadata:
   name: watari
+  namespace: watari
 spec:
   copies:
     count: 1
@@ -428,7 +429,7 @@ server prints its entry of `spec.servers`):
 ```sh
 kubectl create namespace egress
 for x in nl de; do
-  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\n  namespace: egress\nspec:\n  servers:\n' "$x" > "$x.yaml"
   ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
 done
 kubectl -n egress apply -f nl.yaml -f de.yaml

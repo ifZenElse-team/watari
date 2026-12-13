@@ -74,6 +74,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    kind: Egress
    metadata:
      name: watari
+     namespace: watari
    spec:
      language: ru
      copies:
@@ -91,6 +92,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    kind: Egress
    metadata:
      name: watari
+     namespace: watari
    spec:
      language: ru
      copies:
@@ -236,7 +238,7 @@ SOCKS5 на порту 1080), свой ключ клиента и своя ре�
 ```sh
 kubectl create namespace egress
 for x in nl de; do
-  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\n  namespace: egress\nspec:\n  servers:\n' "$x" > "$x.yaml"
   ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
 done
 kubectl -n egress apply -f nl.yaml -f de.yaml

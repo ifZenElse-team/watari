@@ -69,6 +69,10 @@
 - **`bannin keygen` over ssh with `2>&1` could print the fingerprint before
   the explanation** (separate pipes forwarded by sshd in the order it reads
   them); it is reliably the last line now, and stdout still holds it alone.
+- **The quick start manifests name their namespace** (`metadata.namespace:
+  watari`, `egress` in the example with several objects), next to the `-n`
+  of the command: a manifest copied and applied without `-n` no longer
+  lands in `default`.
 
 ## v1.9.0-rc.3 — 2026-12-13
 
