@@ -184,6 +184,7 @@ func init() {
 		"text.agents.line":           "{upstream}: {url} — peers {version}, {trust}, slots {slots}",
 		"text.agents.orphans":        "({n} extra)",
 		"text.agents.lease":          "lease until {time}",
+		"text.agents.slots_expire":   "the slots there expire at {time} unless it is reached",
 		"text.agents.renewed":        "renewed {age} ago",
 		"text.agents.renew_failed":   "renewal failed: {error}",
 		"text.trust.pin":             "verified by the pinned key {fingerprint}",

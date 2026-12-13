@@ -516,6 +516,8 @@ func init() {
 		"ui.agent.attempts":            "{n} {n:failed attempt|failed attempts}",
 		"ui.agent.next_try":            "Next attempt",
 		"ui.agent.next_try_due":        "due now — at the next reconciliation",
+		"ui.agent.slots_expire":        "Slots expire",
+		"ui.agent.slots_expire_hint":   "unless the agent is reached: then it deletes them and the tunnels through this server stop",
 		"ui.agent.orphan_pending":      "not removed yet: {why}",
 		"ui.agent.orphan_blocked":      "not deleted: {why}",
 		"ui.agent.orphan_delete":       "deleted {at}",

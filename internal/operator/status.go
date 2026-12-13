@@ -75,6 +75,10 @@ type engineReport struct {
 				State string `json:"state"`
 				Error string `json:"error"`
 			} `json:"join"`
+			// SlotsExpireAt: while the agent cannot be reached, when the
+			// slots there expire unless it is (a controller of 1.9.0-rc.4
+			// and later).
+			SlotsExpireAt *time.Time `json:"slots_expire_at"`
 		} `json:"agent"`
 	} `json:"upstreams"`
 	Accounts struct {
@@ -334,6 +338,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		if u.Agent != nil && r.Accounts.Enabled {
 			ok := u.Agent.Reachable
 			ss.AgentReachable = &ok
+			if t := u.Agent.SlotsExpireAt; t != nil && !ok {
+				ss.SlotsExpireAt = t.UTC().Format(time.RFC3339)
+			}
 			if j := u.Agent.Join; j != nil {
 				ss.AgentJoin = j.State
 				if j.State == joinFailed {

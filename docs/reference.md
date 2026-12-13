@@ -444,6 +444,17 @@ the log).
 
 #### Retries after an agent failure
 
+While an agent cannot be reached, the leases of the slots there are not
+renewed (since 1.9.0-rc.4 the controller says when they run out). With the
+default lease of a day: the `agent_unreachable` issue is a note with "the
+slots of this cluster there expire in 18h (at … UTC) unless the agent is
+reached"; under a quarter of the lease or 6 h, whichever is smaller, it is
+degraded (the object's `Ready` reason `AgentUnreachable`, a Warning event);
+at the expiry it says that the slots expired — the agent deletes them at its
+next lease check and the tunnels through that server stop; once the agent is
+reached, the controller registers them again. `/status`:
+`upstreams[].agent.slots_expire_at`; the object: `status.servers[].slotsExpireAt`.
+
 An agent that does not answer is retried with a backoff: the first retry is
 `accounts.interval` (30 s) after the failure, every next wait is twice as
 long up to `accounts.retry_max` (1 min since 1.9.0-rc.4; it was 5 min) —
@@ -496,7 +507,7 @@ Where the retries are visible while the agent is unreachable:
   a condition of the Egress object, and nothing is re-sent or rewritten
   because of it;
 - the web UI, "Servers": "Unreachable since", the number of failed attempts
-  and "Next attempt" as a live relative time;
+  and "Next attempt" as a live relative time, and "Slots expire";
 - the log: one `WARN` `bannin agent unreachable` at the first failure (and
   again if the error changes), then an `INFO` `bannin agent still
   unreachable` for every further failed attempt with `attempt`, `since`,
@@ -2115,7 +2126,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
-| `agent_unreachable` | note; critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
+| `agent_unreachable` | note; degraded when the slots there expire in less than a quarter of the lease or 6 h, whichever is smaller (or have expired); critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes, and (since 1.9.0-rc.4) when the slots this cluster holds there expire unless the agent is reached — "expire in 18h (at 2026-12-14 09:53 UTC)", in whole hours, under an hour in whole minutes — and that the agent then deletes them and the tunnels through this server stop; once expired, that they did. The leases are not renewed while the agent cannot be reached; the expiry is the agent's own (`expires_at` of its last list or renewal), or the last confirmation plus the agent's lease when it did not tell (`upstreams[].agent.slots_expire_at`). The per-slot `account_lease_expiring` is not added for such an agent |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
 | `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
@@ -2334,6 +2345,7 @@ registration).
 | `slots`, `foreign_slots` | number | the cluster's own slots; slots of other clusters in the answer (there should be none) |
 | `orphan_slots` | [object] | unused slots: `slot`, `reason`, `since`, `delete_at` (null — blocked), `blocked`, `last_handshake_at`, `planned` (the slot of a normally stopped instance — removed at once) |
 | `lease_expires_at` | time / null | the nearest lease expiry among slots in use |
+| `slots_expire_at` | time, absent | (since 1.9.0-rc.4) only while the agent cannot be reached (or refuses this controller) and a slot of the cluster is known there: when the slots there expire unless the agent is reached (the agent's `expires_at`, else the last confirmation plus its lease) |
 | `last_renew_at`, `renew_error` | time / null, string | the last successful renewal; the error of the last one |
 | `last_ok_at`, `last_error`, `last_error_at` | time / null, string, time / null | the last successful poll; the error of the last one |
 | `unreachable_since`, `attempts`, `next_try_at` | time, number, time; absent while the agent answers | the current outage: the first failed attempt, the number of failed attempts since then, the earliest time of the next attempt — it is made by the first reconciliation at or after it ([Retries after an agent failure](#retries-after-an-agent-failure)) |

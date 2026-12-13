@@ -12,6 +12,24 @@
   limit applies to the per-slot retries. An explicit `retry_max` in a
   hand-written controller config is kept.
 
+### Added
+
+- **The controller says when the slots at an unreachable agent expire**
+  (round 2): while an agent cannot be reached the leases are not renewed,
+  and when they run out (a day by default) the agent deletes the slots and
+  the tunnels die with no warning before. `agent_unreachable` now adds
+  "the slots of this cluster there expire in 18h (at … UTC) unless the agent
+  is reached: then the agent deletes them and the tunnels through this
+  server stop" (the agent's own expiry; for an agent that does not tell
+  one, the last confirmation plus its lease). It is a note while more than
+  a quarter of the lease or 6 h (whichever is smaller) is left, then
+  degraded (`Ready` reason `AgentUnreachable`, a Warning event), and says
+  so when they have expired. New fields: `/status`
+  `upstreams[].agent.slots_expire_at`, the CRD `status.servers[].slotsExpireAt`
+  (the chart's CRD is updated by `helm upgrade`), the web UI ("Slots
+  expire") and the text view. The per-slot `account_lease_expiring` is not
+  repeated for such an agent.
+
 ### Fixed
 
 - **A false `critical` and outage between the registration and the

@@ -567,9 +567,10 @@ func TestRenderAgentRetry(t *testing.T) {
 			html := render(t, l, func(a *controller.UpstreamAgent) {
 				a.Reachable, a.LastError = false, "dial tcp 192.0.2.10:7443: i/o timeout"
 				a.UnreachableSince, a.Attempts, a.NextTryAt = tp(now.Add(-8*time.Minute)), 4, tp(next)
+				a.SlotsExpireAt = tp(now.Add(5 * time.Hour))
 			})
 			rel := `<time datetime="` + next.Format(time.RFC3339Nano) + `"`
-			for _, w := range []string{since, tries, nextTry, rel, i18n.T(l, "ui.js.rel_future", "d", i18n.Compact(3*time.Minute+40*time.Second)),
+			for _, w := range []string{since, tries, nextTry, rel, i18n.T(l, "ui.agent.slots_expire"), i18n.T(l, "ui.agent.slots_expire_hint"), i18n.T(l, "ui.js.rel_future", "d", i18n.Compact(3*time.Minute+40*time.Second)),
 				i18n.T(l, "ui.js.rel_past", "d", i18n.Compact(8*time.Minute))} {
 				if !strings.Contains(html, w) {
 					t.Errorf("missing %q", w)
@@ -591,7 +592,7 @@ func TestRenderAgentRetry(t *testing.T) {
 			}
 			// Reachable (and an older controller): nothing.
 			html = render(t, l, func(*controller.UpstreamAgent) {})
-			for _, w := range []string{since, nextTry, due} {
+			for _, w := range []string{since, nextTry, due, i18n.T(l, "ui.agent.slots_expire")} {
 				if strings.Contains(html, w) {
 					t.Errorf("%q shown for a reachable agent", w)
 				}

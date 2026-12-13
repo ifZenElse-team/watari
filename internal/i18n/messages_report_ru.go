@@ -182,6 +182,7 @@ func init() {
 		"text.agents.line":           "{upstream}: {url} — peers {version}, {trust}, мест {slots}",
 		"text.agents.orphans":        "(лишних {n})",
 		"text.agents.lease":          "аренда до {time}",
+		"text.agents.slots_expire":   "места там истекут в {time}, если до него не достучаться",
 		"text.agents.renewed":        "продлено {age} назад",
 		"text.agents.renew_failed":   "продление не удалось: {error}",
 		"text.trust.pin":             "проверен по закреплённому ключу {fingerprint}",
