@@ -556,7 +556,7 @@ YAML (как манифесты Kubernetes и оператор watari; TOML по
 | `state.dir` | `/var/lib/bannin` | состояние (истина о своём), копии файлов сервера, токены регистрации (`tokens.json`: только хеши) |
 | `state.backups` | `20` | сколько копий каждого файла хранить; 0…1000 (0 — не хранить) |
 | `listen.api` | `:7443` | HTTPS API, только mTLS |
-| `listen.local` | `127.0.0.1:9201` | `/healthz` и `/metrics`; только loopback (порт без аутентификации) |
+| `listen.local` | `127.0.0.1:9201` | `/healthz`, `/metrics` и `POST /reload` (проверить файлы конфига сейчас; его вызывают `bannin client add/remove`); только loopback (порт без аутентификации) |
 | `tls.mode` | — (обязателен) | `pinned` (без центра), `ca` или `mixed` (оба — на время перехода) |
 | `tls.cert_file`, `tls.key_file` | — (обязательно) | сертификат и ключ агента; перечитываются при замене |
 | `tls.client_ca_file` | — | обязателен в `ca` и `mixed`; в `pinned` задавать нельзя |

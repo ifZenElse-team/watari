@@ -567,7 +567,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `state.dir` | `/var/lib/bannin` | state (the truth about own entries), backups of server files, join tokens (`tokens.json`: hashes only) |
 | `state.backups` | `20` | copies kept per file; 0…1000 (0 — none) |
 | `listen.api` | `:7443` | HTTPS API, mTLS only |
-| `listen.local` | `127.0.0.1:9201` | `/healthz` and `/metrics`; loopback only (no authentication on this port) |
+| `listen.local` | `127.0.0.1:9201` | `/healthz`, `/metrics` and `POST /reload` (check the config files now; what `bannin client add/remove` call); loopback only (no authentication on this port) |
 | `tls.mode` | — (required) | `pinned` (no CA), `ca` or `mixed` (both — during a migration) |
 | `tls.cert_file`, `tls.key_file` | — (required) | the agent certificate and key; re-read on change |
 | `tls.client_ca_file` | — | required in `ca` and `mixed`; must not be set in `pinned` |
