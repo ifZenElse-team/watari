@@ -47,7 +47,7 @@ func loggedProxy(t *testing.T, e *env, idle time.Duration) (string, *syncBuf) {
 	buf := &syncBuf{}
 	p := e.policy
 	p.IdleTimeout = idle
-	srv := proxy.New(e.pool, p, proxy.Options{ReadHeaderTimeout: time.Second, Registerer: prometheus.NewRegistry()},
+	srv := proxy.New(e.pool, p, proxy.Options{ReadHeaderTimeout: testwait.Budget(testwait.Default), Registerer: prometheus.NewRegistry()},
 		slog.New(slog.NewJSONHandler(buf, nil)))
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -95,11 +95,12 @@ func connStats(t *testing.T, e *env) *connstats.Stats {
 // per upstream and written to the connection's log line.
 func TestConnStatsEnds(t *testing.T) {
 	silent := func(c net.Conn) { // reads the request and closes without a byte
-		_, _ = c.Read(make([]byte, 64))
+		// All of it: data left unread would turn the close into a reset.
+		_, _ = io.ReadFull(c, make([]byte, len("hello")))
 		_ = c.Close()
 	}
 	reset := func(c net.Conn) { // reads the request and resets
-		_, _ = c.Read(make([]byte, 64))
+		_, _ = io.ReadFull(c, make([]byte, len("hello")))
 		_ = c.(*net.TCPConn).SetLinger(0)
 		_ = c.Close()
 	}
@@ -167,7 +168,9 @@ func TestConnStatsNormalAndIdle(t *testing.T) {
 		}
 	}
 
-	addr, logs = loggedProxy(t, e, 100*time.Millisecond)
+	// The idle timeout must not run out before the echo below has come back
+	// (it would be no_data then): long enough for a slow machine, scaled.
+	addr, logs = loggedProxy(t, e, testwait.Budget(time.Second))
 	code, c = connect(t, addr, "dst.test:"+strconv.Itoa(int(e.echo)))
 	if code != http.StatusOK {
 		t.Fatal(code)

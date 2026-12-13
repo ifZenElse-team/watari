@@ -471,8 +471,10 @@ leader repeats the word to the waiting instances (`awaiting_registration`)
 once per `accounts.interval`.
 
 An agent refuses by closing the connection, and the client sees that in
-whatever form its moment gives: EOF, a reset, a broken pipe while it writes
-its ClientHello, or HTTP/2's "client conn could not be established". All
+whatever form its moment gives: EOF, a reset (on Linux even of the connect
+itself, `connect: connection reset by peer`, when the agent closes before
+the client's connect returns), a broken pipe while it writes its
+ClientHello, or HTTP/2's "client conn could not be established". All
 of them count as the refusal: by the source filter when the handshake had
 not reached the agent yet, by the key when it had. Unreachable is a
 connection never made (refused, timeout, no route, DNS) or a timeout. The

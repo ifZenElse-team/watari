@@ -444,8 +444,10 @@ DNS, MTU, пустые `I2 =`, `::/0` в AllowedIPs, Table/PostUp — всё п�
 (`awaiting_registration`) раз в `accounts.interval`.
 
 Агент отказывает, закрывая соединение, и клиент видит это в той форме,
-которую даёт момент: EOF, сброс, «broken pipe» при записи ClientHello или
-«client conn could not be established» от HTTP/2. Всё это считается
+которую даёт момент: EOF, сброс (в Linux — даже самого подключения,
+`connect: connection reset by peer`, когда агент закрывает соединение
+раньше, чем у клиента завершился connect), «broken pipe» при записи
+ClientHello или «client conn could not be established» от HTTP/2. Всё это считается
 отказом: фильтром адресов, если рукопожатие ещё не дошло до агента, и по
 ключу, если дошло. Недоступность — соединение не установлено (отказано,
 таймаут, нет маршрута, DNS) или таймаут. Причина меняется с одного вида
