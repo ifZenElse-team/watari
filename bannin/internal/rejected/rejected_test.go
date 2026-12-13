@@ -11,12 +11,14 @@ import (
 )
 
 // fakeRecorder records the writes instead of writing a file; the clock is
-// set by the test.
+// set by the test, and a scheduled write runs when the test fires it.
 type fakeRecorder struct {
 	*Recorder
-	mu     sync.Mutex
-	clock  time.Time
-	writes []File
+	mu      sync.Mutex
+	clock   time.Time
+	writes  []File
+	pending []func()
+	delays  []time.Duration
 }
 
 func newFake() *fakeRecorder {
@@ -29,6 +31,11 @@ func newFake() *fakeRecorder {
 			f.writes = append(f.writes, fl)
 			return nil
 		},
+		After: func(d time.Duration, fn func()) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.pending, f.delays = append(f.pending, fn), append(f.delays, d)
+		},
 	}
 	return f
 }
@@ -36,6 +43,21 @@ func newFake() *fakeRecorder {
 func (f *fakeRecorder) advance(d time.Duration) { f.mu.Lock(); f.clock = f.clock.Add(d); f.mu.Unlock() }
 
 func (f *fakeRecorder) nWrites() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.writes) }
+
+func (f *fakeRecorder) nPending() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.pending) }
+
+// fire runs the scheduled writes (their time has come).
+func (f *fakeRecorder) fire(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	p := f.pending
+	f.pending = nil
+	f.mu.Unlock()
+	for _, fn := range p {
+		fn()
+	}
+	f.idle(t)
+}
 
 func (f *fakeRecorder) last() File {
 	f.mu.Lock()
@@ -53,42 +75,98 @@ func (f *fakeRecorder) idle(t *testing.T) {
 	})
 }
 
-// A new address is written at once (at most once per minGap); repeated
-// connections are counted and written when the period of the reject log
-// ends (Flush); the most recent address comes first.
+// Round 2 of 1.9.0-rc.3: `bannin rejected` reads the file, which was
+// written only for a new address and once a minute, so LAST SEEN and
+// CONNECTIONS lagged up to a minute. Now every change is written within
+// minGap (a second) of the last write: the first at once, a burst within a
+// second as one write when the second is over, a quiet change after it at
+// once again; the most recent address comes first.
 func TestRecorderWrites(t *testing.T) {
 	f := newFake()
 	a, b := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")
 	f.Add(a, ReasonSource, "")
 	f.idle(t)
-	if f.nWrites() != 1 || len(f.last().Sources) != 1 || f.last().Sources[0].Address != a {
+	if f.nWrites() != 1 || len(f.last().Sources) != 1 || f.last().Sources[0].Address != a || f.nPending() != 0 {
 		t.Fatalf("first address: %+v", f.writes)
 	}
 	for range 100 {
 		f.Add(netip.AddrFrom16(a.As16()), ReasonSource, "") // the IPv4-mapped form is the same address
 	}
-	f.advance(time.Second)
+	f.advance(300 * time.Millisecond)
 	f.Add(b, ReasonSource, "") // new, but within minGap of the last write: held back
 	f.idle(t)
-	if f.nWrites() != 1 {
-		t.Fatalf("writes within minGap: %d", f.nWrites())
+	if f.nWrites() != 1 || f.nPending() != 1 || f.delays[0] != minGap {
+		t.Fatalf("writes within minGap: %d, scheduled %v", f.nWrites(), f.delays)
 	}
-	f.Flush()
-	f.idle(t)
+	f.advance(minGap)
+	f.fire(t)
 	got := f.last()
 	if f.nWrites() != 2 || len(got.Sources) != 2 || got.Sources[0].Address != b || got.Sources[1].Connections != 101 {
-		t.Fatalf("after the period: %+v", got)
+		t.Fatalf("after minGap: %+v", got)
 	}
 	f.Flush() // nothing new: no write
 	f.idle(t)
-	if f.nWrites() != 2 {
+	if f.nWrites() != 2 || f.nPending() != 0 {
 		t.Fatalf("a flush without changes wrote: %d", f.nWrites())
+	}
+	// A cluster that knocks every 10 s: each connection is in the file at
+	// once (LAST SEEN, CONNECTIONS current).
+	for i := range 3 {
+		f.advance(10 * time.Second)
+		f.Add(a, ReasonSource, "")
+		f.idle(t)
+		got := f.last()
+		if f.nWrites() != 3+i || got.Sources[0].Address != a || got.Sources[0].Connections != 102+i || !got.Sources[0].LastSeen.Equal(f.Now()) {
+			t.Fatalf("knock %d: %d writes, %+v", i, f.nWrites(), got.Sources[0])
+		}
 	}
 	f.advance(minGap)
 	f.Add(netip.MustParseAddr("192.0.2.1"), ReasonClientSource, "east")
 	f.idle(t)
-	if got := f.last(); f.nWrites() != 3 || got.Sources[0].Reason != ReasonClientSource || got.Sources[0].Client != "east" {
+	if got := f.last(); got.Sources[0].Reason != ReasonClientSource || got.Sources[0].Client != "east" {
 		t.Fatalf("a new address after minGap: %+v", got)
+	}
+}
+
+// A scan of the public port (a connection every millisecond for 3 s) is a
+// write per minGap, not per connection.
+func TestRecorderWritesBounded(t *testing.T) {
+	f := newFake()
+	for i := range 3000 {
+		f.advance(time.Millisecond)
+		f.Add(netip.AddrFrom4([4]byte{203, 0, 113, byte(i % 200)}), ReasonSource, "")
+		if f.nPending() > 0 && f.Now().Sub(f.lastWriteAt()) >= minGap {
+			f.fire(t)
+		}
+		f.idle(t)
+	}
+	if n := f.nWrites(); n < 2 || n > 4 {
+		t.Fatalf("%d writes for 3 s of connections", n)
+	}
+}
+
+func (f *fakeRecorder) lastWriteAt() time.Time {
+	f.Recorder.mu.Lock()
+	defer f.Recorder.mu.Unlock()
+	return f.lastWrite
+}
+
+// When the service stops, what is held back is written at once (Sync).
+func TestRecorderSyncOnShutdown(t *testing.T) {
+	f := newFake()
+	a := netip.MustParseAddr("198.51.100.7")
+	f.Add(a, ReasonSource, "")
+	f.idle(t)
+	f.Add(a, ReasonSource, "")
+	if f.nWrites() != 1 || f.nPending() != 1 {
+		t.Fatalf("held back: %d %d", f.nWrites(), f.nPending())
+	}
+	if err := f.Sync(); err != nil || f.nWrites() != 2 || f.last().Sources[0].Connections != 2 {
+		t.Fatalf("sync: %v %d", err, f.nWrites())
+	}
+	f.fire(t) // the scheduled write finds nothing new
+	if err := f.Sync(); err != nil || f.nWrites() != 2 {
+		t.Fatalf("nothing new: %v %d", err, f.nWrites())
 	}
 }
 

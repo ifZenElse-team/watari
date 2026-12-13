@@ -11,6 +11,25 @@ version.
 
 ### Changed
 
+- **A client change is applied at once.** `bannin client add` and `bannin
+  client remove` tell the running service on the local port (`POST /reload`
+  on `listen.local`, new; it only makes the service check its config files,
+  answered 202), and the service checks the main file and the included ones
+  every second (was 10 s), so a hand edit is applied within a second too.
+  The printed line says what happened: the service was told; an older
+  service (404) applies it by its poll within 10 s; nothing answers (not
+  running).
+- **`bannin rejected` is current within a second.** The list of refused
+  addresses was written to `rejected.json` (what the command reads) only
+  for a new address and when the log's minute ended, so LAST SEEN and
+  CONNECTIONS lagged up to a minute behind a cluster knocking every 10 s.
+  Every change is now written at most a second after the last write (a scan
+  of the public port is still at most a write a second), and once more when
+  the service stops. The rate-limited log line stays once a minute.
+- **`bannin rejected` names the other case under the table**: a cluster
+  that is already registered and now connects from a new address — the same
+  command with `-update` and all its addresses (`-source` may be repeated).
+
 - **`bannin egress` decides by the agent certificate, not by `tls.mode`**
   (#30): a self-signed certificate (`bannin keygen`) is always printed with
   `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a
@@ -73,6 +92,12 @@ version.
 
 ### Fixed
 
+- **`bannin keygen`: the fingerprint is the last line also over ssh.** The
+  explanation went to stderr first, but over ssh without a terminal the two
+  streams are separate pipes that sshd forwards in whatever order it reads
+  them, so with `2>&1` the fingerprint could come first. When stderr is a
+  pipe of its own the command now pauses briefly after the explanation;
+  stdout still holds the fingerprint alone.
 - **The hint of `install.sh` and the README number the steps alike**: the
   hint said "with -client-ca FILE in step 1" where its own step 1 was the
   key and the README's step 1 is the installation; it now uses the README's

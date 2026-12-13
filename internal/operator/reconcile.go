@@ -694,7 +694,7 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names,
 // agent). Controller issue kinds through camel.
 var startReasons = map[string]bool{
 	ReasonControllerUnreachable: true, ReasonControllerStarting: true,
-	"NoPollYet": true, "NoAnswerYet": true, "AgentNotAskedYet": true,
+	"NoPollYet": true, "NoAnswerYet": true, "AgentNotAskedYet": true, ReasonTunnelsStarting: true,
 	"NoInstances": true, "NoInstancesReachable": true, "NoHealthyTunnels": true,
 	"InstancesMissing": true, "InstanceNotReady": true, "InstanceNeverAnswered": true,
 	"UpstreamDown": true, "UpstreamPartial": true,

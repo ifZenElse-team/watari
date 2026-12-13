@@ -40,6 +40,7 @@ func init() {
 		"report.issue.no_instances":            "не найден ни один экземпляр",
 		"report.issue.no_instances_error":      "не найден ни один экземпляр ({error})",
 		"report.issue.no_instances_reachable":  "ни один экземпляр не отвечает",
+		"report.issue.tunnels_starting":        "туннели поднимаются: ни один ещё не был исправен с запуска или с момента, когда агент впустил этот кластер ({age} назад), выдаются слоты; если за {limit} ни один не станет исправным, вердикт станет critical",
 		"report.issue.no_healthy_tunnels":      "нет ни одного исправного туннеля ни у одного экземпляра",
 		"report.issue.instances_missing":       "не хватает экземпляров: видно {visible} из {expected}",
 
@@ -181,6 +182,7 @@ func init() {
 		"text.agents.line":           "{upstream}: {url} — peers {version}, {trust}, мест {slots}",
 		"text.agents.orphans":        "(лишних {n})",
 		"text.agents.lease":          "аренда до {time}",
+		"text.agents.slots_expire":   "места там истекут в {time}, если до него не достучаться",
 		"text.agents.renewed":        "продлено {age} назад",
 		"text.agents.renew_failed":   "продление не удалось: {error}",
 		"text.trust.pin":             "проверен по закреплённому ключу {fingerprint}",

@@ -58,9 +58,12 @@ func TestAccountsAgentRetryVisible(t *testing.T) {
 	e.waitActive(t, e.copies[0])
 	acc := e.tc.cfg.Load().Accounts
 	step, retryMax := acc.Interval.D(), acc.RetryMax.D()
-	if step != 30*time.Second || retryMax != 5*time.Minute {
+	if step != 30*time.Second || retryMax != time.Minute {
 		t.Fatalf("defaults changed: interval %v, retry_max %v", step, retryMax)
 	}
+	// The growth is seen with a retry_max of 5m (the default before
+	// 1.9.0-rc.4; TestAccountsAgentRetryDefaultCap covers the default).
+	e.tc.tune(func(c *Config) { c.Accounts.RetryMax = Duration(5 * time.Minute) })
 	if a := agentJSON(t, e.tc.Report(), "vpn-1"); a["unreachable_since"] != nil || a["attempts"] != nil || a["next_try_at"] != nil {
 		t.Fatalf("a reachable agent has outage fields: %v", a)
 	}
@@ -171,6 +174,50 @@ func TestAccountsAgentRetryVisible(t *testing.T) {
 	if ag := findUpstream(rep, "vpn-1").Agent; len(down) != 2 || down[1]["attempt"] != 1.0 || ag.Attempts != 1 ||
 		!ag.UnreachableSince.Equal(e.tc.clk.Now()) {
 		t.Fatalf("second outage: %v, agent %+v", down, ag)
+	}
+}
+
+// TestAccountsAgentRetryDefaultCap — round 2 of 1.9.0-rc.3: an agent that
+// does not answer at all (a firewall) was retried up to 5 minutes apart, so
+// after the fix nothing happened for minutes. With the default retry_max
+// (1m) the attempts are 30 s, then a minute apart, and the controller
+// reconnects within retry_max plus one interval of the fix, whenever it
+// comes.
+func TestAccountsAgentRetryDefaultCap(t *testing.T) {
+	e := newEnv(t, 1)
+	e.tc.round(t)
+	e.waitActive(t, e.copies[0])
+	step := e.tc.cfg.Load().Accounts.Interval.D()
+	e.agent.SetDown(true)
+	t0 := e.tc.clk.Now()
+	var attempts []time.Duration
+	for at := time.Duration(0); at <= 10*time.Minute; at += step {
+		ag := findUpstream(e.tc.round(t), "vpn-1").Agent
+		if len(attempts) < ag.Attempts {
+			attempts = append(attempts, at)
+		}
+		if ag.NextTryAt != nil && ag.NextTryAt.Sub(e.tc.clk.Now()) > time.Minute {
+			t.Fatalf("%v: next attempt in %v, more than retry_max", at, ag.NextTryAt.Sub(e.tc.clk.Now()))
+		}
+		e.tc.clk.Add(step)
+	}
+	for i := 2; i < len(attempts); i++ {
+		if gap := attempts[i] - attempts[i-1]; gap != time.Minute {
+			t.Fatalf("attempts %v: gap %v, want 1m", attempts, gap)
+		}
+	}
+	if len(attempts) < 10 || attempts[1] != 30*time.Second {
+		t.Fatalf("attempts %v", attempts)
+	}
+	// The firewall is fixed between two attempts: back within a minute
+	// and a half.
+	e.agent.SetDown(false)
+	fixed := e.tc.clk.Now()
+	for !findUpstream(e.tc.round(t), "vpn-1").Agent.Reachable {
+		if e.tc.clk.Now().Sub(fixed) > time.Minute+step {
+			t.Fatalf("not reconnected %v after the fix (outage since %v)", e.tc.clk.Now().Sub(fixed), t0)
+		}
+		e.tc.clk.Add(step)
 	}
 }
 

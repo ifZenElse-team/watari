@@ -591,8 +591,21 @@ func writeErr(w http.ResponseWriter, lang i18n.Lang, status int, code string, ms
 }
 
 // LocalHandler serves the local port: /healthz and /metrics (127.0.0.1/::1 only).
-func LocalHandler(ag *agent.Agent, m *metrics.Metrics) http.Handler {
+//
+// reload, when not nil, serves POST /reload: `bannin client add/remove`
+// (run on the server) tells the running service that it has changed the
+// config files, and the service checks them at once instead of at its next
+// poll. It only asks for a check of the files (the same as the poll does), so
+// anyone who can reach the local port can at most make the service read its
+// config; the answer is 202 at once, the check runs in the background.
+func LocalHandler(ag *agent.Agent, m *metrics.Metrics, reload func()) http.Handler {
 	mux := http.NewServeMux()
+	if reload != nil {
+		mux.HandleFunc("POST /reload", func(w http.ResponseWriter, _ *http.Request) {
+			reload()
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+		})
+	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		ok, reason := ag.Health()
 		if !ok {

@@ -115,7 +115,9 @@ func TestRejectedAdmittedAtReadTime(t *testing.T) {
 		return got, text
 	}
 	const advice = "A cluster that is not registered yet connects from its public address"
-	if got, text := view(); got.Sources[0].Admitted || !strings.Contains(text, advice) {
+	const moved = "A cluster that is already registered and now connects from a new address (its nodes or NAT changed): " +
+		"the same command with -update and all its addresses (-source may be repeated); the object in the cluster shows the exact command."
+	if got, text := view(); got.Sources[0].Admitted || !strings.Contains(text, advice) || !strings.Contains(text, moved) {
 		t.Fatalf("before the registration: %+v\n%s", got, text)
 	}
 	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east",

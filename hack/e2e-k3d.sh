@@ -50,10 +50,16 @@
 #               throw-away CA made with openssl, URI SAN), the agent in mixed
 #               mode with that CA: before the registration the object says
 #               AwaitingRegistration (no Warning event), registerCommand
-#               identifies it by -uri (not -key) and works as printed, run
-#               after the object has waited E2E_REGISTER_AFTER (180) s: the
-#               slot within 20 s of it; the certificate reissued with a new
-#               key: the object stays ok;
+#               identifies it by -uri (not -key); first registered with a
+#               wrong -source: `bannin rejected` counts the refused
+#               connections as they come (grows within 15 s), the object
+#               still awaits its registration; the printed command with
+#               -update, run after the object has waited E2E_REGISTER_AFTER
+#               (180) s: the slot within 12 s of it (the agent applies the
+#               file at once, the controller asks every 10 s), and from the
+#               registration to ok, polled every second, the verdict is
+#               never critical and the controller logs no outage; the
+#               certificate reissued with a new key: the object stays ok;
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
@@ -1077,6 +1083,23 @@ if has ca; then
   [[ "$(jp $NS ca '{.status.message}')" == *"-uri $CA_URI"* ]] || fail "status.message: $(jp $NS ca '{.status.message}')"
   [ -z "$(warnings $NS ca)" ] || fail "Warning events before the registration: $(warnings $NS ca)"
   CL_CA=$(pc $NS ca)
+  # First a registration with a wrong address (the address of another NAT):
+  # the agent knows the client now but refuses its connections (403
+  # forbidden_source). `bannin rejected` counts them as they come, within a
+  # second (it used to lag a minute), and the object still awaits its
+  # registration.
+  CA_NAME=$(sed -E 's/.* -name ([^ ]+) .*/\1/' <<<"$CCMD")
+  docker exec e2e-awg sh -c "${CCMD% -source *} -source 192.0.2.1/32 -config /etc/bannin/config.yaml" >/dev/null
+  # rejected_conns: the refused connections of the client by `bannin rejected -json`.
+  rejected_conns() {
+    docker exec e2e-awg bannin rejected -config /etc/bannin/config.yaml -json |
+      awk -v c="\"client\": \"$CA_NAME\"" '/"connections":/ {n = $2; sub(",", "", n)} index($0, c) {print n; exit}'
+  }
+  rejected_listed() { [ -n "$(rejected_conns)" ]; }
+  wait_for 30 "bannin rejected lists the refused connections of $CA_NAME" rejected_listed
+  REJ0=$(rejected_conns)
+  rejected_grew() { [ "$(rejected_conns)" -gt "$REJ0" ]; }
+  wait_for 15 "bannin rejected: the connections of $CA_NAME grow within 15 s (from $REJ0)" rejected_grew
   # The person registers late: the object has waited REGISTER_AFTER seconds
   # (a backoff would have grown to minutes by then); the controller asks a
   # refusing agent every 10 s, so the slot follows the registration within
@@ -1090,11 +1113,32 @@ if has ca; then
   # The whole wait (an attempt every 10 s, the agent closing each one) is
   # the registration awaited, never an unreachable agent.
   [ -z "$(warnings $NS ca)" ] || fail "Warning events while waiting ${REGISTER_AFTER}s for the registration: $(warnings $NS ca)"
-  # As printed, on the VPN server; the common allowed_sources admit the
-  # cluster's address here, so -source is left out.
-  docker exec e2e-awg sh -c "${CCMD% -source *} -config /etc/bannin/config.yaml"
+  # As printed, on the VPN server, with -update (the client file of the
+  # wrong address is there); the common allowed_sources admit the cluster's
+  # address here, so -source is left out.
+  docker exec e2e-awg sh -c "${CCMD% -source *} -update -config /etc/bannin/config.yaml"
+  CA_REG=$SECONDS
   slots_are() { [ "$(slots "$1")" = "$2" ]; }
-  wait_for 20 "$CL_CA: the slot within 20 s of a registration made after $((SECONDS - CA_T0))s of waiting" slots_are "$CL_CA" 1
+  # The agent applies the file at once (the command tells it); the
+  # controller asks a refusing agent every 10 s.
+  wait_for 12 "$CL_CA: the slot within 12 s of a registration made after $((CA_REG - CA_T0))s of waiting" slots_are "$CL_CA" 1
+  # From the registration to ok, every second: never critical (the tunnels
+  # are starting), and no outage in the controller's log (the wait for the
+  # registration does not count towards alert.hold).
+  seen=""
+  until verdict_is $NS ca 1/1; do
+    v=$(jp $NS ca '{.status.verdict}/{.status.reason}')
+    [[ " $seen " == *" $v "* ]] || seen="$seen $v"
+    [[ "$v" != critical/* ]] || fail "$NS/ca: verdict $v between the registration and ok (seen:$seen)"
+    [ $((SECONDS - CA_REG)) -lt 240 ] || fail "$NS/ca: not ok 240 s after the registration (seen:$seen)"
+    sleep 1
+  done
+  echo "  ok: $NS/ca ok $((SECONDS - CA_REG))s after the registration, never critical (seen:${seen:- nothing else})"
+  for p in $(K -n $NS get pods -o name | grep '/ca-controller-'); do
+    if K -n $NS logs "$p" --all-containers 2>/dev/null | grep '"msg":"outage' | head -3 | grep .; then
+      fail "$NS/ca: the controller logged an outage around the registration"
+    fi
+  done
   wait_ok $NS ca 1/1
   OLD_PIN=$(jp $NS ca '{.status.peers.clientKeyFingerprint}')
   log "the client certificate reissued with a new key: $NS/ca stays ok, no new registration"

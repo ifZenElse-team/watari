@@ -198,3 +198,40 @@ func TestAwaitingRegistrationIsNotAFailure(t *testing.T) {
 		t.Fatalf("a lost registration: %v", ev)
 	}
 }
+
+// starting is a controller's report between the admission at the agent and
+// the first healthy tunnel (round 2 of 1.9.0-rc.3): tunnels_starting,
+// unknown, not critical.
+const starting = `{"verdict":"unknown","reason":"the tunnels are coming up",
+ "issues":[{"severity":"unknown","kind":"tunnels_starting","text":"the tunnels are coming up"}],
+ "summary":{"instances_expected":1,"instances_visible":1,"instances_ready":0},
+ "upstreams":[{"name":"vpn-1","state":"down","agent":{"reachable":true}}],
+ "accounts":{"enabled":true,"servers":1,"servers_reachable":1,"client_key_fingerprint":"sha256:abc"},
+ "scaling":{"mode":"fixed","requested":1}}`
+
+// A long wait for the registration, the admission, the tunnels coming up,
+// all healthy: Ready False / Degraded False with TunnelsStarting while the
+// tunnels come up, and no Warning event at any point.
+func TestRegistrationThenStartingNoWarning(t *testing.T) {
+	if ReasonTunnelsStarting != camel(controller.IssueTunnelsStarting) {
+		t.Fatalf("reason %q differs from the controller's kind %q", ReasonTunnelsStarting, controller.IssueTunnelsStarting)
+	}
+	e := newStartEnv(t)
+	e.add(10 * time.Second)
+	e.step(awaiting)
+	e.add(10 * time.Minute)
+	e.step(awaiting)
+	e.add(10 * time.Second)
+	st := e.step(starting)
+	r, d := condition(st, v1.CondReady), condition(st, v1.CondDegraded)
+	if r == nil || r.Status != "False" || r.Reason != ReasonTunnelsStarting || d == nil || d.Status != "False" || st.Reason != ReasonTunnelsStarting {
+		t.Fatalf("starting: Ready %+v, Degraded %+v, reason %q", r, d, st.Reason)
+	}
+	e.add(5 * time.Second)
+	e.step(starting)
+	e.add(5 * time.Second)
+	e.step(healthy)
+	if got, want := e.events(), []string{"Normal/AwaitingRegistration", "Normal/AllHealthy"}; !slices.Equal(got, want) {
+		t.Fatalf("events %v, want %v", got, want)
+	}
+}

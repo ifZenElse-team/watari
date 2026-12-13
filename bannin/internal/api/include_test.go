@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/bannin/client"
+	"github.com/ifZenElse-team/watari/bannin/internal/api"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
 	"github.com/ifZenElse-team/watari/internal/testwait"
 )
@@ -205,5 +208,48 @@ func TestReloadNoticesSameSizeSameMtime(t *testing.T) {
 	applied("the main file rewritten in place")
 	if !e.ag.ReadOnly() {
 		t.Fatal("read_only of the rewritten main file not applied")
+	}
+}
+
+// `bannin client add` tells the running service through the local port
+// (POST /reload -> Reloader.Notify): the new file is applied at once, long
+// before the next poll (an hour here). Without a change the request
+// reloads nothing.
+func TestReloadNotifiedByLocalPort(t *testing.T) {
+	e := newModeEnv(t, tlsCA, "include: [\"clients.d/*.yaml\"]\n"+clientsCA)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go e.reloader.Run(ctx, time.Hour, nil)
+	local := httptest.NewServer(api.LocalHandler(e.ag, e.m, e.reloader.Notify))
+	defer local.Close()
+	post := func(url string) int {
+		t.Helper()
+		resp, err := http.Post(url+"/reload", "", nil) //nolint:noctx,gosec // the test server
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(local.URL); code != http.StatusAccepted {
+		t.Fatalf("POST /reload: %d", code)
+	}
+	if err := os.Mkdir(filepath.Join(e.dir, "clients.d"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	e.write("clients.d/other.yaml", []byte("clients:\n  - {uri: \"spiffe://x/other\", clusters: [other]}\n"))
+	if code := post(local.URL); code != http.StatusAccepted {
+		t.Fatalf("POST /reload: %d", code)
+	}
+	testwait.For(t, "the notified reload", func() bool { return strings.Contains(e.logs.String(), `"clients":2`) })
+	if logs := e.logs.String(); !strings.Contains(logs, `"reason":"command"`) || strings.Count(logs, "config reloaded") != 1 {
+		t.Fatalf("one reload for the command expected:\n%s", logs)
+	}
+	// Without the reloader the port does not take the request (404), as on
+	// an older agent: the command then says the poll applies it.
+	plain := httptest.NewServer(api.LocalHandler(e.ag, e.m, nil))
+	defer plain.Close()
+	if code := post(plain.URL); code != http.StatusNotFound {
+		t.Fatalf("without a reloader: %d", code)
 	}
 }

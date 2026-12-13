@@ -131,7 +131,7 @@ func (c *cli) clientAdd(args []string) int {
 		c.say(c.stdout, "client.add.written", "path", res.Path)
 	}
 	fmt.Fprint(c.stdout, indent(res.Body))
-	c.say(c.stdout, "client.applies", "interval", configPollInterval)
+	c.sayApplies(configLocal(*path))
 	return 0
 }
 
@@ -419,6 +419,7 @@ func (c *cli) clientRemove(args []string) int {
 	c.say(c.stdout, "client.remove.removed", "path", file)
 	if *deleteSlots {
 		if running {
+			_ = notifyService(cfg.Listen.Local)
 			c.say(c.stdout, "client.remove.waiting", "timeout", clientDropTimeout)
 			if !waitServiceReload(c.ctx(context.Background()), cfg.Listen.Local, reloads) {
 				c.say(c.stderr, "client.remove.not_dropped", "timeout", clientDropTimeout)
@@ -443,7 +444,7 @@ func (c *cli) clientRemove(args []string) int {
 		}
 		return 0
 	}
-	c.say(c.stdout, "client.applies", "interval", configPollInterval)
+	c.sayApplies(cfg.Listen.Local)
 	if !*deleteSlots {
 		st, err := (&state.Store{Dir: cfg.State.Dir}).Load()
 		if err != nil {
@@ -463,9 +464,66 @@ func (c *cli) clientRemove(args []string) int {
 }
 
 // clientDropTimeout — how long `client remove -delete-slots` waits for the
-// running service to reload its config without the removed client: two
-// polls of the config files and a margin.
-const clientDropTimeout = 2*configPollInterval + 2*time.Second
+// running service to reload its config without the removed client. The
+// service is told at once (notifyService); an agent older than 1.9.0-rc.4 is
+// not, and it takes up to two of its polls, plus a margin.
+const clientDropTimeout = 2*legacyPollInterval + 2*time.Second
+
+// What notifyService found on the local port.
+const (
+	notifyAccepted = iota // the running service checks its config files now
+	notifyOld             // a service answers but does not take the request (older than 1.9.0-rc.4)
+	notifyNone            // nothing answers: the service is not running (or listens elsewhere)
+)
+
+// notifyService tells the running service, on its local port, that the
+// config files have changed (POST /reload), so that it applies the change
+// at once instead of at its next poll. Any failure is silent: the service
+// polls the files by itself. Replaced in tests.
+var notifyService = realNotify
+
+func realNotify(local string) int {
+	if local == "" {
+		return notifyNone
+	}
+	hc := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+local+"/reload", nil)
+	if err != nil {
+		return notifyNone
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return notifyNone
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusAccepted {
+		return notifyAccepted
+	}
+	return notifyOld
+}
+
+// sayApplies tells the running service about the change and says when it
+// takes effect.
+func (c *cli) sayApplies(local string) {
+	switch notifyService(local) {
+	case notifyAccepted:
+		c.say(c.stdout, "client.applies_now")
+	case notifyOld:
+		c.say(c.stdout, "client.applies", "interval", legacyPollInterval)
+	default:
+		c.say(c.stdout, "client.applies_no_answer", "local", local, "interval", legacyPollInterval)
+	}
+}
+
+// configLocal is the local port of the service by the config (the default
+// when the config cannot be read: the change is written, the notice is
+// best effort).
+func configLocal(path string) string {
+	if cfg, err := config.Load(path); err == nil {
+		return cfg.Listen.Local
+	}
+	return config.Defaults().Listen.Local
+}
 
 // serviceReloads asks the running service, on its local port, how many
 // config reloads it has applied (bannin_config_reloads_total{result="ok"});

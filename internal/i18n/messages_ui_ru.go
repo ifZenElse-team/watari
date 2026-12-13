@@ -511,6 +511,8 @@ func init() {
 		"ui.agent.attempts":            "{n} {n:неудачная попытка|неудачные попытки|неудачных попыток}",
 		"ui.agent.next_try":            "Следующая попытка",
 		"ui.agent.next_try_due":        "сейчас — при ближайшей сверке",
+		"ui.agent.slots_expire":        "Места истекают",
+		"ui.agent.slots_expire_hint":   "если до агента не достучаться: тогда он их удалит, и туннели через этот сервер остановятся",
 		"ui.agent.orphan_pending":      "пока не снято: {why}",
 		"ui.agent.orphan_blocked":      "не удаляется: {why}",
 		"ui.agent.orphan_delete":       "удалится {at}",

@@ -61,8 +61,15 @@ import (
 
 const defaultConfig = "/etc/bannin/config.yaml"
 
-// configPollInterval is how often the service checks whether the config file changed.
-const configPollInterval = 10 * time.Second
+// configPollInterval is how often the service checks whether the config
+// files changed (a stat and a read of a few small files): a hand edit is
+// applied within it. `bannin client add/remove` also tells the running
+// service at once (POST /reload on the local port).
+const configPollInterval = time.Second
+
+// legacyPollInterval is how often an agent older than 1.9.0-rc.4 checks its
+// config files (it does not take POST /reload).
+const legacyPollInterval = 10 * time.Second
 
 // getenv reads the environment (replaced in tests).
 var getenv = os.Getenv
@@ -392,16 +399,17 @@ func (c *cli) serve(args []string) int {
 		e.log.Error("API port", "error", err.Error())
 		return 1
 	}
-	local := &http.Server{Addr: e.cfg.Listen.Local, Handler: api.LocalHandler(e.ag, e.m), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// Live config reload: SIGHUP (systemctl reload bannin) and file polling.
+	// Live config reload: SIGHUP (systemctl reload bannin), file polling and
+	// the local POST /reload of `bannin client add/remove`.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 	rl := &api.Reloader{Path: *path, Srv: srv, Agent: e.ag, Log: e.log, M: e.m,
 		OnApply: func(c *config.Config) { setLogLevel(c.LogLevel) }}
 	rl.Init()
+	local := &http.Server{Addr: e.cfg.Listen.Local, Handler: api.LocalHandler(e.ag, e.m, rl.Notify), ReadHeaderTimeout: 5 * time.Second}
 	// Join tokens: an unknown client may present one to POST /v1/join (see
 	// api/join.go); the registration is applied by the same reload.
 	srv.EnableJoin(api.JoinOptions{ConfigPath: *path, Tokens: &tokens.Store{Dir: e.cfg.State.Dir}, Reload: rl.Reload})
@@ -431,6 +439,7 @@ func (c *cli) serve(args []string) int {
 	defer cancel()
 	_ = hs.Shutdown(sctx)
 	_ = local.Shutdown(sctx)
+	_ = rec.Sync() // the refusals of the last second (errors are logged by the recorder)
 	e.log.Info("bannin stopped")
 	return code
 }
@@ -951,8 +960,41 @@ func (c *cli) keygen(args []string) int {
 	// only thing there, for PIN=$(bannin keygen …)) last: in a terminal the
 	// fingerprint is the last line before the next command.
 	code := c.keygenOwner(*keyFile, *certFile, *forClient)
+	settleStderr(c.stdout, c.stderr)
 	fmt.Fprintln(c.stdout, pin.String())
 	return code
+}
+
+// stderrSettle is how long settleStderr waits; pause waits (replaced in
+// tests).
+var (
+	stderrSettle = 100 * time.Millisecond
+	pause        = time.Sleep
+)
+
+// settleStderr makes what was written to stderr come out before what is
+// written to stdout next, also when the two are separate pipes read by
+// another process: over ssh without a terminal sshd reads them separately
+// and forwards whichever it finds first, so `ssh host bannin keygen … 2>&1`
+// could print the fingerprint before the explanation. The writes are
+// unbuffered; when stderr is a pipe or a socket of its own (not the file
+// stdout is, not a terminal), a short pause lets the reader take it first.
+// Nothing waits when they are one file (2>&1 on the server) or stderr is a
+// terminal.
+func settleStderr(stdout, stderr io.Writer) {
+	so, ok1 := stdout.(*os.File)
+	se, ok2 := stderr.(*os.File)
+	if !ok1 || !ok2 {
+		return
+	}
+	es, err := se.Stat()
+	if err != nil || es.Mode()&os.ModeCharDevice != 0 || es.Mode().IsRegular() {
+		return
+	}
+	if os2, err := so.Stat(); err == nil && os.SameFile(os2, es) {
+		return
+	}
+	pause(stderrSettle)
 }
 
 // keygenOwner gives the agent pair made by root on an installed server to

@@ -71,7 +71,7 @@ func TestClientAdd(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("add: %d %s", code, errs)
 	}
-	if !strings.Contains(out, east) || !strings.Contains(out, "systemctl reload bannin") || !strings.Contains(out, "max_slots: 12") {
+	if !strings.Contains(out, east) || !strings.Contains(out, "applies the change by itself") || !strings.Contains(out, "max_slots: 12") {
 		t.Fatalf("output:\n%s", out)
 	}
 	if st, err := os.Stat(east); err != nil || st.Mode().Perm() != 0o640 {

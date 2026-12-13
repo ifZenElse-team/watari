@@ -833,7 +833,7 @@ func renewEvery(acc *Accounts, info *client.ServerInfo) time.Duration {
 
 // retryLogEvery — failed attempts of an outage are logged at most this often
 // once the backoff has stopped growing. With the defaults the attempts are
-// retry_max (5m) apart there, so every one of them is logged; the limit only
+// retry_max (1m) apart there, so every one of them is logged; the limit only
 // matters when retry_max is set close to interval.
 const retryLogEvery = time.Minute
 

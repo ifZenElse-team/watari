@@ -266,7 +266,9 @@ run on the VPN server as root.
    ```
    Standard output carries the fingerprint and nothing else, so
    `PIN=$(bannin keygen …)` captures it; the explanation goes to standard
-   error and comes first, so on a terminal the fingerprint is the last line.
+   error and comes first, so the fingerprint is the last line — on a
+   terminal, and also over ssh with `2>&1` (where the two streams are
+   separate pipes, the command lets the explanation through first).
    Run as root on a server where `install.sh` created the `bannin` account,
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client
@@ -367,7 +369,10 @@ run on the VPN server as root.
    (the same addresses are in the log: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
    An address you do not recognize is a scanner of the public port: do not
    admit it. `bannin client add` without `-source` prints these addresses
-   and the command with `-source`; it never admits one by itself.
+   and the command with `-source`; it never admits one by itself. A
+   cluster that is already registered and now connects from a new address
+   (its nodes or NAT changed): the same command with `-update` and all its
+   addresses (`-source` may be repeated); its object shows the exact command.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```
@@ -375,8 +380,8 @@ run on the VPN server as root.
    connections from that address, for this key only. The common
    `allowed_sources` can stay empty. Without `-source` the client uses the
    common list, and the command refuses while that list is empty. The
-   running service picks up the new file within 10 s (`systemctl reload
-   bannin` applies it at once); no restart is needed. Instead of carrying the
+   command tells the running service, which applies the new file at once
+   (an older service picks it up within 10 s); no restart is needed. Instead of carrying the
    fingerprint here, you can issue a one-time join token with which the
    cluster registers itself: `bannin token create -cluster watari-watari-3fa9c1 -max-slots 4
    -source 198.51.100.7/32`
@@ -567,7 +572,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `state.dir` | `/var/lib/bannin` | state (the truth about own entries), backups of server files, join tokens (`tokens.json`: hashes only) |
 | `state.backups` | `20` | copies kept per file; 0…1000 (0 — none) |
 | `listen.api` | `:7443` | HTTPS API, mTLS only |
-| `listen.local` | `127.0.0.1:9201` | `/healthz` and `/metrics`; loopback only (no authentication on this port) |
+| `listen.local` | `127.0.0.1:9201` | `/healthz`, `/metrics` and `POST /reload` (check the config files now; what `bannin client add/remove` call); loopback only (no authentication on this port) |
 | `tls.mode` | — (required) | `pinned` (no CA), `ca` or `mixed` (both — during a migration) |
 | `tls.cert_file`, `tls.key_file` | — (required) | the agent certificate and key; re-read on change |
 | `tls.client_ca_file` | — | required in `ca` and `mixed`; must not be set in `pinned` |
@@ -642,7 +647,7 @@ written /etc/bannin/clients.d/east.yaml:
       max_slots: 12
       allowed_sources:
         - 198.51.100.7/32
-the service applies the change by itself within 10s (at once: systemctl reload bannin)
+the running service was told and applies the change now (its log: "config reloaded and applied")
 ```
 
 The command writes one file, `clients.d/<name>.yaml` next to the main config
@@ -884,7 +889,12 @@ server drop in between.
 ### Changing the config without a restart
 
 `systemctl reload bannin` (SIGHUP) or simply write the file — the service
-checks the main file and the included ones every 10 s: a changed file, a new
+checks the main file and the included ones every second (since 1.9.0-rc.4;
+10 s before), and `bannin client add` / `remove` tell it at once on the
+local port (`POST /reload` on `listen.local`: it only makes the service
+check its files; an older service answers 404 and the command says that its
+poll applies the change; nothing answering — the service is not running —
+is said too, and the command succeeds anyway): a changed file, a new
 file that an `include` pattern matches (what `bannin client add` writes) and
 a removed one are all noticed (by the set of matching paths, their sizes and
 modification times). The new config is validated completely (as at startup)
@@ -1273,7 +1283,8 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
 bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
-                last 32, with times and counts, <state dir>/rejected.json; those of the last 24 h
+                last 32, with times and counts, <state dir>/rejected.json, written within a second
+                of each refusal; those of the last 24 h
                 survive a restart or an update): where a cluster that is not registered yet
                 connects from; nothing in it is ever admitted by itself
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
@@ -1310,7 +1321,7 @@ file).
    `bannin keygen -client -cert ctl-new.crt -key ctl-new.key`) — get the new
    fingerprint.
 2. On **every** agent add it as a second value in
-   `clients[].public_key_sha256` (`systemctl reload bannin` or wait 10 s; the
+   `clients[].public_key_sha256` (applied within a second by itself; the
    log says `config reloaded and applied`).
 3. Switch the controller to the new pair (replace the secret; client files
    are re-read by themselves, at most every 2 s, on new connections).
@@ -1413,7 +1424,7 @@ the firewall.
   again ([Removing the agent](#removing-the-agent)) and install the release
   anew.
 - **Change the config:** edit `/etc/bannin/config.yaml` (or a file in
-  `/etc/bannin/clients.d`), `systemctl reload bannin` (or wait 10 s); the log says `config reloaded and applied` or
+  `/etc/bannin/clients.d`); the service applies it within a second by itself (or `systemctl reload bannin`); the log says `config reloaded and applied` or
   `new config not applied; keeping the previous one` with the reason.
 - **Backups of server files:** `/var/lib/bannin/backups/{conf,clientsTable}.<time>.bak`.
   Restoring a file manually: `docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/awg0.conf' < file`

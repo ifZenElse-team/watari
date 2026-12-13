@@ -434,7 +434,7 @@ the log).
 |---|---|
 | the controller is down (both replicas) | working tunnels keep working (the instances have everything); a container restart too (state directory); **new** pods wait (`waiting`; after `managed.alert_after` — ⚠️ in Telegram from the instance through its other healthy tunnels). After `peers.lease_ttl` (24 h) without renewal the agent deletes the slots — the instances lose their tunnels to this server (the price of a lease; slots also go away this way if the cluster disappears completely) |
 | one controller replica | the other one takes over the leader role from the next reconciliation (the leader's `/healthz` does not answer) |
-| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 4m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
+| the agent is unreachable (service, network, 5xx) | tunnels keep working (data goes through the AmneziaWG server, not the agent); `upstreams[].agent.reachable: false`, `issues[]` `agent_unreachable`, retries with a backoff of `accounts.interval` … `retry_max` (if the agent address or the TLS files changed — for example, a Secret with a certificate appeared — an attempt is made at once); new pods wait for registration. The retries are visible all the time: `upstreams[].agent.unreachable_since`, `attempts`, `next_try_at`, the text of the issue ("next attempt in 1m"), the web UI and the log — see [Retries after an agent failure](#retries-after-an-agent-failure). Once the connection is back, the backoffs of this upstream's slots are reset |
 | the agent answers but does not let the controller in (the cluster is not registered there, or with another address) | the same retries; instead of `agent_unreachable` the issue says which of the two it is (`not_registered_at_agent`: the key is not registered; `agent_source_not_admitted`: the address is not admitted), `upstreams[].agent.refused`, and gives the `bannin client add` command with the controller's fingerprint and cluster. While no tunnel is healthy it heads the report: the verdict's reason, the object's `Ready` reason and one Warning event |
 | the agent knows the controller but refuses a slot (`slot_limit`, `forbidden_cluster`, `read_only`, `address_pool_exhausted`, `public_key_in_use`…) | every error code the agent may answer to a slot request has a cause of its own (`agent_slot_limit`, `agent_server_full`, `agent_cluster_not_allowed`, `agent_read_only`… — table of codes below): one issue per server and cause naming the instances, with the command for the server where one exists (`bannin client add -update …` for the first two); degraded while other tunnels work, critical and at the head of the report while none is healthy. The object's `Ready` reason (`AgentSlotLimit`…), one Warning event per reason, `status.peers.refused`, `upstreams[].agent.slot_refusals`, `tunnels[].account.refused`, the web UI and the planned change (an instance of a scale-up refused by the agent is not "starting" and the start grace does not cover it). Retries with a backoff; when the agent's list shows that the registration or the limits changed (`-update`, `peers.max_slots`, `read_only`, a freed slot) the refused slots are asked for again at once |
 | the instance rejected the parameters, or a registration failed without an answer of the agent | `tunnels[].account.last_error`, `issues[]` `account_error`, retries with a backoff. The backoff is bound to the situation — the slot, the instance's public key and pod address, the instance version, the server fingerprint, the operation (registration or passing parameters): if any of them changed (pod recreated, instance updated, server parameters changed), an attempt is made in the same reconciliation and the backoff starts over |
@@ -444,13 +444,24 @@ the log).
 
 #### Retries after an agent failure
 
+While an agent cannot be reached, the leases of the slots there are not
+renewed (since 1.9.0-rc.4 the controller says when they run out). With the
+default lease of a day: the `agent_unreachable` issue is a note with "the
+slots of this cluster there expire in 18h (at … UTC) unless the agent is
+reached"; under a quarter of the lease or 6 h, whichever is smaller, it is
+degraded (the object's `Ready` reason `AgentUnreachable`, a Warning event);
+at the expiry it says that the slots expired — the agent deletes them at its
+next lease check and the tunnels through that server stop; once the agent is
+reached, the controller registers them again. `/status`:
+`upstreams[].agent.slots_expire_at`; the object: `status.servers[].slotsExpireAt`.
+
 An agent that does not answer is retried with a backoff: the first retry is
 `accounts.interval` (30 s) after the failure, every next wait is twice as
-long — 30 s, 1 min, 2 min, 4 min — up to `accounts.retry_max` (5 min), and
-stays there until the agent answers. The attempt is made by the first
+long up to `accounts.retry_max` (1 min since 1.9.0-rc.4; it was 5 min) —
+30 s, 1 min, 1 min, … — and stays there until the agent answers. The attempt is made by the first
 reconciliation at or after `next_try_at`, and reconciliations run every
 `accounts.interval`, so **the longest wait between two attempts is
-`retry_max` plus one `interval`** — 5.5 min with the defaults. After a fix on
+`retry_max` plus one `interval`** — 1.5 min with the defaults. After a fix on
 the server (a firewall rule, a restarted service) the controller reconnects
 by itself within that time; nothing has to be restarted.
 
@@ -489,14 +500,14 @@ Where the retries are visible while the agent is unreachable:
   attempt), `attempts` (failed attempts since then), `next_try_at` (the
   earliest time of the next one), next to `last_error`; the three fields are
   absent while the agent answers;
-- `issues[]` `agent_unreachable`: the text ends with "next attempt in 4m",
+- `issues[]` `agent_unreachable`: the text ends with "next attempt in 1m",
   "next attempt in less than a minute" or "retrying now". The countdown is in
   whole minutes rounded up, so the text changes at most once a minute; the
   issue is a note, so it is never the verdict, the `reason`, an alert text or
   a condition of the Egress object, and nothing is re-sent or rewritten
   because of it;
 - the web UI, "Servers": "Unreachable since", the number of failed attempts
-  and "Next attempt" as a live relative time;
+  and "Next attempt" as a live relative time, and "Slots expire";
 - the log: one `WARN` `bannin agent unreachable` at the first failure (and
   again if the error changes), then an `INFO` `bannin agent still
   unreachable` for every further failed attempt with `attempt`, `since`,
@@ -1743,6 +1754,7 @@ Checked top to bottom; the verdict follows the most important entry of
 | the controller started no more than `poll.stale_after` ago and no instance has answered it yet | `unknown` | `no_answer_yet` |
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
+| no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0-rc.4) | `unknown` | `tunnels_starting` |
 | no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
 | fewer than `expected_instances` are visible | `degraded` | `instances_missing` |
 | an instance without fresh data (longer than `stale_after`) | `degraded` | `instance_unreachable` |
@@ -2087,7 +2099,8 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
-| `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels |
+| `tunnels_starting` | unknown | (since 1.9.0-rc.4) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`. An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
+| `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels (and they are not starting, see `tunnels_starting`): tunnels that were healthy and are lost, or a start that did not complete within 3 min |
 | `instances_missing` | degraded | fewer than `expected_instances` are visible |
 | `instance_unreachable` | degraded | the instance's data is older than `stale_after` |
 | `instance_never_answered` | degraded | an address never answered |
@@ -2113,7 +2126,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
-| `agent_unreachable` | note; critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes |
+| `agent_unreachable` | note; degraded when the slots there expire in less than a quarter of the lease or 6 h, whichever is smaller (or have expired); critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes, and (since 1.9.0-rc.4) when the slots this cluster holds there expire unless the agent is reached — "expire in 18h (at 2026-12-14 09:53 UTC)", in whole hours, under an hour in whole minutes — and that the agent then deletes them and the tunnels through this server stop; once expired, that they did. The leases are not renewed while the agent cannot be reached; the expiry is the agent's own (`expires_at` of its last list or renewal), or the last confirmation plus the agent's lease when it did not tell (`upstreams[].agent.slots_expire_at`). The per-slot `account_lease_expiring` is not added for such an agent |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
 | `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
@@ -2332,6 +2345,7 @@ registration).
 | `slots`, `foreign_slots` | number | the cluster's own slots; slots of other clusters in the answer (there should be none) |
 | `orphan_slots` | [object] | unused slots: `slot`, `reason`, `since`, `delete_at` (null — blocked), `blocked`, `last_handshake_at`, `planned` (the slot of a normally stopped instance — removed at once) |
 | `lease_expires_at` | time / null | the nearest lease expiry among slots in use |
+| `slots_expire_at` | time, absent | (since 1.9.0-rc.4) only while the agent cannot be reached (or refuses this controller) and a slot of the cluster is known there: when the slots there expire unless the agent is reached (the agent's `expires_at`, else the last confirmation plus its lease) |
 | `last_renew_at`, `renew_error` | time / null, string | the last successful renewal; the error of the last one |
 | `last_ok_at`, `last_error`, `last_error_at` | time / null, string, time / null | the last successful poll; the error of the last one |
 | `unreachable_since`, `attempts`, `next_try_at` | time, number, time; absent while the agent answers | the current outage: the first failed attempt, the number of failed attempts since then, the earliest time of the next attempt — it is made by the first reconciliation at or after it ([Retries after an agent failure](#retries-after-an-agent-failure)) |
@@ -2673,7 +2687,7 @@ accounts:                      # managed connections; no block = observation onl
   active_handshake: 3m         # a slot with a recent handshake is not deleted
   pending_grace: 2m            # waiting for registration longer than this = account_pending (not less than interval)
   request_timeout: 15s         # one request to an agent or an instance
-  retry_max: 5m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
+  retry_max: 1m                # backoff limit for retries after errors of an agent or an instance: interval, ×2, … retry_max
                                # (not less than interval; see "Retries after an agent failure")
   label: ""                    # slot label on the agent
   decommission: false          # release every slot of the cluster, register nothing (the operator, on deletion); done
@@ -2744,8 +2758,11 @@ no instance answers, including all of them in CrashLoop) lasts longer than
 ✅ recovery. While the outage lasts, 🚨 "still unavailable" every
 `alert.repeat` (30 min; `0s` means no repeats). The decision is made only on
 completed poll cycles: `unknown` (the controller has just started, the loop
-is stuck) is not an outage. A short `critical` (less than `hold`) is not
-reported.
+is stuck, the cluster awaits its registration at an agent, the tunnels are
+starting) is not an outage, and a cycle with `unknown` restarts the count of
+`hold` (since 1.9.0-rc.4): the time spent waiting never counts towards it,
+so the first `critical` after a long wait is not an outage at once. A short
+`critical` (less than `hold`) is not reported.
 
 Texts (as with instances: icon, prefix, what happened, what is seen, UTC
 time). The language is `alert.language`, or the controller `language` when
@@ -2814,7 +2831,7 @@ check this).
 
 **`/status` → `alert`:** `enabled`; `active`, `active_since`: the outage as
 the alerter sees it; `critical_since`: continuous critical (even before
-`hold`); `sender`, `sender_note`: whether this replica sends and why;
+`hold`; an `unknown` verdict ends it); `sender`, `sender_note`: whether this replica sends and why;
 `pending` (`alarm` | `repeat` | `recovery` | `""`), `next_attempt_at`;
 `last_sent_at`, `last_sent_kind`, `last_path` (`kind`, `address`, without
 the token); `last_error`, `last_error_at`. Metrics:

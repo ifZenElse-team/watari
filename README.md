@@ -77,6 +77,7 @@ The whole path from nothing to a working proxy. What it assumes:
    kind: Egress
    metadata:
      name: watari
+     namespace: watari
    spec:
      copies:
        count: 1                  # one instance per node; raise on a multi-node cluster
@@ -93,6 +94,7 @@ The whole path from nothing to a working proxy. What it assumes:
    kind: Egress
    metadata:
      name: watari
+     namespace: watari
    spec:
      copies:
        count: 1                  # one instance per node; raise on a multi-node cluster
@@ -159,7 +161,9 @@ The whole path from nothing to a working proxy. What it assumes:
 
 5. **Wait for the verdict.** Usually well under a minute after step 4: while
    the agent refuses, the controller asks it every 10 s, so the instance gets
-   its slot within seconds of the registration and brings the tunnel up:
+   its slot within seconds of the registration and brings the tunnel up
+   (meanwhile the reason is `TunnelsStarting`, `VERDICT unknown` — not a
+   failure, no alert, for at most 3 minutes):
 
    ```sh
    kubectl get egress -A
@@ -234,7 +238,7 @@ own VPN server (the lines of `bannin egress` from that server, as in step 3):
 ```sh
 kubectl create namespace egress
 for x in nl de; do
-  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\nspec:\n  servers:\n' "$x" > "$x.yaml"
+  printf 'apiVersion: watari.ifzenelse.space/v1alpha1\nkind: Egress\nmetadata:\n  name: %s\n  namespace: egress\nspec:\n  servers:\n' "$x" > "$x.yaml"
   ssh "root@vpn-$x.example.com" bannin egress >> "$x.yaml"
 done
 kubectl -n egress apply -f nl.yaml -f de.yaml

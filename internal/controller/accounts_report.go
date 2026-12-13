@@ -130,6 +130,13 @@ type UpstreamAgent struct {
 	Refused   string     `json:"refused,omitempty"`
 	Attempts  int        `json:"attempts,omitempty"`
 	NextTryAt *time.Time `json:"next_try_at,omitempty"`
+	// SlotsExpireAt — while the agent cannot be reached (or refuses this
+	// controller): when the slots this cluster holds there expire unless
+	// it is reached — the earliest lease expiry by the agent's last word
+	// (list or renewal), or the last confirmation plus the agent's lease
+	// when it did not tell; absent otherwise, and when no slot is known
+	// (since 1.9.0-rc.4).
+	SlotsExpireAt *time.Time `json:"slots_expire_at,omitempty"`
 
 	// Agent verification: what it is verified with according
 	// to the configuration (ca | pin | ca+pin | none), the pinned
@@ -386,6 +393,10 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			info.ServersReachable++
 		}
 		var minExp time.Time
+		// The slots in use as leases that run out unless renewed: the
+		// earliest expiry and the lease it belongs to (slotExpiry).
+		var holdExp time.Time
+		var holdLease time.Duration
 		for _, p := range st.places {
 			ag.Slots++
 			if o, isOrphan := st.orphans[p.Slot.Instance]; isOrphan {
@@ -423,6 +434,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			if minExp.IsZero() || p.ExpiresAt.Before(minExp) {
 				minExp = p.ExpiresAt
 			}
+			if exp, lease := slotExpiry(p, st); !exp.IsZero() && (holdExp.IsZero() || exp.Before(holdExp)) {
+				holdExp, holdLease = exp, lease
+			}
+			if !st.reachable && st.checked {
+				continue // said once for the agent, with the expiry (agent_unreachable)
+			}
 			if lease := p.ExpiresAt.Sub(p.ConfirmedAt); lease > 0 && p.ExpiresAt.Sub(now) < lease/4 {
 				renewText := errSummary(l, st.renewErr)
 				if renewText == "" {
@@ -447,6 +464,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 		}
 		if st.checked && !st.reachable {
 			ag.UnreachableSince, ag.Attempts, ag.NextTryAt = ptrTime(st.downSince), st.attempts, ptrTime(st.nextTry)
+			ag.SlotsExpireAt = ptrTime(holdExp)
 		}
 		if lm := st.limits; lm != nil && st.reachable {
 			ag.Limits = &AgentLimits{Client: lm.Client, Clusters: nonNil(lm.Clusters), MaxSlots: lm.MaxSlots, Slots: lm.Slots,
@@ -478,11 +496,20 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 				"error", errSummary(l, st.lastErr), "retry", retry)
 			outage := i18n.T(l, "accounts.issue.agent_unreachable_waiting", "upstream", u.Name, "agent", srv.Agent,
 				"error", errSummary(l, st.lastErr), "retry", retry)
+			// The slots held there are not renewed meanwhile: when they
+			// expire, and the severity as that comes near.
+			sev := SeverityNote
+			if !holdExp.IsZero() {
+				exp, s := slotsExpiryText(l, holdExp, holdLease, now)
+				text += " " + exp
+				outage += " " + exp
+				sev = s
+			}
 			if st.join.waiting {
 				text += " " + i18n.T(l, "accounts.join.waiting")
 				outage += " " + i18n.T(l, "accounts.join.waiting")
 			}
-			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: SeverityNote, kind: IssueAgentUnreachable, text: text,
+			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: sev, kind: IssueAgentUnreachable, text: text,
 				outageSev: SeverityCritical, outageText: outage})
 		case !st.checked && !acc.Decommission:
 			// Not asked yet (the controller has just started): which of the
@@ -757,6 +784,66 @@ func pendingSince(waiting *time.Time, st serverState, synced bool, ss slotState)
 		since = ss.refusedAt
 	}
 	return since
+}
+
+// defaultLeaseTTL is the agent's default slot lease (peers.lease_ttl), for
+// an agent whose lease is not known.
+const defaultLeaseTTL = 24 * time.Hour
+
+// slotsExpireWarn is the most time left before the slots at an unreachable
+// agent expire at which that is a problem (degraded, a Warning event) rather
+// than a note: a quarter of the lease, at most 6 h (6 h with the default
+// lease of a day).
+const slotsExpireWarn = 6 * time.Hour
+
+// slotExpiry is when a slot at an agent expires unless renewed, and its
+// lease: the agent's expires_at (from its list or the last renewal) with
+// the lease it implies; an agent that did not tell an expiry — the last
+// confirmation (else the last renewal or answer) plus the agent's lease
+// (else the default lease). Zero when nothing is known.
+func slotExpiry(p client.Peer, st serverState) (time.Time, time.Duration) {
+	lease := defaultLeaseTTL
+	if st.info != nil && st.info.LeaseTTLSeconds > 0 {
+		lease = time.Duration(st.info.LeaseTTLSeconds) * time.Second
+	}
+	if !p.ExpiresAt.IsZero() {
+		if !p.ConfirmedAt.IsZero() && p.ExpiresAt.After(p.ConfirmedAt) {
+			lease = p.ExpiresAt.Sub(p.ConfirmedAt)
+		}
+		return p.ExpiresAt, lease
+	}
+	base := p.ConfirmedAt
+	for _, t := range []time.Time{st.lastRenew, st.lastOK} {
+		if base.IsZero() {
+			base = t
+		}
+	}
+	if base.IsZero() {
+		return time.Time{}, lease
+	}
+	return base.Add(lease), lease
+}
+
+// slotsExpiryText says when the slots at an agent that cannot be reached
+// expire and what happens then, and the severity of that: a note while more
+// than min(lease/4, slotsExpireWarn) is left, degraded after. The time left
+// is coarse (whole hours above an hour, whole minutes below, rounded up), so
+// the text changes at most once an hour, then once a minute.
+func slotsExpiryText(l i18n.Lang, exp time.Time, lease time.Duration, now time.Time) (string, string) {
+	at := exp.UTC().Format("2006-01-02 15:04 UTC")
+	left := exp.Sub(now)
+	if left <= 0 {
+		return i18n.T(l, "accounts.issue.slots_expired", "at", at), SeverityDegraded
+	}
+	unit := time.Minute
+	if left > time.Hour {
+		unit = time.Hour
+	}
+	text := i18n.T(l, "accounts.issue.slots_expire", "left", i18n.Compact((left + unit - 1).Truncate(unit)), "at", at)
+	if left <= min(lease/4, slotsExpireWarn) {
+		return text, SeverityDegraded
+	}
+	return text, SeverityNote
 }
 
 // retryMsg — when the next attempt to reach an agent is, in words. The text

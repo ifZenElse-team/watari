@@ -295,7 +295,7 @@ func (a *Accounts) applyDefaults() {
 	def(&a.ActiveHandshake, 3*time.Minute)
 	def(&a.PendingGrace, 2*time.Minute)
 	def(&a.RequestTimeout, 15*time.Second)
-	def(&a.RetryMax, 5*time.Minute)
+	def(&a.RetryMax, time.Minute)
 }
 
 var clusterRe = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)

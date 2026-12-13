@@ -42,6 +42,7 @@ func init() {
 		"report.issue.no_instances":            "no instance found",
 		"report.issue.no_instances_error":      "no instance found ({error})",
 		"report.issue.no_instances_reachable":  "no instance is answering",
+		"report.issue.tunnels_starting":        "the tunnels are coming up: none has been healthy yet since the start or since the agent admitted this cluster ({age} ago), the slots are being issued; if none is healthy within {limit}, the verdict becomes critical",
 		"report.issue.no_healthy_tunnels":      "no healthy tunnel on any instance",
 		"report.issue.instances_missing":       "instances missing: {visible} of {expected} visible",
 
@@ -183,6 +184,7 @@ func init() {
 		"text.agents.line":           "{upstream}: {url} — peers {version}, {trust}, slots {slots}",
 		"text.agents.orphans":        "({n} extra)",
 		"text.agents.lease":          "lease until {time}",
+		"text.agents.slots_expire":   "the slots there expire at {time} unless it is reached",
 		"text.agents.renewed":        "renewed {age} ago",
 		"text.agents.renew_failed":   "renewal failed: {error}",
 		"text.trust.pin":             "verified by the pinned key {fingerprint}",

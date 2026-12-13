@@ -241,6 +241,9 @@ func writeAgents(b *strings.Builder, r Report, l i18n.Lang) {
 			if ag.NextTryAt != nil {
 				line += "; " + retryMsg(*ag.NextTryAt, r.GeneratedAt).In(l)
 			}
+			if ag.SlotsExpireAt != nil {
+				line += "; " + i18n.T(l, "text.agents.slots_expire", "time", fmtUTC(*ag.SlotsExpireAt))
+			}
 			b.WriteString(line + "\n")
 			continue
 		}

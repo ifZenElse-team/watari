@@ -46,6 +46,11 @@ const (
 	IssueNoPollYet   = "no_poll_yet"   // no poll cycle has completed yet
 	IssuePollStalled = "poll_stalled"  // the poll cycle has not completed for longer than poll.unknown_after
 	IssueNoAnswerYet = "no_answer_yet" // the controller has just started and no instance has answered it yet (at most poll.stale_after)
+	// IssueTunnelsStarting: no tunnel is healthy, but none has ever been
+	// healthy since the start or since the agent admitted the cluster: the
+	// slots are being issued and the tunnels are coming up (at most
+	// tunnelsStartWindow); not an outage yet.
+	IssueTunnelsStarting = "tunnels_starting"
 	// critical
 	IssueNoInstances          = "no_instances"           // discovery has no address at all
 	IssueNoInstancesReachable = "no_instances_reachable" // no instance has fresh data
@@ -650,7 +655,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	}
 	disc := c.disc
 	disc.addrs = slices.Clone(disc.addrs)
-	cycles, lastCycle, ch, answered := c.cycles, c.lastCycle, c.changed, c.answered
+	cycles, lastCycle, ch, answered, healthySeen := c.cycles, c.lastCycle, c.changed, c.answered, c.healthySeen
 	c.mu.Unlock()
 	c.reloadMu.Lock()
 	cfgErr, cfgUnknown := c.reloadErr, c.cfgUnknown
@@ -660,7 +665,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	li := leaderInputOf(rv, cfg, now)
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
-		started: c.started, answered: answered, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
+		started: c.started, answered: answered, healthySeen: healthySeen, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
 		lang: l, regSlots: regSlots, intro: c.intro.view(), conn: c.conns.view(now),
 	})
 	rep.Controller.Version = c.opt.Version
@@ -678,13 +683,16 @@ type buildInput struct {
 	cycles    uint64
 	lastCycle time.Time
 	started   time.Time
-	answered  bool     // some instance has answered since the controller started
-	cfgErr    error    // why the last configuration reload was not applied (nil — it was)
-	unknown   []string // keys of the active configuration this version does not know
-	acc       accountsView
-	scale     scalingView
-	lead      leaderInput // the leader's information (on a follower — substituted)
-	lang      i18n.Lang   // language of the human-readable texts
+	answered  bool // some instance has answered since the controller started
+	// healthySeen: some instance has reported a healthy tunnel since the
+	// controller started (tunnelsStarting).
+	healthySeen bool
+	cfgErr      error    // why the last configuration reload was not applied (nil — it was)
+	unknown     []string // keys of the active configuration this version does not know
+	acc         accountsView
+	scale       scalingView
+	lead        leaderInput // the leader's information (on a follower — substituted)
+	lang        i18n.Lang   // language of the human-readable texts
 	// regSlots — the slot limit this egress suggests at an agent
 	// (Controller.registerSlots); 0 — compute it from cfg and the plan.
 	regSlots int
@@ -1374,6 +1382,14 @@ func build(in buildInput) Report {
 		case s.InstancesReachable == 0:
 			critKind, critText = IssueNoInstancesReachable, i18n.M("report.issue.no_instances_reachable")
 		case s.InstancesReady == 0 || s.TunnelsHealthy == 0:
+			if since, ok := tunnelsStarting(in, rep.Issues); ok {
+				// The first start (or the registration at an agent just
+				// happened): the slots are being issued and the tunnels are
+				// coming up. Not an outage until the window is over.
+				rep.addM(SeverityUnknown, IssueTunnelsStarting, i18n.M("report.issue.tunnels_starting",
+					"age", i18n.Age(in.now.Sub(since)), "limit", i18n.Age(tunnelsStartWindow)), nil, nil)
+				break
+			}
 			critKind, critText = IssueNoHealthyTunnels, i18n.M("report.issue.no_healthy_tunnels")
 		}
 		if critKind != "" {
@@ -1422,6 +1438,57 @@ func build(in buildInput) Report {
 		}
 	}
 	return rep
+}
+
+// tunnelsStartWindow is how long an egress whose tunnels have never been
+// healthy is "starting" rather than critical: counted from the controller's
+// start or from the moment an agent admitted the cluster (whichever is
+// later). The slots are issued within seconds of the admission and the
+// tunnels are up within a minute or two of the first start (50–100 s were
+// measured), so a start that takes longer is a failure.
+const tunnelsStartWindow = 3 * time.Minute
+
+// tunnelsStarting reports whether "no healthy tunnel" is the start, not an
+// outage, and since when the start window counts: no instance has ever
+// reported a healthy tunnel (neither to this controller since it started —
+// healthySeen — nor by its own answer: ready, a healthy upstream or a
+// successful probe since the instance started), no other critical problem
+// is known (issues so far: an agent that refuses or cannot be reached is
+// the cause, said as before), and the window has not passed since the
+// later of the controller's start and the last admission by an agent.
+func tunnelsStarting(in buildInput, issues []Issue) (time.Time, bool) {
+	if in.healthySeen || in.started.IsZero() {
+		return time.Time{}, false
+	}
+	for _, is := range issues {
+		if is.Severity == SeverityCritical {
+			return time.Time{}, false
+		}
+	}
+	for _, r := range in.rows {
+		st := r.t.status
+		if st == nil {
+			continue
+		}
+		if st.Ready {
+			return time.Time{}, false
+		}
+		for _, u := range st.Upstreams {
+			if u.Healthy || u.LastProbeOKAt != nil {
+				return time.Time{}, false
+			}
+		}
+	}
+	since := in.started
+	for _, st := range in.acc.servers {
+		if st.acceptedSince.After(since) {
+			since = st.acceptedSince
+		}
+	}
+	if in.now.Sub(since) >= tunnelsStartWindow {
+		return time.Time{}, false
+	}
+	return since, true
 }
 
 // verdictOf returns the verdict by the most important entry and the reason:

@@ -2,6 +2,89 @@
 
 ## Unreleased
 
+## v1.9.0-rc.4 — 2026-12-13
+
+Findings of the second round on 1.9.0-rc.3 (a real VPN server).
+**Upgrading** from 1.8.0 is as for rc.1 (see its section); from an rc it is
+the same `helm upgrade` and promotion (the CRD gains
+`status.servers[].slotsExpireAt`). The agents are updated whenever it suits
+(`sh install.sh -p -S -v 1.9.0-rc.4`); with an older agent everything works,
+but `bannin client add` there is applied by the agent's own 10 s poll and
+`bannin rejected` lags as before. `/status` and the CRD status only gain
+fields; the issue kind `tunnels_starting` (reason `TunnelsStarting`) is new.
+
+### Changed
+
+- **A silent agent is retried at least once a minute** (`accounts.retry_max`
+  defaults to `1m`, was `5m`; round 2 measured 4 m 16 s between fixing a
+  firewall and the reconnection). An agent that does not answer at all is
+  retried 30 s, then every minute; the reconnection comes within 1.5 min of
+  the fix. The 10 s retry of an agent that refuses is unchanged; the same
+  limit applies to the per-slot retries. An explicit `retry_max` in a
+  hand-written controller config is kept.
+
+### Added
+
+- **The controller says when the slots at an unreachable agent expire**
+  (round 2): while an agent cannot be reached the leases are not renewed,
+  and when they run out (a day by default) the agent deletes the slots and
+  the tunnels die with no warning before. `agent_unreachable` now adds
+  "the slots of this cluster there expire in 18h (at … UTC) unless the agent
+  is reached: then the agent deletes them and the tunnels through this
+  server stop" (the agent's own expiry; for an agent that does not tell
+  one, the last confirmation plus its lease). It is a note while more than
+  a quarter of the lease or 6 h (whichever is smaller) is left, then
+  degraded (`Ready` reason `AgentUnreachable`, a Warning event), and says
+  so when they have expired. New fields: `/status`
+  `upstreams[].agent.slots_expire_at`, the CRD `status.servers[].slotsExpireAt`
+  (the chart's CRD is updated by `helm upgrade`), the web UI ("Slots
+  expire") and the text view. The per-slot `account_lease_expiring` is not
+  repeated for such an agent.
+
+### Fixed
+
+- **A false `critical` and outage between the registration and the
+  tunnels** (round 2 of rc.3): the moment the agent admitted a cluster that
+  had waited for its registration, and before the instances got their slots
+  and brought the tunnels up (seconds), the object showed `critical`
+  `NoHealthyTunnels`, and after a wait longer than `alert.hold` the
+  controller logged `outage` at once (a configured alert fired at the moment
+  of a successful registration). Two causes: an `unknown` verdict (the wait)
+  did not end the alerter's critical stretch, so a critical cycle before the
+  wait counted it towards `alert.hold`; and "no healthy tunnel" did not tell
+  a first start from a loss. Now an `unknown` cycle restarts the count of
+  `alert.hold`, and while no tunnel has ever been healthy (none reported to
+  the controller since it started, none by an instance's own word since it
+  started) for less than 3 min from the later of the controller's start and
+  the agent's admission, the verdict is `unknown` with the new issue kind
+  `tunnels_starting` (the object: `Ready` False, reason `TunnelsStarting`,
+  `Degraded` False, a Normal event) — no alert. Tunnels that were healthy
+  and are lost, a start that does not complete within 3 min, and an agent
+  that refuses or cannot be reached stay critical as before.
+- **The agent applies `bannin client add` / `remove` at once** (round 2:
+  9.5 / 7.6 / 4.7 s measured, half of the registration delay): the command
+  now tells the running service on its local port (`POST /reload` on
+  `listen.local`, which only makes it check its config files), and the
+  service checks the files every second instead of every 10 s (a hand edit).
+  The command says what is true: told and applying now; an older service
+  (404) applies it by its own poll within 10 s; nothing answering is said as
+  such and the command still succeeds. The 10 s interval had not changed
+  since 1.8.0: the 1.2–1.5 s seen on rc.1 were the phase of the poll.
+- **`bannin rejected` lagged up to a minute** (LAST SEEN, CONNECTIONS): the
+  agent wrote the list it reads only for a new address and once a minute;
+  now within a second of each refusal (at most a write a second), and on
+  shutdown. The log line stays once a minute.
+- **`bannin rejected` also says what to do when a registered cluster
+  connects from a new address** (its nodes or NAT changed): the same
+  command with `-update` and all its addresses.
+- **`bannin keygen` over ssh with `2>&1` could print the fingerprint before
+  the explanation** (separate pipes forwarded by sshd in the order it reads
+  them); it is reliably the last line now, and stdout still holds it alone.
+- **The quick start manifests name their namespace** (`metadata.namespace:
+  watari`, `egress` in the example with several objects), next to the `-n`
+  of the command: a manifest copied and applied without `-n` no longer
+  lands in `default`.
+
 ## v1.9.0-rc.3 — 2026-12-13
 
 rc.2 was tagged but not published; rc.3 = rc.2 + this fix. Upgrading is as

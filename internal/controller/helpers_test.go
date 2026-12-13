@@ -40,6 +40,11 @@ type fakeInstance struct {
 	// other, if set, answers the paths other than /status (nil: 404, as
 	// an instance without such an endpoint).
 	other http.HandlerFunc
+	// neverHealthy: an unhealthy upstream reports no successful probe
+	// (last_probe_ok_at) — a tunnel that has never been up since the
+	// instance started. Otherwise it was up before and is lost (an
+	// outage, not the start).
+	neverHealthy bool
 }
 
 func newFake(t *testing.T, name, version string, ups map[string]bool) *fakeInstance {
@@ -104,6 +109,10 @@ func (f *fakeInstance) setUpstreams(ups map[string]bool) {
 			st.LastError = "dial tcp: i/o timeout"
 			at := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
 			st.LastErrorAt = &at
+			if !f.neverHealthy {
+				ok := at.Add(-time.Minute)
+				st.LastProbeOKAt = &ok
+			}
 		}
 		f.rep.Upstreams = append(f.rep.Upstreams, st)
 	}
