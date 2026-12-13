@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## v1.9.0-rc.3 — 2026-12-13
+
+rc.2 was tagged but not published; rc.3 = rc.2 + this fix. Upgrading is as
+for rc.2 (see its section).
+
 ### Fixed
 
 - **A connection reset during connect from an agent that closes a
