@@ -367,7 +367,10 @@ run on the VPN server as root.
    (the same addresses are in the log: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
    An address you do not recognize is a scanner of the public port: do not
    admit it. `bannin client add` without `-source` prints these addresses
-   and the command with `-source`; it never admits one by itself.
+   and the command with `-source`; it never admits one by itself. A
+   cluster that is already registered and now connects from a new address
+   (its nodes or NAT changed): the same command with `-update` and all its
+   addresses (`-source` may be repeated); its object shows the exact command.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```

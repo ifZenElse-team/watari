@@ -359,7 +359,10 @@ English: [README.md](README.md)
    (те же адреса есть в журнале: `journalctl -u bannin | grep 'rejected: source address not allowed'`).
    Незнакомый адрес — сканер публичного порта: его не разрешайте.
    `bannin client add` без `-source` выводит эти адреса и команду с
-   `-source`; сам он ни один адрес не разрешает.
+   `-source`; сам он ни один адрес не разрешает. Кластер, который уже
+   зарегистрирован и теперь подключается с нового адреса (сменились его узлы
+   или NAT): та же команда с `-update` и всеми его адресами (`-source` можно
+   повторять); точную команду показывает его объект.
    ```sh
    bannin client add -name watari-watari-3fa9c1 -key sha256:… -cluster watari-watari-3fa9c1 -max-slots 4 -source 198.51.100.7/32
    ```

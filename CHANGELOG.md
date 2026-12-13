@@ -35,6 +35,9 @@
   agent wrote the list it reads only for a new address and once a minute;
   now within a second of each refusal (at most a write a second), and on
   shutdown. The log line stays once a minute.
+- **`bannin rejected` also says what to do when a registered cluster
+  connects from a new address** (its nodes or NAT changed): the same
+  command with `-update` and all its addresses.
 
 ## v1.9.0-rc.3 — 2026-12-13
 
