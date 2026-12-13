@@ -28,7 +28,8 @@ import (
 // answers) lasts longer than alert.hold — an "outage"; a non-critical verdict
 // lasts hold — "recovery". The decision is made only on completed poll
 // cycles, so unknown (the controller has just started, the cycle is stuck) is
-// not an outage.
+// not an outage; an unknown verdict (a wait: the registration at an agent,
+// the tunnels starting) also restarts the count of a critical stretch.
 //
 // How: paths are tried until the first Telegram response (alertPaths); one
 // controller replica sends, the others stay silent (isSender).
@@ -135,7 +136,15 @@ func (a *alerter) observe(rep Report, now time.Time) {
 	defer a.mu.Unlock()
 	a.last = rep
 	if rep.Verdict == VerdictUnknown {
-		return // the state is unknown — neither an outage nor a recovery
+		// The state is unknown — neither an outage nor a recovery. A
+		// critical stretch before it does not continue through it: the
+		// unknown states are waits (the cluster awaits its registration at
+		// an agent, the tunnels are starting, the controller has just
+		// started), and their time must not count towards alert.hold —
+		// otherwise the first critical cycle after a long wait would raise
+		// the outage at once.
+		a.critSince = time.Time{}
+		return
 	}
 	hold := cfg.Hold.D()
 	if rep.Verdict == VerdictCritical {

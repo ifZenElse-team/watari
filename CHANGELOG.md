@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A false `critical` and outage between the registration and the
+  tunnels** (round 2 of rc.3): the moment the agent admitted a cluster that
+  had waited for its registration, and before the instances got their slots
+  and brought the tunnels up (seconds), the object showed `critical`
+  `NoHealthyTunnels`, and after a wait longer than `alert.hold` the
+  controller logged `outage` at once (a configured alert fired at the moment
+  of a successful registration). Two causes: an `unknown` verdict (the wait)
+  did not end the alerter's critical stretch, so a critical cycle before the
+  wait counted it towards `alert.hold`; and "no healthy tunnel" did not tell
+  a first start from a loss. Now an `unknown` cycle restarts the count of
+  `alert.hold`, and while no tunnel has ever been healthy (none reported to
+  the controller since it started, none by an instance's own word since it
+  started) for less than 3 min from the later of the controller's start and
+  the agent's admission, the verdict is `unknown` with the new issue kind
+  `tunnels_starting` (the object: `Ready` False, reason `TunnelsStarting`,
+  `Degraded` False, a Normal event) — no alert. Tunnels that were healthy
+  and are lost, a start that does not complete within 3 min, and an agent
+  that refuses or cannot be reached stay critical as before.
+
 ## v1.9.0-rc.3 — 2026-12-13
 
 rc.2 was tagged but not published; rc.3 = rc.2 + this fix. Upgrading is as

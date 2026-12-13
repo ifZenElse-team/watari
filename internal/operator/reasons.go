@@ -32,7 +32,12 @@ const (
 	// an agent at which the cluster has never held a slot does not let it
 	// in yet (a new object, a server just added). A waiting state, not a
 	// failure: Ready False, Degraded False, Normal events.
-	ReasonAwaitingRegistration  = "AwaitingRegistration"
+	ReasonAwaitingRegistration = "AwaitingRegistration"
+	// ReasonTunnelsStarting: the controller's tunnels_starting — no tunnel
+	// has been healthy yet since the start or since an agent admitted the
+	// cluster; the slots are being issued and the tunnels are coming up.
+	// Not a failure either: Ready False, Degraded False, Normal events.
+	ReasonTunnelsStarting       = "TunnelsStarting"
 	ReasonSlotsReleasing        = "SlotsReleasing"
 	ReasonSlotsReleased         = "SlotsReleased"
 	ReasonSlotsReleaseTimeout   = "SlotsReleaseTimeout"

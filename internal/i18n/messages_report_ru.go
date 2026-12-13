@@ -40,6 +40,7 @@ func init() {
 		"report.issue.no_instances":            "не найден ни один экземпляр",
 		"report.issue.no_instances_error":      "не найден ни один экземпляр ({error})",
 		"report.issue.no_instances_reachable":  "ни один экземпляр не отвечает",
+		"report.issue.tunnels_starting":        "туннели поднимаются: ни один ещё не был исправен с запуска или с момента, когда агент впустил этот кластер ({age} назад), выдаются слоты; если за {limit} ни один не станет исправным, вердикт станет critical",
 		"report.issue.no_healthy_tunnels":      "нет ни одного исправного туннеля ни у одного экземпляра",
 		"report.issue.instances_missing":       "не хватает экземпляров: видно {visible} из {expected}",
 

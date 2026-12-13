@@ -408,9 +408,10 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		status, degraded := "False", "True"
 		switch {
 		case waitingReasons[reason]:
-			// Waiting for a person (the registration at an agent): not
-			// ready, but nothing is broken — not degraded, and the event
-			// is Normal (transitionEvents).
+			// Waiting for a person (the registration at an agent) or for
+			// the first start of the tunnels: not ready, but nothing is
+			// broken — not degraded, and the event is Normal
+			// (transitionEvents).
 			degraded = "False"
 		case r.Verdict == "unknown":
 			status, degraded = "Unknown", "Unknown"
@@ -454,10 +455,12 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	return st
 }
 
-// waitingReasons are the Ready reasons of an object that waits for a
-// person, not of a failure: Ready False, Degraded False, Normal events
-// (controller issue kinds through camel; a test keeps them equal).
-var waitingReasons = map[string]bool{ReasonAwaitingRegistration: true}
+// waitingReasons are the Ready reasons of an object that waits — for a
+// person (the registration at an agent) or for its first start to complete
+// (the tunnels coming up) — not of a failure: Ready False, Degraded False,
+// Normal events (controller issue kinds through camel; a test keeps them
+// equal).
+var waitingReasons = map[string]bool{ReasonAwaitingRegistration: true, ReasonTunnelsStarting: true}
 
 // blockedDryRun is the controller's blocked_by of a change that is not made
 // because spec.copies.manage is false (controller.BlockDryRun; a test keeps

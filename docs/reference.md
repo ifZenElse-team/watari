@@ -1743,6 +1743,7 @@ Checked top to bottom; the verdict follows the most important entry of
 | the controller started no more than `poll.stale_after` ago and no instance has answered it yet | `unknown` | `no_answer_yet` |
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
+| no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0-rc.4) | `unknown` | `tunnels_starting` |
 | no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
 | fewer than `expected_instances` are visible | `degraded` | `instances_missing` |
 | an instance without fresh data (longer than `stale_after`) | `degraded` | `instance_unreachable` |
@@ -2087,7 +2088,8 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
-| `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels |
+| `tunnels_starting` | unknown | (since 1.9.0-rc.4) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`. An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
+| `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels (and they are not starting, see `tunnels_starting`): tunnels that were healthy and are lost, or a start that did not complete within 3 min |
 | `instances_missing` | degraded | fewer than `expected_instances` are visible |
 | `instance_unreachable` | degraded | the instance's data is older than `stale_after` |
 | `instance_never_answered` | degraded | an address never answered |
@@ -2744,8 +2746,11 @@ no instance answers, including all of them in CrashLoop) lasts longer than
 ✅ recovery. While the outage lasts, 🚨 "still unavailable" every
 `alert.repeat` (30 min; `0s` means no repeats). The decision is made only on
 completed poll cycles: `unknown` (the controller has just started, the loop
-is stuck) is not an outage. A short `critical` (less than `hold`) is not
-reported.
+is stuck, the cluster awaits its registration at an agent, the tunnels are
+starting) is not an outage, and a cycle with `unknown` restarts the count of
+`hold` (since 1.9.0-rc.4): the time spent waiting never counts towards it,
+so the first `critical` after a long wait is not an outage at once. A short
+`critical` (less than `hold`) is not reported.
 
 Texts (as with instances: icon, prefix, what happened, what is seen, UTC
 time). The language is `alert.language`, or the controller `language` when
@@ -2814,7 +2819,7 @@ check this).
 
 **`/status` → `alert`:** `enabled`; `active`, `active_since`: the outage as
 the alerter sees it; `critical_since`: continuous critical (even before
-`hold`); `sender`, `sender_note`: whether this replica sends and why;
+`hold`; an `unknown` verdict ends it); `sender`, `sender_note`: whether this replica sends and why;
 `pending` (`alarm` | `repeat` | `recovery` | `""`), `next_attempt_at`;
 `last_sent_at`, `last_sent_kind`, `last_path` (`kind`, `address`, without
 the token); `last_error`, `last_error_at`. Metrics:

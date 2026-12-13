@@ -42,6 +42,7 @@ func init() {
 		"report.issue.no_instances":            "no instance found",
 		"report.issue.no_instances_error":      "no instance found ({error})",
 		"report.issue.no_instances_reachable":  "no instance is answering",
+		"report.issue.tunnels_starting":        "the tunnels are coming up: none has been healthy yet since the start or since the agent admitted this cluster ({age} ago), the slots are being issued; if none is healthy within {limit}, the verdict becomes critical",
 		"report.issue.no_healthy_tunnels":      "no healthy tunnel on any instance",
 		"report.issue.instances_missing":       "instances missing: {visible} of {expected} visible",
 

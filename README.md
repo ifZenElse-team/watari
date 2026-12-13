@@ -159,7 +159,9 @@ The whole path from nothing to a working proxy. What it assumes:
 
 5. **Wait for the verdict.** Usually well under a minute after step 4: while
    the agent refuses, the controller asks it every 10 s, so the instance gets
-   its slot within seconds of the registration and brings the tunnel up:
+   its slot within seconds of the registration and brings the tunnel up
+   (meanwhile the reason is `TunnelsStarting`, `VERDICT unknown` — not a
+   failure, no alert, for at most 3 minutes):
 
    ```sh
    kubectl get egress -A

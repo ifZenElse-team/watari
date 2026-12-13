@@ -284,6 +284,9 @@ type Controller struct {
 	// started. Until then (within the startup window, see startupGrace)
 	// failed polls say nothing about the instances yet.
 	answered bool
+	// healthySeen: some instance has reported a healthy tunnel since this
+	// process started (the tunnels are past their first start).
+	healthySeen bool
 	// startupRetries: the delays of the quick re-polls after start while no
 	// instance has answered yet (tests shorten them).
 	startupRetries []time.Duration
@@ -836,7 +839,24 @@ func (c *Controller) applyResult(r pollResult) {
 	t.pollErr, t.pollErrAt = nil, time.Time{}
 	t.lastOK, t.status, t.name = r.at, r.st, r.st.Instance
 	c.answered = true
+	if !c.healthySeen && hasHealthyTunnel(r.st) {
+		c.healthySeen = true
+	}
 	c.conns.observe(r.st, r.at)
+}
+
+// hasHealthyTunnel reports whether the instance's answer shows a healthy
+// tunnel now.
+func hasHealthyTunnel(st *instanceStatus) bool {
+	if st.Ready {
+		return true
+	}
+	for _, u := range st.Upstreams {
+		if u.Healthy {
+			return true
+		}
+	}
+	return false
 }
 
 // prune removes addresses that no longer need to be shown (under c.mu):
