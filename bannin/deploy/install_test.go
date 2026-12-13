@@ -4,10 +4,14 @@
 package deploy
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -339,6 +343,204 @@ func TestInstallPrereleaseLikeARelease(t *testing.T) {
 			t.Fatalf("a release candidate accepted for the release:\n%s", out)
 		}
 	})
+}
+
+// What install.sh says about the binary: a first installation, an update
+// (from which version to which, and that the configuration, keys, clients
+// and state were not touched), a binary of the same version that differed,
+// and the same version already running. The version comes from the binary
+// that was there; none, or one that does not run, is a first installation.
+func TestInstallSaysWhatWasReplaced(t *testing.T) {
+	shells(t, func(t *testing.T, shell string) {
+		e := newShEnv(t, shell, false)
+		e.write("bin/old-bannin", "#!/bin/sh\n[ \"$1\" = version ] && echo 'bannin v1.8.0 (go1.25.5, linux/amd64)'\n", 0o755)
+		e.write("bin/broken-bannin", "#!/bin/sh\nexit 3\n", 0o755)
+		base := `VERSION=1.9.0-rc.1; GOT="bannin v1.9.0-rc.1 (go1.25.5, linux/amd64)"; `
+		for _, c := range []struct{ body, want string }{
+			{`say_binary "$(binary_version "$PWD/bin/old-bannin")"`, "updated bannin v1.8.0 → v1.9.0-rc.1 (/usr/local/bin/bannin)\n"},
+			{`say_binary "$(binary_version "$PWD/bin/none")"`, "installed /usr/local/bin/bannin (bannin v1.9.0-rc.1 (go1.25.5, linux/amd64))\n"},
+			{`say_binary "$(binary_version "$PWD/bin/broken-bannin")"`, "installed /usr/local/bin/bannin (bannin v1.9.0-rc.1 (go1.25.5, linux/amd64))\n"},
+			{`say_binary v1.9.0-rc.1`, "reinstalled bannin v1.9.0-rc.1: /usr/local/bin/bannin differed from the release binary\n"},
+			{`say_same`, "already at bannin v1.9.0-rc.1 and running: nothing replaced, nothing restarted\n"},
+		} {
+			if out, code := e.run(base + c.body); code != 0 || out != c.want {
+				t.Errorf("%s: exit %d, %q; want %q", c.body, code, out, c.want)
+			}
+		}
+		out, _ := e.run(base + "say_untouched")
+		for _, want := range []string{"not touched", "/etc/bannin/config.yaml", "clients.d/", "/etc/bannin/tls/", "clients", "/var/lib/bannin/"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("say_untouched: no %q in %q", want, out)
+			}
+		}
+	})
+	// The installation itself uses them: the version before replacing, the
+	// untouched line only on an update of a configured server.
+	b, err := os.ReadFile("install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	for _, want := range []string{`PREV="$(binary_version /usr/local/bin/bannin)"`, `say_binary "$PREV"`,
+		`[ -n "$PREV" ] && [ -f /etc/bannin/config.yaml ]; then` + "\n  say_untouched", "else\n  say_same\nfi"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("install.sh does not have %q", want)
+		}
+	}
+	if strings.Index(script, `PREV="$(binary_version`) > strings.Index(script, "mv -f /usr/local/bin/bannin.new") {
+		t.Error("install.sh reads the previous version after replacing the binary")
+	}
+}
+
+// numberedSteps splits text into its numbered items ("1. …" at the given
+// indent, up to the next item): step number → text.
+func numberedSteps(text, indent string) map[int]string {
+	re := regexp.MustCompile(`(?m)^` + indent + `([0-9])\. `)
+	idx := re.FindAllStringSubmatchIndex(text, -1)
+	out := map[int]string{}
+	for i, m := range idx {
+		end := len(text)
+		if i+1 < len(idx) {
+			end = idx[i+1][0]
+		}
+		n, _ := strconv.Atoi(text[m[2]:m[3]])
+		out[n] = text[m[0]:end]
+	}
+	return out
+}
+
+// section is the text of a README from the heading start up to the heading
+// stop.
+func section(t *testing.T, doc, text, start, stop string) string {
+	t.Helper()
+	i := strings.Index(text, start)
+	if i < 0 {
+		t.Fatalf("%s: no heading %q", doc, start)
+	}
+	j := strings.Index(text[i+len(start):], stop)
+	if j < 0 {
+		t.Fatalf("%s: no heading %q after %q", doc, stop, start)
+	}
+	return text[i : i+len(start)+j]
+}
+
+// The hint of a new installation numbers its steps as both quick starts of
+// the README do (pinned and CA, English and Russian): the same command in
+// the step of the same number, step 1 (the installation) done; the CA
+// differences are named by the steps where the README makes them, and the
+// config step names the choice of the mode.
+func TestInstallHintStepsMatchReadme(t *testing.T) {
+	read := func(p string) string {
+		b, err := os.ReadFile(p) // #nosec G304 -- files of the repository
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	script := read("install.sh")
+	hintText := section(t, "install.sh", script, "No config yet:", "\nEOF\n")
+	hint := numberedSteps(hintText, "  ")
+	markers := map[int][]string{
+		2: {"bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key"},
+		3: {"install -o root -g bannin -m 0640 /etc/bannin/config.example", "/etc/bannin/config.yaml"},
+		4: {"bannin egress"},
+		5: {"runuser -u bannin -- bannin check", "systemctl enable --now bannin"},
+		6: {"read_only: false", "systemctl reload bannin"},
+		7: {"bannin client add", "bannin rejected"},
+	}
+	if len(hint) != len(markers) {
+		t.Fatalf("install.sh: the hint has steps %v, want 2…7", sortedKeys(hint))
+	}
+	for n, ms := range markers {
+		for _, m := range ms {
+			if !strings.Contains(hint[n], m) {
+				t.Errorf("install.sh: hint step %d has no %q:\n%s", n, m, hint[n])
+			}
+		}
+	}
+	for _, w := range []string{"tls.mode", "pinned", "client_ca_file"} {
+		if !strings.Contains(hint[3], w) {
+			t.Errorf("install.sh: the config step does not name the mode (%q):\n%s", w, hint[3])
+		}
+	}
+	m := regexp.MustCompile(`-client-ca FILE\s+in step ([0-9]) and tls\.mode: ca in step ([0-9])`).FindStringSubmatch(hintText)
+	if m == nil {
+		t.Fatalf("install.sh: the hint does not say in which steps the CA path differs:\n%s", hintText)
+	}
+	caKey, caConf, _ := strings.Cut(m[1]+" "+m[2], " ")
+	// The Russian README has the headings of the English one in the same
+	// order: its sections are found by the position of the English ones.
+	en := read("../README.md")
+	enHeads := headings(en)
+	pos := func(h string) int {
+		i := slices.Index(enHeads, h)
+		if i < 0 {
+			t.Fatalf("README.md: no heading %q", h)
+		}
+		return i
+	}
+	pinnedAt, caAt, altAt := pos("## Quick start (pinned keys, no CA)"), pos("### Quick start: client certificate from a CA"), pos("### Alternative: CA mode")
+	for _, path := range []string{"../README.md", "../README.ru.md"} {
+		text := read(path)
+		heads := headings(text)
+		if len(heads) != len(enHeads) {
+			t.Fatalf("%s: %d headings, README.md has %d", path, len(heads), len(enHeads))
+		}
+		doc := struct{ path, pinned, ca, alt string }{path, heads[pinnedAt], heads[caAt], heads[altAt]}
+		pinned := numberedSteps(section(t, doc.path, text, doc.pinned, doc.ca), "")
+		ca := numberedSteps(section(t, doc.path, text, doc.ca, doc.alt), "")
+		if len(pinned) != 7 || len(ca) != 7 {
+			t.Fatalf("%s: quick start steps %v, CA quick start steps %v; want 1…7 in both", doc.path, sortedKeys(pinned), sortedKeys(ca))
+		}
+		if !strings.Contains(pinned[1], "sh install.sh -S -v") {
+			t.Errorf("%s: step 1 of the quick start is not the installation", doc.path)
+		}
+		for n, ms := range markers {
+			for _, m := range ms {
+				if !strings.Contains(pinned[n], m) {
+					t.Errorf("%s: quick start step %d has no %q (the hint has it in step %d)", doc.path, n, m, n)
+				}
+			}
+		}
+		if !strings.Contains(pinned[3], "`pinned`") || !strings.Contains(pinned[3], "`ca`") {
+			t.Errorf("%s: the config step of the quick start does not name the mode:\n%s", doc.path, pinned[3])
+		}
+		if !strings.Contains(ca[atoi(t, caKey)], "-client-ca") {
+			t.Errorf("%s: the hint says -client-ca in step %s; that step of the CA quick start does not have it", doc.path, caKey)
+		}
+		if !strings.Contains(ca[atoi(t, caConf)], "mode: ca") {
+			t.Errorf("%s: the hint says tls.mode: ca in step %s; that step of the CA quick start does not set it", doc.path, caConf)
+		}
+		// The CA quick start refers to the pinned steps by the same numbers.
+		for n := 3; n <= 6; n++ {
+			if !strings.Contains(ca[n], fmt.Sprintf("%d", n)) {
+				t.Errorf("%s: CA quick start step %d does not refer to step %d of the quick start", doc.path, n, n)
+			}
+		}
+	}
+}
+
+// headings are the "## " and "### " lines of a markdown text, in order.
+func headings(text string) []string {
+	return regexp.MustCompile(`(?m)^#{2,3} .*$`).FindAllString(text, -1)
+}
+
+func atoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func sortedKeys(m map[int]string) []int {
+	var out []int
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // The hint of a new installation and the quick start of the README give the

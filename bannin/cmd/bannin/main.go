@@ -375,9 +375,18 @@ func (c *cli) serve(args []string) int {
 	// The recently refused source addresses, for `bannin rejected` and
 	// `bannin client add` without -source: the state directory is fixed for
 	// the life of the service (a change of state.dir needs a restart).
-	srv.RecordRejected(rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
+	// The refusals of the last day before this start are kept (a restart,
+	// an update).
+	rec := rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
 		e.log.Warn("list of rejected source addresses not written", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
-	}))
+	})
+	if f, ok, err := rejected.Read(e.cfg.State.Dir); err != nil {
+		e.log.Warn("list of rejected source addresses not read; it starts empty", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
+	} else if ok {
+		e.log.Info("list of rejected source addresses restored", "path", rejected.Path(e.cfg.State.Dir),
+			"sources", rec.Restore(f), "max_age", rejected.RestoreMaxAge.String())
+	}
+	srv.RecordRejected(rec)
 	ln, err := srv.Listen()
 	if err != nil {
 		e.log.Error("API port", "error", err.Error())
@@ -494,6 +503,12 @@ func (c *cli) check(args []string) int {
 
 	// TLS
 	ok(i18n.M("check.tls_mode", "mode", e.cfg.TLS.Mode))
+	// A client CA installed (bannin keygen -client-ca) while the mode is
+	// still pinned: the step that switches the config was missed. The
+	// reverse (ca without client_ca_file) is a config error.
+	if p := unusedClientCA(*path, e.cfg); p != "" {
+		warn(i18n.M("check.client_ca_unused", "path", p))
+	}
 	if cert, _, err := api.LoadServerTLS(e.cfg.TLS); err != nil {
 		bad(i18n.M("check.tls_error", "error", c.errText(err)))
 		unreadable(err)

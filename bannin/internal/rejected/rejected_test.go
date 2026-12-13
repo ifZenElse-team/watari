@@ -131,3 +131,45 @@ func TestFileRoundTrip(t *testing.T) {
 		t.Fatalf("mode: %v %v", st.Mode(), err)
 	}
 }
+
+// After a restart (an update) the service takes back the entries of the
+// file seen within RestoreMaxAge: a refusal from before the restart is still
+// listed, with its counts, and the first write after the restart keeps it
+// instead of overwriting the file with the new refusals only. Older entries
+// are dropped.
+func TestRestoreAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	before := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	cluster, old := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")
+	first := &Recorder{Now: func() time.Time { return before }, Write: func(File) error { return nil }}
+	for range 3 {
+		first.Add(cluster, ReasonSource, "")
+	}
+	first.Add(old, ReasonSource, "")
+	f := first.Snapshot()
+	f.Sources[1].LastSeen = before.Add(-RestoreMaxAge - time.Hour) // the scanner was seen a day and more before
+	if err := NewRecorder(dir, nil).Write(f); err != nil {
+		t.Fatal(err)
+	}
+
+	// The service restarts five minutes later.
+	now := before.Add(5 * time.Minute)
+	r := &Recorder{Now: func() time.Time { return now }, Write: NewRecorder(dir, nil).Write}
+	saved, ok, err := Read(dir)
+	if err != nil || !ok {
+		t.Fatalf("read: %v %v", ok, err)
+	}
+	if n := r.Restore(saved); n != 1 {
+		t.Fatalf("restored %d entries, want 1 (the one within %v)", n, RestoreMaxAge)
+	}
+	r.Add(netip.MustParseAddr("192.0.2.44"), ReasonSource, "")
+	testwait.For(t, "file rewritten", func() bool { g, _, _ := Read(dir); return g.UpdatedAt.Equal(now) })
+	g, _, _ := Read(dir)
+	if len(g.Sources) != 2 || g.Sources[1].Address != cluster || g.Sources[1].Connections != 3 || !g.Sources[1].FirstSeen.Equal(before) {
+		t.Fatalf("after the restart: %+v", g.Sources)
+	}
+	var nilRec *Recorder
+	if nilRec.Restore(saved) != 0 {
+		t.Fatal("a nil recorder restored entries")
+	}
+}

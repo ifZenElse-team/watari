@@ -45,7 +45,7 @@ func TestAwaitingRegistration(t *testing.T) {
 	agent.RefuseSource(false)
 	agent.SetClientMode(peerstest.ModePinned, peerstest.RandomPin(t))
 	agent.DropConnections()
-	rep = tc.retry(t)
+	rep = tc.retryConfirmed(t)
 	if rep.Issues[0].Kind != IssueAwaitingRegistration || rep.Verdict != VerdictUnknown ||
 		!strings.Contains(rep.Issues[0].Text, "does not accept this cluster's certificate "+peerstest.ClientURI+" yet") {
 		t.Fatalf("key: %v", issuesView(rep))

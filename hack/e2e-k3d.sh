@@ -21,7 +21,9 @@
 #               in e2e-up-ds (daemonset, the pinned key), registered and
 #               ok; a 1 req/s probe through each proxy; `helm upgrade
 #               --reset-then-reuse-values` to the chart and image of this
-#               tree with default values; the rollout gate, promotion with
+#               tree with default values (the VPN server applies new
+#               peers late until the rollout is done:
+#               E2E_UPGRADE_PEER_DELAY); the rollout gate, promotion with
 #               the command of status.rollout.hint, done. Asserted: no failed
 #               probe request, the peers cluster, the client fingerprint,
 #               the agent's clients and the slot names unchanged, no Warning
@@ -48,8 +50,10 @@
 #               throw-away CA made with openssl, URI SAN), the agent in mixed
 #               mode with that CA: before the registration the object says
 #               AwaitingRegistration (no Warning event), registerCommand
-#               identifies it by -uri (not -key) and works as printed; the
-#               certificate reissued with a new key: the object stays ok;
+#               identifies it by -uri (not -key) and works as printed, run
+#               after the object has waited E2E_REGISTER_AFTER (180) s: the
+#               slot within 20 s of it; the certificate reissued with a new
+#               key: the object stays ok;
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
@@ -96,6 +100,9 @@
 #     it (a k3s registries.yaml, k3d --registry-config);
 #   every docker pull and helm pull is tried 5 times, 15 s apart;
 #   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
+#   E2E_UPGRADE_PEER_DELAY (8): during the upgrade and its rollout the VPN
+#     server applies a new peer this many seconds late (a new tunnel comes up
+#     slowly, as on a real server; hack/e2e/docker-shim.sh); 0: at once;
 #   E2E_OLD_AGENT=1: the VPN server runs the RELEASED agent of
 #     E2E_FROM_VERSION (bannin-linux-amd64 of the GitHub release, checked
 #     against its SHA256SUMS) with this tree's operator and controller; the
@@ -108,6 +115,7 @@ CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
 AWG2_IP=${SUBNET%.*.*}.0.201 # the second VPN server (addserver)
+REGISTER_AFTER=${E2E_REGISTER_AFTER:-180} # the ca step: how long the object waits before its registration
 K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
@@ -512,6 +520,7 @@ agent_mode() { docker exec e2e-awg awk '$1 == "mode:" {print $2; exit}' /etc/ban
 # proxy throughout.
 UP_CHART=oci://ghcr.io/ifzenelse-team/charts/watari
 UP_SLOW=${E2E_UPGRADE_SLOW:-3}
+UP_PEER_DELAY=${E2E_UPGRADE_PEER_DELAY:-8}
 UP_NS=()
 for m in ${E2E_UPGRADE_MODES:-fixed daemonset}; do
   case $m in
@@ -822,6 +831,13 @@ if has upgrade; then
     up_warnings > "$WORK/up/warnings-before.txt"
     up_vap_decisions > "$WORK/up/vap-before.txt"
 
+    # A slow VPN server from here to the end of the rollout: a new slot's
+    # tunnel comes up only UP_PEER_DELAY seconds after its registration
+    # (hack/e2e/docker-shim.sh), so every canary and successor is seen
+    # starting, not ready, by both controller replicas, including ones that
+    # have just been replaced by the upgrade; none of it may be a Warning.
+    docker exec e2e-awg sh -c "echo $UP_PEER_DELAY > /etc/bannin/e2e-peer-delay"
+    echo "  the VPN server applies new peers ${UP_PEER_DELAY}s late until the rollout is done"
     log "upgrade: helm upgrade --reset-then-reuse-values to this tree (chart and image $IMG:$TAG1)"
     t0=$SECONDS
     helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
@@ -857,6 +873,7 @@ if has upgrade; then
       K "${cmd[@]:1}" >/dev/null
     done
     for ns in "${UP_NS[@]}"; do wait_for 900 "$ns/up: rollout done, every instance on $TAG1, verdict ok" up_done "$ns"; done
+    docker exec e2e-awg rm -f /etc/bannin/e2e-peer-delay
 
     log "upgrade: the evidence"
     for ns in "${UP_NS[@]}"; do K -n "$ns" exec up-probe -- touch /tmp/stop; done
@@ -1050,6 +1067,7 @@ if has ca; then
   agent_client_ca "$CADIR/ca.crt" # mixed mode with the client CA
   K -n $NS create secret tls ca-client --cert="$CADIR/c1.crt" --key="$CADIR/c1.key" >/dev/null
   egress_yaml $NS ca fixed 1 "clientSecretName: ca-client" | K apply -f -
+  CA_T0=$SECONDS
   wait_for 240 "$NS/ca: Ready reason AwaitingRegistration" reason_now $NS ca AwaitingRegistration
   [ "$(jp $NS ca '{.status.peers.clientIdentityKind} {.status.peers.clientIdentity}')" = "uri $CA_URI" ] ||
     fail "status.peers identity: $(jp $NS ca '{.status.peers}')"
@@ -1058,12 +1076,26 @@ if has ca; then
   [[ "$CCMD" == *" -uri $CA_URI -cluster "* && "$CCMD" != *" -key "* ]] || fail "registerCommand does not identify the client by -uri: $CCMD"
   [[ "$(jp $NS ca '{.status.message}')" == *"-uri $CA_URI"* ]] || fail "status.message: $(jp $NS ca '{.status.message}')"
   [ -z "$(warnings $NS ca)" ] || fail "Warning events before the registration: $(warnings $NS ca)"
+  CL_CA=$(pc $NS ca)
+  # The person registers late: the object has waited REGISTER_AFTER seconds
+  # (a backoff would have grown to minutes by then); the controller asks a
+  # refusing agent every 10 s, so the slot follows the registration within
+  # 20 s.
+  left=$((REGISTER_AFTER - (SECONDS - CA_T0)))
+  if [ "$left" -gt 0 ]; then
+    echo "  waiting ${left}s more before the registration (the object waits ${REGISTER_AFTER}s in all)"
+    sleep "$left"
+  fi
+  [ "$(ready_reason $NS ca)" = AwaitingRegistration ] || fail "$NS/ca before the late registration: $(ready_reason $NS ca)"
+  # The whole wait (an attempt every 10 s, the agent closing each one) is
+  # the registration awaited, never an unreachable agent.
+  [ -z "$(warnings $NS ca)" ] || fail "Warning events while waiting ${REGISTER_AFTER}s for the registration: $(warnings $NS ca)"
   # As printed, on the VPN server; the common allowed_sources admit the
   # cluster's address here, so -source is left out.
   docker exec e2e-awg sh -c "${CCMD% -source *} -config /etc/bannin/config.yaml"
+  slots_are() { [ "$(slots "$1")" = "$2" ]; }
+  wait_for 20 "$CL_CA: the slot within 20 s of a registration made after $((SECONDS - CA_T0))s of waiting" slots_are "$CL_CA" 1
   wait_ok $NS ca 1/1
-  CL_CA=$(pc $NS ca)
-  [ "$(slots "$CL_CA")" = 1 ] || fail "$CL_CA: $(slots "$CL_CA") slots, expected 1"
   OLD_PIN=$(jp $NS ca '{.status.peers.clientKeyFingerprint}')
   log "the client certificate reissued with a new key: $NS/ca stays ok, no new registration"
   issue_client 2

@@ -8,8 +8,10 @@
 // the most recent ones) and writes it to <state dir>/rejected.json (0600) in
 // the background: when an address is new and at most once per minGap, and
 // when a period of the reject log ends. The accept path never waits for the
-// disk. Nothing here admits an address: a person reads the list and
-// registers the client with -source.
+// disk. At its start the service takes back the entries of the file seen in
+// the last RestoreMaxAge (Restore), so that a restart or an update does not
+// empty the list. Nothing here admits an address: a person reads the list
+// and registers the client with -source.
 package rejected
 
 import (
@@ -120,6 +122,43 @@ func NewRecorder(dir string, onErr func(error)) *Recorder {
 		}
 		return nil
 	}}
+}
+
+// RestoreMaxAge: at the start of the service the entries of the file last
+// seen within this time are taken back into the list (Restore), so that the
+// refusals from before a restart or an update are still listed.
+const RestoreMaxAge = 24 * time.Hour
+
+// Restore takes the entries of f (the file written before the service
+// started) last seen within RestoreMaxAge into the list, the most recent
+// MaxSources; the file is rewritten with them at the next write. It returns
+// how many were taken. Called before the listener serves.
+func (r *Recorder) Restore(f File) int {
+	if r == nil {
+		return 0
+	}
+	now := r.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.list == nil {
+		r.list = map[netip.Addr]*Source{}
+	}
+	ss := slices.Clone(f.Sources)
+	Sort(ss)
+	n := 0
+	for _, s := range ss {
+		if !s.Address.IsValid() || now.Sub(s.LastSeen) > RestoreMaxAge || s.LastSeen.After(now.Add(time.Minute)) || len(r.list) >= MaxSources {
+			continue
+		}
+		a := s.Address.Unmap()
+		if _, ok := r.list[a]; ok {
+			continue
+		}
+		s.Address = a
+		r.list[a] = &s
+		n++
+	}
+	return n
 }
 
 // Add records a refused connection from addr. It never blocks on the disk.

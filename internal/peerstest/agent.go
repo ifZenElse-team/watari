@@ -178,6 +178,9 @@ func New(t testing.TB) *Agent {
 	// Rejected handshakes (tests of wrong keys) stay out of the test output.
 	a.srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	a.srv.Listener = sourceListener{Listener: a.srv.Listener, a: a}
+	// HTTP/2 as the agent offers it (h2, http/1.1): a refusal after the
+	// handshake then reaches the client through the HTTP/2 transport.
+	a.srv.EnableHTTP2 = true
 	a.srv.StartTLS()
 	t.Cleanup(a.srv.Close)
 	return a

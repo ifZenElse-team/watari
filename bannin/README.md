@@ -271,7 +271,10 @@ run on the VPN server as root.
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client
    pair (`-client`), the key is `0600` and belongs to the caller.
-3. **Config.** No client is needed yet. Two values are this server's own:
+3. **Config.** No client is needed yet. The mode stays `pinned` as shipped
+   (this quick start; for a client certificate from a CA it becomes `ca` —
+   step 3 of [the CA quick start](#quick-start-client-certificate-from-a-ca)).
+   Two values are this server's own:
    `server.name` (its name in the cluster and in the logs) and
    `server.endpoint` (the public name or address the cluster connects to).
    Put yours into the first line and run the three commands as they are:
@@ -379,9 +382,9 @@ run on the VPN server as root.
    -source 198.51.100.7/32`
    ([Registering a cluster with a join token](#registering-a-cluster-with-a-join-token)).
 
-   The controller retries the agent with a backoff, so the object reaches
-   `VERDICT ok` a minute or two after the registration (50–100 s in test
-   runs). In the Amnezia app the instances appear as
+   While the agent refuses, the controller asks it every 10 s, so the
+   instances get their slots within seconds of the registration and the
+   object reaches `VERDICT ok` usually well under a minute after it. In the Amnezia app the instances appear as
    `watari · watari-watari-3fa9c1 · …`, and people's entries are left intact.
 
 Controllers other than the watari operator follow the same steps.
@@ -428,12 +431,16 @@ URI SAN the controller certificate carries (here
    (a private key is refused) and installs it next to the agent pair as
    `client-ca.crt`, readable by the service. `bannin keygen -client-ca FILE`
    alone installs only the CA (a CA added later, or a new one with `-force`).
+   The original `/root/client-ca.crt` is no longer needed after that.
 3. **Config** — step 3 above, then switch the example to `tls.mode: ca`
    (it has the `client_ca_file` line ready, commented out):
    ```sh
    sed -i -e 's/^  mode: pinned  /  mode: ca      /' -e 's|^  # client_ca_file: |  client_ca_file: |' /etc/bannin/config.yaml
    grep -E '^  (mode|client_ca_file):' /etc/bannin/config.yaml   # mode: ca, client_ca_file: /etc/bannin/tls/client-ca.crt
    ```
+   Skipped, the agent stays in `pinned` mode and does not use the CA:
+   `bannin check` warns about it (`a client CA is installed … but tls.mode is
+   pinned`).
 4. **The entry for the cluster** — step 4 above: `bannin egress` prints
    `agent.pins`, because the agent certificate is self-signed.
 5. **First run, read-only** — step 5 above. `bannin check` also says "the
@@ -1044,9 +1051,16 @@ a record `rejected: source address not allowed` (at most 10 addresses a
 minute), the rest is one summary record at the end of the minute,
 `rejected: source address not allowed: further connections in this period,
 not logged one by one`, with the counts `connections` and `sources` and the
-period it covers, `from` and `to`. Connections from an address the config
-admits by then (a cluster registered in the meantime) are left out of the
-summary. The metric counts every connection.
+period it covers, `from` and `to`. An address refused in the previous minute
+too (a cluster awaiting its registration asks every 10 s) gets no record of
+its own again, only the summary: a steady stream is one record a minute.
+Connections from an address the config admits by then (a cluster registered
+in the meantime) are left out of the summary. A repeated refusal of a client
+— `rejected: client not allowed` for the same key, a request from outside
+the client's own `allowed_sources`, a slot refused for a slot limit,
+read-only mode, exhausted addresses or a cluster not allowed — is one record
+a minute per client (and slot), the next one with `repeated`: how many were
+left out. The metric counts every connection and refusal.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,
@@ -1259,8 +1273,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
 bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
-                last 32, with times and counts, <state dir>/rejected.json): where a cluster that
-                is not registered yet connects from; nothing in it is ever admitted by itself
+                last 32, with times and counts, <state dir>/rejected.json; those of the last 24 h
+                survive a restart or an update): where a cluster that is not registered yet
+                connects from; nothing in it is ever admitted by itself
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 key pair for pinned mode: private key and a self-signed certificate
                 without expiry; prints the fingerprint. The agent pair made by root on a
@@ -1392,7 +1407,9 @@ the firewall.
 - **Update:** from 1.8.0 on, `sh install.sh -S -v <new version>` updates
   the agent in place: the config, the keys, the state and the slots are
   kept; the service restarts in seconds and the startup grace protects the
-  slots. A release candidate of 1.8.0 is not updated: remove it to install
+  slots. It says `updated bannin v<old> → v<new>` and that the configuration,
+  keys, clients and state were not touched; on the version already running,
+  `already at bannin v<version>`. A release candidate of 1.8.0 is not updated: remove it to install
   again ([Removing the agent](#removing-the-agent)) and install the release
   anew.
 - **Change the config:** edit `/etc/bannin/config.yaml` (or a file in

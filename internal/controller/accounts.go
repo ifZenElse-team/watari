@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,7 +131,17 @@ type serverState struct {
 	acceptedSince time.Time
 	nextTry       time.Time
 	backoff       time.Duration
-	errSit        string // situation of the last error (agent address, TLS files): changed — attempt now
+	// fast — nextTry is a refusal retry (refusalRetry), not a backoff;
+	// retryRanAt — the last loop turn that ran for refusal retries of this
+	// upstream (tick); cand — a failure class waiting for confirmation
+	// (settleRefusal).
+	fast       bool
+	retryRanAt time.Time
+	cand       refusalCand
+	errSit     string // situation of the last error (agent address, TLS files): changed — attempt now
+	// toldAt — when the waiting instances were last told that the cluster
+	// awaits its registration (accounts_awaiting.go).
+	toldAt time.Time
 	// The current outage (zero while the agent answers): since when it has
 	// not answered, how many attempts have failed, and when a failed attempt
 	// was last logged (the log is rate-limited, see serverErr).
@@ -216,6 +227,10 @@ type slotState struct {
 	refusedAt time.Time
 	nextTry   time.Time
 	backoff   time.Duration
+	// fast — nextTry is a refusal retry (refusalRetry), not a backoff;
+	// logAt — when lastErr was last logged.
+	fast  bool
+	logAt time.Time
 	// errSit — the situation lastErr and the backoff refer to (slotSituation):
 	// slot, public key and pod address of the instance, its version, server
 	// fingerprint, kind of operation. When it changes, the backoff no longer
@@ -235,7 +250,7 @@ func slotSituation(op, slot, pub, addr, version, fingerprint string) string {
 func (ss *slotState) clearErr() {
 	ss.lastErr, ss.lastErrAt, ss.lastOp, ss.errSit = nil, time.Time{}, "", ""
 	ss.code, ss.limit = "", nil
-	ss.backoff, ss.nextTry = 0, time.Time{}
+	ss.backoff, ss.nextTry, ss.fast, ss.logAt = 0, time.Time{}, false, time.Time{}
 }
 
 // accountActive — the connection is in order: the slot has the instance's
@@ -409,10 +424,12 @@ func (m *accountsManager) run(ctx context.Context) {
 	t := time.NewTimer(0)
 	defer t.Stop()
 	stepped := false // a reconciliation has run with the instances' data
+	var fullAt time.Time
 	for {
 		m.c.mu.Lock()
 		polled := m.c.changed
 		m.c.mu.Unlock()
+		force := false
 		select {
 		case <-ctx.Done():
 			return
@@ -425,12 +442,33 @@ func (m *accountsManager) run(ctx context.Context) {
 			// interval later, so that the agents are asked (and a refusal
 			// is known) as soon as the instances are.
 			t.Stop()
+			force = true
 		case <-m.kick:
 			t.Stop()
+			force = true
 		case <-t.C:
 		}
-		done := m.step(ctx)
+		var wait time.Duration
+		var done bool
+		fullAt, wait, done = m.tick(ctx, fullAt, force)
 		stepped = stepped || done
+		t.Reset(wait)
+	}
+}
+
+// minFastWait — the loop never wakes for refusal retries more often than this.
+const minFastWait = time.Second
+
+// tick is one turn of the loop: a full reconciliation when forced or when
+// it is due (fullAt), otherwise only the agents whose refusal retry is due
+// (refusalRetry). It returns when the next full reconciliation is due, how
+// long to wait for the next turn, and whether a reconciliation ran with
+// the instances' data.
+func (m *accountsManager) tick(ctx context.Context, fullAt time.Time, force bool) (time.Time, time.Duration, bool) {
+	now := m.c.now()
+	done := false
+	if force || !now.Before(fullAt) {
+		done = m.stepOnly(ctx, nil)
 		cfg := m.c.cfg.Load()
 		next := cfg.Reload.Interval.D()
 		switch {
@@ -439,8 +477,69 @@ func (m *accountsManager) run(ctx context.Context) {
 		case cfg.Accounts != nil:
 			next = cfg.Accounts.Interval.D()
 		}
-		t.Reset(next)
+		fullAt = m.c.now().Add(next)
+	} else if due := m.dueRetries(now); len(due) > 0 {
+		done = m.stepOnly(ctx, due)
+		// A retry the step did not make (the slot's instance is gone, this
+		// replica is not the leader) does not wake the loop again.
+		m.mu.Lock()
+		for up := range due {
+			if st := m.servers[up]; st != nil {
+				st.retryRanAt = now
+			}
+		}
+		m.mu.Unlock()
 	}
+	after := m.c.now()
+	wait := fullAt.Sub(after)
+	if at, ok := m.nextRetry(); ok && at.Sub(after) < wait {
+		wait = max(at.Sub(after), minFastWait)
+	}
+	return fullAt, max(wait, 0), done
+}
+
+// dueRetries — the upstreams with a refusal retry due at now: the agent, or
+// a slot at it.
+func (m *accountsManager) dueRetries(now time.Time) map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]bool{}
+	m.eachRetryLocked(func(up string, at time.Time) {
+		if !now.Before(at) {
+			out[up] = true
+		}
+	})
+	return out
+}
+
+// eachRetryLocked calls f with every pending refusal retry: of an agent, or
+// of a slot at it (under m.mu). A retry planned before the last turn that
+// ran for its upstream has had its chance (retryRanAt).
+func (m *accountsManager) eachRetryLocked(f func(up string, at time.Time)) {
+	for up, st := range m.servers {
+		if st.fast && st.nextTry.After(st.retryRanAt) {
+			f(up, st.nextTry)
+		}
+	}
+	for k, ss := range m.slots {
+		up := k[:strings.LastIndex(k, "/")]
+		if st := m.servers[up]; st != nil && ss.fast && ss.nextTry.After(st.retryRanAt) {
+			f(up, ss.nextTry)
+		}
+	}
+}
+
+// nextRetry — the earliest refusal retry planned (ok false: none).
+func (m *accountsManager) nextRetry() (time.Time, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var at time.Time
+	m.eachRetryLocked(func(_ string, t time.Time) {
+		if at.IsZero() || t.Before(at) {
+			at = t
+		}
+	})
+	return at, !at.IsZero()
 }
 
 // accInstance — an instance with fresh data (a snapshot for reconciliation).
@@ -486,7 +585,11 @@ func (c *Controller) accountsInput(cfg *Config, now time.Time) (accInput, bool) 
 }
 
 // step — one reconciliation; false — there was none (no poll cycle yet).
-func (m *accountsManager) step(ctx context.Context) bool {
+func (m *accountsManager) step(ctx context.Context) bool { return m.stepOnly(ctx, nil) }
+
+// stepOnly — a reconciliation with the agents of the upstreams in only (nil:
+// all of them, a full reconciliation).
+func (m *accountsManager) stepOnly(ctx context.Context, only map[string]bool) bool {
 	cfg := m.c.cfg.Load()
 	acc := cfg.Accounts
 	if acc == nil {
@@ -544,16 +647,22 @@ func (m *accountsManager) step(ctx context.Context) bool {
 
 	var wg sync.WaitGroup
 	for _, srv := range acc.Servers {
-		wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, false, lead.leader, in) })
+		if only == nil || only[srv.Upstream] {
+			wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, false, lead.leader, in) })
+		}
 	}
 	for _, srv := range leaving {
-		wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, true, lead.leader, in) })
+		if only == nil || only[srv.Upstream] {
+			wg.Go(func() { m.syncServer(ctx, cfg, acc, srv, true, lead.leader, in) })
+		}
 	}
 	wg.Wait()
-	m.mu.Lock()
-	m.lastSync = m.c.now()
-	m.syncs++
-	m.mu.Unlock()
+	if only == nil {
+		m.mu.Lock()
+		m.lastSync = m.c.now()
+		m.syncs++
+		m.mu.Unlock()
+	}
 	return true
 }
 
@@ -601,6 +710,31 @@ func (m *accountsManager) slot(upstream, inst string) *slotState {
 
 func nextBackoff(prev time.Duration, acc *Accounts) time.Duration {
 	return min(max(prev*2, acc.Interval.D()), acc.RetryMax.D())
+}
+
+// refusalRetry — an agent that answers but refuses for a cause a person
+// fixes on the server (the cluster is not registered there yet or any more,
+// its address is not admitted; a slot limit, a cluster not allowed, a
+// read-only agent) is asked again this often, for as long as it refuses,
+// without backoff: the person who has just run `bannin client add` (or
+// raised the limit) sees the slots within seconds, however long the object
+// has waited. It is one TLS connection attempt; the agent rate-limits its
+// log of refusals. An agent that does not answer at all keeps the backoff.
+const refusalRetry = 10 * time.Second
+
+// refusalRetryOf is refusalRetry, or the reconciliation interval when that
+// is shorter.
+func refusalRetryOf(acc *Accounts) time.Duration { return min(refusalRetry, acc.Interval.D()) }
+
+// fixedOnServer reports whether a refusal of a slot is one a person fixes
+// on the server (refusalRetry applies).
+func fixedOnServer(kind string) bool {
+	switch kind {
+	case IssueNotRegisteredAtAgent, IssueSourceNotAdmitted, IssueAgentClusterNotAllowed, IssueAgentSlotLimit,
+		IssueAgentServerFull, IssueAgentAddressExhausted, IssueAgentReadOnly:
+		return true
+	}
+	return false
 }
 
 // reloadTrustFiles re-reads the agents' fingerprint file and the information
@@ -714,27 +848,39 @@ const retryLogEvery = time.Minute
 // and what a person or an alert rule counts at that level does not grow with
 // its duration. The repeats are spaced by the backoff itself; at its cap they
 // are additionally limited to one per retryLogEvery.
-func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op string, err error) {
+func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op string, err error, handshook bool) {
 	now := m.c.now()
 	e := stateErr(err)
 	m.mu.Lock()
-	first := st.reachable || !st.checked || errEN(st.lastErr) != errEN(e)
+	// A refusal is the same news whatever the transport says this time (a
+	// connection closed before TLS reads as EOF, a reset or a broken pipe).
+	ref := m.settleRefusal(st, agentRefusal(err, handshook))
+	first := st.reachable || !st.checked || ref != st.refusal || ref == "" && st.cand.ref == "" && errEN(st.lastErr) != errEN(e)
 	if st.downSince.IsZero() {
 		st.downSince, st.attempts = now, 0
 	}
 	st.attempts++
 	st.checked, st.reachable = true, false
 	st.lastErr, st.lastErrAt = e, now
-	st.refusal = agentRefusal(err)
+	st.refusal = ref
 	if st.refusal != "" {
 		st.acceptedSince = time.Time{}
 	}
-	if st.errSit != sit {
+	// A refusal waiting for its confirmation is asked again soon too.
+	fast := st.refusal != "" || st.cand.ref != ""
+	if st.errSit != sit || st.fast != fast {
 		st.backoff = 0
 	}
 	st.errSit = sit
 	prev := st.backoff
-	st.backoff = nextBackoff(st.backoff, acc)
+	st.fast = fast
+	if st.fast {
+		// It answers and refuses: asked again soon, without backoff
+		// (refusalRetry).
+		st.backoff = refusalRetryOf(acc)
+	} else {
+		st.backoff = nextBackoff(st.backoff, acc)
+	}
 	st.nextTry = now.Add(st.backoff)
 	// A repeat is logged while the backoff is still growing (a handful of
 	// lines) and then no more often than retryLogEvery.
@@ -753,6 +899,37 @@ func (m *accountsManager) serverErr(st *serverState, acc *Accounts, sit, op stri
 		m.c.log.Info("bannin agent still unreachable", "upstream", st.upstream, "agent", st.agent, "op", op, "error", err, "retry_in", retryIn,
 			"attempt", attempt, "since", since.UTC(), "unreachable_for", now.Sub(since).Round(time.Second), "refused", refusal)
 	}
+}
+
+// refusalCand — a class of failure (a refusal kind, "" — unreachable) other
+// than the one reported, seen on the last attempts.
+type refusalCand struct {
+	ref string
+	n   int
+}
+
+// settleRefusal returns the failure class to report for an attempt of class
+// ref (under m.mu). Changing from one failing class to another needs it on
+// two consecutive attempts: with an attempt every refusalRetry, a single odd
+// one (a transport form not recognised, an agent restarting) must not flip
+// the reason and the events of the object. The first failure after the
+// agent let the controller in is reported as it is, and so is the recovery.
+func (m *accountsManager) settleRefusal(st *serverState, ref string) string {
+	if !st.checked || st.reachable || ref == st.refusal {
+		st.cand = refusalCand{}
+		return ref
+	}
+	if st.cand.ref != ref || st.cand.n == 0 {
+		st.cand = refusalCand{ref: ref}
+	}
+	st.cand.n++
+	if st.cand.n < 2 {
+		m.c.log.Info("bannin agent: a failure of another kind than before; the reason changes if the next attempt confirms it",
+			"upstream", st.upstream, "reported", cmp.Or(st.refusal, "unreachable"), "seen", cmp.Or(ref, "unreachable"))
+		return st.refusal
+	}
+	st.cand = refusalCand{}
+	return ref
 }
 
 // syncServer — reconciliation with one agent; leaving — the server is
@@ -779,7 +956,7 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	cl, err := m.client(acc, srv, spec)
 	if err != nil {
-		m.serverErr(st, acc, sit, accOpList, i18n.Wrap(err, "accounts.agent_client"))
+		m.serverErr(st, acc, sit, accOpList, i18n.Wrap(err, "accounts.agent_client"), false)
 		return
 	}
 	tr := m.trustOf(srv.Upstream)
@@ -799,7 +976,11 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		listOpts = append(listOpts, client.WithoutLive())
 	}
 	var list *client.PeerList
+	// handshook: a handshake reached the agent during the call (agentRefusal).
+	var hs0 uint64
+	handshook := func() bool { return tr.view().handshakes > hs0 }
 	doList := func() error {
+		hs0 = tr.view().handshakes
 		return call(func(ctx context.Context) (e error) { list, e = cl.List(ctx, listOpts...); return })
 	}
 	err = doList()
@@ -812,15 +993,22 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	if err != nil {
 		m.joinWaiting(srv, st, err)
-		m.serverErr(st, acc, sit, accOpList, err)
+		m.serverErr(st, acc, sit, accOpList, err, handshook())
 		m.mu.Lock()
 		// The same condition as the awaiting_registration issue
 		// (accounts_report.go): the agent refuses a cluster that has never
 		// held a slot there, and no join token registers it.
 		awaiting := st.refusal != "" && !st.held && !srv.Held && srv.JoinTokenFile == ""
 		next := st.nextTry
+		// The word holds well past the next attempt (awaitingMargin): with
+		// the short refusal retry it is repeated once per interval, not on
+		// every attempt.
+		tell := awaiting && leader && !acc.Decommission && !leaving && m.c.now().Sub(st.toldAt) >= acc.Interval.D()
+		if tell {
+			st.toldAt = m.c.now()
+		}
 		m.mu.Unlock()
-		if awaiting && leader && !acc.Decommission && !leaving {
+		if tell {
 			m.tellAwaiting(ctx, acc, srv, in, next)
 		}
 		return
@@ -838,10 +1026,11 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	m.mu.Unlock()
 	if needInfo {
 		var info *client.ServerInfo
+		hs0 = tr.view().handshakes
 		err := call(func(ctx context.Context) (e error) { info, e = cl.Server(ctx); return })
 		m.op(srv.Upstream, accOpServer, err)
 		if err != nil {
-			m.serverErr(st, acc, sit, accOpServer, err)
+			m.serverErr(st, acc, sit, accOpServer, err, handshook())
 			return
 		}
 		m.mu.Lock()
@@ -882,8 +1071,8 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 	}
 	st.checked, st.reachable, st.lastOK, st.lastErr, st.lastErrAt = true, true, now, nil, time.Time{}
 	st.refusal = ""
-	st.backoff, st.nextTry, st.errSit = 0, time.Time{}, ""
-	st.downSince, st.attempts, st.downLogAt = time.Time{}, 0, time.Time{}
+	st.backoff, st.nextTry, st.errSit, st.fast, st.cand = 0, time.Time{}, "", false, refusalCand{}
+	st.downSince, st.attempts, st.downLogAt, st.toldAt = time.Time{}, 0, time.Time{}, time.Time{}
 	// The agent knows this controller: a refusal of a join token is history.
 	st.join.err, st.join.code, st.join.errAt, st.join.waiting = nil, "", time.Time{}, false
 	if st.listAt.After(time.Time{}) && (st.readOnly != list.ReadOnly || !reflect.DeepEqual(st.limits, list.Limits)) {
@@ -1335,21 +1524,42 @@ func (m *accountsManager) slotErrAgent(acc *Accounts, upstream, inst, op, sit st
 	now := m.c.now()
 	m.mu.Lock()
 	ss := m.slot(upstream, inst)
+	e := stateErr(err)
+	// The same error in the same situation is a repeat: logged at most once
+	// per retryLogEvery (a refusal is retried every refusalRetry).
+	repeat := ss.errSit == sit && errEN(ss.lastErr) == errEN(e) && now.Sub(ss.logAt) < retryLogEvery
 	if ss.errSit != sit {
 		ss.backoff = 0 // a new situation — backoff from the start
 	}
-	ss.lastErr, ss.lastErrAt, ss.lastOp, ss.errSit = stateErr(err), now, op, sit
+	ss.lastErr, ss.lastErrAt, ss.lastOp, ss.errSit = e, now, op, sit
 	ss.code, ss.limit = "", nil
+	kind := ""
 	if ce != nil {
 		ss.code, ss.limit = ce.Code, ce.Limit
-		if slotRefusalKind(ce.Code, ce.Limit) != "" {
+		kind = slotRefusalKind(ce.Code, ce.Limit)
+		if kind != "" {
 			ss.refusedAt = now
 		}
 	}
-	ss.backoff = nextBackoff(ss.backoff, acc)
+	fast := fixedOnServer(kind)
+	if fast != ss.fast {
+		ss.backoff = 0
+	}
+	ss.fast = fast
+	if fast {
+		ss.backoff = refusalRetryOf(acc)
+	} else {
+		ss.backoff = nextBackoff(ss.backoff, acc)
+	}
 	ss.nextTry = now.Add(ss.backoff)
 	retry := ss.backoff
+	if !repeat {
+		ss.logAt = now
+	}
 	m.mu.Unlock()
+	if repeat {
+		return
+	}
 	m.c.log.Warn("connection manager: error", "upstream", upstream, "instance", inst, "op", op,
 		"error", oneline.Join(err.Error()), "retry_in", retry)
 }

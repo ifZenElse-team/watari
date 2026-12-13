@@ -2,6 +2,107 @@
 
 ## Unreleased
 
+## v1.9.0-rc.2 — 2026-12-13
+
+Findings of the first round on 1.9.0-rc.1 (a real cluster and VPN server,
+both modes). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
+from rc.1 it is the same `helm upgrade` and promotion. The agents are
+updated whenever it suits (`sh install.sh -p -S -v 1.9.0-rc.2`); with an
+agent of 1.8.0 or rc.1 everything works, but while a cluster waits for its
+registration that agent logs each refused handshake (this controller asks
+every 10 s), which the agent of this version rate-limits. `/status` and the
+CRD status only gain fields; `kubectl get egress` gains the REASON column.
+
+### Changed
+
+- **`kubectl get egress` shows REASON by default** (the reason of the
+  `Ready` condition: `AllHealthy`, `AwaitingRegistration`, …, between
+  ROLLOUT and AGE; it was only in `-o wide`, which keeps MODE). A script
+  that reads the default columns by position sees one more; `-o jsonpath`
+  and `-o custom-columns` are not affected.
+- **`install.sh` on an update says what it replaced**: `updated bannin
+  v1.8.0 → v1.9.0-rc.2` (it printed the line of a first installation) and
+  that the configuration, keys, clients and state were not touched; on the
+  version already running, `already at bannin v<version>`.
+
+### Fixed
+
+- **A refusing agent read as unreachable now and then** (a Warning
+  `AgentUnreachable` while an object waited for its registration, frequent
+  with the 10 s retry): the agent refuses by closing the connection, and
+  the controller recognised only some of the forms the client then reads.
+  A broken pipe or a reset while writing (the ClientHello, the HTTP/2
+  preface) and HTTP/2's "client conn could not be established" now count
+  too — by the source filter before the handshake reached the agent, by
+  the key after it; a connection never made, DNS and timeouts stay
+  unreachable. The reported cause changes from one failure to another only
+  when two consecutive attempts agree, so one odd attempt changes no reason
+  and writes no event.
+- **`status.reason` (the REASON column) follows the headline in every
+  state**: it is the reason of the `Ready` condition, also when the
+  operator keeps the last known state through a controller restart from a
+  status that had none (`kubectl get egress` showed an empty REASON while
+  `conditions[Ready].reason` said `AwaitingRegistration`).
+- **Agent quick start: one numbering**: the hint of `install.sh` uses the
+  README's step numbers (it said "-client-ca FILE in step 1" where step 1 of
+  the README is the installation), gains the "go live" step and names the
+  choice of the mode in the config step, as the README's quick starts now
+  do too. `bannin check` warns when a client CA is installed but
+  `tls.mode` is `pinned` (the CA is not used).
+- **CA quick start**: after `bannin keygen … -client-ca FILE` the command
+  and the README say that FILE is no longer needed (the agent reads its
+  copy).
+- **`bannin client add` without `-source`** (the common `allowed_sources`
+  empty) leads with the refused addresses and the command to run, the
+  reason last in one short line, instead of starting with the config's
+  validation error. **`bannin rejected`** prints its closing advice only
+  while a listed address is still refused; "admitted" is computed when the
+  list is read (`-json` gains `checked_at` and `config_error`).
+- **`bannin rejected` was empty after an agent restart or update**: the
+  service now takes back the refusals of the last 24 hours from
+  `<state dir>/rejected.json` at its start instead of overwriting the file
+  with the new ones; the text of an empty list no longer says "since it
+  started".
+
+- **Silence after `bannin client add`**: the slots came 31–110 s after the
+  registration, because the controller backed off from an agent that
+  refused it (30 s, 1 min, 2 min, … up to `retry_max`), so the longer the
+  object had waited, the longer the person who had just run the command
+  saw nothing. An agent that answers and refuses for a cause fixed on the
+  server — the cluster not registered (`awaiting_registration`,
+  `not_registered_at_agent`), its address not admitted, or a slot refused
+  for a slot limit, a full server, a cluster not allowed, exhausted
+  addresses or read-only mode — is now asked every 10 s (or
+  `accounts.interval` if shorter) for as long as it refuses, between the
+  regular reconciliations and only that agent: the slots follow the fix
+  within seconds. An agent that does not answer keeps the backoff. The
+  controller logs such a refusal as one WARN, then an INFO a minute (a
+  refusal no longer reads as a new error when the transport says EOF one
+  time and a reset the next), a refused slot as a WARN at most once a
+  minute, and tells the waiting instances once per interval. The agent of
+  this version rate-limits its log of these refusals (see
+  `bannin/CHANGELOG.md`); a 1.8.0 agent logs every refused handshake
+  (`rejected: client not allowed`), six a minute per controller replica
+  while the cluster waits. The e2e `ca` step registers after the object
+  has waited 3 minutes and asserts the slot within 20 s.
+
+- **A starting instance of a rollout read as broken** for a few seconds
+  (verdict `degraded`, READY 1/2, a Warning `InstanceNotReady: … no
+  healthy tunnels`): seen during the operator upgrade on a real server,
+  where the canary's tunnel takes a few seconds to come up. The successor
+  pod existed and was starting, and the report of a controller replica that
+  had not evaluated since (the follower between two of its evaluations, or a
+  controller just replaced by the upgrade, which had not evaluated at all)
+  did not know it was part of a rollout. The report now derives it from the
+  fresh lists in both modes: a pod on the target version, created within
+  the start grace (the verification time with a controller-run rollout),
+  not ready and never ready since its creation, while other pods of the set
+  are still on another version, or while the last evaluation named it as
+  the instance being verified, evicted or next. A pod recreated outside a
+  rollout is still reported at once. The end-to-end upgrade step now runs
+  with a VPN server that applies new peers late (`E2E_UPGRADE_PEER_DELAY`,
+  8 s), so it would catch this.
+
 ## v1.9.0-rc.1 — 2026-12-13
 
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with

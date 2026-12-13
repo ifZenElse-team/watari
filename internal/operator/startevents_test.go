@@ -127,6 +127,41 @@ const awaiting = `{"verdict":"unknown","reason":"vpn-1: waiting for this cluster
  "accounts":{"enabled":true,"servers":1,"servers_reachable":0,"client_key_fingerprint":"sha256:abc"},
  "scaling":{"mode":"fixed","requested":1}}`
 
+// status.reason, the REASON column of `kubectl get egress`, is the headline
+// reason (the Ready condition's) in every state: the controller not
+// reachable, awaiting the registration, the tunnels coming up, a refusal,
+// all healthy, and a state kept through a controller restart from a status
+// that had no reason (written before; the column was empty then).
+func TestStatusReasonFollowsHeadline(t *testing.T) {
+	e := newStartEnv(t)
+	check := func(what string, st *v1.EgressStatus, want string) {
+		t.Helper()
+		r := condition(st, v1.CondReady)
+		if r == nil || st.Reason == "" || st.Reason != r.Reason || (want != "" && st.Reason != want) {
+			t.Fatalf("%s: status.reason %q, Ready %+v, want %q", what, st.Reason, r, want)
+		}
+	}
+	check("controller not reachable", e.step(""), ReasonControllerUnreachable)
+	e.add(10 * time.Second)
+	check("awaiting the registration", e.step(awaiting), ReasonAwaitingRegistration)
+	e.add(10 * time.Second)
+	check("registered, tunnels coming up", e.step(registered), "")
+	e.add(10 * time.Second)
+	check("healthy", e.step(healthy), ReasonAllHealthy)
+	e.add(10 * time.Second)
+	check("refused", e.step(refused), "AgentSourceNotAdmitted")
+	e.add(10 * time.Second)
+	check("healthy again", e.step(healthy), ReasonAllHealthy)
+
+	// The stored status lost its reason (an earlier writer); the controller
+	// restarts: the kept state still shows the headline.
+	eg := e.api.egress(t, "egress", "egress")
+	eg.Status.Reason = ""
+	e.api.setEgress(t, eg)
+	e.add(5 * time.Second)
+	check("controller restarting, state kept", e.step(""), ReasonAllHealthy)
+}
+
 // A new object waiting for its registration at the agent (#32): Ready
 // False with the reason AwaitingRegistration, not Degraded, a Normal event
 // that tells it (with the command), however long it lasts — no Warning;
@@ -142,6 +177,7 @@ func TestAwaitingRegistrationIsNotAFailure(t *testing.T) {
 	st := e.step(awaiting)
 	r, d := condition(st, v1.CondReady), condition(st, v1.CondDegraded)
 	if r == nil || r.Status != "False" || r.Reason != ReasonAwaitingRegistration || d == nil || d.Status != "False" || d.Reason != ReasonAwaitingRegistration ||
+		st.Reason != ReasonAwaitingRegistration ||
 		st.Verdict != "unknown" || !slices.Equal(st.Peers.Unregistered, []string{"vpn-1"}) || !strings.Contains(st.Message, "waiting for this cluster to be registered") {
 		t.Fatalf("status: verdict %s, Ready %+v, Degraded %+v, unregistered %v", st.Verdict, r, d, st.Peers.Unregistered)
 	}

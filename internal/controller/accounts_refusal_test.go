@@ -40,7 +40,7 @@ func TestAgentRefusalKinds(t *testing.T) {
 		{"timeout", fmt.Errorf("list: %w", context.DeadlineExceeded), ""},
 		{"nil", nil, ""},
 	} {
-		if got := agentRefusal(c.err); got != c.want {
+		if got := agentRefusal(c.err, false); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -111,7 +111,7 @@ func newRefusalEnv(t *testing.T, agentURL func(*peerstest.Agent) string, healthy
 }
 
 // newRefusalEnvFake is newRefusalEnv that also returns the instance.
-func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile, held bool) (*testCtl, *peerstest.Agent, *fakeInstance) {
+func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, healthyFile, held bool, opts ...Options) (*testCtl, *peerstest.Agent, *fakeInstance) {
 	t.Helper()
 	agent := peerstest.New(t)
 	ups := map[string]bool{"vpn-1": false}
@@ -136,7 +136,11 @@ func newRefusalEnvFake(t *testing.T, agentURL func(*peerstest.Agent) string, hea
 	if agentURL != nil {
 		cfg = strings.Replace(cfg, agent.URL(), agentURL(agent), 1)
 	}
-	return newCtlOpts(t, cfg, Options{}).realTime(), agent, f
+	o := Options{}
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return newCtlOpts(t, cfg, o).realTime(), agent, f
 }
 
 // retry — the next round after the backoff of a failed attempt.
@@ -144,6 +148,15 @@ func (tc *testCtl) retry(t *testing.T) Report {
 	t.Helper()
 	tc.clk.Add(10 * time.Minute)
 	return tc.round(t)
+}
+
+// retryConfirmed — two retries: a failure of another kind than the one
+// reported changes the report on its second consecutive attempt
+// (settleRefusal).
+func (tc *testCtl) retryConfirmed(t *testing.T) Report {
+	t.Helper()
+	tc.retry(t)
+	return tc.retry(t)
 }
 
 // TestAgentNotRegisteredHeadline — an agent of a working object (the
@@ -194,7 +207,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.SetClientMode(peerstest.ModeCA)
 	agent.RefuseSource(true)
 	agent.DropConnections()
-	rep = tc.retry(t)
+	rep = tc.retryConfirmed(t)
 	wantHead(rep, IssueSourceNotAdmitted, refusalSource, "vpn-1: the bannin agent "+agent.URL()+" does not admit the address this cluster connects from")
 
 	// The same in Russian.
@@ -217,7 +230,7 @@ func TestAgentNotRegisteredHeadline(t *testing.T) {
 	agent.DropConnections()
 	wantHead(tc.retry(t), IssueSourceNotAdmitted, refusalSource, "does not admit the address")
 	agent.RequireJoin("x", client.CodeUnauthenticated)
-	wantHead(tc.retry(t), IssueNotRegisteredAtAgent, refusalKey, "not registered at the bannin agent")
+	wantHead(tc.retryConfirmed(t), IssueNotRegisteredAtAgent, refusalKey, "not registered at the bannin agent")
 }
 
 // TestAgentUnreachableWhileWaiting — an agent nobody answers at, while the

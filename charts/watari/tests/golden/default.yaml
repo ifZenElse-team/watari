@@ -113,15 +113,14 @@ spec:
           type: string
           jsonPath: .status.rollout.phase
           description: Rollout phase.
+        - name: Reason
+          type: string
+          jsonPath: .status.reason
+          description: Machine-readable reason of the verdict (the reason of the Ready condition).
         - name: Mode
           type: string
           jsonPath: .spec.copies.mode
           description: fixed or daemonset.
-          priority: 1
-        - name: Reason
-          type: string
-          jsonPath: .status.reason
-          description: Machine-readable reason of the verdict.
           priority: 1
         - name: Age
           type: date

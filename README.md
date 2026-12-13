@@ -157,14 +157,14 @@ The whole path from nothing to a working proxy. What it assumes:
    the cluster registers itself:
    [docs/operator.md](docs/operator.md#quick-start).
 
-5. **Wait for the verdict.** It takes a minute or two after step 4 (50–100 s
-   in test runs). The controller retries the agent with a backoff, then the
-   instance gets a slot and brings the tunnel up:
+5. **Wait for the verdict.** Usually well under a minute after step 4: while
+   the agent refuses, the controller asks it every 10 s, so the instance gets
+   its slot within seconds of the registration and brings the tunnel up:
 
    ```sh
    kubectl get egress -A
-   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   AGE
-   # watari      watari   ok        1/1     v1.8.0    done      2m
+   # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
+   # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
    ```
 
    If it stays `unknown` or `critical`, `kubectl -n watari describe egress

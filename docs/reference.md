@@ -454,6 +454,33 @@ reconciliation at or after `next_try_at`, and reconciliations run every
 the server (a firewall rule, a restarted service) the controller reconnects
 by itself within that time; nothing has to be restarted.
 
+An agent that **answers and refuses** for a cause a person fixes on the VPN
+server is not backed off (since 1.9.0-rc.2): the cluster is not registered
+there (`awaiting_registration`, `not_registered_at_agent`) or its address is
+not admitted (`agent_source_not_admitted`), or the agent refuses a slot with
+a slot limit, a full server, a cluster not allowed, exhausted addresses or
+read-only mode. It is asked again every 10 s (or every `accounts.interval`
+if that is shorter) for as long as it refuses, between the regular
+reconciliations and only that agent, so the slots come within seconds of
+`bannin client add` (or of the fix) however long the object has waited. An
+attempt is one TLS connection; the agent writes one log line per refused
+client and minute (1.9.0-rc.2 and later; an older agent logs every refused
+handshake). The controller logs such a refusal as one `WARN`, then an
+`INFO` a minute; a refused slot as a `WARN` at most once a minute. The
+leader repeats the word to the waiting instances (`awaiting_registration`)
+once per `accounts.interval`.
+
+An agent refuses by closing the connection, and the client sees that in
+whatever form its moment gives: EOF, a reset, a broken pipe while it writes
+its ClientHello, or HTTP/2's "client conn could not be established". All
+of them count as the refusal: by the source filter when the handshake had
+not reached the agent yet, by the key when it had. Unreachable is a
+connection never made (refused, timeout, no route, DNS) or a timeout. The
+reported cause changes from one failure to another only when two
+consecutive attempts agree, so a single odd attempt does not change the
+reason or write an event; the agent letting the controller in is reported
+at once.
+
 Where the retries are visible while the agent is unreachable:
 
 - `/status`: `upstreams[].agent.unreachable_since` (the first failed

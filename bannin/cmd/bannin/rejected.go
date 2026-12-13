@@ -53,14 +53,21 @@ func (c *cli) rejected(args []string) int {
 		c.fileError(rejected.Path(dir), err)
 		return 1
 	}
-	views := rejectedViews(*path, f.Sources)
+	views, cfgErr := rejectedViews(*path, f.Sources)
 	if *asJSON {
 		out := struct {
-			UpdatedAt *time.Time     `json:"updated_at"`
-			Sources   []rejectedView `json:"sources"`
-		}{Sources: views}
+			// UpdatedAt: when the service last wrote the list; CheckedAt:
+			// now, when "admitted" was computed against the config.
+			UpdatedAt   *time.Time     `json:"updated_at"`
+			CheckedAt   time.Time      `json:"checked_at"`
+			ConfigError string         `json:"config_error,omitempty"`
+			Sources     []rejectedView `json:"sources"`
+		}{Sources: views, CheckedAt: time.Now().UTC()}
 		if found {
 			out.UpdatedAt = &f.UpdatedAt
+		}
+		if cfgErr != nil {
+			out.ConfigError = c.errText(cfgErr)
 		}
 		enc := json.NewEncoder(c.stdout)
 		enc.SetIndent("", "  ")
@@ -77,21 +84,33 @@ func (c *cli) rejected(args []string) int {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", v.Address, fmtUTC(v.LastSeen), fmtUTC(v.FirstSeen), v.Connections, c.rejectedWhy(v))
 	}
 	_ = tw.Flush()
-	c.say(c.stdout, "rejected.hint", "source", views[0].SourceFlag)
+	if cfgErr != nil {
+		c.say(c.stdout, "rejected.config_error", "path", *path, "error", c.errText(cfgErr))
+	}
+	// The advice is for an address a cluster is still refused from: none
+	// when every listed one is admitted by now (or refused for a client's
+	// own allowed_sources).
+	for _, v := range views {
+		if !v.Admitted && v.Reason == rejected.ReasonSource {
+			c.say(c.stdout, "rejected.hint", "source", v.SourceFlag)
+			break
+		}
+	}
 	return 0
 }
 
-// rejectedViews marks the addresses the current config admits (nil config:
-// none known).
-func rejectedViews(configPath string, ss []rejected.Source) []rejectedView {
-	cfg, _ := config.Load(configPath)
+// rejectedViews marks the addresses the current config admits, as it is
+// now (the list in the file says nothing about it); a config that cannot be
+// loaded admits none known, and its error is returned.
+func rejectedViews(configPath string, ss []rejected.Source) ([]rejectedView, error) {
+	cfg, err := config.Load(configPath)
 	out := make([]rejectedView, 0, len(ss))
 	for _, s := range ss {
 		v := rejectedView{Source: s, SourceFlag: sourceFlag(s.Address)}
 		v.Admitted = cfg != nil && s.Reason == rejected.ReasonSource && cfg.SourceAllowed(s.Address)
 		out = append(out, v)
 	}
-	return out
+	return out, err
 }
 
 // rejectedWhy is the reason column in words.
@@ -113,19 +132,21 @@ func fmtUTC(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05 UTC
 // suggestSources is said by `bannin client add` without -source: the
 // recently refused addresses that the config does not admit, with the
 // command that registers the client with one of them (update: the client
-// file is written, so the command replaces it). Nothing is applied.
-func (c *cli) suggestSources(configPath string, update bool, cmd []string) {
+// file is written, so the command replaces it). Nothing is applied. It
+// reports whether it said anything.
+func (c *cli) suggestSources(configPath string, update bool, cmd []string) bool {
 	dir := config.PeekStateDir(configPath)
 	if dir == "" {
-		return
+		return false
 	}
 	f, _, err := rejected.Read(dir)
 	if err != nil {
-		return
+		return false
 	}
 	var lines []string
 	first := ""
-	for _, v := range rejectedViews(configPath, f.Sources) {
+	views, _ := rejectedViews(configPath, f.Sources)
+	for _, v := range views {
 		if v.Admitted || v.Reason != rejected.ReasonSource {
 			continue
 		}
@@ -136,13 +157,14 @@ func (c *cli) suggestSources(configPath string, update bool, cmd []string) {
 			"last", fmtUTC(v.LastSeen), "n", v.Connections))
 	}
 	if first == "" {
-		return
+		return false
 	}
 	if update && !containsArg(cmd, "-update") {
 		cmd = append([]string{"-update"}, cmd...)
 	}
 	c.say(c.stderr, "client.add.rejected", "list", strings.Join(lines, "\n"),
 		"command", "bannin client add "+strings.Join(cmd, " ")+" -source "+first)
+	return true
 }
 
 func containsArg(args []string, a string) bool {

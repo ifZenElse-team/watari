@@ -52,15 +52,58 @@ func TestRejectLogIsBounded(t *testing.T) {
 	if count(summary) != 1 || !strings.Contains(buf.String(), want) {
 		t.Fatalf("summary: want %s in\n%s", want, buf.String()[strings.LastIndex(buf.String(), "{"):])
 	}
-	// A new period starts with a record again; a quiet period has no summary.
+	// The next period right away (a cluster awaiting its registration asks
+	// every few seconds): the address of the previous one gets no record of
+	// its own again, its connection is in the summary.
 	buf.Reset()
 	l.reject("198.51.100.7:9", one)
-	if count(first) != 1 || scheduled != 2 {
-		t.Fatalf("new period: %d records, scheduled %d", count(first), scheduled)
+	if count(first) != 0 || scheduled != 2 {
+		t.Fatalf("next period: %d records, scheduled %d", count(first), scheduled)
+	}
+	clock = clock.Add(time.Minute)
+	flush()
+	if count(summary) != 1 || !strings.Contains(buf.String(), `"connections":1,"sources":1`) {
+		t.Fatalf("next period's summary:\n%s", buf.String())
+	}
+	// After a quiet period a period starts with a record again; a period
+	// without suppressed connections has no summary.
+	buf.Reset()
+	clock = clock.Add(2 * time.Minute)
+	l.reject("198.51.100.7:10", one)
+	if count(first) != 1 || scheduled != 3 {
+		t.Fatalf("after a quiet period: %d records, scheduled %d", count(first), scheduled)
 	}
 	flush()
 	if count(summary) != 0 {
 		t.Fatal("a summary without suppressed connections")
+	}
+}
+
+// A cluster that awaits its registration and is asked every 10 s: one
+// record of its own, then one summary a minute (not a record and a summary
+// every minute).
+func TestRejectLogSteadyStream(t *testing.T) {
+	var buf bytes.Buffer
+	var flush func()
+	l := newRejectLog(slog.New(slog.NewJSONHandler(&buf, nil)))
+	clock := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return clock }
+	var due time.Time
+	l.after = func(d time.Duration, f func()) { flush, due = f, clock.Add(d) }
+	a := netip.MustParseAddr("198.51.100.7")
+	for range 60 { // ten minutes
+		if flush != nil && !clock.Before(due) {
+			f := flush
+			flush = nil
+			f()
+		}
+		l.reject("198.51.100.7:1", a)
+		clock = clock.Add(10 * time.Second)
+	}
+	own := strings.Count(buf.String(), `"msg":"rejected: source address not allowed"`)
+	sums := strings.Count(buf.String(), "not logged one by one")
+	if own != 1 || sums < 8 || sums > 10 {
+		t.Fatalf("%d records of its own and %d summaries in ten minutes", own, sums)
 	}
 }
 

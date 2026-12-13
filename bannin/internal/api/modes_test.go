@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,6 +328,24 @@ func TestPinnedRejections(t *testing.T) {
 		e.handshakeFails(&pair)
 		if logs := e.logs.String(); !strings.Contains(logs, p.String()) || !strings.Contains(logs, "rejected: client not allowed") {
 			t.Fatal("no fingerprint of the rejected key in the log")
+		}
+	})
+	t.Run("the same key refused again", func(t *testing.T) {
+		// A controller awaiting its registration asks every few seconds:
+		// one record a minute, every refusal in the metric.
+		pair, p := selfSignedPair(t, "watari-controller")
+		var before strings.Builder
+		_, _ = e.m.WriteTo(&before)
+		for range 5 {
+			e.handshakeFails(&pair)
+		}
+		if n := strings.Count(e.logs.String(), p.String()); n != 1 {
+			t.Fatalf("%d log records for 5 refusals of one key within a minute", n)
+		}
+		var after strings.Builder
+		_, _ = e.m.WriteTo(&after)
+		if metricValue(t, after.String(), `bannin_rejected_total{reason="identity"}`)-metricValue(t, before.String(), `bannin_rejected_total{reason="identity"}`) != 5 {
+			t.Fatalf("the metric does not count every refusal:\n%s", after.String())
 		}
 	})
 	t.Run("CA certificate in pinned mode", func(t *testing.T) {
@@ -921,4 +940,20 @@ func TestClientSourcesPerRequest(t *testing.T) {
 	if err := other(); !forbidden(err) {
 		t.Fatalf("a key used from the address of another client: %v", err)
 	}
+}
+
+// metricValue is the value of the sample line that starts with name in the
+// text exposition (0 when absent).
+func metricValue(t *testing.T, text, name string) float64 {
+	t.Helper()
+	for line := range strings.SplitSeq(text, "\n") {
+		if rest, ok := strings.CutPrefix(line, name+" "); ok {
+			v, err := strconv.ParseFloat(strings.TrimSpace(rest), 64)
+			if err != nil {
+				t.Fatalf("%s: %v", line, err)
+			}
+			return v
+		}
+	}
+	return 0
 }

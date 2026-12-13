@@ -2,6 +2,7 @@ package controller
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"io"
 	"net"
@@ -36,8 +37,28 @@ const (
 	refusalKey    = "key"
 )
 
-// agentRefusal classifies an error of a call to an agent ("" — not a refusal).
-func agentRefusal(err error) string {
+// agentRefusal classifies an error of a call to an agent ("" — not a
+// refusal). handshook: during the call the client verified the agent's
+// certificate, so the TLS handshake reached the agent (its source filter
+// had let the address in).
+//
+// An agent that refuses closes the connection. Where the client is at that
+// moment decides what it reads, so every form of "the peer closed the
+// connection" counts (closedByPeer): EOF, a reset on read, a broken pipe or
+// a reset on write (the ClientHello, the HTTP/2 preface or the request
+// written into a connection the agent has closed), and the HTTP/2
+// transport's "client conn could not be established", which carries no
+// cause. Closed before the handshake reached the agent, it is the source
+// filter; after it, the agent refused the client certificate (with TLS 1.3
+// the client finishes its side of the handshake before the agent has
+// judged the certificate, so the refusal arrives as a close, or as the
+// certificate alert when it is read in time).
+//
+// Unreachable (no refusal): the connection was never made (dial: refused
+// — nothing listens —, timeout, no route), the name does not resolve, a
+// timeout, the agent's own certificate rejected by the client (its own
+// cause, the agent trust state), anything else.
+func agentRefusal(err error, handshook bool) string {
 	if err == nil {
 		return ""
 	}
@@ -51,19 +72,75 @@ func agentRefusal(err error) string {
 		}
 		return ""
 	}
+	if unreachableCause(err) {
+		return ""
+	}
 	var op *net.OpError
-	if errors.As(err, &op) {
-		if op.Op == "dial" {
-			return "" // no connection at all: unreachable
-		}
-		if op.Op == "remote error" && op.Err != nil && strings.Contains(op.Err.Error(), "certificate") {
+	if errors.As(err, &op) && op.Op == "remote error" {
+		if op.Err != nil && strings.Contains(op.Err.Error(), "certificate") {
 			return refusalKey // the agent rejected the client certificate in the handshake
 		}
+		return ""
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
-		return refusalSource // accepted, then closed before TLS
+	if closedByPeer(err) {
+		if handshook {
+			return refusalKey
+		}
+		return refusalSource
 	}
 	return ""
+}
+
+// unreachableCause reports an error where no agent answered at all.
+func unreachableCause(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true // no connection: refused (nothing listens), timeout, no route
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// closedTexts are the texts of "the peer closed the connection" for errors
+// that keep no cause to unwrap: the HTTP/2 transport's sentinels (net/http's
+// bundled copy and golang.org/x/net/http2 alike) and the system's words for
+// a reset and a broken pipe.
+var closedTexts = []string{
+	"http2: client conn could not be established", // the first request on a connection closed meanwhile
+	"http2: client conn is closed",
+	"http2: client conn not usable",
+	"http2: client connection lost",
+	"connection reset by peer",
+	"broken pipe",
+	"use of closed network connection",
+	"unexpected EOF",
+}
+
+// closedByPeer reports whether err says that the connection was closed by
+// the other side (see agentRefusal), by its cause or by its text.
+func closedByPeer(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	s := err.Error()
+	if s == "EOF" || strings.HasSuffix(s, ": EOF") {
+		return true
+	}
+	for _, t := range closedTexts {
+		if strings.Contains(s, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // Issue kinds of an agent that refuses this controller (docs/reference.md,

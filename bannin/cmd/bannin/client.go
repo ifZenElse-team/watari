@@ -109,6 +109,16 @@ func (c *cli) clientAdd(args []string) int {
 		if *maxSlots > 0 {
 			cmd = append(cmd, "-max-slots", strconv.Itoa(*maxSlots))
 		}
+		if needsSource(err) {
+			// The common allowed_sources is empty, so the client needs a
+			// -source of its own: what to run comes first, the reason last
+			// and short.
+			if !c.suggestSources(*path, *update, cmd) {
+				c.say(c.stderr, "client.add.need_source", "command", "bannin client add "+strings.Join(cmd, " ")+" -source <address>")
+			}
+			c.say(c.stderr, "client.add.need_source_reason")
+			return 1
+		}
 		defer c.suggestSources(*path, err == nil || *update, cmd)
 	}
 	if err != nil {
@@ -123,6 +133,22 @@ func (c *cli) clientAdd(args []string) int {
 	fmt.Fprint(c.stdout, indent(res.Body))
 	c.say(c.stdout, "client.applies", "interval", configPollInterval)
 	return 0
+}
+
+// needsSource reports whether AddClient refused only because the client
+// would use the common allowed_sources and that list is empty.
+func needsSource(err error) bool {
+	var invalid *config.InvalidError
+	var ce *config.Error
+	if !errors.As(err, &invalid) || !errors.As(invalid.Err, &ce) || ce.Cause != nil || len(ce.Problems) == 0 {
+		return false
+	}
+	for _, m := range ce.Problems {
+		if m.Key != "config.allowed_sources.none" {
+			return false
+		}
+	}
+	return true
 }
 
 // addClientError reports why config.AddClient registered nothing.

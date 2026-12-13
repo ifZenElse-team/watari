@@ -1045,3 +1045,30 @@ func TestStateFileProtected(t *testing.T) {
 		t.Fatal("reconcile with a corrupted state must refuse")
 	}
 }
+
+// A controller asks a read-only agent for its slot every 10 s while a
+// person fixes it: the refused PUT is an audit WARN once a minute, the next
+// one saying how many were left out; the metric counts every one.
+func TestAuditRepeatedRefusalRateLimited(t *testing.T) {
+	e := newEnv(t, "")
+	ro := e.newAgent(true)
+	_, k := fake.GenKey()
+	refused := func() int {
+		n := 0
+		for line := range strings.SplitSeq(e.logs.String(), "\n") {
+			if strings.Contains(line, `"msg":"audit"`) && strings.Contains(line, `"code":"read_only"`) && strings.Contains(line, `"op":"put"`) {
+				n++
+			}
+		}
+		return n
+	}
+	for range 7 { // 0 s … 60 s
+		if _, err := ro.Put(context.Background(), actor, slot("demo/egress-5"), client.PutRequest{PublicKey: k}); agent.CodeOf(err) != client.CodeReadOnly {
+			t.Fatalf("PUT in read-only mode: %v", err)
+		}
+		e.clock.Add(10 * time.Second)
+	}
+	if n := refused(); n != 2 || !strings.Contains(e.logs.String(), `"repeated":5`) {
+		t.Fatalf("%d audit records for 7 refusals in a minute:\n%s", n, e.logs.String())
+	}
+}

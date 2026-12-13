@@ -10,6 +10,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
+	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 )
 
 // asUser makes the commands believe they run with this effective uid and,
@@ -88,6 +89,45 @@ func TestCheckWithoutClients(t *testing.T) {
 	// The last client can go again: the agent is back to "no clients".
 	if code, _, errs := bannin(t, "client", "remove", "-config", cfg, "demo"); code != 0 {
 		t.Fatalf("remove the last client: %d %s", code, errs)
+	}
+}
+
+// The CA quick start with its config step missed: `bannin keygen
+// -client-ca` installed client-ca.crt next to the agent pair, tls.mode is
+// still pinned. `bannin check` says the CA is not used (a WARN, the agent
+// works with pinned keys), also for the file the commented client_ca_file
+// line names; nothing when no CA is installed or the mode uses it.
+func TestCheckWarnsAboutAnUnusedClientCA(t *testing.T) {
+	asUser(t, 4242, -1)
+	cfg := quickstartConfig(t)
+	const unused = "but tls.mode is pinned: the CA is not used"
+	if _, out, _ := bannin(t, "check", "-config", cfg); strings.Contains(out, unused) {
+		t.Fatalf("a warning without a client CA:\n%s", out)
+	}
+	ca := filepath.Join(filepath.Dir(cfg), clientCAName)
+	if err := os.WriteFile(ca, []byte("-----BEGIN CERTIFICATE-----\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := bannin(t, "check", "-config", cfg)
+	if code != 0 || !strings.Contains(out, "WARN  a client CA is installed ("+ca+") "+unused) || !strings.Contains(out, "set tls.mode: ca and client_ca_file: "+ca) {
+		t.Fatalf("pinned with client-ca.crt installed: %d\n%s%s", code, out, errs)
+	}
+	if err := os.Remove(ca); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "corp-ca.pem")
+	if err := os.WriteFile(other, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(cfg) // #nosec G304 -- the test's config
+	if err := os.WriteFile(cfg, append(b, []byte("# tls:\n#   client_ca_file: "+other+"\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := bannin(t, "check", "-config", cfg); !strings.Contains(out, "a client CA is installed ("+other+")") {
+		t.Fatalf("pinned with the commented client_ca_file naming an existing file:\n%s", out)
+	}
+	if _, out, _ := bannin(t, "-lang", "ru", "check", "-config", cfg); !strings.Contains(out, i18n.T(i18n.RU, "check.client_ca_unused", "path", other)) {
+		t.Fatalf("ru:\n%s", out)
 	}
 }
 

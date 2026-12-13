@@ -17,6 +17,26 @@ version.
   client certificate from a CA (`tls.mode: ca`) with the agent's own key
   pinned by the cluster. A certificate issued by a CA gets no pins outside
   `pinned` mode and the hint about `spec.peers.caSecretRef`.
+- **Repeated refusals of a client are logged once a minute.** A watari
+  controller of 1.9.0-rc.2 asks an agent that refuses it every 10 s while a
+  person registers it (or fixes a limit). `rejected: client not allowed`
+  for the same key, `rejected: source address not allowed for this client`
+  for the same client and address, and the audit record of a slot refused
+  for `slot_limit`, `read_only`, `address_exhausted` or `forbidden_cluster`
+  for the same client and slot are now one record a minute, the next one
+  with `repeated`: how many were left out. An address whose connections were
+  closed before TLS in the previous minute too gets no record of its own
+  again, only the minute's summary: a steady stream is one line a minute.
+  The metrics count every refusal as before; `bannin rejected` counts every
+  connection (its hint says that a waiting controller connects about every
+  10 s).
+- **`install.sh` says what an update replaced**: `updated bannin v1.8.0 →
+  v1.9.0-rc.2 (/usr/local/bin/bannin)` instead of the line of a first
+  installation, then that the configuration, the keys, the registered
+  clients and the state were not touched; on the version already running,
+  `already at bannin v<version> and running: nothing replaced, nothing
+  restarted` (it said `no changes: version … is already installed and
+  running`).
 
 ### Added
 
@@ -53,6 +73,45 @@ version.
 
 ### Fixed
 
+- **The hint of `install.sh` and the README number the steps alike**: the
+  hint said "with -client-ca FILE in step 1" where its own step 1 was the
+  key and the README's step 1 is the installation; it now uses the README's
+  numbers (2 the key … 7 the registration, step 1 done), has the step "go
+  live" it lacked, and its config step names the choice of the mode (pinned
+  as shipped, or `ca` with `client_ca_file`). The README's quick starts
+  (pinned and CA, English and Russian) use the same numbers and names, and
+  the config step of the pinned one names the mode. A test keeps the hint
+  and both quick starts in step.
+- **`bannin check` warns about an unused client CA**: a client CA installed
+  (`client-ca.crt` next to the agent pair, or the file the commented
+  `client_ca_file` line names) while `tls.mode` is `pinned` is a WARN: the
+  CA is not used, with the two config values to set.
+- **The CA quick start says the original CA file is no longer needed**:
+  `bannin keygen … -client-ca FILE` adds the line `FILE is no longer
+  needed: the agent reads its copy /etc/bannin/tls/client-ca.crt`, and step
+  2 of the README's CA quick start says so (English and Russian).
+- **`bannin client add` without `-source` leads with what to run**: while
+  the common `allowed_sources` is empty, it printed the config's validation
+  error first (`config: allowed_sources: at least one CIDR is required …`)
+  and the refused addresses after it. It now prints the refused addresses
+  and the command with `-source` (or, before the cluster has connected, the
+  command with `-source <address>` and where the address comes from) and
+  ends with one short line: nothing written, and why.
+- **`bannin rejected`**: the closing advice ("A cluster that is not
+  registered yet …") is printed only while a listed address is still
+  refused, not when every one is admitted by now. Whether an address is
+  admitted is decided when the list is read, against the config as it is
+  then; `-json` gains `checked_at` (that moment, next to `updated_at`, when
+  the service last wrote the list) and `config_error` when the config cannot
+  be loaded (the text view says so too) instead of silently showing nothing
+  admitted.
+- **`bannin rejected` was empty after a restart of the service** (an
+  update): the list lived in memory and the first refusal after the start
+  overwrote `<state dir>/rejected.json` with only the new ones. The service
+  now takes back at its start the entries of the file seen in the last 24
+  hours (with their times and counts; the log says `list of rejected source
+  addresses restored`), and the text of an empty list no longer says "since
+  it started".
 - **README: the update command checks the signature**: the closing
   note gave `sh install.sh -v <new version>`; it is `sh install.sh -S -v
   <new version>` everywhere now.

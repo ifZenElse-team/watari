@@ -24,6 +24,10 @@ const (
 // first connection of an address within a period is a record of its own (for
 // at most rejectLoggedSources addresses), everything else is counted and
 // reported once at the end of the period, with the times the period covers.
+// An address refused in the previous period too (a cluster that awaits its
+// registration asks again every few seconds) gets no record of its own
+// again: its connections go into the summary, so a steady stream of one
+// address is one record a minute.
 // Connections from an address that the config admits by the end of the
 // period (a client registered in the meantime) are left out of the summary:
 // they were refused before the change, and the summary would read as a fresh
@@ -52,6 +56,11 @@ type rejectLog struct {
 	seen      map[netip.Addr]int
 	untracked int // connections of addresses beyond rejectTrackedSources
 	logged    int // records written in this period
+	// prev holds the addresses of the previous period and end when it
+	// ended: an address of a period that ended just before this one started
+	// gets no record of its own.
+	prev map[netip.Addr]bool
+	end  time.Time
 }
 
 func newRejectLog(log *slog.Logger) *rejectLog {
@@ -67,10 +76,13 @@ func (l *rejectLog) reject(remote string, addr netip.Addr) {
 	l.mu.Lock()
 	if !l.open {
 		l.open, l.start, l.seen = true, l.now(), map[netip.Addr]int{}
+		if l.start.Sub(l.end) > l.window {
+			l.prev = nil // a quiet period in between: a new stream
+		}
 		l.after(l.window, l.flush)
 	}
 	n, known := l.seen[addr]
-	first := !known && l.logged < rejectLoggedSources
+	first := !known && l.logged < rejectLoggedSources && !l.prev[addr]
 	switch {
 	case first:
 		l.logged++
@@ -95,6 +107,10 @@ func (l *rejectLog) flush() {
 	l.mu.Lock()
 	seen, untracked, start := l.seen, l.untracked, l.start
 	l.open, l.seen, l.untracked, l.logged = false, nil, 0, 0
+	l.prev, l.end = make(map[netip.Addr]bool, len(seen)), l.now()
+	for a := range seen {
+		l.prev[a] = true
+	}
 	admitted, onFlush := l.admitted, l.onFlush
 	l.mu.Unlock()
 	if onFlush != nil {

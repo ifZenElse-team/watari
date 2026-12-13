@@ -233,6 +233,35 @@ check_binary_version() {
   esac
 }
 
+# binary_version FILE — the version an installed binary reports ("v1.8.0");
+# empty when there is none or it does not run.
+binary_version() {
+  [ -x "$1" ] || return 0
+  "$1" version 2>/dev/null | awk 'NR == 1 && $1 == "bannin" { print $2 }' || true
+}
+
+# say_binary PREV — what replacing /usr/local/bin/bannin did; PREV is the
+# version of the binary that was there ("" — none: a first installation).
+say_binary() {
+  if [ -z "$1" ]; then
+    echo "installed /usr/local/bin/bannin ($GOT)"
+  elif [ "$1" = "v$VERSION" ]; then
+    echo "reinstalled bannin v$VERSION: /usr/local/bin/bannin differed from the release binary"
+  else
+    echo "updated bannin $1 → v$VERSION (/usr/local/bin/bannin)"
+  fi
+}
+
+# say_untouched — after an update: what an update never changes.
+say_untouched() {
+  echo "not touched: the configuration (/etc/bannin/config.yaml, clients.d/), the keys (/etc/bannin/tls/), the registered clients and the state (/var/lib/bannin/)"
+}
+
+# say_same — the version is installed already and the service runs.
+say_same() {
+  echo "already at bannin v$VERSION and running: nothing replaced, nothing restarted"
+}
+
 # For the tests of the functions above: nothing below runs.
 if [ "${BANNIN_INSTALL_FUNCTIONS_ONLY:-}" = 1 ]; then
   return 0 2>/dev/null || exit 0
@@ -318,18 +347,22 @@ install -d -o root -g bannin -m 0750 /etc/bannin /etc/bannin/tls /etc/bannin/cli
 install -o root -g bannin -m 0640 "$TMP/config.example.yaml" /etc/bannin/config.example.yaml
 install -o root -g bannin -m 0640 "$TMP/config.example.ru.yaml" /etc/bannin/config.example.ru.yaml
 
+PREV="$(binary_version /usr/local/bin/bannin)"
 CHANGED=0
 if ! cmp -s "$TMP/$BIN" /usr/local/bin/bannin 2>/dev/null; then
   install -o root -g root -m 0755 "$TMP/$BIN" /usr/local/bin/bannin.new
   mv -f /usr/local/bin/bannin.new /usr/local/bin/bannin
   CHANGED=1
-  echo "installed /usr/local/bin/bannin ($GOT)"
+  say_binary "$PREV"
 fi
 if ! cmp -s "$TMP/bannin.service" /etc/systemd/system/bannin.service 2>/dev/null; then
   install -o root -g root -m 0644 "$TMP/bannin.service" /etc/systemd/system/bannin.service
   systemctl daemon-reload
   CHANGED=1
   echo "installed /etc/systemd/system/bannin.service"
+fi
+if [ "$CHANGED" = 1 ] && [ -n "$PREV" ] && [ -f /etc/bannin/config.yaml ]; then
+  say_untouched
 fi
 
 if [ ! -f /etc/bannin/config.yaml ]; then
@@ -338,18 +371,20 @@ No config yet: the service is not started. First choose how the agent verifies t
   - pinned (no CA): the controller key fingerprint — README, "Quick start (pinned keys, no CA)";
   - a client certificate from your CA (cert-manager, Vault; recommended when the cluster has one):
     README, "Quick start: client certificate from a CA" — the same steps, with -client-ca FILE
-    in step 1 and tls.mode: ca in the config.
-Next (README, "Quick start"):
-  1. the agent key (prints the agent fingerprint; the key becomes root:bannin 0640):
+    in step 2 and tls.mode: ca in step 3.
+Next (the README's step numbers; step 1, the installation, is done):
+  2. the agent key (prints the agent fingerprint; the key becomes root:bannin 0640):
      bannin keygen -cert /etc/bannin/tls/agent.crt -key /etc/bannin/tls/agent.key -name NAME -host HOST
      (client certificate from a CA: add -client-ca /path/to/client-ca.crt)
-  2. the config, readable by the service (no clients needed yet; Russian comments: config.example.ru.yaml):
+  3. the config, readable by the service (no clients needed yet; Russian comments: config.example.ru.yaml):
      install -o root -g bannin -m 0640 /etc/bannin/config.example.yaml /etc/bannin/config.yaml
-     then set server.name and server.endpoint (the README gives two sed lines); it starts with read_only: true
-  3. bannin egress     (the entry of this server for spec.servers of the Egress object)
-  4. runuser -u bannin -- bannin check
-  5. systemctl enable --now bannin
-  6. register a cluster: bannin client add -name N -key sha256:... -cluster C -max-slots S -source CIDR (or bannin token create);
+     then set server.name and server.endpoint, and the mode: tls.mode stays pinned, or for a client
+     certificate from a CA becomes ca with client_ca_file (the README gives the sed lines); it starts with read_only: true
+  4. bannin egress     (the entry of this server for spec.servers of the Egress object)
+  5. runuser -u bannin -- bannin check
+     systemctl enable --now bannin
+  6. go live: set read_only: false, then systemctl reload bannin
+  7. register a cluster: bannin client add -name N -key sha256:... -cluster C -max-slots S -source CIDR (or bannin token create);
      client certificate from a CA: -uri URI-SAN instead of -key; bannin rejected shows the address the cluster connects from
 EOF
   exit 0
@@ -371,5 +406,5 @@ if [ "$CHANGED" = 1 ] || ! systemctl is-active --quiet bannin; then
   systemctl restart bannin || die "bannin did not start"
   echo "service bannin restarted"
 else
-  echo "no changes: version $VERSION is already installed and running"
+  say_same
 fi
