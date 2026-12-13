@@ -38,6 +38,9 @@
 - **`bannin rejected` also says what to do when a registered cluster
   connects from a new address** (its nodes or NAT changed): the same
   command with `-update` and all its addresses.
+- **`bannin keygen` over ssh with `2>&1` could print the fingerprint before
+  the explanation** (separate pipes forwarded by sshd in the order it reads
+  them); it is reliably the last line now, and stdout still holds it alone.
 
 ## v1.9.0-rc.3 — 2026-12-13
 

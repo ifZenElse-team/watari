@@ -266,7 +266,9 @@ run on the VPN server as root.
    ```
    Standard output carries the fingerprint and nothing else, so
    `PIN=$(bannin keygen …)` captures it; the explanation goes to standard
-   error and comes first, so on a terminal the fingerprint is the last line.
+   error and comes first, so the fingerprint is the last line — on a
+   terminal, and also over ssh with `2>&1` (where the two streams are
+   separate pipes, the command lets the explanation through first).
    Run as root on a server where `install.sh` created the `bannin` account,
    `keygen` gives the agent pair to `root:bannin` with the key `0640`, so the
    service can read it and nobody else can. Anywhere else, and for a client

@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ifZenElse-team/watari/bannin/client"
 )
@@ -96,5 +98,61 @@ func TestKeygenFingerprint(t *testing.T) {
 	}
 	if code := run([]string{"fingerprint", filepath.Join(dir, "nope")}, &out, &errb); code != 1 {
 		t.Fatal("fingerprint of a missing file")
+	}
+}
+
+// Round 2: over ssh without a terminal, stdout and stderr are two pipes that
+// sshd reads separately, so `ssh host bannin keygen … 2>&1` could show the
+// fingerprint before the explanation. With stderr a pipe of its own the
+// command pauses after the explanation, before the fingerprint; with one
+// pipe for both (2>&1 on the server) it does not need to, and the
+// fingerprint is the last line. stdout always holds the fingerprint alone.
+func TestKeygenFingerprintLastOnPipes(t *testing.T) {
+	saved := pause
+	t.Cleanup(func() { pause = saved })
+	var paused []time.Duration
+	pause = func(d time.Duration) { paused = append(paused, d) }
+	dir := t.TempDir()
+	read := func(r *os.File) string {
+		t.Helper()
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	// Two pipes.
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "a.key")
+	code := run([]string{"keygen", "-lang", "en", "-cert", filepath.Join(dir, "a.crt"), "-key", key, "-name", "vpn1"}, outW, errW)
+	_, _ = outW.Close(), errW.Close()
+	stdout, stderr := read(outR), read(errR)
+	if code != 0 || !strings.HasPrefix(stdout, "sha256:") || strings.Count(stdout, "\n") != 1 || !strings.Contains(stderr, key) {
+		t.Fatalf("separate pipes: %d %q %q", code, stdout, stderr)
+	}
+	if len(paused) != 1 || paused[0] != stderrSettle {
+		t.Fatalf("no pause between the explanation and the fingerprint: %v", paused)
+	}
+
+	// One pipe for both.
+	paused = nil
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key = filepath.Join(dir, "b.key")
+	code = run([]string{"keygen", "-lang", "en", "-cert", filepath.Join(dir, "b.crt"), "-key", key, "-name", "vpn2"}, w, w)
+	_ = w.Close()
+	lines := strings.Split(strings.TrimSpace(read(r)), "\n")
+	if code != 0 || len(lines) != 2 || !strings.Contains(lines[0], key) || !strings.HasPrefix(lines[1], "sha256:") || len(paused) != 0 {
+		t.Fatalf("one pipe: %d %q paused %v", code, lines, paused)
 	}
 }
