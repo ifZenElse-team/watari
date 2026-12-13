@@ -34,7 +34,7 @@ func TestNoClientsThenClientAdd(t *testing.T) {
 		t.Fatalf("reconcile without clients: %+v %v", rep, err)
 	}
 	rec := httptest.NewRecorder()
-	api.LocalHandler(e.ag, e.m).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	api.LocalHandler(e.ag, e.m, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("/healthz without clients: %d %s", rec.Code, rec.Body)
 	}

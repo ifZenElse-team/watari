@@ -738,7 +738,8 @@ this egress may still need, the object warns as well
 
 On the shared VPN server, one command per cluster with the values from its
 status (`bannin/README.md`, "Registering a cluster"); the agent validates the
-whole config first and applies the new file by itself within 10 s:
+whole config first, and the command tells the running agent, which applies
+the new file at once (by itself within a second after a hand edit):
 
 ```sh
 # in cluster east: kubectl -n watari get egress watari -o jsonpath='{.status.peers.clientKeyFingerprint} {.status.peers.cluster}'

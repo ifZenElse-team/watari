@@ -17,8 +17,9 @@ import (
 )
 
 // Reloader reloads the agent config live: on a signal (SIGHUP, `systemctl
-// reload bannin`) and when the file or a file it includes changes, appears or
-// disappears (polling config.Stamp). The new config is fully
+// reload bannin`), when the file or a file it includes changes, appears or
+// disappears (polling config.Stamp), and at once when `bannin client
+// add/remove` says it has changed them (Notify, the local POST /reload). The new config is fully
 // validated (as at startup) and, if the tls section changed, together with
 // the certificate files; a broken file is not applied and the previous
 // config keeps working (the error goes to the log and
@@ -43,6 +44,11 @@ type Reloader struct {
 	// file that is wrong in itself (syntax, validation) is not: it fails the
 	// same way until it changes.
 	failed string
+
+	// notify: Notify → Run, check the files now (buffer 1: coalesced);
+	// made once, without mu (a reload in progress holds mu).
+	notifyOnce sync.Once
+	notify     chan struct{}
 }
 
 // Init records the stamp of the config files (the main file and the included
@@ -51,6 +57,21 @@ func (r *Reloader) Init() {
 	r.mu.Lock()
 	r.stamp = config.Stamp(r.Path)
 	r.mu.Unlock()
+}
+
+// notifyCh is the channel of Notify, made on first use.
+func (r *Reloader) notifyCh() chan struct{} {
+	r.notifyOnce.Do(func() { r.notify = make(chan struct{}, 1) })
+	return r.notify
+}
+
+// Notify asks Run to check the config files now (a command has changed
+// them). It never blocks; requests made while one is pending are one check.
+func (r *Reloader) Notify() {
+	select {
+	case r.notifyCh() <- struct{}{}:
+	default:
+	}
 }
 
 // Changed reports whether a reload is due: the config files changed since
@@ -67,9 +88,11 @@ func (r *Reloader) Reload(reason string) error { return r.reload(reason, false) 
 
 // Poll reloads when a reload is due (Changed). The same files failing in the
 // same way again are reported once, not on every call.
-func (r *Reloader) Poll() {
+func (r *Reloader) Poll() { r.poll("file") }
+
+func (r *Reloader) poll(reason string) {
 	if r.Changed() {
-		_ = r.reload("file", true)
+		_ = r.reload(reason, true)
 	}
 }
 
@@ -159,8 +182,10 @@ func changedSections(a, b *config.Config) []string {
 	return out
 }
 
-// Run polls the file every interval and reloads on hup, until ctx is done.
+// Run polls the file every interval, reloads on hup and checks the files at
+// once on Notify, until ctx is done.
 func (r *Reloader) Run(ctx context.Context, interval time.Duration, hup <-chan os.Signal) {
+	notify := r.notifyCh()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -169,6 +194,8 @@ func (r *Reloader) Run(ctx context.Context, interval time.Duration, hup <-chan o
 			return
 		case <-hup:
 			_ = r.Reload("signal")
+		case <-notify:
+			r.poll("command")
 		case <-t.C:
 			r.Poll()
 		}

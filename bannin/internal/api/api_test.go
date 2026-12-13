@@ -506,7 +506,7 @@ func TestRateLimit(t *testing.T) {
 
 func TestLocalHandler(t *testing.T) {
 	e := newAPIEnv(t, "")
-	h := api.LocalHandler(e.ag, e.m)
+	h := api.LocalHandler(e.ag, e.m, nil)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: time.Second}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

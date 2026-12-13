@@ -22,6 +22,15 @@
   `Degraded` False, a Normal event) — no alert. Tunnels that were healthy
   and are lost, a start that does not complete within 3 min, and an agent
   that refuses or cannot be reached stay critical as before.
+- **The agent applies `bannin client add` / `remove` at once** (round 2:
+  9.5 / 7.6 / 4.7 s measured, half of the registration delay): the command
+  now tells the running service on its local port (`POST /reload` on
+  `listen.local`, which only makes it check its config files), and the
+  service checks the files every second instead of every 10 s (a hand edit).
+  The command says what is true: told and applying now; an older service
+  (404) applies it by its own poll within 10 s; nothing answering is said as
+  such and the command still succeeds. The 10 s interval had not changed
+  since 1.8.0: the 1.2–1.5 s seen on rc.1 were the phase of the poll.
 
 ## v1.9.0-rc.3 — 2026-12-13
 

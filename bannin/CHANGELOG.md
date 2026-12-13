@@ -11,6 +11,15 @@ version.
 
 ### Changed
 
+- **A client change is applied at once.** `bannin client add` and `bannin
+  client remove` tell the running service on the local port (`POST /reload`
+  on `listen.local`, new; it only makes the service check its config files,
+  answered 202), and the service checks the main file and the included ones
+  every second (was 10 s), so a hand edit is applied within a second too.
+  The printed line says what happened: the service was told; an older
+  service (404) applies it by its poll within 10 s; nothing answers (not
+  running).
+
 - **`bannin egress` decides by the agent certificate, not by `tls.mode`**
   (#30): a self-signed certificate (`bannin keygen`) is always printed with
   `agent.pins`, also in `ca` and `mixed` modes — the recommended setup is a

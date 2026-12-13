@@ -20,7 +20,8 @@ Group=bannin
 SupplementaryGroups=docker
 ExecStart=/usr/local/bin/bannin serve -config /etc/bannin/config.yaml
 # Reload the config without a restart (clients, allowed_sources, read_only, limits, tls…):
-# systemctl reload bannin. The service also notices file changes itself (polled every 10 s).
+# systemctl reload bannin. The service also notices file changes itself (polled every second),
+# and `bannin client add/remove` tell it at once on the local port.
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=10s

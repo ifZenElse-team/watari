@@ -61,8 +61,15 @@ import (
 
 const defaultConfig = "/etc/bannin/config.yaml"
 
-// configPollInterval is how often the service checks whether the config file changed.
-const configPollInterval = 10 * time.Second
+// configPollInterval is how often the service checks whether the config
+// files changed (a stat and a read of a few small files): a hand edit is
+// applied within it. `bannin client add/remove` also tells the running
+// service at once (POST /reload on the local port).
+const configPollInterval = time.Second
+
+// legacyPollInterval is how often an agent older than 1.9.0-rc.4 checks its
+// config files (it does not take POST /reload).
+const legacyPollInterval = 10 * time.Second
 
 // getenv reads the environment (replaced in tests).
 var getenv = os.Getenv
@@ -392,16 +399,17 @@ func (c *cli) serve(args []string) int {
 		e.log.Error("API port", "error", err.Error())
 		return 1
 	}
-	local := &http.Server{Addr: e.cfg.Listen.Local, Handler: api.LocalHandler(e.ag, e.m), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// Live config reload: SIGHUP (systemctl reload bannin) and file polling.
+	// Live config reload: SIGHUP (systemctl reload bannin), file polling and
+	// the local POST /reload of `bannin client add/remove`.
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
 	rl := &api.Reloader{Path: *path, Srv: srv, Agent: e.ag, Log: e.log, M: e.m,
 		OnApply: func(c *config.Config) { setLogLevel(c.LogLevel) }}
 	rl.Init()
+	local := &http.Server{Addr: e.cfg.Listen.Local, Handler: api.LocalHandler(e.ag, e.m, rl.Notify), ReadHeaderTimeout: 5 * time.Second}
 	// Join tokens: an unknown client may present one to POST /v1/join (see
 	// api/join.go); the registration is applied by the same reload.
 	srv.EnableJoin(api.JoinOptions{ConfigPath: *path, Tokens: &tokens.Store{Dir: e.cfg.State.Dir}, Reload: rl.Reload})
