@@ -1759,7 +1759,11 @@ replaced (a rollout, a node drain, a scale-down) first sleeps 5 s (`preStop`)
 while it is taken out of the Service, then gets SIGTERM: it stops accepting,
 and the connections it already carries run for up to 25 s more, after which
 they are closed (the pod's grace period is 35 s,
-`copies.terminationGracePeriodSeconds`). A long-lived CONNECT stream (a
+`copies.terminationGracePeriodSeconds`). A tunnel that a client keeps open
+between its requests (an HTTP connection pool) is closed as soon as it is
+quiet after a response, so the client's next request goes through another
+instance instead of being cut in the middle at the end (since 1.9.1). A
+long-lived CONNECT stream (a
 download, a WebSocket) through that instance is therefore cut about 30 s
 after the pod was told to stop, and the client has to reconnect; it then
 lands on another instance. A larger grace period extends the draining: the

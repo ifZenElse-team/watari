@@ -1155,7 +1155,14 @@ were removed, see [Controller configuration](#controller-configuration)).
   reason, the instance leaves the Service.
 - Shutdown (SIGTERM): `/readyz` — 503, the listeners are closed, current
   connections and requests run until `shutdown.timeout`, the rest are closed
-  forcibly. The service waits for **all** handlers — those still connecting to
+  forcibly. A CONNECT or SOCKS5 tunnel that waits for its client's next
+  request — its last bytes went to the client and it has been quiet for
+  0.3 s — is closed at once rather than at the deadline (since 1.9.1): a
+  client that keeps its tunnel (an HTTP connection pool) drops the closed
+  connection and sends its next request through another instance, instead
+  of losing a request cut in the middle at the deadline. A tunnel whose
+  last bytes came from the client (a request waiting for its response), or
+  that has carried nothing yet, runs on. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices

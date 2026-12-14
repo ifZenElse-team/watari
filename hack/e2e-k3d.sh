@@ -1414,6 +1414,35 @@ if has daemonset; then
     echo "  two daemonset objects at once: $CA/<node> and $CB/<node>, $NODES each"
     verdict_is $NSB e2e "$NODES/$NODES" || fail "$NSB/e2e not ok"
   fi
+
+  # #58: a rollout of the daemonset object loses no request of a client that
+  # keeps its tunnel (curl reuses one connection through the proxy for a
+  # request a second, as an HTTP client's pool does): a replaced instance
+  # closes such a tunnel between two requests, not in the middle of one.
+  cur=$(jp $NS e2e '{.spec.image.tag}')
+  if [ "$cur" = "${TAG1}-b" ]; then ds_to=$TAG1; else ds_to=${TAG1}-b; fi
+  log "daemonset rollout to $ds_to with a client that keeps its tunnel (#58)"
+  client $NS
+  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s -o /dev/null -w "%{http_code} %{num_connects}\n" \
+    "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > /tmp/pool.pid; wait' pool "http://e2e.$NS.svc:8888" \
+    > "$WORK/ds-pool.txt" 2>&1 &
+  pool_pid=$!
+  wait_for 60 "the pooled client answered" grep -q '^204 ' "$WORK/ds-pool.txt"
+  ds_rolled() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qvx -- "$IMG:$1" && ds_ready; }
+  K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"image\":{\"tag\":\"$ds_to\"}}}"
+  wait_for 600 "daemonset canary verified, rollout awaiting promotion" phase_is waiting_promotion
+  K -n $NS annotate egress e2e "$GROUP/promote=$ds_to" --overwrite
+  wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
+  K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)"' >/dev/null 2>&1 || true
+  wait "$pool_pid" 2>/dev/null || true
+  n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/ds-pool.txt" || true)
+  conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/ds-pool.txt")
+  bad=$(grep -v '^204 ' "$WORK/ds-pool.txt" | head -20 || true)
+  echo "  pooled client: $n requests over $conns connections during the rollout"
+  [ -z "$bad" ] || fail "requests of a client keeping its tunnel failed during the daemonset rollout:
+$bad"
+  [ "$n" -ge 30 ] || fail "only $n requests of the pooled client: it did not run through the rollout"
+
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
   wait_for 600 "back to fixed: StatefulSet 2, DaemonSet deleted, verdict ok" fixed_again
 fi
