@@ -454,6 +454,9 @@ at the expiry it says that the slots expired — the agent deletes them at its
 next lease check and the tunnels through that server stop; once the agent is
 reached, the controller registers them again. `/status`:
 `upstreams[].agent.slots_expire_at`; the object: `status.servers[].slotsExpireAt`.
+Both are set only while the agent cannot be reached or refuses the
+controller (a countdown) and are empty in normal operation; the current
+lease is `upstreams[].agent.lease_expires_at` in `/status`.
 The same sentence is added to `source_not_admitted` and
 `not_registered_at_agent` once the cluster has held a slot there: an agent
 that refuses this cluster does not renew its slots either.

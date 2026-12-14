@@ -106,7 +106,7 @@ type ServerStatus struct {
 	AbnormalRatio string `json:"abnormalRatio,omitempty"`
 	// Share of the connections through this server over the last hour whose first byte from the destination came later than 8 s, in whole percent. Absent: as for abnormalRatio.
 	SlowRatio string `json:"slowRatio,omitempty"`
-	// While the bannin agent cannot be reached: when the slots of this cluster there expire unless it is reached (RFC 3339, UTC) — then the agent deletes them and the tunnels through this server stop. The leases are renewed once the agent answers. Absent while it answers, when no slot is known, and from a controller older than 1.9.0-rc.4.
+	// Set only while the bannin agent cannot be reached or refuses this controller: a countdown — when the slots of this cluster there expire unless it is reached (RFC 3339, UTC); then the agent deletes them and the tunnels through this server stop. The leases are renewed once the agent answers. Absent in normal operation (the agent answers; the current lease is upstreams[].agent.lease_expires_at in the controller's /status), when no slot is known, and from a controller older than 1.9.0.
 	SlotsExpireAt string `json:"slotsExpireAt,omitempty"`
 }
 
