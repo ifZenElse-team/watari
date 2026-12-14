@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v1.9.0-rc.6 — 2026-12-14
+
+Findings of the fourth round on 1.9.0-rc.5 (a real VPN server; a
+controller refused by source for a day; an object deleted and applied
+again at once). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
+from an rc it is the same `helm upgrade` and promotion (no CRD change; the
+`Reconciled` condition and the events gain the reason
+`WaitingForPrevious`). `/status` and the CRD status are unchanged. The
+agents are updated whenever it suits (`sh install.sh -p -S -v
+1.9.0-rc.6`): the state file gains `grace_until` per slot, which an older
+agent ignores; with an older agent every restart still extends the
+startup grace and `bannin list` shows the expiry as before.
+
 ### Changed
 
 - **The agent's startup grace is granted once per confirmation** (round 4;
