@@ -92,6 +92,14 @@ upgrade step (`E2E_FROM_VERSION=1.9.0` and `1.8.0`).
   next request through another instance. A tunnel with a request waiting
   for its response runs on as before. The e2e daemonset step rolls the
   object with such a client and fails on any failed request.
+- **An object deleted and applied again at once could show and use the
+  previous object's client key** (also in 1.9.0). The new object's
+  ConfigMap has the same name and reached a controller pod of the deleted
+  object before it was removed: the pod took the new `object_uid` (so the
+  operator took its answers for the new object's: `clientKeyFingerprint`
+  and `registerCommand` showed the previous key) and the lifted
+  decommission, and registered a slot under the previous key. A controller
+  now never takes a configuration with another `object_uid` than its own.
 - Docs: `status.servers[].slotsExpireAt` is a countdown set only while the agent
   cannot be reached or refuses the controller; the current lease in normal
   operation is `/status` `upstreams[].agent.lease_expires_at` (#60; CRD
