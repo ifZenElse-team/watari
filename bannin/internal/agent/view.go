@@ -238,8 +238,10 @@ func (a *Agent) Health() (bool, string) {
 	return false, fmt.Sprintf("no reconcile for more than %s", limit)
 }
 
-// Run runs the background loops: reconcile at start and every
-// reconcile_interval, lease check every lease_check_interval. Stops with ctx.
+// Run runs the background loops: a lease check (which first grants the
+// startup grace, see grantStartupGrace) and a reconcile at start, then
+// reconcile every reconcile_interval and lease check every
+// lease_check_interval. Stops with ctx.
 func (a *Agent) Run(ctx context.Context) {
 	rec := time.NewTicker(a.conf().Peers.ReconcileInterval)
 	defer rec.Stop()
@@ -251,6 +253,16 @@ func (a *Agent) Run(ctx context.Context) {
 		_ = f(octx)
 	}
 	reconcile := func(c context.Context) error { _, err := a.Reconcile(c, false); return err }
+	expire := func(c context.Context) error {
+		if err := a.Expire(c); err != nil {
+			a.log.Error("lease check failed", "error", err.Error())
+			return err
+		}
+		return nil
+	}
+	// The first lease check grants the startup grace and writes it, so
+	// `bannin list` shows it at once.
+	op(expire)
 	op(reconcile)
 	for {
 		select {
@@ -259,13 +271,7 @@ func (a *Agent) Run(ctx context.Context) {
 		case <-rec.C:
 			op(reconcile)
 		case <-lease.C:
-			op(func(c context.Context) error {
-				if err := a.Expire(c); err != nil {
-					a.log.Error("lease check failed", "error", err.Error())
-					return err
-				}
-				return nil
-			})
+			op(expire)
 		}
 	}
 }

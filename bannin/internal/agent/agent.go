@@ -51,6 +51,9 @@ type Agent struct {
 	// Now is the clock (replaced in tests).
 	Now     func() time.Time
 	started time.Time
+	// graceDone: the startup grace of this service start has been granted
+	// and written (Expire; under mu).
+	graceDone bool
 	// repeats limits the audit records of repeated refusals (lograte).
 	repeats *lograte.Limiter
 
@@ -260,12 +263,13 @@ func (a *Agent) put(ctx context.Context, actor Actor, slot client.Slot, req clie
 			existing.PresharedKey, existing.Label = psk, req.Label
 			existing.UpdatedAt, existing.UpdatedBy = now, actor.Identity
 		}
-		existing.ConfirmedAt = now
+		existing.Confirm(now)
 	default:
 		st.Retire(state.Retired{PublicKey: existing.PublicKey, Address: existing.Address, Slot: name, Since: now, Reason: "replaced"})
 		st.Unretire(pub)
 		existing.PublicKey, existing.PresharedKey, existing.Label = pub, psk, req.Label
-		existing.UpdatedAt, existing.UpdatedBy, existing.ConfirmedAt = now, actor.Identity, now
+		existing.UpdatedAt, existing.UpdatedBy = now, actor.Identity
+		existing.Confirm(now)
 		result = client.ResultReplaced
 	}
 	if err := a.save(st); err != nil {
@@ -400,7 +404,7 @@ func (a *Agent) Renew(ctx context.Context, actor Actor, slots []client.Slot, all
 		case sl == nil:
 			item.Result = client.ResultNotFound
 		default:
-			sl.ConfirmedAt = now
+			sl.Confirm(now)
 			exp := a.expiresAt(sl)
 			item.Result, item.ExpiresAt = client.ResultRenewed, &exp
 			item.PublicKey, item.Address = sl.PublicKey, netip.PrefixFrom(sl.Address, 32).String()
@@ -422,15 +426,46 @@ func (a *Agent) Renew(ctx context.Context, actor Actor, slots []client.Slot, all
 	return out, nil
 }
 
-// expiresAt is when the slot expires: confirmation + lease_ttl, but not
-// before the end of the grace period after the agent start (while the agent
-// was down, the controller could not renew).
+// expiresAt is when the slot expires: its last confirmation + lease_ttl, or
+// the end of the startup grace granted to it since then (state.Slot.GraceUntil,
+// see grantStartupGrace) if that is later. It depends only on the state file
+// and the config, so `bannin list` (a process of its own) shows the time the
+// service removes the slot.
 func (a *Agent) expiresAt(sl *state.Slot) time.Time {
-	exp := sl.ConfirmedAt.Add(a.conf().Peers.LeaseTTL)
-	if g := a.started.Add(a.conf().Peers.StartupGrace).UTC(); g.After(exp) {
-		exp = g
+	return sl.ExpiresAt(a.conf().Peers.LeaseTTL)
+}
+
+// grantStartupGrace gives the slots whose lease ends within
+// peers.startup_grace of the service start (or has ended: the agent was not
+// running, so the controller could not confirm) a grace until start +
+// startup_grace, and writes it to the state. A slot keeps a grace granted
+// since its last confirmation: a restart does not grant another one, so a
+// slot never outlives the later of confirmation + lease_ttl and the first
+// start after that confirmation + startup_grace, however often the service
+// restarts. Called by the service only (Run, Expire); the commands never
+// grant. Before 1.9.0-rc.6 the grace was counted from the start of each
+// process and never written, so every restart extended it, and `bannin list`
+// counted it from its own start.
+func (a *Agent) grantStartupGrace(st *state.State) bool {
+	grace := a.conf().Peers.StartupGrace
+	if grace <= 0 {
+		return false
 	}
-	return exp
+	until := a.started.Add(grace).UTC()
+	lease := a.conf().Peers.LeaseTTL
+	changed := false
+	for _, name := range st.SortedSlots() {
+		sl := st.Slots[name]
+		if sl.GraceUntil != nil || !until.After(sl.ConfirmedAt.Add(lease)) {
+			continue
+		}
+		g := until
+		sl.GraceUntil = &g
+		changed = true
+		a.log.Info("startup grace: slot kept past its lease", "slot", name, "confirmed_at", sl.ConfirmedAt,
+			"lease_ttl", lease.String(), "until", g)
+	}
+	return changed
 }
 
 // Expire deletes slots not renewed for longer than lease_ttl. In read-only
@@ -444,6 +479,14 @@ func (a *Agent) Expire(ctx context.Context) error {
 	st, err := a.load()
 	if err != nil {
 		return err
+	}
+	if !a.graceDone {
+		if a.grantStartupGrace(st) {
+			if err := a.save(st); err != nil {
+				return err
+			}
+		}
+		a.graceDone = true
 	}
 	now := a.Now().UTC()
 	var expired []string

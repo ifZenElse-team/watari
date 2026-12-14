@@ -487,6 +487,12 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 			sev, outageSev := SeverityDegraded, SeverityCritical
 			if awaiting {
 				sev, outageSev = SeverityNote, SeverityUnknown
+			} else if !holdExp.IsZero() {
+				// A refusing agent does not renew the slots either: say when
+				// they expire, as for one that cannot be reached (round 4 of
+				// 1.9.0-rc.5: a day of refusals by source said nothing).
+				exp, _ := slotsExpiryText(l, holdExp, holdLease, now)
+				text += " " + exp
 			}
 			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: sev, kind: kind, text: text,
 				outageSev: outageSev, outageText: text})

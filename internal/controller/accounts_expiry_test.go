@@ -56,6 +56,36 @@ func TestAgentUnreachableSlotsExpire(t *testing.T) {
 	}
 }
 
+// TestAgentRefusingSlotsExpire — round 4 of 1.9.0-rc.5: an agent that
+// refuses this cluster's address for a day does not renew the slots either;
+// the issue said only that the address is not admitted, never that the
+// slots expire. It says so now, with slots_expire_at, as for an agent that
+// cannot be reached.
+func TestAgentRefusingSlotsExpire(t *testing.T) {
+	e := newEnv(t, 1)
+	e.tc.round(t)
+	e.waitActive(t, e.copies[0])
+	rep := e.tc.round(t)
+	exp := *findUpstream(rep, "vpn-1").Agent.LeaseExpiresAt
+	at := exp.UTC().Format("2006-01-02 15:04 UTC")
+
+	e.agent.RefuseSource(true)
+	e.agent.DropConnections()
+	e.tc.clk.Add(exp.Add(-(23*time.Hour + 30*time.Minute)).Sub(e.tc.clk.Now()))
+	rep = e.tc.round(t)
+	ag := findUpstream(rep, "vpn-1").Agent
+	is := hasIssue(rep, IssueSourceNotAdmitted)
+	if ag.Refused != refusalSource || ag.SlotsExpireAt == nil || !ag.SlotsExpireAt.Equal(exp) || is == nil ||
+		is.Severity != SeverityDegraded || !strings.Contains(is.Text, "The slots of this cluster there expire in 23h (at "+at+")") {
+		t.Fatalf("refused by source: agent %+v, issues %v", ag, issuesView(rep))
+	}
+	e.tc.clk.Add(exp.Add(time.Minute).Sub(e.tc.clk.Now()))
+	rep = e.tc.round(t)
+	if is := hasIssue(rep, IssueSourceNotAdmitted); is == nil || !strings.Contains(is.Text, "there expired at "+at) {
+		t.Fatalf("after the expiry: %v", issuesView(rep))
+	}
+}
+
 // slotExpiry: the agent's expires_at, else the last confirmation plus the
 // agent's lease (or the default lease of a day); the threshold is a
 // quarter of the lease when that is less than 6 h.
