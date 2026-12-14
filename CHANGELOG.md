@@ -13,7 +13,23 @@ only gain fields; agents of 1.8.0, 1.9.0 and 1.9.1 work with this
 controller and operator, and versions may be mixed (`sh install.sh -S -v
 1.9.1` on a VPN server whenever it suits). While a 1.8.0 or 1.9.0
 controller is still running, it logs once that its configuration has a key
-it does not know (`object_created`) and ignores it.
+it does not know (`object_created`) and ignores it. The instances' pod
+template changes (their readiness probe, see Changed), so the instances
+are rolled out with a canary and the gate also where `spec.image.tag` pins
+their version.
+
+### Changed
+
+- **The instances' readiness probe is `/readyz?stopping=ready`** (#59):
+  `/readyz` with that parameter answers 200 while the instance shuts down
+  (without it, 503 as before; an older instance ignores it). A pod being
+  deleted is out of the Service's ready endpoints anyway; its drain no
+  longer fails the probe — a `Readiness probe failed: 503` Warning event —
+  every 5 s. A starting instance still fails it until its first healthy
+  tunnel: that is the readiness signal itself. In normal operation `/readyz`
+  is 503 only while every tunnel of the instance is unhealthy (no periodic
+  cause in the code); each such episode starts with the log line "not
+  ready: no healthy tunnel".
 
 ### Added
 
@@ -63,6 +79,23 @@ it does not know (`object_created`) and ignores it.
   address's last refusal; an older key of a client that has a newer one
   registered from that address is shown as superseded, without a command
   (`-json`: `superseded`).
+- **A request could fail when an instance was replaced** (#58; 2 of 589
+  probe requests, `UNEXPECTED_EOF` in TLS). A client that keeps its tunnel
+  (an HTTP connection pool, a request a second) never let it go quiet, so
+  the stopping instance waited for it until `shutdown.timeout` and then
+  closed it, possibly in the middle of a request. While draining, a CONNECT
+  or SOCKS5 tunnel whose last bytes went to the client and that has been
+  quiet for 0.3 s is now closed at once: the client drops it and sends its
+  next request through another instance. A tunnel with a request waiting
+  for its response runs on as before. The e2e daemonset step rolls the
+  object with such a client and fails on any failed request.
+- Docs: `status.servers[].slotsExpireAt` is a countdown set only while the agent
+  cannot be reached or refuses the controller; the current lease in normal
+  operation is `/status` `upstreams[].agent.lease_expires_at` (#60; CRD
+  description and docs).
+- Docs (GitOps): the promote annotation stays on the object after a rollout, is
+  harmless, how to keep the promotion in git instead, and what removing it
+  mid-rollout does (#61).
 
 ## v1.9.0 — 2026-12-15
 
