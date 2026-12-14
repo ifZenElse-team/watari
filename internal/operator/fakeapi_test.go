@@ -394,7 +394,7 @@ func chartRBAC(t *testing.T) map[string]map[string]bool {
 			}
 		}
 	}
-	if v := out["/secrets"]; v == nil || len(v) == 0 {
+	if len(out["/secrets"]) == 0 {
 		t.Fatalf("no rule for secrets read from the chart: %v", out)
 	}
 	return out

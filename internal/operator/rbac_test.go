@@ -54,9 +54,9 @@ func TestChartRBACSecrets(t *testing.T) {
 			e.api.mu.Lock()
 			e.api.rbac = rbac
 			e.api.mu.Unlock()
-			st := e.step("")
+			e.step("")
 			e.add(secretRecheck)
-			st = e.step("")
+			st := e.step("")
 			if r := condition(st, v1.CondReconciled); r == nil || r.Status != "True" {
 				t.Fatalf("Reconciled %+v", r)
 			}
