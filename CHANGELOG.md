@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v1.9.0-rc.5 — 2026-12-14
+
+Findings of the third round on 1.9.0-rc.4 (a real VPN server, an object of
+two instances deleted and created again, registered late). **Upgrading**
+from 1.8.0 is as for rc.1 (see its section); from an rc it is the same
+`helm upgrade` and promotion (no CRD change). The controller configuration
+gains `object_uid` (written by the operator); `/status` only gains
+`controller.object_uid`; a controller that does not report it is taken at its
+word, as before. The agents are updated whenever it suits
+(`sh install.sh -p -S -v 1.9.0-rc.5`); with an older agent everything works,
+but `bannin rejected` does not list refused keys.
+
 ### Added
 
 - **`bannin rejected` lists refused keys and certificates** (round 3): an
