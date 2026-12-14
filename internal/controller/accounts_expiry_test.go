@@ -42,11 +42,13 @@ func TestAgentUnreachableSlotsExpire(t *testing.T) {
 			t.Fatalf("%v before the expiry: verdict %s, issues %v", before, rep.Verdict, issuesView(rep))
 		}
 	}
-	check(23*time.Hour+30*time.Minute, SeverityNote,
-		"The slots of this cluster there expire in 1d (at "+at+") unless the agent is reached: then the agent deletes them and the tunnels through this server stop.")
-	check(6*time.Hour+time.Minute, SeverityNote, "expire in 7h (at "+at+")")
+	// The time left is rounded down, never up (round 3: "1d" with 23 h 56 min left).
+	check(23*time.Hour+56*time.Minute, SeverityNote,
+		"The slots of this cluster there expire in 23h (at "+at+") unless the agent is reached: then the agent deletes them and the tunnels through this server stop.")
+	check(6*time.Hour+time.Minute, SeverityNote, "expire in 6h (at "+at+")")
 	check(6*time.Hour, SeverityDegraded, "expire in 6h (at "+at+")")
-	check(30*time.Minute+10*time.Second, SeverityDegraded, "expire in 31m (at "+at+")")
+	check(30*time.Minute+50*time.Second, SeverityDegraded, "expire in 30m (at "+at+")")
+	check(59*time.Second, SeverityDegraded, "expire in 59s (at "+at+")")
 	check(-time.Minute, SeverityDegraded, "The slots of this cluster there expired at "+at+": the agent deletes them at its next lease check")
 	ru := hasIssue(e.tc.ReportIn(i18n.RU), IssueAgentUnreachable)
 	if ru == nil || !strings.Contains(ru.Text, i18n.T(i18n.RU, "accounts.issue.slots_expired", "at", at)) {
@@ -79,5 +81,32 @@ func TestSlotExpiryFallback(t *testing.T) {
 	}
 	if _, sev := slotsExpiryText(i18n.EN, t0.Add(29*time.Minute), 2*time.Hour, t0); sev != SeverityDegraded {
 		t.Fatalf("a lease of 2h, 29m left: %s", sev)
+	}
+	// Rounded down, never up, in both languages and at every scale.
+	for _, c := range []struct {
+		left time.Duration
+		en   string
+	}{
+		{47*time.Hour + 59*time.Minute, "expire in 1d 23h "},
+		{23*time.Hour + 59*time.Minute + 59*time.Second, "expire in 23h "},
+		{time.Hour + 59*time.Minute, "expire in 1h "},
+		{59*time.Minute + 59*time.Second, "expire in 59m "},
+		{90 * time.Second, "expire in 1m "},
+		{1500 * time.Millisecond, "expire in 1s "},
+	} {
+		text, _ := slotsExpiryText(i18n.EN, t0.Add(c.left), 24*time.Hour, t0)
+		if !strings.Contains(text, c.en) {
+			t.Errorf("%v left: %q, want %q", c.left, text, c.en)
+		}
+		ru, _ := slotsExpiryText(i18n.RU, t0.Add(c.left), 24*time.Hour, t0)
+		want := i18n.Compact(c.left.Truncate(time.Second)).Localize(i18n.RU)
+		if c.left > time.Hour {
+			want = i18n.Compact(c.left.Truncate(time.Hour)).Localize(i18n.RU)
+		} else if c.left >= time.Minute {
+			want = i18n.Compact(c.left.Truncate(time.Minute)).Localize(i18n.RU)
+		}
+		if !strings.Contains(ru, want) {
+			t.Errorf("%v left, ru: %q, want %q", c.left, ru, want)
+		}
 	}
 }

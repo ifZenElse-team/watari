@@ -391,7 +391,7 @@ func (c *cli) serve(args []string) int {
 		e.log.Warn("list of rejected source addresses not read; it starts empty", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
 	} else if ok {
 		e.log.Info("list of rejected source addresses restored", "path", rejected.Path(e.cfg.State.Dir),
-			"sources", rec.Restore(f), "max_age", rejected.RestoreMaxAge.String())
+			"sources", rec.Restore(f), "identities", rec.RestoreIdentities(f), "max_age", rejected.RestoreMaxAge.String())
 	}
 	srv.RecordRejected(rec)
 	ln, err := srv.Listen()

@@ -602,7 +602,11 @@ model".
 
 Enabled by the `accounts` block of the controller config; without the block the
 controller only observes, as before. A reconciliation runs every
-`accounts.interval` (30 s), for each agent in `accounts.servers`:
+`accounts.interval` (30 s), and at once after a poll cycle that brings an
+instance the last reconciliation did not see (a new pod, the second instance
+of a new object, a recreated pod: it gets its slot and parameters within a
+poll cycle, not up to `accounts.interval` later; since 1.9.0-rc.5), for each
+agent in `accounts.servers`:
 
 1. `GET /v1/peers?live=0` — the cluster's own slots and the server fingerprint,
    **without** live interface data (the agent does not call `awg show`); live
@@ -1755,6 +1759,8 @@ Checked top to bottom; the verdict follows the most important entry of
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
 | no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0-rc.4) | `unknown` | `tunnels_starting` |
+| discovery has no address or no instance has fresh data, at a new object (its StatefulSet was created at most 3 min before the controller started: a new object, or one created again under the same name while the previous one's pods terminate), under the same conditions (since 1.9.0-rc.5) | `unknown` | `tunnels_starting` |
+| the first start is not complete: the verdict has not been `ok` since the controller started, no instance says it had a healthy tunnel before that, less than 3 min since the later of the controller's start and an agent's admission, nothing is critical, and every problem is one of a start — `instances_missing`, `instance_never_answered`, `instance_not_ready`, `account_pending`, `upstream_partial` / `upstream_down` — which are notes then (since 1.9.0-rc.5) | `unknown` | `tunnels_starting` |
 | no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
 | fewer than `expected_instances` are visible | `degraded` | `instances_missing` |
 | an instance without fresh data (longer than `stale_after`) | `degraded` | `instance_unreachable` |
@@ -2099,7 +2105,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
-| `tunnels_starting` | unknown | (since 1.9.0-rc.4) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`. An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
+| `tunnels_starting` | unknown | (since 1.9.0-rc.4) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. Since 1.9.0-rc.5 also: no instance there or answering yet at a new object (its StatefulSet created at most 3 min before the controller started), and the rest of a first start — some instances up, others missing, not answering, not ready or waiting for their slot ("the egress is starting: 1 of 2 instances are ready…"; those entries are notes meanwhile) — while the verdict has not been `ok` since the controller started and no instance says it was healthy before that. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`, `no_instances`, or the problems themselves (degraded). An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
 | `no_healthy_tunnels` | critical | no instance is ready or there are 0 healthy tunnels (and they are not starting, see `tunnels_starting`): tunnels that were healthy and are lost, or a start that did not complete within 3 min |
 | `instances_missing` | degraded | fewer than `expected_instances` are visible |
 | `instance_unreachable` | degraded | the instance's data is older than `stale_after` |
@@ -2126,7 +2132,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_pending` | degraded | an instance's managed upstream has been waiting for parameters longer than `accounts.pending_grace` (2 min; without the `accounts` block — also 2 min, with the explanation "the manager is disabled"); the text says why (agent unreachable, no agent for the upstream, the last error). The wait counts from when the agent began to let the controller in and from the end of its last refusal of the slot: while the agent refuses the cluster (`awaiting_registration`, `not_registered_at_agent`, `agent_source_not_admitted`, the slot refusals) the wait is that refusal's, and the reconciliation in which the registration succeeds raises no warning |
 | `account_rejected` | degraded | the instance rejected the parameters sent and has no parameters of its own (the server key does not equal the pinned one, wrong shape) |
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
-| `agent_unreachable` | note; degraded when the slots there expire in less than a quarter of the lease or 6 h, whichever is smaller (or have expired); critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes, and (since 1.9.0-rc.4) when the slots this cluster holds there expire unless the agent is reached — "expire in 18h (at 2026-12-14 09:53 UTC)", in whole hours, under an hour in whole minutes — and that the agent then deletes them and the tunnels through this server stop; once expired, that they did. The leases are not renewed while the agent cannot be reached; the expiry is the agent's own (`expires_at` of its last list or renewal), or the last confirmation plus the agent's lease when it did not tell (`upstreams[].agent.slots_expire_at`). The per-slot `account_lease_expiring` is not added for such an agent |
+| `agent_unreachable` | note; degraded when the slots there expire in less than a quarter of the lease or 6 h, whichever is smaller (or have expired); critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes, and (since 1.9.0-rc.4) when the slots this cluster holds there expire unless the agent is reached — "expire in 18h (at 2026-12-14 09:53 UTC)", in whole hours, under an hour in whole minutes, in the last minute in seconds, always rounded down (since 1.9.0-rc.5: "23h" with 23 h 56 min left, not "1d") — and that the agent then deletes them and the tunnels through this server stop; once expired, that they did. The leases are not renewed while the agent cannot be reached; the expiry is the agent's own (`expires_at` of its last list or renewal), or the last confirmation plus the agent's lease when it did not tell (`upstreams[].agent.slots_expire_at`). The per-slot `account_lease_expiring` is not added for such an agent |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
 | `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
@@ -2416,7 +2422,9 @@ Everything else about the tunnel is in `tunnels[]` (`id` = `instance/upstream`).
 
 #### `controller`
 
-`version`, `started_at`, `poll_interval_seconds`, `stale_after_seconds`,
+`version`, `started_at`, `object_uid` (since 1.9.0-rc.5: the UID of the
+Egress object this controller serves, the configuration's `object_uid`; `""`
+— not configured), `poll_interval_seconds`, `stale_after_seconds`,
 `unknown_after_seconds`, `last_poll_age_seconds` (the age of `last_poll_at`;
 `null` — no cycles yet), `polls` (cycles since start), `degrade_on`
 (`verdict.degrade_on`), `discovery` (`mode` dns|static, `dns` — `""` with
@@ -2577,7 +2585,10 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   ```
 - `GET /healthz`: 200 while the poll loop runs; 503 if no cycle has
   completed for longer than `poll.unknown_after` (before the first cycle,
-  counted from start). Liveness probe: a hung controller is restarted.
+  counted from start). Liveness probe: a hung controller is restarted. With
+  `object_uid` set, the answer carries it in the header `X-Watari-Object-Uid`
+  (since 1.9.0-rc.5): the leader election does not take a replica of another
+  object for a peer.
 - `GET /readyz`: 200 after the first completed poll cycle, **successful or
   not**: even when all instances are down, the controller stays in the
   Service and answers `critical`. Readiness probe.
@@ -2633,8 +2644,22 @@ from the file (so a lagging file never steps the configuration back). The
 same rules apply to both; an invalid file is not applied (log,
 `controller.config_error`, note `controller_config_error`,
 `watari_controller_config_reloads_total{result="error"}`); `listen` and
-`metrics_listen` change only with a restart. Example:
-`deploy/k8s/controller.yaml` (a test checks it).
+`metrics_listen` change only with a restart.
+
+`object_uid` (since 1.9.0-rc.5; the operator writes it, a hand-made
+configuration leaves it out): the UID of the Egress object the controller
+serves. An object deleted and created again under the same name gets objects
+with the same names, and the previous object's pods terminate for up to
+their grace period behind the same Services. With `object_uid` the
+controller reports it (`controller.object_uid`, `/healthz`), the operator
+takes the object's state only from a controller that reports this UID (or
+none: older than 1.9.0-rc.5), the replicas of another object are not peers
+in the leader election, and — with a `scaling` block — the controller does
+not poll an instance pod whose owner is a StatefulSet (or the instances'
+DaemonSet) of that name other than its object's (logged once per address:
+"instance address of another object of the same name"), nor takes such a
+StatefulSet for its own; the first poll cycle waits up to 3 s for those
+lists. Example: `deploy/k8s/controller.yaml` (a test checks it).
 
 ```yaml
 log_level: info
@@ -4179,8 +4204,9 @@ and memory figures should be rechecked on the cluster's amd64 nodes.
   endpoint](#threat-model-of-the-parameters-endpoint)). The cleanup counter
   (`orphan_after`) and the manager's last errors are in the memory of the
   controller replica. A pod recreation makes the upstream `unavailable`
-  until the controller's next reconciliation (up to `accounts.interval`,
-  30 s; the instance's other upstreams keep working). Without renewal for
+  until the controller's next reconciliation (within a poll cycle of the
+  new pod's first answer since 1.9.0-rc.5, up to `accounts.interval`, 30 s,
+  before; the instance's other upstreams keep working). Without renewal for
   longer than `peers.lease_ttl` (24 h) the agent deletes the slots.
 - A race in the amneziawg-go `tun/netstack` library (`Close` closes the
   packet channel while gVisor may write to it from `WriteNotify` →

@@ -287,6 +287,12 @@ type Controller struct {
 	// healthySeen: some instance has reported a healthy tunnel since this
 	// process started (the tunnels are past their first start).
 	healthySeen bool
+	// okSeen: the verdict has been ok since this process started: the
+	// egress is past its first start (startPhase).
+	okSeen bool
+	// foreignSeen: instance addresses of another object of the same name
+	// already logged (foreign.go).
+	foreignSeen map[string]bool
 	// startupRetries: the delays of the quick re-polls after start while no
 	// instance has answered yet (tests shorten them).
 	startupRetries []time.Duration
@@ -356,7 +362,7 @@ func New(o Options) (*Controller, error) {
 		level:   level,
 		now:     o.Now,
 		cfgHash: sha256.Sum256(data),
-		targets: map[string]*target{},
+		targets: map[string]*target{}, foreignSeen: map[string]bool{},
 		cfgKick: make(chan struct{}, 1),
 		changed: make(chan struct{}),
 		conns:   newConnTracker(o.Now()),
@@ -718,6 +724,7 @@ type pollResult struct {
 func (c *Controller) cycle(ctx context.Context) {
 	cfg := c.cfg.Load()
 	found, dok, srvErr, derr := c.discover(ctx, cfg)
+	foreign := c.foreignIPs(ctx, cfg)
 	now := c.now()
 
 	c.mu.Lock()
@@ -739,7 +746,7 @@ func (c *Controller) cycle(ctx context.Context) {
 		for _, d := range found {
 			c.disc.addrs = append(c.disc.addrs, d.addr)
 		}
-		c.applyDiscovery(found, now)
+		c.applyDiscovery(c.dropForeign(found, foreign), now)
 	}
 	list := make([]string, 0, len(c.targets))
 	for a := range c.targets {
@@ -779,6 +786,9 @@ func (c *Controller) cycle(ctx context.Context) {
 	c.mu.Lock()
 	prev := c.verdict
 	c.verdict = rep.Verdict
+	if rep.Verdict == VerdictOK {
+		c.okSeen = true
+	}
 	c.mu.Unlock()
 	if prev != rep.Verdict {
 		lvl := slog.LevelInfo

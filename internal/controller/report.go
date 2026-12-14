@@ -494,8 +494,11 @@ type TunnelExit struct {
 
 // ControllerInfo describes the controller itself and discovery.
 type ControllerInfo struct {
-	Version             string        `json:"version"`
-	StartedAt           time.Time     `json:"started_at"`
+	Version   string    `json:"version"`
+	StartedAt time.Time `json:"started_at"`
+	// ObjectUID: the UID of the Egress object this controller serves (the
+	// configuration's object_uid; "" — not configured). Added in 1.9.0-rc.5.
+	ObjectUID           string        `json:"object_uid"`
 	PollIntervalSeconds float64       `json:"poll_interval_seconds"`
 	StaleAfterSeconds   float64       `json:"stale_after_seconds"`
 	UnknownAfterSeconds float64       `json:"unknown_after_seconds"`
@@ -655,7 +658,7 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	}
 	disc := c.disc
 	disc.addrs = slices.Clone(disc.addrs)
-	cycles, lastCycle, ch, answered, healthySeen := c.cycles, c.lastCycle, c.changed, c.answered, c.healthySeen
+	cycles, lastCycle, ch, answered, healthySeen, okSeen := c.cycles, c.lastCycle, c.changed, c.answered, c.healthySeen, c.okSeen
 	c.mu.Unlock()
 	c.reloadMu.Lock()
 	cfgErr, cfgUnknown := c.reloadErr, c.cfgUnknown
@@ -665,11 +668,12 @@ func (c *Controller) reportAndWait(l i18n.Lang) (Report, <-chan struct{}) {
 	li := leaderInputOf(rv, cfg, now)
 	rep := build(buildInput{
 		cfg: cfg, now: now, rows: rows, disc: disc, cycles: cycles, lastCycle: lastCycle,
-		started: c.started, answered: answered, healthySeen: healthySeen, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
+		started: c.started, answered: answered, healthySeen: healthySeen, okSeen: okSeen, cfgErr: cfgErr, unknown: cfgUnknown, acc: mergeLeaderAccounts(c.acc.view(), li), scale: sv, lead: li,
 		lang: l, regSlots: regSlots, intro: c.intro.view(), conn: c.conns.view(now),
 	})
 	rep.Controller.Version = c.opt.Version
 	rep.Controller.StartedAt = c.started.UTC()
+	rep.Controller.ObjectUID = cfg.ObjectUID
 	rep.Alert = c.alertInfoIn(li, l)
 	c.applyReplicasIn(&rep, rv, li, cfg, now, l)
 	return rep, ch
@@ -687,12 +691,15 @@ type buildInput struct {
 	// healthySeen: some instance has reported a healthy tunnel since the
 	// controller started (tunnelsStarting).
 	healthySeen bool
-	cfgErr      error    // why the last configuration reload was not applied (nil — it was)
-	unknown     []string // keys of the active configuration this version does not know
-	acc         accountsView
-	scale       scalingView
-	lead        leaderInput // the leader's information (on a follower — substituted)
-	lang        i18n.Lang   // language of the human-readable texts
+	// okSeen: the verdict has been ok since the controller started
+	// (applyStartPhase).
+	okSeen  bool
+	cfgErr  error    // why the last configuration reload was not applied (nil — it was)
+	unknown []string // keys of the active configuration this version does not know
+	acc     accountsView
+	scale   scalingView
+	lead    leaderInput // the leader's information (on a follower — substituted)
+	lang    i18n.Lang   // language of the human-readable texts
 	// regSlots — the slot limit this egress suggests at an agent
 	// (Controller.registerSlots); 0 — compute it from cfg and the plan.
 	regSlots int
@@ -1392,6 +1399,18 @@ func build(in buildInput) Report {
 			}
 			critKind, critText = IssueNoHealthyTunnels, i18n.M("report.issue.no_healthy_tunnels")
 		}
+		if critKind == IssueNoInstances || critKind == IssueNoInstancesReachable {
+			if since, ok := instancesStarting(in, rep.Issues); ok {
+				// A new object whose instances are not there or do not
+				// answer yet (pods being created, a previous object of the
+				// same name still terminating): starting, not an outage
+				// until the window is over.
+				rep.addM(SeverityUnknown, IssueTunnelsStarting, i18n.M("report.issue.instances_starting_none",
+					"visible", s.InstancesVisible, "expected", s.InstancesExpected,
+					"age", i18n.Age(in.now.Sub(since)), "limit", i18n.Age(tunnelsStartWindow)), nil, nil)
+				critKind = ""
+			}
+		}
 		if critKind != "" {
 			rep.addM(SeverityCritical, critKind, critText, nil, nil)
 		}
@@ -1427,6 +1446,9 @@ func build(in buildInput) Report {
 	applyIntroduce(&rep, in)
 	applyLeaving(&rep, in)
 	rep.Changing = rep.Planned.Changing
+	if in.cycles > 0 {
+		applyStartPhase(&rep, in)
+	}
 	finishIssues(&rep)
 
 	rep.Verdict, rep.Reason = verdictOf(l, rep.Issues)
@@ -1479,16 +1501,119 @@ func tunnelsStarting(in buildInput, issues []Issue) (time.Time, bool) {
 			}
 		}
 	}
+	since := startSince(in)
+	if in.now.Sub(since) >= tunnelsStartWindow {
+		return time.Time{}, false
+	}
+	return since, true
+}
+
+// startKinds are the problems of an egress whose first start is not
+// complete yet: instances that are not there yet, have not answered yet,
+// are not ready yet or wait for their slot, and the tunnels that are
+// therefore not healthy on all of them (startPhase).
+var startKinds = map[string]bool{
+	IssueInstancesMissing: true, IssueInstanceNeverAnswered: true, IssueInstanceNotReady: true,
+	IssueUpstreamPartial: true, IssueUpstreamDown: true, IssueAccountPending: true,
+}
+
+// startSince is when the start window counts from: the later of the
+// controller's start and the last admission by an agent.
+func startSince(in buildInput) time.Time {
 	since := in.started
 	for _, st := range in.acc.servers {
 		if st.acceptedSince.After(since) {
 			since = st.acceptedSince
 		}
 	}
-	if in.now.Sub(since) >= tunnelsStartWindow {
+	return since
+}
+
+// healthyBeforeStart reports whether an instance says it had a healthy
+// tunnel before the controller started: the egress was up before, so what
+// is missing now is a loss, not a start. A healthy tunnel that does not say
+// since when (an instance that does not report it) counts as one.
+func healthyBeforeStart(in buildInput) bool {
+	for _, r := range in.rows {
+		st := r.t.status
+		if st == nil {
+			continue
+		}
+		for _, u := range st.Upstreams {
+			if u.Healthy && (u.Since.IsZero() || u.Since.Before(in.started)) {
+				return true
+			}
+			if u.LastProbeOKAt != nil && u.LastProbeOKAt.Before(in.started) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// instancesStarting reports whether "no instance there" or "none answers"
+// is the start of a new object, and since when the window counts: no tunnel
+// has ever been healthy (tunnelsStarting's conditions), and this object's
+// StatefulSet was created at most tunnelsStartWindow before the controller
+// started (a new object, or one created again under the same name; not a
+// controller restarted in an egress that has been running). Without the
+// StatefulSet (no scaling block, no API access) it is not known: critical,
+// as before.
+func instancesStarting(in buildInput, issues []Issue) (time.Time, bool) {
+	sts := in.scale.plan.StatefulSet
+	if sts == nil || sts.Metadata.CreationTimestamp == nil || in.started.Sub(*sts.Metadata.CreationTimestamp) > tunnelsStartWindow {
 		return time.Time{}, false
 	}
-	return since, true
+	return tunnelsStarting(in, issues)
+}
+
+// applyStartPhase: the first start of the egress is not complete yet — the
+// verdict has not been ok since the controller started, no instance says it
+// had a healthy tunnel before that, the start window has not passed since
+// the later of the controller's start and an agent's admission, nothing is
+// critical, and every problem is one of a start (startKinds: an instance
+// not there yet, not answering yet, not ready yet, waiting for its slot).
+// Then those problems are notes and the verdict is unknown with the kind
+// tunnels_starting ("the egress is starting: 1 of 2 instances ready…"): the
+// second instance coming up after the first one is the start, not a
+// degradation. A problem of any other kind, an egress that was ok once, or
+// a start that takes longer than the window is reported as before.
+func applyStartPhase(rep *Report, in buildInput) {
+	if in.okSeen || in.started.IsZero() || rep.Summary.InstancesReachable == 0 || healthyBeforeStart(in) {
+		return // (nothing answers: no_answer_yet, instancesStarting or critical say it)
+	}
+	since := startSince(in)
+	if in.now.Sub(since) >= tunnelsStartWindow {
+		return
+	}
+	degraded, unknown := 0, false
+	for _, is := range rep.Issues {
+		switch is.Severity {
+		case SeverityCritical:
+			return
+		case SeverityUnknown:
+			unknown = true
+		case SeverityDegraded:
+			if !startKinds[is.Kind] {
+				return
+			}
+			degraded++
+		}
+	}
+	if degraded == 0 {
+		return
+	}
+	for i := range rep.Issues {
+		if rep.Issues[i].Severity == SeverityDegraded {
+			rep.Issues[i].Severity = SeverityNote
+		}
+	}
+	if !unknown {
+		s := rep.Summary
+		rep.addM(SeverityUnknown, IssueTunnelsStarting, i18n.M("report.issue.instances_starting",
+			"ready", s.InstancesReady, "expected", s.InstancesExpected,
+			"age", i18n.Age(in.now.Sub(since)), "limit", i18n.Age(tunnelsStartWindow)), nil, nil)
+	}
 }
 
 // verdictOf returns the verdict by the most important entry and the reason:

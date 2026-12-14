@@ -4,6 +4,11 @@
 // -source). The controller cannot know that address: it is the public
 // address of the nodes or of their NAT as this server sees it.
 //
+// It also remembers the client identities refused from an admitted address
+// (Identities: a key fingerprint or certificate names the agent does not
+// know — a cluster whose key is not registered yet, or that was recreated
+// with a new key), at most MaxIdentities of them, kept the same way.
+//
 // The service keeps a bounded list in memory (MaxSources distinct addresses,
 // the most recent ones) and writes it to <state dir>/rejected.json (0600) in
 // the background after every change, at most once per minGap (a scan of the
@@ -23,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +40,9 @@ const (
 	FileName = "rejected.json"
 	// MaxSources bounds the list: the most recent distinct addresses.
 	MaxSources = 32
+	// MaxIdentities bounds the list of refused identities: the most recent
+	// distinct (address, key) pairs.
+	MaxIdentities = 32
 	// Retention: older entries are dropped from the list.
 	Retention = 7 * 24 * time.Hour
 	// minGap is the shortest interval between two writes (a scan of the
@@ -53,6 +62,10 @@ const (
 	// ReasonClientSource: a registered client connected from an address
 	// that is not in its own allowed_sources (403 forbidden_source).
 	ReasonClientSource = "client_source"
+	// ReasonIdentity: the address is admitted, but the TLS handshake was
+	// refused: the client's key (pinned) or certificate names (ca) are not
+	// registered (Identity).
+	ReasonIdentity = "identity"
 )
 
 // Source is one refused address.
@@ -67,12 +80,39 @@ type Source struct {
 	Client string `json:"client,omitempty"`
 }
 
+// Identity is one refused client identity: a key or certificate the agent
+// does not know, presented from an admitted address.
+type Identity struct {
+	Address netip.Addr `json:"address"`
+	// Reason is ReasonIdentity.
+	Reason string `json:"reason"`
+	// Mode is tls.mode of the agent at the refusal (pinned, ca, mixed).
+	Mode string `json:"mode,omitempty"`
+	// PublicKeySHA256 is the fingerprint of the presented key (sha256:…);
+	// CN and URIs are the names of the presented certificate.
+	PublicKeySHA256 string    `json:"public_key_sha256"`
+	CN              string    `json:"cn,omitempty"`
+	URIs            []string  `json:"uris,omitempty"`
+	FirstSeen       time.Time `json:"first_seen"`
+	LastSeen        time.Time `json:"last_seen"`
+	Connections     int       `json:"connections"`
+}
+
+// identityKey is the key of an entry: the address and the key presented.
+type identityKey struct {
+	addr netip.Addr
+	pin  string
+}
+
 // File is the content of rejected.json.
 type File struct {
 	Version   int       `json:"version"`
 	UpdatedAt time.Time `json:"updated_at"`
 	// Sources, the most recent first.
 	Sources []Source `json:"sources"`
+	// Identities, the most recent first (absent in the file of an agent
+	// older than 1.9.0-rc.5).
+	Identities []Identity `json:"identities,omitempty"`
 }
 
 // Path is the file in a state directory.
@@ -103,6 +143,7 @@ type Recorder struct {
 
 	mu        sync.Mutex
 	list      map[netip.Addr]*Source
+	ids       map[identityKey]*Identity
 	dirty     bool
 	lastWrite time.Time
 	writing   bool
@@ -135,7 +176,7 @@ const RestoreMaxAge = 24 * time.Hour
 // Restore takes the entries of f (the file written before the service
 // started) last seen within RestoreMaxAge into the list, the most recent
 // MaxSources; the file is rewritten with them at the next write. It returns
-// how many were taken. Called before the listener serves.
+// how many were taken (the identities: RestoreIdentities). Called before the listener serves.
 func (r *Recorder) Restore(f File) int {
 	if r == nil {
 		return 0
@@ -164,6 +205,37 @@ func (r *Recorder) Restore(f File) int {
 	return n
 }
 
+// RestoreIdentities is Restore for the refused identities of f, the most
+// recent MaxIdentities; it returns how many were taken.
+func (r *Recorder) RestoreIdentities(f File) int {
+	if r == nil {
+		return 0
+	}
+	now := r.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ids == nil {
+		r.ids = map[identityKey]*Identity{}
+	}
+	n := 0
+	is := slices.Clone(f.Identities)
+	SortIdentities(is)
+	for _, id := range is {
+		if !id.Address.IsValid() || id.PublicKeySHA256 == "" || now.Sub(id.LastSeen) > RestoreMaxAge ||
+			id.LastSeen.After(now.Add(time.Minute)) || len(r.ids) >= MaxIdentities {
+			continue
+		}
+		id.Address = id.Address.Unmap()
+		k := identityKey{id.Address, id.PublicKeySHA256}
+		if _, ok := r.ids[k]; ok {
+			continue
+		}
+		r.ids[k] = &id
+		n++
+	}
+	return n
+}
+
 // Add records a refused connection from addr. It never blocks on the disk.
 func (r *Recorder) Add(addr netip.Addr, reason, client string) {
 	if r == nil || !addr.IsValid() {
@@ -186,6 +258,36 @@ func (r *Recorder) Add(addr netip.Addr, reason, client string) {
 	}
 	s.LastSeen, s.Reason, s.Client = now, reason, client
 	s.Connections++
+	r.dirty = true
+	r.scheduleLocked(now)
+}
+
+// AddIdentity records a handshake from addr refused for the client's
+// identity: the fingerprint pin (sha256:…) of the presented key, the names
+// of its certificate and the agent's tls.mode. It never blocks on the disk.
+func (r *Recorder) AddIdentity(addr netip.Addr, mode, pin, cn string, uris []string) {
+	if r == nil || !addr.IsValid() || pin == "" {
+		return
+	}
+	addr = addr.Unmap()
+	now := r.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ids == nil {
+		r.ids = map[identityKey]*Identity{}
+	}
+	k := identityKey{addr, pin}
+	id, known := r.ids[k]
+	if !known {
+		if len(r.ids) >= MaxIdentities {
+			r.evictIdentityLocked()
+		}
+		id = &Identity{Address: addr, Reason: ReasonIdentity, PublicKeySHA256: pin, FirstSeen: now}
+		r.ids[k] = id
+	}
+	id.LastSeen, id.Mode, id.CN = now, mode, cn
+	id.URIs = slices.Clone(uris)
+	id.Connections++
 	r.dirty = true
 	r.scheduleLocked(now)
 }
@@ -243,7 +345,43 @@ func (r *Recorder) snapshotLocked() File {
 		f.Sources = append(f.Sources, *s)
 	}
 	Sort(f.Sources)
+	for k, id := range r.ids {
+		if now.Sub(id.LastSeen) > Retention {
+			delete(r.ids, k)
+			continue
+		}
+		c := *id
+		c.URIs = slices.Clone(id.URIs)
+		f.Identities = append(f.Identities, c)
+	}
+	SortIdentities(f.Identities)
 	return f
+}
+
+// SortIdentities orders identities the most recent first.
+func SortIdentities(is []Identity) {
+	slices.SortFunc(is, func(a, b Identity) int {
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
+		}
+		if c := a.Address.Compare(b.Address); c != 0 {
+			return c
+		}
+		return strings.Compare(a.PublicKeySHA256, b.PublicKeySHA256)
+	})
+}
+
+// evictIdentityLocked drops the identity seen longest ago.
+func (r *Recorder) evictIdentityLocked() {
+	var old identityKey
+	var at time.Time
+	first := true
+	for k, id := range r.ids {
+		if first || id.LastSeen.Before(at) {
+			old, at, first = k, id.LastSeen, false
+		}
+	}
+	delete(r.ids, old)
 }
 
 // Sort orders sources the most recent first.

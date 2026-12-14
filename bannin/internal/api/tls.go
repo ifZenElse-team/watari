@@ -188,8 +188,8 @@ func (srv *Server) tlsConfig() *tls.Config {
 				if remote.IsValid() && srv.joinAdmits(remote) {
 					return nil // may only present a join token (see ServeHTTP)
 				}
-				srv.reject(reason, cs.PeerCertificates[0])
-				return errors.New("client not allowed")
+				srv.reject(reason, cs.PeerCertificates[0], remote)
+				return errClientNotAllowed
 			}
 			return nil
 		}
@@ -198,22 +198,36 @@ func (srv *Server) tlsConfig() *tls.Config {
 	return base
 }
 
-// reject records a handshake rejection: metric and log. The client key
-// fingerprint is not a secret (a hash of the public key): it tells the
+// errClientNotAllowed fails a handshake refused for the client's identity.
+// http.Server logs it once more as "http: TLS handshake error from …:
+// client not allowed"; that line duplicates the record of reject and is
+// dropped (httpErrorLog).
+var errClientNotAllowed = errors.New("client not allowed")
+
+// reject records a handshake rejection: metric, log and, for an identity
+// refusal from a known address, the list of `bannin rejected`. The client
+// key fingerprint is not a secret (a hash of the public key): it tells the
 // operator which key was presented.
 //
 // The same key refused again (a controller asks a refusing agent every few
 // seconds while it awaits its registration) is logged once a minute, with
 // the number of refusals left out since (lograte).
-func (srv *Server) reject(reason string, leaf *x509.Certificate) {
+func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Addr) {
 	srv.m.Rejected(reason)
 	pin := client.PinOf(leaf).String()
+	mode := srv.conf().TLS.Mode
+	if reason == "identity" {
+		srv.recent.Load().AddIdentity(remote, mode, pin, leaf.Subject.CommonName, uriStrings(leaf))
+	}
 	ok, skipped := srv.repeats.Allow("handshake|" + reason + "|" + pin)
 	if !ok {
 		return
 	}
-	args := []any{"reason", reason, "mode", srv.conf().TLS.Mode,
+	args := []any{"reason", reason, "mode", mode,
 		"public_key_sha256", pin, "cn", leaf.Subject.CommonName, "uris", uriStrings(leaf)}
+	if remote.IsValid() {
+		args = append(args, "remote", remote.Unmap().String())
+	}
 	if skipped > 0 {
 		args = append(args, "repeated", skipped)
 	}

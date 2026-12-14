@@ -68,11 +68,16 @@ func (c *cli) clientAdd(args []string) int {
 	maxSlots := fs.Int("max-slots", 0, i18n.T(c.lang, "flag.client_max_slots"))
 	fs.Var(&sources, "source", i18n.T(c.lang, "flag.client_source"))
 	update := fs.Bool("update", false, i18n.T(c.lang, "flag.client_update"))
-	if fs.Parse(args) != nil {
+	// The name may also come as the argument (as in client remove).
+	pos, err := parseMixed(fs, args)
+	if err != nil {
 		return 2
 	}
+	if len(pos) == 1 && (*name == "" || *name == pos[0]) {
+		*name, pos = pos[0], nil
+	}
 	switch {
-	case fs.NArg() != 0:
+	case len(pos) != 0:
 		c.say(c.stderr, "client.add.usage")
 		return 2
 	case !clientNameRe.MatchString(*name):
@@ -124,6 +129,12 @@ func (c *cli) clientAdd(args []string) int {
 	if err != nil {
 		c.addClientError(*path, clientPath(*path, *name), err)
 		return 1
+	}
+	if res.Unchanged {
+		// Nothing to apply: the service is not told, and logs nothing.
+		c.say(c.stdout, "client.add.unchanged", "path", res.Path)
+		fmt.Fprint(c.stdout, indent(res.Body))
+		return 0
 	}
 	if res.Replaced {
 		c.say(c.stdout, "client.add.updated", "path", res.Path)
@@ -324,12 +335,23 @@ func parseMixed(fs *flag.FlagSet, args []string) ([]string, error) {
 
 func (c *cli) clientRemove(args []string) int {
 	fs := c.flags("client remove")
+	flagsUsage := fs.Usage
+	fs.Usage = func() { c.say(c.stderr, "client.remove.usage"); flagsUsage() }
 	path := c.configFlag(fs)
 	deleteSlots := fs.Bool("delete-slots", false, i18n.T(c.lang, "flag.client_delete_slots"))
 	yes := fs.Bool("yes", false, i18n.T(c.lang, "flag.client_yes"))
+	// The name is positional; -name is accepted too (as in client add).
+	nameFlag := fs.String("name", "", i18n.T(c.lang, "flag.client_remove_name"))
 	pos, err := parseMixed(fs, args)
 	if err != nil {
 		return 2
+	}
+	if *nameFlag != "" {
+		if len(pos) > 1 || len(pos) == 1 && pos[0] != *nameFlag {
+			c.say(c.stderr, "client.remove.usage")
+			return 2
+		}
+		pos = []string{*nameFlag}
 	}
 	if len(pos) != 1 {
 		c.say(c.stderr, "client.remove.usage")

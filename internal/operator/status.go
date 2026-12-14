@@ -17,6 +17,11 @@ import (
 // needs (contract schema_version 3, docs/reference.md, "The GET /status
 // contract"). Its texts are in the language the operator asked for (?lang=).
 type engineReport struct {
+	// Controller: who answered. ObjectUID — the Egress object the controller
+	// serves (1.9.0-rc.5 and later; "" from an older one).
+	Controller struct {
+		ObjectUID string `json:"object_uid"`
+	} `json:"controller"`
 	Verdict  string `json:"verdict"`
 	Reason   string `json:"reason"`
 	Changing bool   `json:"changing"`

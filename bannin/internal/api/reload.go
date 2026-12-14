@@ -133,7 +133,14 @@ func (r *Reloader) reload(reason string, quietRepeat bool) error {
 	changed := changedSections(old, merged)
 	if len(changed) == 0 {
 		r.M.ConfigReloaded("unchanged")
-		r.Log.Info("config reloaded: no changes applicable live", "reason", reason)
+		if len(ignored) > 0 {
+			// Changed, but only in fields of config.RestartOnly (warned
+			// about above): nothing is applied until a restart.
+			r.Log.Info("config reloaded: changes need a restart, nothing applied", "reason", reason,
+				"fields", strings.Join(ignored, ", "))
+		} else {
+			r.Log.Info("config reloaded: no changes", "reason", reason)
+		}
 		return nil
 	}
 	apply, err := r.Srv.PrepareConfig(merged)

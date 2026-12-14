@@ -69,6 +69,9 @@ type ReplicaState struct {
 	Leader         bool      `json:"leader"`
 	Role           string    `json:"role"`
 	GeneratedAt    time.Time `json:"generated_at"`
+	// ObjectUID: the Egress object the replica serves (its object_uid;
+	// added in 1.9.0-rc.5, "" from an older one).
+	ObjectUID string `json:"object_uid,omitempty"`
 
 	Accounts ReplicaAccounts `json:"accounts"`
 	Scaling  ReplicaScaling  `json:"scaling"`
@@ -299,9 +302,17 @@ func (r *replicaSync) sync(ctx context.Context) {
 	if lead.leader != r.lead.leader || r.leadAt.IsZero() {
 		r.c.log.Info("controller replica role", "leader", lead.leader, "note", leaderNote(lead).String())
 	}
-	r.lead, r.leadAt, r.order, r.dnsErr = lead, now, addrs, dnsErr
+	own := cfg.ObjectUID
 	keep := map[string]bool{}
+	order := addrs[:0:0]
 	for _, x := range out {
+		if x.st != nil && x.st.ObjectUID != "" && own != "" && x.st.ObjectUID != own {
+			// A controller of another object of the same name (deleted and
+			// created again, the previous one still terminating): not a
+			// replica of this one.
+			continue
+		}
+		order = append(order, x.addr)
 		keep[x.addr] = true
 		p := r.peers[x.addr]
 		if p == nil {
@@ -314,6 +325,7 @@ func (r *replicaSync) sync(ctx context.Context) {
 		}
 		p.ok, p.err, p.fetchedAt, p.state = true, nil, now, x.st
 	}
+	r.lead, r.leadAt, r.order, r.dnsErr = lead, now, order, dnsErr
 	for a := range r.peers {
 		if !keep[a] {
 			delete(r.peers, a)
@@ -488,7 +500,7 @@ func (c *Controller) ownReplicaStateIn(l i18n.Lang) ReplicaState {
 	v := c.replicas.view()
 	hash, at := c.appliedConfig()
 	st := ReplicaState{Replica: c.replica, Version: c.opt.Version, ConfigHash: hash, ConfigLoadedAt: at,
-		Leader: v.lead.leader && !v.leadAt.IsZero(), Role: v.role(), GeneratedAt: c.now().UTC(),
+		Leader: v.lead.leader && !v.leadAt.IsZero(), Role: v.role(), GeneratedAt: c.now().UTC(), ObjectUID: cfg.ObjectUID,
 		Accounts: ReplicaAccounts{Slots: []ReplicaSlot{}, Servers: []ReplicaServer{}}}
 	av := c.acc.view()
 	for _, k := range sortedKeysOf(av.slots) {

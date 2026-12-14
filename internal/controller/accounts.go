@@ -97,6 +97,10 @@ type accountsManager struct {
 	// noAwaiting — instances ("name@version") that do not take the
 	// awaiting-registration word (older than 1.9.0, accounts_awaiting.go).
 	noAwaiting map[string]bool
+	// stepInsts — the instances (with fresh data) the last full
+	// reconciliation saw; a poll cycle that brings one it did not see
+	// reconciles at once (newInstance).
+	stepInsts map[string]bool
 }
 
 // infoRefresh — the server information (GET /v1/server: agent version, lease
@@ -435,12 +439,16 @@ func (m *accountsManager) run(ctx context.Context) {
 			return
 		case <-polled:
 			m.refresh(ctx) // a poll cycle of the instances has finished
-			if stepped {
+			if stepped && !m.newInstance() {
 				continue
 			}
-			// The first poll cycle: reconcile now rather than a poll
-			// interval later, so that the agents are asked (and a refusal
-			// is known) as soon as the instances are.
+			// The first poll cycle, or a new instance (a pod created by
+			// scaling up, the second instance of a new object, a pod
+			// recreated): reconcile now rather than at the next full
+			// reconciliation (up to accounts.interval later), so that it
+			// gets its slot and parameters within a poll cycle. After the
+			// first poll cycle the agents are asked (and a refusal is
+			// known) as soon as the instances are.
 			t.Stop()
 			force = true
 		case <-m.kick:
@@ -454,6 +462,27 @@ func (m *accountsManager) run(ctx context.Context) {
 		stepped = stepped || done
 		t.Reset(wait)
 	}
+}
+
+// newInstance reports whether the last poll cycle has an instance with
+// fresh data that the last full reconciliation did not see.
+func (m *accountsManager) newInstance() bool {
+	cfg := m.c.cfg.Load()
+	if cfg.Accounts == nil {
+		return false
+	}
+	in, ok := m.c.accountsInput(cfg, m.c.now())
+	if !ok {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name := range in.insts {
+		if !m.stepInsts[name] {
+			return true
+		}
+	}
+	return false
 }
 
 // minFastWait — the loop never wakes for refusal retries more often than this.
@@ -625,6 +654,15 @@ func (m *accountsManager) stepOnly(ctx context.Context, only map[string]bool) bo
 	m.mu.Unlock()
 	if !ok {
 		return false // no poll cycle yet — no instances visible
+	}
+	if only == nil {
+		seen := make(map[string]bool, len(in.insts))
+		for name := range in.insts {
+			seen[name] = true
+		}
+		m.mu.Lock()
+		m.stepInsts = seen
+		m.mu.Unlock()
 	}
 	lead := m.c.leader(ctx)
 	m.mu.Lock()
