@@ -349,7 +349,7 @@ Lease, и NetworkPolicy контроллера каждого объекта п�
 | `firstReadyTime` | когда объект впервые был готов (вердикт ok); пусто — ещё ни разу. До этого запуск объекта своих событий не пишет (ниже) |
 | (объект, созданный заново) | объект, удалённый и созданный заново с тем же именем, показывает только то, что говорит его собственный контроллер (с 1.9.0-rc.5): контроллер прежнего объекта, ещё несколько секунд завершающийся за тем же Service, узнаётся по UID объекта, который он сообщает (`controller.object_uid`), и его ответ не берётся — объект показывает состояние контроллера, который ещё не ответил (`ControllerStarting`), но никогда не вердикт и не ключ прежнего объекта; поды экземпляров прежнего объекта новый контроллер тоже не опрашивает. Контроллер старше 1.9.0-rc.5 UID не сообщает, и его ответ берётся как есть |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | контроллер копий |
-| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента — мест у него там ещё не было, — `AwaitingRegistration` с командой в сообщении: Ready False, Degraded False, вердикт unknown, пока нет здоровых туннелей, событие Normal; агент, который перестал пускать кластер, у которого там уже были места, говорит почему — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown; от момента, когда агент впустил кластер, — или от запуска — до первого исправного туннеля, не больше 3 мин, `TunnelsStarting`: Ready False, Degraded False, событие Normal, без тревоги; с 1.9.0-rc.5 он покрывает и остальной первый запуск в те же 3 мин — экземпляров нового объекта ещё нет, потом часть поднялась, а другие ещё не появились, не отвечают, не готовы или ждут места, — пока вердикт ни разу не был ok), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (объекты применены; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `WaitingForPrevious`, `PeersClusterConflict`), `Ready` (вердикт ok; пока кластер не зарегистрирован у агента — мест у него там ещё не было, — `AwaitingRegistration` с командой в сообщении: Ready False, Degraded False, вердикт unknown, пока нет здоровых туннелей, событие Normal; агент, который перестал пускать кластер, у которого там уже были места, говорит почему — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — или `AgentUnreachable`, с командой в сообщении, вместо `NoHealthyTunnels`; агент, который пускает кластер, но отказывает в месте, даёт причину — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` и другие из `peers.refused` — и тогда, когда остальные копии работают; на миг между запуском контроллера и его первым обращением к агенту — `AgentNotAskedYet` при Ready Unknown; от момента, когда агент впустил кластер, — или от запуска — до первого исправного туннеля, не больше 3 мин, `TunnelsStarting`: Ready False, Degraded False, событие Normal, без тревоги; с 1.9.0-rc.5 он покрывает и остальной первый запуск в те же 3 мин — экземпляров нового объекта ещё нет, потом часть поднялась, а другие ещё не появились, не отвечают, не готовы или ждут места, — пока вердикт ни разу не был ok), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity` — запрошено копий больше, чем помещается на нодах: выход работает меньшим числом; `CapacityFits`) |
 
 `kubectl get egress` (`-A` — по всем namespace): VERDICT, READY, VERSION,
 ROLLOUT, REASON (причина условия `Ready`: `AllHealthy`,
@@ -381,6 +381,7 @@ reason=<причина>`):
 | `InvalidSpec` | Warning | объект не применён: неверная или небезопасная spec (поле названо) |
 | `ApplyFailed` | Warning | объект не удалось применить (API отказал) |
 | `OwnedByOther` | Warning | объект с таким именем принадлежит чему-то другому |
+| `WaitingForPrevious` | Normal | (с 1.9.0-rc.6) объект с таким именем ещё принадлежит удалённому прежнему Egress с тем же именем (удалён и сразу применён снова); оператор ждёт, пока Kubernetes его уберёт, и создаёт свой. Через 2 мин — `OwnedByOther` (Warning) |
 | `PeersClusterConflict` | Warning | другой Egress этого кластера использует тот же `peers.cluster` |
 | `SecretCreated` | Normal | оператор создал Secret (ключ сессий веб-интерфейса) |
 | `ClientKeyGenerated` | Normal | оператор создал клиентскую пару ключей peers (новый объект или Secret удалён) |
@@ -507,7 +508,13 @@ namespace не мешают друг другу (на уровне класте�
 `<namespace>/<имя>-controller` в привязке чтения нод). Ограничения:
 имена производных объектов не должны совпадать с чужими или ничьими,
 например с объектами файловой установки (тогда `OwnedByOther`, ничего не
-трогается).
+трогается). Объект, удалённый и сразу применённый снова, — не совпадение:
+производные объекты удалённого (их владелец — Egress с тем же именем и
+другим UID, или они сами удаляются) оставляются сборщику мусора, и оператор
+спокойно ждёт их ухода (`WaitingForPrevious`, событие Normal; `OwnedByOther`,
+если через 2 мин они ещё на месте) — для всех видов объектов, которые он
+создаёт, и для порождаемых Secret тоже, так что новый объект никогда не
+забирает ключ прежнего.
 
 **Кластер мест peers.** Контроллер считает своими все места своего
 кластера у агента: незнакомые удаляет (через `peers.orphanAfter`), а при

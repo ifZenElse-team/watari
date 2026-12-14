@@ -158,6 +158,10 @@ type egState struct {
 	// (followAfter): the object is not at its target and this is the last
 	// time its status changed; zero while it is at its target.
 	followFrom time.Time
+	// previousSince: since when the reconciliation has waited for the
+	// objects of a deleted Egress of the same name to be removed
+	// (ownerResult); zero while it does not.
+	previousSince time.Time
 }
 
 type metrics struct {

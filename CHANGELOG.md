@@ -31,6 +31,20 @@
   ended with no warning. They now add "the slots of this cluster there
   expire in … (at … UTC)", as `agent_unreachable`, and that they expired;
   `slotsExpireAt` was already set.
+- **A false `OwnedByOther` Warning on re-creation** (round 4): an object
+  deleted and applied again at once found the RoleBinding of the deleted
+  one (same name, the old UID) not collected yet and said "RoleBinding
+  watari-controller already belongs to another object (Egress/watari)". An
+  object whose controlling owner is an Egress of the same name with another
+  UID (necessarily the deleted one), or that is being deleted, is now left
+  to the garbage collector: the operator waits quietly — `Reconciled` False
+  with the new reason `WaitingForPrevious`, a Normal event, retried every
+  2 s — and creates its own once it is gone. One check for every kind it
+  creates (StatefulSet, Deployment, Services, ConfigMaps, ServiceAccount,
+  RoleBinding, NetworkPolicies, PDB…), the generated Secrets included: the
+  client key Secret of the deleted object is no longer taken as this
+  object's. Still there after 2 min: `OwnedByOther` (Warning), untouched.
+  A live owner of another name is `OwnedByOther` at once, as before.
 
 ## v1.9.0-rc.5 — 2026-12-14
 

@@ -348,7 +348,7 @@ applied.
 | `firstReadyTime` | when the object was first ready (verdict ok); empty: never yet. Until then the start of the object writes no events of its own (below) |
 | (an object created again) | an object deleted and created again under the same name shows only what its own controller tells (since 1.9.0-rc.5): the previous object's controller, still terminating behind the same Service for a few seconds, is recognised by the object UID it reports (`controller.object_uid`) and its answer is ignored — the object shows the state of a controller that has not answered yet (`ControllerStarting`), never the previous object's verdict or key; the new controller does not poll the previous object's instance pods either. A controller older than 1.9.0-rc.5 does not report the UID and is taken at its word |
 | `controller.readyReplicas`, `statusURL`, `lastPollTime`, `pollError` | the controller |
-| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown; from the admission at an agent — or the start — to the first healthy tunnel, at most 3 min, `TunnelsStarting`: Ready False, Degraded False, a Normal event, no alert; since 1.9.0-rc.5 it also covers the rest of a first start within those 3 min — a new object's instances not there yet, then some up and others missing, not answering, not ready or waiting for their slot — until the verdict is ok once), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
+| `conditions[]` | `Reconciled` (objects applied; `InvalidSpec`, `ApplyFailed`, `OwnedByOther`, `WaitingForPrevious`, `PeersClusterConflict`), `Ready` (verdict ok; before the cluster is registered at an agent — it has never held a slot there — `AwaitingRegistration` with the command in the message: Ready False, Degraded False, verdict unknown while no tunnel is healthy, a Normal event; an agent that no longer lets in a cluster that held slots there says why — `NotRegisteredAtAgent`, `AgentSourceNotAdmitted` — or `AgentUnreachable`, with the command in the message, instead of `NoHealthyTunnels`; an agent that lets the cluster in but refuses a slot gives the cause — `AgentSlotLimit`, `AgentServerFull`, `AgentClusterNotAllowed`, `AgentReadOnly` and the others of `peers.refused` — also while other instances work; for the moment between the controller's start and its first call to the agent, `AgentNotAskedYet` with Ready Unknown; from the admission at an agent — or the start — to the first healthy tunnel, at most 3 min, `TunnelsStarting`: Ready False, Degraded False, a Normal event, no alert; since 1.9.0-rc.5 it also covers the rest of a first start within those 3 min — a new object's instances not there yet, then some up and others missing, not answering, not ready or waiting for their slot — until the verdict is ok once), `Progressing` (`RolloutInProgress`, `RolloutWaitingPromotion`, `ChangeInProgress`, `ScalingPostponed`, `Stable`), `Degraded`, `CapacityLimited` (`ScalingCapacity`: more instances requested than the nodes can take — the egress works with fewer; `CapacityFits`) |
 
 `kubectl get egress` (`-A` for all namespaces): VERDICT, READY, VERSION,
 ROLLOUT, REASON (the reason of the `Ready` condition: `AllHealthy`,
@@ -380,6 +380,7 @@ reason=<reason>`):
 | `InvalidSpec` | Warning | the object is not applied: an invalid or unsafe spec (the field is named) |
 | `ApplyFailed` | Warning | an object could not be applied (the API refused it) |
 | `OwnedByOther` | Warning | an object of that name belongs to something else |
+| `WaitingForPrevious` | Normal | (since 1.9.0-rc.6) an object of that name still belongs to the deleted previous Egress of the same name (deleted and applied again at once); the operator waits for Kubernetes to remove it, then creates its own. After 2 min it is `OwnedByOther` (Warning) |
 | `PeersClusterConflict` | Warning | another Egress of this cluster uses the same `peers.cluster` |
 | `SecretCreated` | Normal | the operator created a Secret (the web UI session key) |
 | `ClientKeyGenerated` | Normal | the operator generated the peers client key pair (a new object, or the Secret was deleted) |
@@ -507,6 +508,13 @@ the subject `<namespace>/<name>-controller` in the node-reader
 binding). Restrictions: names of derived objects must not clash with
 someone else's or with objects that belong to nothing, such as a
 file-based installation (then `OwnedByOther`, nothing is touched).
+An object deleted and applied again at once is not a clash: the derived
+objects of the deleted one (owned by an Egress of the same name with
+another UID, or being deleted) are left to the garbage collector, and the
+operator waits for them quietly (`WaitingForPrevious`, a Normal event;
+`OwnedByOther` if they are still there after 2 min) — every kind it
+creates, the generated Secrets included, so the new object never takes
+over the previous one's key.
 
 **The peers cluster.** A controller treats every slot of its cluster at an
 agent as its own: it deletes slots it does not recognize (after
