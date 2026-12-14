@@ -1,0 +1,174 @@
+package controller
+
+import (
+	"context"
+	"net"
+	"time"
+)
+
+// Instances of another object of the same name.
+//
+// An Egress deleted and created again under the same name gets objects with
+// the same names: the StatefulSet, the headless Service of the instances, the
+// pods watari-0, watari-1… The pods of the deleted object terminate for up
+// to their grace period after it is gone, and the headless Service
+// (publishNotReadyAddresses) keeps them in DNS meanwhile. Polled as this
+// object's instances they would make the new controller report the old
+// object's state (ok, then the tunnels lost when its slots were released)
+// and remember a healthy tunnel that this object never had (tunnelsStarting
+// would then never apply). With the object's UID in the configuration
+// (object_uid, written by the operator) and the pods list of the scaling
+// block, an instance pod whose controlling owner is a StatefulSet (or the
+// instances' DaemonSet) of that name other than this object's is not polled.
+
+// ownedByOther reports whether the object's controlling owner is known and
+// is not uid ("" — nothing to compare with: not another).
+func ownedByOther(m kMeta, uid string) bool {
+	if uid == "" {
+		return false
+	}
+	for _, o := range m.OwnerReferences {
+		if o.Controller != nil && *o.Controller {
+			return o.UID != uid
+		}
+	}
+	return false
+}
+
+// foreignWait bounds how long the first poll cycle waits for the lists that
+// tell which instance pods belong to another object (foreignIPs): a list is
+// taken within a second; an API that does not answer does not hold the
+// controller up for longer.
+const foreignWait = 3 * time.Second
+
+// foreignIPs returns the pod addresses of instances of another object of the
+// same name, and whether that is known: false while the lists it needs are
+// being taken (the first seconds after the start). Without object_uid, a
+// scaling block or API access nothing is foreign (known), as before.
+func (s *scaler) foreignIPs(cfg *Config) (map[string]bool, bool) {
+	sc := cfg.Scaling
+	if sc == nil || cfg.ObjectUID == "" {
+		return nil, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.kc == nil || s.sts == nil {
+		return nil, s.kcErr != nil
+	}
+	stsItems, stsSt := s.sts.snapshot()
+	if !stsSt.synced {
+		return nil, stsSt.err != nil
+	}
+	ours := ""
+	for _, x := range stsItems {
+		if x.Metadata.Name == sc.StatefulSet && !ownedByOther(x.Metadata, cfg.ObjectUID) {
+			ours = x.Metadata.UID
+		}
+	}
+	dsKnown, dsOurs := false, ""
+	if s.ds != nil {
+		items, st := s.ds.snapshot()
+		dsKnown = st.synced
+		for _, x := range items {
+			if x.Metadata.Name == s.dsName && !ownedByOther(x.Metadata, cfg.ObjectUID) {
+				dsOurs = x.Metadata.UID
+			}
+		}
+	}
+	if s.pods == nil {
+		// No StatefulSet at all: its pods are not listed, nothing to judge.
+		return nil, true
+	}
+	pods, pst := s.pods.snapshot()
+	if !pst.synced {
+		return nil, pst.err != nil
+	}
+	out := map[string]bool{}
+	for i := range pods {
+		p := &pods[i]
+		if p.Status.PodIP == "" {
+			continue
+		}
+		for _, o := range p.Metadata.OwnerReferences {
+			if o.Controller == nil || !*o.Controller {
+				continue
+			}
+			switch {
+			case o.Kind == "StatefulSet" && o.Name == sc.StatefulSet && o.UID != ours,
+				o.Kind == "DaemonSet" && o.Name == s.dsName && dsKnown && o.UID != dsOurs:
+				out[p.Status.PodIP] = true
+			}
+		}
+	}
+	return out, true
+}
+
+// dropForeign removes from found the addresses of pods of another object
+// (foreign: pod IPs) and the targets already known at them (under c.mu).
+func (c *Controller) dropForeign(found []discovered, foreign map[string]bool) []discovered {
+	if len(foreign) == 0 {
+		return found
+	}
+	isForeign := func(addr string) bool {
+		h, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			h = addr
+		}
+		return foreign[h]
+	}
+	out := found[:0:0]
+	for _, d := range found {
+		if !isForeign(d.addr) {
+			out = append(out, d)
+			continue
+		}
+		if !c.foreignSeen[d.addr] {
+			c.foreignSeen[d.addr] = true
+			c.log.Info("instance address of another object of the same name (still terminating); not polled", "address", d.addr, "dns_name", d.name)
+		}
+	}
+	for a := range c.targets {
+		if isForeign(a) {
+			delete(c.targets, a)
+		}
+	}
+	for a := range c.foreignSeen {
+		if !isForeign(a) {
+			delete(c.foreignSeen, a)
+		}
+	}
+	return out
+}
+
+// foreignIPs is the scaler's foreignIPs for the poll cycle. Before the first
+// cycle it waits for them to be known (at most foreignWait), so that the
+// first answers the controller reports are its own instances'; later a
+// cycle uses what is known (nothing until the lists are taken again).
+func (c *Controller) foreignIPs(ctx context.Context, cfg *Config) map[string]bool {
+	ips, known := c.scale.foreignIPs(cfg)
+	if known {
+		return ips
+	}
+	c.mu.Lock()
+	first := c.cycles == 0
+	c.mu.Unlock()
+	if !first {
+		return nil
+	}
+	deadline := time.NewTimer(foreignWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-deadline.C:
+			return nil
+		case <-tick.C:
+			if ips, known = c.scale.foreignIPs(cfg); known {
+				return ips
+			}
+		}
+	}
+}

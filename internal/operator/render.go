@@ -371,6 +371,12 @@ func controllerConfig(in *renderInput) (string, error) {
 	if s.Metrics.Enabled {
 		cfg["metrics_listen"] = fmt.Sprintf(":%d", metricsPort)
 	}
+	if uid := in.eg.Metadata.UID; uid != "" {
+		// Whose controller it is: the operator takes the status only from the
+		// controller of this object, not from the one of a deleted object of
+		// the same name that is still terminating behind the same Service.
+		cfg["object_uid"] = uid
+	}
 	if len(s.Controller.DegradeOn) > 0 {
 		cfg["verdict"] = obj{"degrade_on": s.Controller.DegradeOn}
 	}

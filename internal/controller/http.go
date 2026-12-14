@@ -46,6 +46,12 @@ func (c *Controller) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		l := c.langOf(w, r)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if uid := c.cfg.Load().ObjectUID; uid != "" {
+			// Whose controller this is: a replica of another object (deleted
+			// and created again under the same name, still terminating) is
+			// not taken for a peer (leader.go).
+			w.Header().Set(HeaderObjectUID, uid)
+		}
 		if d := c.stalledFor(c.now()); d > 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(i18n.T(l, "check.http.healthz_stalled",

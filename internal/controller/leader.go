@@ -81,5 +81,16 @@ func (c *Controller) replicaAlive(ctx context.Context, ip netip.Addr, port int) 
 		return false
 	}
 	_ = resp.Body.Close()
+	if uid, own := resp.Header.Get(HeaderObjectUID), c.cfg.Load().ObjectUID; uid != "" && own != "" && uid != own {
+		// A controller of another object of the same name (the previous
+		// one, still terminating behind the same headless Service): not a
+		// replica of this one. One that does not say (older than
+		// 1.9.0-rc.5) is taken for one, as before.
+		return false
+	}
 	return resp.StatusCode == http.StatusOK
 }
+
+// HeaderObjectUID is the header of the controller's /healthz answer that
+// carries the UID of the Egress object it serves (object_uid).
+const HeaderObjectUID = "X-Watari-Object-Uid"

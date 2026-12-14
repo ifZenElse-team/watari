@@ -49,6 +49,14 @@ type Config struct {
 	// opened to a scraper without opening /status, /check and the replica
 	// endpoints. "" — off.
 	MetricsListen string `yaml:"metrics_listen"`
+	// ObjectUID — the UID of the Egress object this controller serves (the
+	// operator writes it; "" — not known, a controller set up by hand). It
+	// is reported in /status (controller.object_uid) and on /healthz, so
+	// that the controller of an object deleted and created again under the
+	// same name, still terminating behind the same Service, is not taken
+	// for this one's: neither by the operator (the object's status) nor by
+	// the replicas (the leader election).
+	ObjectUID string `yaml:"object_uid"`
 	// ExpectedInstances — how many proxy instances there should be (replicas
 	// of the StatefulSet). Fewer — verdict degraded, none — critical. Not set
 	// together with a scaling block: the expected number is derived from it

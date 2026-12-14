@@ -130,6 +130,9 @@ type Operator struct {
 // egState is what the operator remembers about an object between
 // reconciliations (in memory only).
 type egState struct {
+	// uid: the object this state belongs to (bindUID); an object deleted
+	// and created again under the same name starts with a new state.
+	uid      string
 	rep      *engineReport
 	repErr   string
 	ctlReady int32
@@ -210,6 +213,28 @@ func (o *Operator) st(n names) *egState {
 		o.state[k] = s
 	}
 	return s
+}
+
+// bindUID ties the state of ns/name to the object with this UID: the state
+// of a previous object of the same name (deleted and created again before
+// the operator forgot it: its last report, held events, flags, the peers
+// cluster claim) is dropped, never carried over to the new object.
+func (o *Operator) bindUID(n names, uid string) {
+	if uid == "" {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	k := key(n.ns, n.egress)
+	s := o.state[k]
+	switch {
+	case s == nil:
+		o.state[k] = &egState{uid: uid, flags: map[string]bool{}}
+	case s.uid == "":
+		s.uid = uid
+	case s.uid != uid:
+		o.state[k] = &egState{uid: uid, flags: map[string]bool{}}
+	}
 }
 
 func (o *Operator) forget(ns, name string) {

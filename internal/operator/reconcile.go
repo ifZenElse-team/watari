@@ -89,6 +89,7 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 		return 0, err
 	}
 	n := names{ns: ns, egress: name}
+	o.bindUID(n, eg.Metadata.UID)
 	if eg.Metadata.DeletionTimestamp != nil {
 		return o.finalize(ctx, &eg, n)
 	}
@@ -111,7 +112,7 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 		if err := clusterTooLong(&work, cluster); err != nil {
 			// Nothing is applied: the object needs spec.peers.cluster.
 			in := &renderInput{eg: &work, n: n, lang: o.opt.Lang}
-			rep, rerr := o.fetchReport(ctx, n)
+			rep, rerr := o.fetchReport(ctx, n, eg.Metadata.UID)
 			o.setReport(n, rep, rerr)
 			return o.writeStatus(ctx, &eg, in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err))
 		}
@@ -119,7 +120,7 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 			// Nothing is applied: the objects (and the controller, if it already
 			// runs with another cluster) stay as they are.
 			in := &renderInput{eg: &work, n: n, lang: o.opt.Lang}
-			rep, err := o.fetchReport(ctx, n)
+			rep, err := o.fetchReport(ctx, n, eg.Metadata.UID)
 			o.setReport(n, rep, err)
 			return o.writeStatus(ctx, &eg, in, ReasonPeersClusterConflict,
 				i18n.M("op.peers_conflict", "cluster", cluster, "other", c.other, "agent", c.agent))
@@ -237,7 +238,7 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
 		return in, reason, m
 	}
-	rep, err := o.fetchReport(ctx, n)
+	rep, err := o.fetchReport(ctx, n, eg.Metadata.UID)
 	o.setReport(n, rep, err)
 	in.expectedCopies = o.expectedCopies(eg, n, rep)
 	if decommission {
@@ -538,7 +539,14 @@ func withAnn(m obj, ann obj) obj {
 // copies into conditions and status (issue texts, rollout phase and hint,
 // planned changes, decommission state) are in the same language as its own.
 // A controller that does not know the parameter ignores it.
-func (o *Operator) fetchReport(ctx context.Context, n names) (*engineReport, error) {
+//
+// The answer of a controller that serves another object (its
+// controller.object_uid is not uid: the controller of a deleted object of
+// the same name, still terminating behind the same Service) is not this
+// object's state: it is dropped, nil and no error, so the object shows the
+// state of a controller that has not answered yet. A controller older than
+// 1.9.0-rc.5 does not tell the UID and is taken at its word, as before.
+func (o *Operator) fetchReport(ctx context.Context, n names, uid string) (*engineReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, withLang(o.statusURL(n), o.opt.Lang), nil)
@@ -560,6 +568,13 @@ func (o *Operator) fetchReport(ctx context.Context, n names) (*engineReport, err
 	var rep engineReport
 	if err := json.NewDecoder(bytes.NewReader(b)).Decode(&rep); err != nil {
 		return nil, err
+	}
+	if got := rep.Controller.ObjectUID; got != "" && uid != "" && got != uid {
+		if o.once(n, "foreign-status") {
+			o.log.Info("status answered by the controller of another object of the same name (still terminating); ignored until this object's controller answers",
+				"egress", n.ns+"/"+n.egress, "uid", uid, "answered_for", got)
+		}
+		return nil, nil
 	}
 	return &rep, nil
 }

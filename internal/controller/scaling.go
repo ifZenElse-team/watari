@@ -1112,6 +1112,9 @@ func (s *scaler) inputLocked(cfg *Config) scaleInput {
 		health: s.health, ro: cfg.rollout(), roMem: s.ro.view(), dsChangeAt: s.dsChangeAt, dsErrAt: s.dsErrAt, dsErr: s.dsErr}
 	if s.sts != nil {
 		in.stsList, in.stsSt = s.sts.snapshot()
+		// The StatefulSet of a deleted object of the same name, until the
+		// garbage collector removes it, is not this one's (foreign.go).
+		in.stsList = slices.DeleteFunc(in.stsList, func(x kStatefulSet) bool { return ownedByOther(x.Metadata, cfg.ObjectUID) })
 	}
 	if s.ds != nil {
 		in.dsList, in.dsSt = s.ds.snapshot()
