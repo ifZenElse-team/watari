@@ -427,6 +427,11 @@ often), with the command that registers each: a new client, or `bannin
 client add -update` of the client registered for that address when its key
 changed — for example, the Egress object was deleted and created again and
 has a new key; its `status.peers.registerCommand` shows the exact command.
+A key whose client has since had a newer key registered from the same
+address is shown as superseded, without a command (`-json`:
+`"superseded": true`), and the address row says that its key is refused
+only for a key still not registered that was refused at or after the
+address's last refusal (since 1.9.1).
 
 ### Quick start: client certificate from a CA
 

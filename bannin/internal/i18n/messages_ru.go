@@ -173,6 +173,7 @@ bannin client remove [-config F] [-delete-slots] [-yes] ИМЯ   (или -name �
 	"rejected.identity.registered_now":  "уже зарегистрирован (клиент {client})",
 	"rejected.identity.other_key":       "не зарегистрирован; у клиента {client} этот адрес с другим ключом",
 	"rejected.identity.unknown":         "не зарегистрирован",
+	"rejected.identity.superseded":      "заменён: у клиента {client} зарегистрирован более новый ключ с этого адреса",
 	"rejected.identity.hint_update":     "{address}: для этого адреса зарегистрирован клиент {client} с другим ключом. Если его ключ сменился (например, объект Egress удалили и создали заново — ключ новый), замените клиента; точную команду показывает объект в кластере (status.peers.registerCommand):\n  {command}",
 	"rejected.identity.hint_add":        "{address}: ни у одного клиента нет такого ключа. Зарегистрируйте его со своим именем и кластерами; точную команду показывает объект в кластере (status.peers.registerCommand):\n  {command}\nЕсли это существующий клиент, у которого сменился ключ (например, объект Egress удалили и создали заново): та же команда с -update и именем, кластерами и адресами этого клиента",
 	"rejected.why.admitted_now":         "уже разрешён конфигурацией", "client.permission": "{path}: нет прав — запустите команду от пользователя, которому можно писать в каталог конфига (root)",

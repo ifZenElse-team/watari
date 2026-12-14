@@ -94,17 +94,11 @@ func (c *cli) rejected(args []string) int {
 	if len(views) == 0 {
 		return 0
 	}
-	keyRefused := map[netip.Addr]bool{}
-	for _, id := range ids {
-		if !id.Registered {
-			keyRefused[id.Address] = true
-		}
-	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, i18n.T(c.lang, "rejected.header"))
 	for _, v := range views {
 		why := c.rejectedWhy(v)
-		if v.Admitted && keyRefused[v.Address] {
+		if v.Admitted && keyRefused(v, ids) {
 			why = i18n.T(c.lang, "rejected.why.admitted_key_refused")
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", v.Address, fmtUTC(v.LastSeen), fmtUTC(v.FirstSeen), v.Connections, why)
@@ -120,6 +114,40 @@ func (c *cli) rejected(args []string) int {
 		}
 	}
 	return 0
+}
+
+// keyRefused reports whether an admitted address is still refused for a
+// key: an identity refused from it that is unresolved (not registered by
+// now, not superseded) and was refused at or after the address's last
+// refusal. An identity refused before it belongs to an earlier admission of
+// the address (a previous object, a client since removed): it says nothing
+// about the address now (#53).
+func keyRefused(v rejectedView, ids []identityView) bool {
+	for _, id := range ids {
+		if id.Address == v.Address && !id.Registered && !id.Superseded && !id.LastSeen.Before(v.LastSeen) {
+			return true
+		}
+	}
+	return false
+}
+
+// markSuperseded marks the refused identities whose client has had another
+// key registered that was refused from the same address later (the object
+// was recreated twice, or the key changed again): the older key is not
+// wanted any more, and no command is offered for it.
+func markSuperseded(ids []identityView) {
+	for i := range ids {
+		v := &ids[i]
+		if v.Registered || v.Client == "" {
+			continue
+		}
+		for _, w := range ids {
+			if w.Registered && w.RegisteredAs == v.Client && w.Address == v.Address && w.LastSeen.After(v.LastSeen) {
+				v.Superseded, v.Command = true, ""
+				break
+			}
+		}
+	}
 }
 
 // rejectedViews marks the addresses the current config admits, as it is
@@ -150,6 +178,10 @@ type identityView struct {
 	// Command registers the identity: `bannin client add -update` of Client
 	// with the new identity, or a new client with placeholders.
 	Command string `json:"command,omitempty"`
+	// Superseded: not registered, but Client has had another key
+	// registered since that was refused from this address later: this one
+	// is no longer wanted (no Command). Added in 1.9.1.
+	Superseded bool `json:"superseded,omitempty"`
 }
 
 // identityViews marks the identities the current config knows by now and
@@ -201,6 +233,7 @@ func identityViews(cfg *config.Config, configPath string, is []rejected.Identity
 		v.Command = "bannin client add " + strings.Join(cmd, " ")
 		out = append(out, v)
 	}
+	markSuperseded(out)
 	return out
 }
 
@@ -267,6 +300,8 @@ func (c *cli) printIdentities(ids []identityView) {
 		switch {
 		case v.Registered:
 			status = i18n.T(c.lang, "rejected.identity.registered_now", "client", v.RegisteredAs)
+		case v.Superseded:
+			status = i18n.T(c.lang, "rejected.identity.superseded", "client", v.Client)
 		case v.Client != "":
 			status = i18n.T(c.lang, "rejected.identity.other_key", "client", v.Client)
 		default:
