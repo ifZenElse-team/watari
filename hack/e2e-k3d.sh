@@ -742,6 +742,20 @@ up_vap_decisions() {
     }
     END { printf "allow %d\n", allow; for (k in other) printf "%s %d\n", k, other[k] }'
 }
+# up_vap_new <before> <after>: the decisions other than "allow" taken
+# between the two snapshots of up_vap_decisions ("<policy> <action> <n>").
+# The counters are cumulative: a release whose chart installs the policies
+# (1.9.0 and later, in [Warn, Audit]) has already counted the script's own
+# control write of up_dryrun_old (an empty patch of a foreign ConfigMap as
+# the operator, refused on purpose) before the upgrade.
+up_vap_new() {
+  awk 'NR == FNR {if ($1 != "allow") seen[$1 " " $2] = $3; next}
+    $1 != "allow" && $3 > seen[$1 " " $2] + 0 {print $1, $2, $3 - seen[$1 " " $2]}' "$1" "$2"
+}
+# up_operator_logs <file>: the operator's log (all its pods) into a file,
+# kept for the diagnostics: its "Kubernetes API warning" lines name the
+# writes an admission policy warned on.
+up_operator_logs() { K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=-1 --timestamps --prefix > "$1" 2>&1 || true; }
 # up_policy_rendered <kind> <name>: the tree's chart with default values renders that object.
 up_policy_rendered() {
   helm template watari charts/watari -n $OPNS --set image.repository=$IMG --set image.tag="$TAG1" |
@@ -875,6 +889,7 @@ if has upgrade; then
     echo "  the VPN server applies new peers ${UP_PEER_DELAY}s late until the rollout is done"
     log "upgrade: helm upgrade --reset-then-reuse-values to this tree (chart and image $IMG:$TAG1)"
     t0=$SECONDS
+    up_operator_logs "$WORK/up/operator-before.log" # the old operator's log is gone with its pod
     helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
     echo "  helm upgrade done in $((SECONDS - t0))s; operator image $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
     # What the defaults of this tree install is asserted to be there.
@@ -962,9 +977,15 @@ if has upgrade; then
     echo "  Warning events during the upgrade: $allowed allowed (probe failures of starting/draining pods, endpoint retries), $bad others"
     [ "$bad" = 0 ] || fail "Warning events during the upgrade outside the allow-list"
     up_vap_decisions > "$WORK/up/vap-after.txt"
-    echo "  admission policies of the release: $(head -1 "$WORK/up/vap-after.txt") evaluations"
-    [ "$(wc -l < "$WORK/up/vap-after.txt" | tr -d ' ')" -le 1 ] || { sed 's/^/    /' "$WORK/up/vap-after.txt"; fail "the admission policies refused or warned on a write during the upgrade"; }
-    if K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=-1 2>/dev/null | grep '"msg":"Kubernetes API warning"' | head -5 | grep .; then
+    up_vap_new "$WORK/up/vap-before.txt" "$WORK/up/vap-after.txt" > "$WORK/up/vap-new.txt"
+    up_operator_logs "$WORK/up/operator-after.log"
+    echo "  admission policies of the release: $(head -1 "$WORK/up/vap-after.txt") evaluations; before the upgrade: $(sed 1d "$WORK/up/vap-before.txt" | xargs) (the script's own control write)"
+    if [ -s "$WORK/up/vap-new.txt" ]; then
+      sed 's/^/    /' "$WORK/up/vap-new.txt"
+      cat "$WORK/up/operator-before.log" "$WORK/up/operator-after.log" | grep '"msg":"Kubernetes API warning"' | head -10 | sed 's/^/    /' || true
+      fail "the admission policies refused or warned on a write during the upgrade"
+    fi
+    if grep '"msg":"Kubernetes API warning"' "$WORK/up/operator-after.log" | head -5 | grep .; then
       fail "the operator got warnings from the API server during the upgrade"
     fi
 
