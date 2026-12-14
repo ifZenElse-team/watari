@@ -1360,6 +1360,19 @@ to it, because the annotation overrides the field:
   version needs a new value, or remove it with `kubectl -n <ns> annotate
   egresses.watari.ifzenelse.space <name> watari.ifzenelse.space/promote-`.
 
+The annotation stays on the object after the rollout (nothing removes it,
+Flux neither: it is not in git and Flux does not prune fields it does not
+manage). That is harmless: it promotes only the version it names, so the
+next version waits at the gate again until the annotation names it — or
+the gate is passed in git. To keep the promotion in git instead, put the
+annotation (or `spec.rollout.promote`) into the manifest in the same commit
+as the new version (`spec.image.tag`, or the chart version for an object
+without `spec.image`); the canary is still verified before the rest
+follow. If a tool removes the annotation in the middle of a rollout, the
+rollout pauses at the gate (`waiting_promotion`): the instances already on
+the new version stay on it, nothing goes back, and setting the annotation
+(or the field) again continues it.
+
 ## Permissions and threat model
 
 The price of the default layout is that the operator has its permissions in
