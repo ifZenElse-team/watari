@@ -2,6 +2,100 @@
 
 ## Unreleased
 
+### Added
+
+- **`bannin rejected` lists refused keys and certificates** (round 3): an
+  address can be admitted while the key (pinned) or certificate (ca) it
+  presents belongs to no client — a cluster not registered yet, or an object
+  deleted and created again with a new key. Such refusals were only in the
+  agent log (`rejected: client not allowed`), and `bannin rejected` showed
+  the address as "admitted by the config now". A second table now lists
+  them: address, key fingerprint (or CN and URI SANs), first and last seen,
+  count, and whether the key is registered by now; under it the command for
+  each — `bannin client add -update` of the client registered for that
+  address (its key changed), or a new client; the object's
+  `status.peers.registerCommand` has the exact command. `-json` gains
+  `identities` (`reason: identity`); `sources` is unchanged. Kept like the
+  source list (the last 32, those of the last day across a restart). Needs
+  the agent of this release.
+- **The controller tells whose it is**: `/status` `controller.object_uid`
+  and the `/healthz` header `X-Watari-Object-Uid`, from the new controller
+  configuration key `object_uid` that the operator writes (the UID of the
+  Egress object). See the fixes below.
+
+### Fixed
+
+- **A recreated object showed the previous object's state** (round 3): after
+  `kubectl delete egress` and an apply under the same name, for ~3 s
+  `kubectl get egress` showed `ok 2/2` and `registerCommand` carried the
+  deleted object's key. The controller Service still reached the previous
+  object's controller pods (terminating), and the operator took their
+  answer; that also set `firstReadyTime`, so the start reasons that followed
+  were written as Warning events. The operator now takes the state only from
+  a controller that reports this object's UID (one that reports none — older
+  than 1.9.0-rc.5 — as before) and shows the state of a controller that has
+  not answered yet meanwhile; its memory of an object is bound to the UID.
+  The controller replicas of another object are not peers in the leader
+  election.
+- **The new controller polled the previous object's instances** (round 3):
+  the pods of a deleted object of the same name stay in the DNS of the
+  headless Service while they terminate. The controller counted their
+  healthy tunnels as its own, so after the registration the verdict was
+  `critical` `NoHealthyTunnels` instead of `TunnelsStarting`. With
+  `object_uid` and a scaling block (the operator's default) it does not poll
+  an instance pod owned by a StatefulSet (or DaemonSet) of that name other
+  than its object's, nor takes such a StatefulSet for its own.
+- **False alarms on an ordinary first start** (round 3; the rc.4 fix covered
+  only the moment before the first tunnel): after the registration the
+  object went `critical` → `degraded` `InstancesMissing` →
+  `InstanceNeverAnswered` → `InstanceNotReady` → `ok`, with a Warning event
+  for each. Within the start window (3 min from the later of the controller's
+  start and the agent's admission), while the verdict has never been ok and
+  no instance says it was healthy before the controller started, the
+  instances not there yet, not answering yet, not ready yet or waiting for
+  their slot are notes, and the verdict is `unknown` `tunnels_starting`
+  ("the egress is starting: 1 of 2 instances are ready…"): `Ready` False with
+  `TunnelsStarting`, `Degraded` False, a Normal event, no alert. So is a new
+  object (its StatefulSet created at most 3 min before the controller
+  started) whose instances are not there or do not answer yet, which was
+  `critical` `NoInstances`. A start that does not complete within the
+  window, any other problem, an egress that was ok once or up before the
+  controller started are reported as before.
+- **The second instance waited 30 s for its slot** (round 3: 31 s): only the
+  first poll cycle triggered a reconciliation of the slots; an instance that
+  appeared later waited for the next one (`accounts.interval`, 30 s). A poll
+  cycle that brings an instance the last reconciliation did not see now
+  reconciles at once: a new or recreated pod gets its slot and parameters
+  within a poll cycle. (Why the second pod itself appeared only after the
+  registration: its name was still taken by the previous object's pod,
+  which was terminating, and the Kubernetes StatefulSet controller retries
+  the creation with a growing backoff; it created the pod when the first
+  pod's readiness changed. An object created fresh starts both at once.)
+- **"expire in 1d" with 23 h 56 min left**: the time left before the slots
+  at an unreachable agent expire was rounded up; it is rounded down now
+  ("23h"; whole hours above an hour, minutes below, seconds in the last
+  minute).
+- **`bannin client remove -name NAME`** failed with "flag provided but not
+  defined: -name"; it works now, and the usage shows the positional form
+  `bannin client remove [-config F] [-delete-slots] [-yes] NAME`.
+- **The agent log repeated identity refusals**: each refused handshake added
+  `http: TLS handshake error from …: client not allowed` lines next to the
+  once-a-minute `rejected: client not allowed … repeated=N`. Those lines are
+  dropped; other handshake errors are logged once a minute per address and
+  error.
+- **`bannin client add -update` with unchanged content** said the service
+  applies the change ("config reloaded and applied") while the service
+  logged that nothing changed. It now writes nothing and says nothing
+  changed. The agent logs `config reloaded: no changes` (was `… no changes
+  applicable live`), and `config reloaded: changes need a restart, nothing
+  applied` when only restart-only fields changed.
+- **The agent installer says when it replaces the systemd unit**: a unit
+  that differed from the one shipped was replaced with only "installed
+  /etc/systemd/system/bannin.service". The previous unit is now kept as
+  `bannin.service.bak`, `systemctl daemon-reload` runs, and the message says
+  so and points to a drop-in (`systemctl edit bannin`). An identical unit is
+  neither touched nor mentioned.
+
 ## v1.9.0-rc.4 — 2026-12-13
 
 Findings of the second round on 1.9.0-rc.3 (a real VPN server).
