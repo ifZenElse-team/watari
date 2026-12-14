@@ -64,7 +64,8 @@ func (e *previousError) Error() string {
 }
 
 // checkOwner is the one ownership check of every object the operator
-// creates or applies: nil for its own object; a *previousError for an object
+// creates or applies and may read (not the generated Secrets: the operator
+// may only create Secrets, see secretPrevious): nil for its own object; a *previousError for an object
 // of the deleted previous Egress of the same name (or one being deleted); an
 // *ownedByOtherError for an object of another owner or of none.
 func checkOwner(ex *existing, eg *v1.Egress, kind, name string) error {
@@ -93,6 +94,9 @@ func (o *Operator) ownerResult(n names, err error) (string, i18n.Message, bool) 
 		o.mu.Lock()
 		if s.previousSince.IsZero() {
 			s.previousSince = now
+		}
+		if s.previousSeen.IsZero() {
+			s.previousSeen = now
 		}
 		waited := now.Sub(s.previousSince)
 		o.mu.Unlock()

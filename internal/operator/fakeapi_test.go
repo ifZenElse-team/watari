@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -27,7 +28,11 @@ type fakeAPI struct {
 	events  []map[string]any
 	forbid  map[string]bool // "method path" -> 403
 	fail    map[string]int  // "method path" -> this HTTP status
-	srv     *httptest.Server
+	// rbac: when set, the verbs allowed per "group/resource" (chartRBAC);
+	// a request outside them gets 403, as from the API server. Resources
+	// it does not list are not checked.
+	rbac map[string]map[string]bool
+	srv  *httptest.Server
 }
 
 func newFakeAPI(t *testing.T) *fakeAPI {
@@ -82,6 +87,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	if f.forbid[r.Method+" "+path] {
 		w.WriteHeader(403)
 		_, _ = w.Write([]byte(`{"reason":"Forbidden","message":"forbidden"}`))
+		return
+	}
+	if !f.allowed(r.Method, path) {
+		w.WriteHeader(403)
+		_, _ = w.Write([]byte(`{"reason":"Forbidden","message":"forbidden by the chart's RBAC"}`))
 		return
 	}
 	if code := f.fail[r.Method+" "+path]; code != 0 {
@@ -293,4 +303,99 @@ func isCollection(p string) bool {
 		rest = rest[2:]
 	}
 	return len(rest) == 1
+}
+
+// allowed checks a request against f.rbac.
+func (f *fakeAPI) allowed(method, path string) bool {
+	if f.rbac == nil {
+		return true
+	}
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+	group, rest := "", segs[2:] // api/v1/...
+	if segs[0] == "apis" {
+		group, rest = segs[1], segs[3:]
+	}
+	if len(rest) >= 2 && rest[0] == "namespaces" {
+		rest = rest[2:]
+	}
+	if len(rest) == 0 {
+		return true
+	}
+	res := rest[0]
+	if len(rest) >= 3 {
+		res += "/" + rest[2] // subresource
+	}
+	verbs, listed := f.rbac[group+"/"+res]
+	if !listed {
+		return true
+	}
+	verb := map[string]string{http.MethodGet: "get", http.MethodPost: "create", http.MethodPatch: "patch",
+		http.MethodPut: "update", http.MethodDelete: "delete"}[method]
+	if method == http.MethodGet && len(rest) == 1 {
+		verb = "list"
+	}
+	return verbs[verb]
+}
+
+// chartRBAC reads the operator's namespaced rules from the chart
+// (charts/watari/templates/rbac.yaml, watari.operatorRules): "group/resource"
+// -> verbs. Rules with a templated group or with resourceNames are left out.
+func chartRBAC(t *testing.T) map[string]map[string]bool {
+	t.Helper()
+	b, err := os.ReadFile("../../charts/watari/templates/rbac.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	start := strings.Index(text, `define "watari.operatorRules"`)
+	end := strings.Index(text[start:], "{{- end }}")
+	if start < 0 || end < 0 {
+		t.Fatal("watari.operatorRules not found in the chart")
+	}
+	list := func(line string) []string {
+		_, v, _ := strings.Cut(line, ":")
+		v = strings.Trim(strings.TrimSpace(v), "[]")
+		var out []string
+		for _, x := range strings.Split(v, ",") {
+			out = append(out, strings.Trim(strings.TrimSpace(x), `"`))
+		}
+		return out
+	}
+	out := map[string]map[string]bool{}
+	var groups, resources []string
+	for _, line := range strings.Split(text[start:start+end], "\n") {
+		l := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(l, "- apiGroups:"):
+			groups, resources = list(l), nil
+		case strings.HasPrefix(l, "resources:"):
+			resources = list(l)
+		case strings.HasPrefix(l, "verbs:"):
+			for _, g := range groups {
+				for _, r := range resources {
+					if strings.Contains(g, "{{") || strings.Contains(r, "{{") {
+						continue
+					}
+					m := out[g+"/"+r]
+					if m == nil {
+						m = map[string]bool{}
+						out[g+"/"+r] = m
+					}
+					for _, v := range list(l) {
+						m[v] = true
+					}
+				}
+			}
+		case strings.HasPrefix(l, "resourceNames:"):
+			for _, g := range groups {
+				for _, r := range resources {
+					delete(out, g+"/"+r)
+				}
+			}
+		}
+	}
+	if v := out["/secrets"]; v == nil || len(v) == 0 {
+		t.Fatalf("no rule for secrets read from the chart: %v", out)
+	}
+	return out
 }

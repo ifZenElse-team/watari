@@ -513,8 +513,14 @@ objects of the deleted one (owned by an Egress of the same name with
 another UID, or being deleted) are left to the garbage collector, and the
 operator waits for them quietly (`WaitingForPrevious`, a Normal event;
 `OwnedByOther` if they are still there after 2 min) — every kind it
-creates, the generated Secrets included, so the new object never takes
-over the previous one's key.
+creates and may read. The generated Secrets (the client key pair, the UI
+session key) are the exception: the operator may only create Secrets,
+never read them, so it cannot tell whose an existing one is. When the
+object has found another dependent of the deleted one and has not created
+the Secret itself, the operator takes the Secret for the previous object's
+as well and waits for it the same way, then creates a new one (a new key);
+otherwise (an object of an earlier operator, an operator restart) it uses
+the existing Secret, as before.
 
 **The peers cluster.** A controller treats every slot of its cluster at an
 agent as its own: it deletes slots it does not recognize (after

@@ -162,6 +162,11 @@ type egState struct {
 	// objects of a deleted Egress of the same name to be removed
 	// (ownerResult); zero while it does not.
 	previousSince time.Time
+	// previousSeen: when this object first found a dependent of a deleted
+	// Egress of the same name (zero: never); secretsMade: the generated
+	// Secrets this object created itself (secretPrevious).
+	previousSeen time.Time
+	secretsMade  map[string]bool
 }
 
 type metrics struct {

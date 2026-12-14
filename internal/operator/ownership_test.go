@@ -52,7 +52,8 @@ func (e *startEnv) warnings() []string {
 // Warning. An object of an Egress of the same name with another UID is the
 // deleted previous object's: the operator waits for the garbage collector
 // quietly (WaitingForPrevious, Normal), does not take it over, and creates
-// its own once it is gone. The same for every kind it creates.
+// its own once it is gone. The same for every kind it creates and may read
+// (the generated Secrets it may only create: TestChartRBACSecrets).
 func TestRecreatedWaitsForPreviousObjects(t *testing.T) {
 	n := names{ns: "egress", egress: "egress"}
 	for _, it := range []struct{ kind, path, name string }{
@@ -60,7 +61,6 @@ func TestRecreatedWaitsForPreviousObjects(t *testing.T) {
 		{"Deployment", path("apps", "deployments", n.controller()), n.controller()},
 		{"ServiceAccount", path("", "serviceaccounts", n.controllerSA()), n.controllerSA()},
 		{"RoleBinding", path("rbac.authorization.k8s.io", "rolebindings", n.controllerSA()), n.controllerSA()},
-		{"Secret", path("", "secrets", n.peersClient()), n.peersClient()},
 		{"Service", path("", "services", n.headless()), n.headless()},
 		{"ConfigMap", path("", "configmaps", cmName(n.copiesConfig())), cmName(n.copiesConfig())},
 	} {

@@ -218,6 +218,12 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in.controllerLiveConfig = configVolume(dep.Spec.Template)
 	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
 	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
+	// The controller's RBAC before the generated Secrets: a RoleBinding of
+	// a deleted object of the same name tells that its Secrets may still be
+	// there too (secretPrevious).
+	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
+		return in, reason, m
+	}
 	if eg.Spec.Peers != nil && in.managed() {
 		in.clientSecret = eg.Spec.Peers.ClientSecretName
 		if in.clientSecret == "" {
@@ -245,9 +251,6 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in.promote = eg.Spec.Rollout.Promote
 	if v := strings.TrimSpace(eg.Metadata.Annotations[AnnPromote]); v != "" {
 		in.promote, in.promoteAnnotated = v, true
-	}
-	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
-		return in, reason, m
 	}
 	rep, err := o.fetchReport(ctx, n, eg.Metadata.UID)
 	o.setReport(n, rep, err)
@@ -506,11 +509,10 @@ func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n name
 	err = o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
 	switch {
 	case err == nil:
+		o.secretMade(n, "client-secret")
 		o.event(ctx, eg, "Normal", ReasonClientKeyGenerated, i18n.M("op.client_key_generated", "name", n.peersClient(), "pin", pin.String(), "cluster", eg.Spec.Peers.Cluster))
 	case kube.IsAlreadyExists(err):
-		// The key of a deleted object of the same name is not this
-		// object's: wait for it to go, then generate a new one.
-		if err := o.previousSecret(ctx, eg, n, n.peersClient()); err != nil {
+		if err := o.secretPrevious(n, "client-secret", n.peersClient()); err != nil {
 			return err
 		}
 	default:
@@ -532,32 +534,47 @@ func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n nam
 		"data": obj{"session-secret": base64.StdEncoding.EncodeToString([]byte(base64.RawURLEncoding.EncodeToString(b)))}}
 	err := o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
 	if err == nil {
+		o.secretMade(n, "ui-session")
 		o.event(ctx, eg, "Normal", ReasonSecretCreated, i18n.M("op.secret_created", "name", n.uiSession(), "what", i18n.M("op.secret.ui_session")))
 	} else if !kube.IsAlreadyExists(err) {
 		return err
-	} else if err := o.previousSecret(ctx, eg, n, n.uiSession()); err != nil {
+	} else if err := o.secretPrevious(n, "ui-session", n.uiSession()); err != nil {
 		return err
 	}
 	o.secretSeen(n, "ui-session")
 	return nil
 }
 
-// previousSecret is the ownership check of a generated Secret that already
-// exists: a *previousError if it belongs to the deleted previous object of
-// the same name. A Secret of another owner or of none is used as before.
-func (o *Operator) previousSecret(ctx context.Context, eg *v1.Egress, n names, name string) error {
-	var ex existing
-	err := o.kc.Get(ctx, kube.Path("", "v1", n.ns, "secrets", name), &ex)
-	switch {
-	case kube.IsNotFound(err):
-		return &previousError{kind: "Secret", name: name} // removed meanwhile: created on the next pass
-	case err != nil:
-		return err
+// secretMade records that this object created its generated Secret f.
+func (o *Operator) secretMade(n names, f string) {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secretsMade == nil {
+		s.secretsMade = map[string]bool{}
 	}
-	if how, _ := ownedBy(&ex, eg); how == ownPrevious {
-		return &previousError{kind: "Secret", name: name}
+	s.secretsMade[f] = true
+}
+
+// secretPrevious decides about a generated Secret that already exists.
+// Whose it is cannot be read: the operator may only create Secrets
+// (charts/watari/templates/rbac.yaml), never get them. So it is judged by
+// what the operator saw: if this object found dependents of a deleted
+// Egress of the same name (ownerResult) and has not created this Secret
+// itself, the Secret is most likely that object's too, and the operator
+// waits for the garbage collector to remove it (a *previousError, at most
+// previousWaitMax from the first such dependent), then creates its own.
+// Otherwise (an object of an earlier operator, an operator restart, a wait
+// that outlasted previousWaitMax) the Secret is used, as before.
+func (o *Operator) secretPrevious(n names, f, name string) error {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secretsMade[f] || s.previousSeen.IsZero() || now.Sub(s.previousSeen) >= previousWaitMax {
+		return nil
 	}
-	return nil
+	return &previousError{kind: "Secret", name: name}
 }
 
 func metaOwned(eg *v1.Egress, n names, name, app string) obj {
