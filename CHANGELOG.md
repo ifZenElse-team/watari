@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## v1.9.1 — 2026-12-15
+
+**Upgrading.** In place from 1.9.0 or from 1.8.0: `helm upgrade` to the
+1.9.1 chart with `--reset-then-reuse-values` (or your values file again),
+then promote the canary of every object with the command in
+`status.rollout.hint` (from 1.8.0 the notes of v1.9.0 in CHANGELOG.md
+apply as well). The CRD, the `/status` contracts and every `-json` output
+only gain fields; agents of 1.8.0, 1.9.0 and 1.9.1 work with this
+controller and operator, and versions may be mixed (`sh install.sh -S -v
+1.9.1` on a VPN server whenever it suits). While a 1.8.0 or 1.9.0
+controller is still running, it logs once that its configuration has a key
+it does not know (`object_created`) and ignores it.
+
 ### Added
 
 - **The operator writes `object_created`** (the Egress

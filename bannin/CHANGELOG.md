@@ -9,6 +9,14 @@ version.
 
 ## [Unreleased]
 
+## [1.9.1] — 2026-12-15
+
+Updated in place from 1.9.0 or 1.8.0 (`sh install.sh -S -v 1.9.1`):
+config, keys, clients, state and slots are kept. A watari controller of
+1.8.0, 1.9.0 or 1.9.1 works with this agent; the `-json` outputs only gain
+fields. The new file `<state dir>/clients-seen.json` starts empty (a 1.9.0
+agent ignores it after a downgrade).
+
 ### Added
 
 - **`bannin client list` shows when each client last reached the agent**

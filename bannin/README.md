@@ -249,7 +249,7 @@ run on the VPN server as root.
 1. **Install** ([Installation details](#installation-details)). `V` is the
    release without `v`, the same as the watari chart:
    ```sh
-   V=1.9.0
+   V=1.9.1
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
