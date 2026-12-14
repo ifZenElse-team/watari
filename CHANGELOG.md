@@ -31,6 +31,26 @@
   ended with no warning. They now add "the slots of this cluster there
   expire in … (at … UTC)", as `agent_unreachable`, and that they expired;
   `slotsExpireAt` was already set.
+- **A recreated object went `critical` for ~14 s** (round 4): deleted and
+  applied again at once, while the previous object's pods were still
+  terminating, the object showed `critical` `NoHealthyTunnels` →
+  `NoInstances` → `NoInstancesReachable` before `AwaitingRegistration`; a
+  new object never did. The new controller could not take the pod lists
+  that tell its own instances from the previous object's within the 3 s its
+  first poll cycle waits (the network admits a new controller pod to the
+  API late), so it polled every pod in DNS, the previous object's included:
+  their tunnels had been healthy, so "starting" no longer applied, and the
+  StatefulSet not known yet made the empty DNS answer that followed
+  `NoInstances`. Now, while those lists are not taken (with `object_uid`
+  and a scaling block, as the operator writes them), the controller polls
+  no instance — for at most the startup window (`poll.stale_after`), then
+  every instance found, as before — and a StatefulSet not known yet for
+  that reason, within that window and before any instance answered, counts
+  as a new object's. The object stays `unknown` (`ControllerStarting`,
+  `NoAnswerYet`, `TunnelsStarting`) until its own instances and the agent
+  answer. The e2e step `firststart` now also deletes the object and applies
+  it again at once and checks: never critical, no Warning event of the new
+  object, never `ok` before its registration, never the previous key.
 - **A false `OwnedByOther` Warning on re-creation** (round 4): an object
   deleted and applied again at once found the RoleBinding of the deleted
   one (same name, the old UID) not collected yet and said "RoleBinding

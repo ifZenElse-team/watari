@@ -42,10 +42,13 @@ type fakeKube struct {
 	breakCh   chan struct{} // closed: break all watches
 	deny      map[string]bool
 	down      bool // all requests get 503
-	calls     map[string]int
-	puts      []int // replicas values in PUT scale
-	managers  []string
-	podsSel   []string
+	// hold: while not nil, every request waits until it is closed (the
+	// lists of a controller whose network is not admitted yet).
+	hold     chan struct{}
+	calls    map[string]int
+	puts     []int // replicas values in PUT scale
+	managers []string
+	podsSel  []string
 	// graceful: extra pods are first "terminating" when scaling down
 	// (deletionTimestamp); finalize deletes them (like kubelet after preStop).
 	graceful bool
@@ -453,7 +456,33 @@ func (k *fakeKube) writeStatus(w http.ResponseWriter, code int, reason, msg stri
 	_ = json.NewEncoder(w).Encode(kubeStatus{Kind: "Status", Code: code, Reason: reason, Message: msg})
 }
 
+// holdRequests makes every request wait until release is called.
+func (k *fakeKube) holdRequests() (release func()) {
+	ch := make(chan struct{})
+	k.mu.Lock()
+	k.hold = ch
+	k.mu.Unlock()
+	return func() {
+		k.mu.Lock()
+		if k.hold == ch {
+			k.hold = nil
+		}
+		k.mu.Unlock()
+		close(ch)
+	}
+}
+
 func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
+	k.mu.Lock()
+	hold := k.hold
+	k.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	k.mu.Lock()
 	tok, down := k.token, k.down
 	k.mu.Unlock()

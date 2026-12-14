@@ -2671,7 +2671,15 @@ not poll an instance pod whose owner is a StatefulSet (or the instances'
 DaemonSet) of that name other than its object's (logged once per address:
 "instance address of another object of the same name"), nor takes such a
 StatefulSet for its own; the first poll cycle waits up to 3 s for those
-lists. Example: `deploy/k8s/controller.yaml` (a test checks it).
+lists. Since 1.9.0-rc.6, while the lists are not taken yet (a new
+controller pod that the network admits to the API late), the instances are
+not polled at all — for at most the startup window (`poll.stale_after`),
+then every instance found is polled as without the lists — and a
+StatefulSet not known yet for that reason counts as a new object's: the
+first answers the controller reports are always its own instances', and a
+recreated object is `unknown` (`no_answer_yet`, `tunnels_starting`) until
+they answer, never `critical` for the previous object's pods (round 4).
+Example: `deploy/k8s/controller.yaml` (a test checks it).
 
 ```yaml
 log_level: info
