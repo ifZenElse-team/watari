@@ -90,6 +90,10 @@ const (
 	minShutdownSeconds = 25
 )
 
+// instanceReadyPath is the readiness probe of the instances (render.go,
+// copies container).
+const instanceReadyPath = "/readyz?stopping=ready"
+
 // shutdownTimeout is shutdown.timeout of the instances for the pod's
 // terminationGracePeriodSeconds (nil: the CRD default, 35).
 func shutdownTimeout(grace *int64) string {
@@ -626,8 +630,11 @@ func statefulSet(in *renderInput) desired {
 		"securityContext": raw(s.Copies.SecurityContext, strictContainerSC()),
 		"resources": raw(s.Copies.Resources, obj{"requests": obj{"cpu": "50m", "memory": "64Mi"},
 			"limits": obj{"memory": "256Mi"}}),
-		"startupProbe":   obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 1, "failureThreshold": 30},
-		"readinessProbe": obj{"httpGet": obj{"path": "/readyz", "port": "admin"}, "periodSeconds": 5, "failureThreshold": 2},
+		"startupProbe": obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 1, "failureThreshold": 30},
+		// stopping=ready: a pod being deleted is out of the Service anyway;
+		// its drain is not a failed probe, a Warning event, every 5 s (#59).
+		// An instance older than 1.9.1 ignores the parameter.
+		"readinessProbe": obj{"httpGet": obj{"path": instanceReadyPath, "port": "admin"}, "periodSeconds": 5, "failureThreshold": 2},
 		"livenessProbe":  obj{"httpGet": obj{"path": "/healthz", "port": "admin"}, "periodSeconds": 20, "failureThreshold": 3},
 		"lifecycle":      obj{"preStop": obj{"sleep": obj{"seconds": preStopSeconds}}},
 		"volumeMounts":   mounts,

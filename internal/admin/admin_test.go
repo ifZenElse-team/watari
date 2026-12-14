@@ -61,6 +61,37 @@ func TestLanguageSelection(t *testing.T) {
 	}
 }
 
+// #59: a draining pod failed its readiness probe every 5 s, a Warning event
+// each. /readyz?stopping=ready answers 200 while the service shuts down
+// (the text still says it stops); without the parameter, and for any other
+// reason of not being ready, it is 503 as before.
+func TestReadyWhileStopping(t *testing.T) {
+	ready, stopping := false, false
+	h := New(Endpoints{
+		Gatherer: prometheus.NewRegistry(),
+		Ready:    func(i18n.Lang) (bool, string) { return ready, "why" },
+		Stopping: func() bool { return stopping },
+		Status:   func(i18n.Lang) any { return nil },
+	})
+	for _, c := range []struct {
+		ready, stopping bool
+		url             string
+		want            int
+	}{
+		{true, false, "/readyz?stopping=ready", 200},
+		{false, false, "/readyz?stopping=ready", 503}, // no healthy tunnel
+		{false, true, "/readyz", 503},
+		{false, true, "/readyz?stopping=ready", 200},
+	} {
+		ready, stopping = c.ready, c.stopping
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.url, nil))
+		if rec.Code != c.want {
+			t.Errorf("ready %v stopping %v %s: %d, want %d", c.ready, c.stopping, c.url, rec.Code, c.want)
+		}
+	}
+}
+
 // The metrics port handler serves GET /metrics and nothing else.
 func TestMetricsOnly(t *testing.T) {
 	reg := prometheus.NewRegistry()

@@ -1311,7 +1311,7 @@ has `kind`, `basis`, `value`, `baseline`, `text`.
 | Path | What |
 |---|---|
 | `/healthz` | the process is alive (200) |
-| `/readyz` | 200 — at least one healthy tunnel; 503 — none, shutting down, or a proxy listener stopped. Does not depend on Redis |
+| `/readyz` | 200 — at least one healthy tunnel; 503 — none, shutting down, or a proxy listener stopped. With `?stopping=ready` (since 1.9.1; the readiness probe the operator renders) it is 200 while shutting down: a pod being deleted is out of the Service anyway, and its drain is no failed probe (a Warning event) every period. Does not depend on Redis |
 | `/status` | JSON: instance, readiness, policy, for each upstream — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, tunnel and payload bytes, connections (active, total, failed), probes, server and exit; the last reload; notifications (configured and active store, queue); node. No secrets (below). Texts in the language of `?lang=` / `Accept-Language`, otherwise the instance language |
 | `/metrics` | metrics in Prometheus format; also served on the metrics port (below) |
 | `PUT /v1/tunnels/{upstream}` | parameters of a managed upstream from the controller (see [Managed connections](#managed-connections)) |

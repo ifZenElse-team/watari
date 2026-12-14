@@ -19,6 +19,9 @@ type Endpoints struct {
 	// Ready reports readiness ("ready": there is a healthy tunnel) and its
 	// reason in language l.
 	Ready func(l i18n.Lang) (bool, string)
+	// Stopping reports whether the service is shutting down (nil: never).
+	// /readyz?stopping=ready answers 200 then (see New).
+	Stopping func() bool
 	// Status returns the /status document with texts in language l.
 	Status func(l i18n.Lang) any
 	// Lang returns the server language, the fallback when a request asks for
@@ -30,6 +33,11 @@ type Endpoints struct {
 // New returns the service port handler:
 //   - /healthz: the process is alive (always 200 while it answers);
 //   - /readyz: 200 if Ready says "ready" (there is a healthy tunnel);
+//     with ?stopping=ready also while the service shuts down (the text
+//     still says so). That is for a kubelet readiness probe: a pod being
+//     deleted is out of its Services' ready endpoints anyway, and a failed
+//     probe of a draining pod would only be a Warning event every period
+//     (#59);
 //   - /status: JSON from Status;
 //   - /metrics: Prometheus from Gatherer.
 //
@@ -55,6 +63,9 @@ func New(e Endpoints) http.Handler {
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		l := lang(r)
 		ok, why := e.Ready(l)
+		if !ok && e.Stopping != nil && r.URL.Query().Get("stopping") == "ready" && e.Stopping() {
+			ok = true
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		i18n.SetHeaders(w, l, false)
 		if !ok {

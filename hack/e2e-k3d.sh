@@ -692,9 +692,11 @@ up_warnings() {
 }
 # up_warning_allowed <reason> <message>: the allow-list.
 #   - Unhealthy, readiness or startup probe: a pod that starts (startupProbe
-#     every second until /healthz answers, readiness until /readyz does) or
-#     an old instance that is draining (/readyz fails during preStop, so the
-#     Service drops it before it stops); expected for every replaced pod.
+#     every second until /healthz answers, readiness until /readyz does: it
+#     has no healthy tunnel yet) or an instance of a version before 1.9.1
+#     that is draining (its /readyz answers 503 from SIGTERM; since 1.9.1
+#     the probe asks /readyz?stopping=ready, 200 while draining); expected
+#     for every replaced pod.
 #     A failed liveness probe is not allowed (it restarts a container).
 #   - FailedToUpdateEndpointSlices / FailedToUpdateEndpoint: the
 #     EndpointSlice/Endpoints controller lost an optimistic-concurrency race

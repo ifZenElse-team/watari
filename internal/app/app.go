@@ -321,6 +321,7 @@ func (a *App) Start(ctx context.Context) error {
 	mux.Handle("/", admin.New(admin.Endpoints{
 		Gatherer: a.reg,
 		Ready:    a.readyText,
+		Stopping: a.stopping.Load,
 		Status:   func(l i18n.Lang) any { return a.status(l) },
 		Lang:     a.lang,
 	}))
