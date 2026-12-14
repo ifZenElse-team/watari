@@ -827,8 +827,10 @@ func slotExpiry(p client.Peer, st serverState) (time.Time, time.Duration) {
 // slotsExpiryText says when the slots at an agent that cannot be reached
 // expire and what happens then, and the severity of that: a note while more
 // than min(lease/4, slotsExpireWarn) is left, degraded after. The time left
-// is coarse (whole hours above an hour, whole minutes below, rounded up), so
-// the text changes at most once an hour, then once a minute.
+// is coarse (whole hours above an hour, whole minutes below, seconds in the
+// last minute), so the text changes at most once an hour, then once a
+// minute; it is rounded down, never up: 23 h 56 min left is "23h", not
+// "1d" (round 3 of 1.9.0-rc.4). The exact time is in the same text.
 func slotsExpiryText(l i18n.Lang, exp time.Time, lease time.Duration, now time.Time) (string, string) {
 	at := exp.UTC().Format("2006-01-02 15:04 UTC")
 	left := exp.Sub(now)
@@ -836,10 +838,13 @@ func slotsExpiryText(l i18n.Lang, exp time.Time, lease time.Duration, now time.T
 		return i18n.T(l, "accounts.issue.slots_expired", "at", at), SeverityDegraded
 	}
 	unit := time.Minute
-	if left > time.Hour {
+	switch {
+	case left > time.Hour:
 		unit = time.Hour
+	case left < time.Minute:
+		unit = time.Second
 	}
-	text := i18n.T(l, "accounts.issue.slots_expire", "left", i18n.Compact((left + unit - 1).Truncate(unit)), "at", at)
+	text := i18n.T(l, "accounts.issue.slots_expire", "left", i18n.Compact(left.Truncate(unit)), "at", at)
 	if left <= min(lease/4, slotsExpireWarn) {
 		return text, SeverityDegraded
 	}
