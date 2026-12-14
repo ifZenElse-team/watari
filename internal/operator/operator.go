@@ -158,6 +158,15 @@ type egState struct {
 	// (followAfter): the object is not at its target and this is the last
 	// time its status changed; zero while it is at its target.
 	followFrom time.Time
+	// previousSince: since when the reconciliation has waited for the
+	// objects of a deleted Egress of the same name to be removed
+	// (ownerResult); zero while it does not.
+	previousSince time.Time
+	// previousSeen: when this object first found a dependent of a deleted
+	// Egress of the same name (zero: never); secretsMade: the generated
+	// Secrets this object created itself (secretPrevious).
+	previousSeen time.Time
+	secretsMade  map[string]bool
 }
 
 type metrics struct {

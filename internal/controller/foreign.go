@@ -38,7 +38,8 @@ func ownedByOther(m kMeta, uid string) bool {
 // foreignWait bounds how long the first poll cycle waits for the lists that
 // tell which instance pods belong to another object (foreignIPs): a list is
 // taken within a second; an API that does not answer does not hold the
-// controller up for longer.
+// cycle up for longer (the instances are not polled meanwhile, see
+// Controller.foreignIPs).
 const foreignWait = 3 * time.Second
 
 // foreignIPs returns the pod addresses of instances of another object of the
@@ -76,8 +77,12 @@ func (s *scaler) foreignIPs(cfg *Config) (map[string]bool, bool) {
 		}
 	}
 	if s.pods == nil {
-		// No StatefulSet at all: its pods are not listed, nothing to judge.
-		return nil, true
+		// The pods are listed by the StatefulSet's selector once it is
+		// listed (ensure): not yet, or there is no StatefulSet of the name
+		// at all (the operator creates it before the controller). Not
+		// known: the pods of a deleted object of the same name may still
+		// answer (round 4 of 1.9.0-rc.5).
+		return nil, false
 	}
 	pods, pst := s.pods.snapshot()
 	if !pst.synced {
@@ -140,34 +145,41 @@ func (c *Controller) dropForeign(found []discovered, foreign map[string]bool) []
 	return out
 }
 
-// foreignIPs is the scaler's foreignIPs for the poll cycle. Before the first
-// cycle it waits for them to be known (at most foreignWait), so that the
-// first answers the controller reports are its own instances'; later a
-// cycle uses what is known (nothing until the lists are taken again).
-func (c *Controller) foreignIPs(ctx context.Context, cfg *Config) map[string]bool {
+// foreignIPs is the scaler's foreignIPs for the poll cycle, and whether the
+// cycle may poll the instances. Before the first cycle it waits for them to
+// be known (at most foreignWait), so that the first answers the controller
+// reports are its own instances'. While they are not known — the lists are
+// being taken, which may take longer than that when the network admits a
+// new controller pod late — the cycle polls nothing (round 4 of
+// 1.9.0-rc.5: the first cycles of a recreated object polled the previous
+// object's terminating pods, whose tunnels had been healthy, and the new
+// object went critical); at most for the startup window (startupGrace), then
+// every instance found is polled, as without the lists.
+func (c *Controller) foreignIPs(ctx context.Context, cfg *Config) (map[string]bool, bool) {
 	ips, known := c.scale.foreignIPs(cfg)
 	if known {
-		return ips
+		return ips, true
 	}
 	c.mu.Lock()
 	first := c.cycles == 0
 	c.mu.Unlock()
+	verified := func() bool { return c.now().Sub(c.started) > startupGrace(cfg) }
 	if !first {
-		return nil
+		return nil, verified()
 	}
-	deadline := time.NewTimer(foreignWait)
+	deadline := time.NewTimer(c.foreignWait)
 	defer deadline.Stop()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return nil, verified()
 		case <-deadline.C:
-			return nil
+			return nil, verified()
 		case <-tick.C:
 			if ips, known = c.scale.foreignIPs(cfg); known {
-				return ips
+				return ips, true
 			}
 		}
 	}

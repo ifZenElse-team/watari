@@ -287,6 +287,9 @@ type Controller struct {
 	// healthySeen: some instance has reported a healthy tunnel since this
 	// process started (the tunnels are past their first start).
 	healthySeen bool
+	// foreignHeld: the last cycle polled nothing because which instances
+	// are this object's was not known yet (for the log).
+	foreignHeld bool
 	// okSeen: the verdict has been ok since this process started: the
 	// egress is past its first start (startPhase).
 	okSeen bool
@@ -302,6 +305,10 @@ type Controller struct {
 	// answering slowly on a loaded machine does not count as "not answering"
 	// (tests that exercise the timeout leave it zero).
 	pollTimeoutFloor time.Duration
+	// foreignWait: how long the first poll cycle waits for the lists that
+	// tell which instance pods are another object's (foreignWait; tests
+	// shorten it).
+	foreignWait time.Duration
 
 	started  time.Time
 	metrics  *metrics
@@ -368,6 +375,7 @@ func New(o Options) (*Controller, error) {
 		conns:   newConnTracker(o.Now()),
 
 		startupRetries: []time.Duration{time.Second, 2 * time.Second},
+		foreignWait:    foreignWait,
 	}
 	c.fileHash = c.cfgHash
 	c.cfg.Store(cfg)
@@ -724,7 +732,7 @@ type pollResult struct {
 func (c *Controller) cycle(ctx context.Context) {
 	cfg := c.cfg.Load()
 	found, dok, srvErr, derr := c.discover(ctx, cfg)
-	foreign := c.foreignIPs(ctx, cfg)
+	foreign, verified := c.foreignIPs(ctx, cfg)
 	now := c.now()
 
 	c.mu.Lock()
@@ -751,6 +759,19 @@ func (c *Controller) cycle(ctx context.Context) {
 	list := make([]string, 0, len(c.targets))
 	for a := range c.targets {
 		list = append(list, a)
+	}
+	if !verified {
+		// Which instances are this object's is not known yet: an answer
+		// now may be a deleted object's pod (same name, terminating), and
+		// what it says would stay (its healthy tunnel, its readiness). The
+		// instances are polled once that is known (foreign.go).
+		list = list[:0]
+		if !c.foreignHeld {
+			c.foreignHeld = true
+			c.log.Info("instances not polled until the pod lists tell which are this object's", "addresses", len(c.targets))
+		}
+	} else {
+		c.foreignHeld = false
 	}
 	c.mu.Unlock()
 

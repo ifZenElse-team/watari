@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -30,11 +29,13 @@ import (
 // selector).
 type existing struct {
 	Metadata struct {
-		UID             string            `json:"uid"`
-		Generation      int64             `json:"generation"`
-		Labels          map[string]string `json:"labels"`
-		Annotations     map[string]string `json:"annotations"`
-		OwnerReferences []struct {
+		UID               string            `json:"uid"`
+		Generation        int64             `json:"generation"`
+		Labels            map[string]string `json:"labels"`
+		Annotations       map[string]string `json:"annotations"`
+		DeletionTimestamp *string           `json:"deletionTimestamp"`
+		OwnerReferences   []struct {
+			APIVersion string `json:"apiVersion"`
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
 			UID        string `json:"uid"`
@@ -140,6 +141,9 @@ func (o *Operator) reconcile(ctx context.Context, ns, name string) (time.Duratio
 		}
 		reason, m = o.applyAll(ctx, &work, in)
 	}
+	if reason != ReasonWaitingForPrevious {
+		o.previousGone(n)
+	}
 	return o.writeStatus(ctx, &eg, in, reason, m)
 }
 
@@ -200,8 +204,9 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		if err != nil {
 			return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", it.kind, "name", it.name, "error", err)
 		}
-		if own, uid := ex.owner(); uid != eg.Metadata.UID {
-			return in, ReasonOwnedByOther, notOwned(it.kind, it.name, own)
+		if err := checkOwner(&ex, eg, it.kind, it.name); err != nil {
+			reason, m, _ := o.ownerResult(n, err)
+			return in, reason, m
 		}
 		if ex.Spec.Selector != nil && len(ex.Spec.Selector.MatchLabels) > 0 {
 			*it.sel = ex.Spec.Selector.MatchLabels
@@ -213,11 +218,20 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in.controllerLiveConfig = configVolume(dep.Spec.Template)
 	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
 	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
+	// The controller's RBAC before the generated Secrets: a RoleBinding of
+	// a deleted object of the same name tells that its Secrets may still be
+	// there too (secretPrevious).
+	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
+		return in, reason, m
+	}
 	if eg.Spec.Peers != nil && in.managed() {
 		in.clientSecret = eg.Spec.Peers.ClientSecretName
 		if in.clientSecret == "" {
 			in.clientSecret = n.peersClient()
 			if err := o.ensureClientSecret(ctx, eg, n); err != nil {
+				if reason, m, ok := o.ownerResult(n, err); ok {
+					return in, reason, m
+				}
 				return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", "Secret", "name", in.clientSecret, "error", err)
 			}
 		}
@@ -227,6 +241,9 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		if in.uiSession == nil {
 			in.uiSession = &v1.SecretKeyRef{Name: n.uiSession(), Key: "session-secret"}
 			if err := o.ensureSessionSecret(ctx, eg, n); err != nil {
+				if reason, m, ok := o.ownerResult(n, err); ok {
+					return in, reason, m
+				}
 				return in, ReasonApplyFailed, i18n.M("op.apply_failed", "kind", "Secret", "name", n.uiSession(), "error", err)
 			}
 		}
@@ -234,9 +251,6 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	in.promote = eg.Spec.Rollout.Promote
 	if v := strings.TrimSpace(eg.Metadata.Annotations[AnnPromote]); v != "" {
 		in.promote, in.promoteAnnotated = v, true
-	}
-	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
-		return in, reason, m
 	}
 	rep, err := o.fetchReport(ctx, n, eg.Metadata.UID)
 	o.setReport(n, rep, err)
@@ -336,9 +350,8 @@ func (o *Operator) applyAll(ctx context.Context, eg *v1.Egress, in *renderInput)
 	}
 	for _, d := range objs {
 		if err := o.applyOne(ctx, eg, in, d); err != nil {
-			var owned *ownedByOtherError
-			if errors.As(err, &owned) {
-				return ReasonOwnedByOther, owned.msg
+			if reason, m, ok := o.ownerResult(in.n, err); ok {
+				return reason, m
 			}
 			return ReasonApplyFailed, i18n.M("op.apply_failed", "kind", d.kind(), "name", d.name, "error", err)
 		}
@@ -393,8 +406,8 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 	case err != nil:
 		return err
 	default:
-		if own, uid := ex.owner(); uid != eg.Metadata.UID {
-			return &ownedByOtherError{msg: notOwned(d.kind(), d.name, own)}
+		if err := checkOwner(&ex, eg, d.kind(), d.name); err != nil {
+			return err
 		}
 	}
 	if err := o.kc.Apply(ctx, path, d.body, nil); err != nil {
@@ -496,8 +509,12 @@ func (o *Operator) ensureClientSecret(ctx context.Context, eg *v1.Egress, n name
 	err = o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
 	switch {
 	case err == nil:
+		o.secretMade(n, "client-secret")
 		o.event(ctx, eg, "Normal", ReasonClientKeyGenerated, i18n.M("op.client_key_generated", "name", n.peersClient(), "pin", pin.String(), "cluster", eg.Spec.Peers.Cluster))
 	case kube.IsAlreadyExists(err):
+		if err := o.secretPrevious(n, "client-secret", n.peersClient()); err != nil {
+			return err
+		}
 	default:
 		return err
 	}
@@ -517,12 +534,47 @@ func (o *Operator) ensureSessionSecret(ctx context.Context, eg *v1.Egress, n nam
 		"data": obj{"session-secret": base64.StdEncoding.EncodeToString([]byte(base64.RawURLEncoding.EncodeToString(b)))}}
 	err := o.kc.Create(ctx, kube.Path("", "v1", n.ns, "secrets", ""), sec, nil)
 	if err == nil {
+		o.secretMade(n, "ui-session")
 		o.event(ctx, eg, "Normal", ReasonSecretCreated, i18n.M("op.secret_created", "name", n.uiSession(), "what", i18n.M("op.secret.ui_session")))
 	} else if !kube.IsAlreadyExists(err) {
+		return err
+	} else if err := o.secretPrevious(n, "ui-session", n.uiSession()); err != nil {
 		return err
 	}
 	o.secretSeen(n, "ui-session")
 	return nil
+}
+
+// secretMade records that this object created its generated Secret f.
+func (o *Operator) secretMade(n names, f string) {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secretsMade == nil {
+		s.secretsMade = map[string]bool{}
+	}
+	s.secretsMade[f] = true
+}
+
+// secretPrevious decides about a generated Secret that already exists.
+// Whose it is cannot be read: the operator may only create Secrets
+// (charts/watari/templates/rbac.yaml), never get them. So it is judged by
+// what the operator saw: if this object found dependents of a deleted
+// Egress of the same name (ownerResult) and has not created this Secret
+// itself, the Secret is most likely that object's too, and the operator
+// waits for the garbage collector to remove it (a *previousError, at most
+// previousWaitMax from the first such dependent), then creates its own.
+// Otherwise (an object of an earlier operator, an operator restart, a wait
+// that outlasted previousWaitMax) the Secret is used, as before.
+func (o *Operator) secretPrevious(n names, f, name string) error {
+	s := o.st(n)
+	now := o.now()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.secretsMade[f] || s.previousSeen.IsZero() || now.Sub(s.previousSeen) >= previousWaitMax {
+		return nil
+	}
+	return &previousError{kind: "Secret", name: name}
 }
 
 func metaOwned(eg *v1.Egress, n names, name, app string) obj {
@@ -629,6 +681,9 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	follow := o.followAfter(in.n, st, changed)
 	if !changed {
 		o.flushStartEvent(ctx, eg, in.n, st, msgs)
+		if reason == ReasonWaitingForPrevious {
+			return previousRetry, nil
+		}
 		return follow, nil
 	}
 	upd := *eg
@@ -648,10 +703,20 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	o.serverEvents(ctx, eg, st)
 	o.pendingEvent(ctx, eg, st)
 	o.limitEvents(ctx, eg, st)
-	if reason != ReasonReconciled {
-		return 30 * time.Second, nil
+	return retryAfter(reason, follow), nil
+}
+
+// retryAfter is when to reconcile again after a reconciliation that ended
+// with reason: soon while the objects of a deleted object of the same name
+// are being removed, in 30 s after another failure, else follow.
+func retryAfter(reason string, follow time.Duration) time.Duration {
+	switch reason {
+	case ReasonReconciled:
+		return follow
+	case ReasonWaitingForPrevious:
+		return previousRetry
 	}
-	return follow, nil
+	return 30 * time.Second
 }
 
 // sameStatus compares two statuses ignoring the poll time (otherwise status
@@ -691,7 +756,8 @@ func (o *Operator) transitionEvents(ctx context.Context, eg *v1.Egress, n names,
 			}
 		}
 		kind := "Normal"
-		if now.Status == bad && (typ != v1.CondReady || !waitingReasons[now.Reason]) {
+		if now.Status == bad && (typ != v1.CondReady || !waitingReasons[now.Reason]) &&
+			(typ != v1.CondReconciled || now.Reason != ReasonWaitingForPrevious) {
 			kind = "Warning"
 		}
 		logText := now.Message
@@ -1046,8 +1112,9 @@ func (o *Operator) ensureControllerRBAC(ctx context.Context, eg *v1.Egress, n na
 		if err != nil {
 			return ReasonApplyFailed, i18n.M("op.apply_failed", "kind", it.kind, "name", sa, "error", err)
 		}
-		if own, uid := ex.owner(); uid != eg.Metadata.UID {
-			return ReasonOwnedByOther, i18n.M("op.owned_by_other", "kind", it.kind, "name", sa, "owner", cmp.Or(own, "-"))
+		if err := checkOwner(&ex.existing, eg, it.kind, sa); err != nil {
+			reason, m, _ := o.ownerResult(n, err)
+			return reason, m
 		}
 		if it.kind == "RoleBinding" && (ex.RoleRef.Kind != o.opt.ControllerRoleKind || ex.RoleRef.Name != o.opt.ControllerRole) {
 			return ReasonApplyFailed, i18n.M("op.rbac.role_mismatch", "name", sa, "have", ex.RoleRef.Kind+"/"+ex.RoleRef.Name,

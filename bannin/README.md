@@ -107,11 +107,27 @@ replacement also count as confirmation. A slot not confirmed for longer than
 check runs every `peers.lease_check_interval` and logs a WARN record
 (`lease expired: deleting slot`).
 
-Startup grace (`peers.startup_grace`, 1 h): a slot does not expire earlier
-than this period after the service started. While the agent was not running
+Startup grace (`peers.startup_grace`, 1 h): while the agent was not running
 (update, server reboot) the controller could not confirm anything — without
 the grace period the agent would delete every slot right after a long
-downtime.
+downtime. When the service starts, a slot whose lease ends within
+`startup_grace` of that start (or has already ended) is kept until start +
+`startup_grace`; this is written to the state file and granted once per
+confirmation: a later restart does not extend it, the next confirmation ends
+it.
+
+So a slot is removed at exactly this time (the EXPIRES column of `bannin
+list`, `expires_at` of the API, the controller's `slotsExpireAt`): its last
+confirmation + `lease_ttl`, or — if the service started less than
+`startup_grace` before that or after it — the first such start since the
+confirmation + `startup_grace`, whichever is later. The check runs every
+`peers.lease_check_interval` (1 min), so the removal comes within a minute
+after that time. If the controller never comes back, the slots are removed
+at that time however often the service restarts. (Before 1.9.0-rc.6 the
+grace was counted from each start of the process and not written: every
+restart extended it, and `bannin list` counted it from the start of the
+command, showing an expiry an hour after the command once the lease was
+less than an hour from its end.)
 
 > If the controller is unreachable for longer than `lease_ttl`, the agent
 > deletes all slots and the egress replicas lose their tunnels to this
@@ -569,7 +585,7 @@ clients, e.g. one file per cluster in `/etc/bannin/clients.d`, written by
 | `amnezia.exec_timeout` | `15s` | timeout of one `docker exec`; 1s…2m |
 | `peers.max_slots` | `32` | limit of own slots; 1…250 |
 | `peers.lease_ttl` | `24h` | an unconfirmed slot is deleted after this; at least 10m |
-| `peers.startup_grace` | `1h` | slots do not expire earlier than this after agent start; 0…168h |
+| `peers.startup_grace` | `1h` | a slot whose lease ends within this of the service start is kept until start + this, once per confirmation (see [Lease](#lease)); 0…168h |
 | `peers.name_template` | `watari · {cluster} · {instance}` | name in the clients table; must contain `{cluster}` and `{instance}`, may contain `{label}`; not translated |
 | `peers.allocation` | `after_last` | `after_last` (compatible with the Amnezia app) or `lowest_free` |
 | `peers.exclude` | `[]` | IPv4 addresses never assigned |

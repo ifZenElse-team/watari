@@ -454,6 +454,18 @@ at the expiry it says that the slots expired — the agent deletes them at its
 next lease check and the tunnels through that server stop; once the agent is
 reached, the controller registers them again. `/status`:
 `upstreams[].agent.slots_expire_at`; the object: `status.servers[].slotsExpireAt`.
+Since 1.9.0-rc.6 the same sentence is added to `source_not_admitted` and
+`not_registered_at_agent` once the cluster has held a slot there: an agent
+that refuses this cluster does not renew its slots either.
+
+The time is the agent's rule (bannin README, "Lease"), as the agent last
+told it (`expires_at` of its list or renewal): the last confirmation plus
+`peers.lease_ttl`, or the end of a startup grace the agent granted since
+then if later. A grace the agent grants while the controller cannot reach
+it (the agent restarted less than `peers.startup_grace` before the expiry)
+is not known to the controller: the slots then live up to that grace
+longer than the controller says, never shorter. Since bannin 1.9.0-rc.6
+restarts do not extend a slot more than once per confirmation.
 
 An agent that does not answer is retried with a backoff: the first retry is
 `accounts.interval` (30 s) after the failure, every next wait is twice as
@@ -2659,7 +2671,15 @@ not poll an instance pod whose owner is a StatefulSet (or the instances'
 DaemonSet) of that name other than its object's (logged once per address:
 "instance address of another object of the same name"), nor takes such a
 StatefulSet for its own; the first poll cycle waits up to 3 s for those
-lists. Example: `deploy/k8s/controller.yaml` (a test checks it).
+lists. Since 1.9.0-rc.6, while the lists are not taken yet (a new
+controller pod that the network admits to the API late), the instances are
+not polled at all — for at most the startup window (`poll.stale_after`),
+then every instance found is polled as without the lists — and a
+StatefulSet not known yet for that reason counts as a new object's: the
+first answers the controller reports are always its own instances', and a
+recreated object is `unknown` (`no_answer_yet`, `tunnels_starting`) until
+they answer, never `critical` for the previous object's pods (round 4).
+Example: `deploy/k8s/controller.yaml` (a test checks it).
 
 ```yaml
 log_level: info

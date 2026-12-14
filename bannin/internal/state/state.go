@@ -37,6 +37,30 @@ type Slot struct {
 	UpdatedBy string `json:"updated_by,omitempty"`
 	// TableDate is the creation date in the Amnezia clients table format.
 	TableDate string `json:"table_date,omitempty"`
+	// GraceUntil is the startup grace granted to this slot since its last
+	// confirmation: when the service started and the lease would end within
+	// peers.startup_grace of that start, the slot is kept until start +
+	// startup_grace. Granted once per confirmation (a later restart does not
+	// extend it) and cleared by the next confirmation (Confirm). Absent in
+	// state files of agents before 1.9.0-rc.6 (they ignore it).
+	GraceUntil *time.Time `json:"grace_until,omitempty"`
+}
+
+// Confirm records a confirmation by the slot's controller at now: the lease
+// starts again and a startup grace granted before no longer applies.
+func (s *Slot) Confirm(now time.Time) {
+	s.ConfirmedAt = now
+	s.GraceUntil = nil
+}
+
+// ExpiresAt is when the slot expires: its last confirmation plus the lease,
+// or the end of a startup grace granted since then if that is later.
+func (s *Slot) ExpiresAt(lease time.Duration) time.Time {
+	exp := s.ConfirmedAt.Add(lease).UTC()
+	if s.GraceUntil != nil && s.GraceUntil.After(exp) {
+		exp = s.GraceUntil.UTC()
+	}
+	return exp
 }
 
 // Retired is a formerly own key that still has to be removed from the server
@@ -65,6 +89,10 @@ func (s *State) Clone() *State {
 	out := &State{Version: s.Version, Slots: make(map[string]*Slot, len(s.Slots)), Retired: append([]Retired(nil), s.Retired...)}
 	for k, v := range s.Slots {
 		c := *v
+		if v.GraceUntil != nil {
+			g := *v.GraceUntil
+			c.GraceUntil = &g
+		}
 		out.Slots[k] = &c
 	}
 	return out

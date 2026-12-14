@@ -428,7 +428,10 @@ components:
         label: {type: string}
         created_at: {type: string, format: date-time}
         confirmed_at: {type: string, format: date-time}
-        expires_at: {type: string, format: date-time}
+        expires_at:
+          type: string
+          format: date-time
+          description: "When the service removes the slot unless it is confirmed again: `confirmed_at` + `peers.lease_ttl`, or the end of a startup grace granted since that confirmation, whichever is later (README, \"Lease\")."
         live:
           description: "`awg show` data; null if the interface could not be read or `?live=0` was requested."
           oneOf:

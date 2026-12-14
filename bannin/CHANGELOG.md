@@ -11,6 +11,17 @@ version.
 
 ### Changed
 
+- **The startup grace is granted once per confirmation.** A slot is
+  removed at its last confirmation + `peers.lease_ttl`, or — if the service
+  started less than `peers.startup_grace` before that or after it — at the
+  first such start since the confirmation + `startup_grace`, whichever is
+  later. The grace is written to the state file (`grace_until` of the
+  slot); a later restart does not extend it and the next confirmation ends
+  it. Before, it was counted from each start of the process and never
+  written, so a service restarted at least once per grace period never
+  expired a slot whose controller did not come back. An older agent
+  ignores the field.
+
 - **A client change is applied at once.** `bannin client add` and `bannin
   client remove` tell the running service on the local port (`POST /reload`
   on `listen.local`, new; it only makes the service check its config files,
@@ -144,6 +155,12 @@ version.
   them to `tls.mode: ca`. The hint of `install.sh` names the choice of mode.
 
 ### Fixed
+
+- **`bannin list` shows when the service removes a slot.** The command
+  counted the startup grace from its own start, so within a grace period of
+  the end of a lease EXPIRES was "an hour after now" (and moved with every
+  run). It now shows the service's rule, from the state file; `-no-live`
+  too (it ignored the grace).
 
 - **`bannin keygen`: the fingerprint is the last line also over ssh.** The
   explanation went to stderr first, but over ssh without a terminal the two

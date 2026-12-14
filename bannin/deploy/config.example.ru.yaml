@@ -38,7 +38,7 @@ amnezia:
 peers:
   max_slots: 32                 # предел своих мест
   lease_ttl: 24h                # не подтверждённое дольше — удаляется
-  startup_grace: 1h             # после запуска агента места не истекают раньше этого срока
+  startup_grace: 1h             # аренда, кончающаяся в этот срок от запуска, длится до запуска + срок (раз на подтверждение)
   name_template: "watari · {cluster} · {instance}"   # имя в таблице клиентов; есть ещё {label}
   allocation: after_last        # after_last (совместимо с приложением Amnezia) | lowest_free
   exclude: []                   # адреса, которые не выдавать

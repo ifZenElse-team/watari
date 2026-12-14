@@ -2,6 +2,85 @@
 
 ## Unreleased
 
+## v1.9.0-rc.6 — 2026-12-14
+
+Findings of the fourth round on 1.9.0-rc.5 (a real VPN server; a
+controller refused by source for a day; an object deleted and applied
+again at once). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
+from an rc it is the same `helm upgrade` and promotion (no CRD change; the
+`Reconciled` condition and the events gain the reason
+`WaitingForPrevious`). `/status` and the CRD status are unchanged. The
+agents are updated whenever it suits (`sh install.sh -p -S -v
+1.9.0-rc.6`): the state file gains `grace_until` per slot, which an older
+agent ignores; with an older agent every restart still extends the
+startup grace and `bannin list` shows the expiry as before.
+
+### Changed
+
+- **The agent's startup grace is granted once per confirmation** (round 4;
+  bannin): a slot not confirmed by its controller is removed at its last
+  confirmation + `peers.lease_ttl`, or — if the service started less than
+  `peers.startup_grace` (1 h) before that or after it — at the first such
+  start since the confirmation + `startup_grace`, whichever is later. The
+  grace is written to the state file (`grace_until` of the slot); a later
+  restart does not extend it, the next confirmation ends it. Before, the
+  grace was counted from each start of the process and never written: an
+  agent restarted at least once an hour never expired a slot of a
+  controller that did not come back. An agent of an earlier version ignores
+  the new field. See the bannin README, "Lease".
+
+### Fixed
+
+- **`bannin list` showed a wrong expiry** (round 4: EXPIRES 13:46 at 12:46,
+  13:47 at 12:47, for slots last confirmed at 13:01 the day before): the
+  command counted the startup grace from its own start, so within an hour
+  of the end of a lease it showed "an hour after now". It shows the time the
+  service removes the slot now (`-no-live` too), and so do the API's
+  `expires_at` and the controller's `slotsExpireAt`.
+- **The controller did not say when the slots at an agent that refuses it
+  expire**: `source_not_admitted` and `not_registered_at_agent` (after the
+  cluster has held a slot there) said only what to run on the server, while
+  the slots there were not renewed — a day of refusals by source in round 4
+  ended with no warning. They now add "the slots of this cluster there
+  expire in … (at … UTC)", as `agent_unreachable`, and that they expired;
+  `slotsExpireAt` was already set.
+- **A recreated object went `critical` for ~14 s** (round 4): deleted and
+  applied again at once, while the previous object's pods were still
+  terminating, the object showed `critical` `NoHealthyTunnels` →
+  `NoInstances` → `NoInstancesReachable` before `AwaitingRegistration`; a
+  new object never did. The new controller could not take the pod lists
+  that tell its own instances from the previous object's within the 3 s its
+  first poll cycle waits (the network admits a new controller pod to the
+  API late), so it polled every pod in DNS, the previous object's included:
+  their tunnels had been healthy, so "starting" no longer applied, and the
+  StatefulSet not known yet made the empty DNS answer that followed
+  `NoInstances`. Now, while those lists are not taken (with `object_uid`
+  and a scaling block, as the operator writes them), the controller polls
+  no instance — for at most the startup window (`poll.stale_after`), then
+  every instance found, as before — and a StatefulSet not known yet for
+  that reason, within that window and before any instance answered, counts
+  as a new object's. The object stays `unknown` (`ControllerStarting`,
+  `NoAnswerYet`, `TunnelsStarting`) until its own instances and the agent
+  answer. The e2e step `firststart` now also deletes the object and applies
+  it again at once and checks: never critical, no Warning event of the new
+  object, never `ok` before its registration, never the previous key.
+- **A false `OwnedByOther` Warning on re-creation** (round 4): an object
+  deleted and applied again at once found the RoleBinding of the deleted
+  one (same name, the old UID) not collected yet and said "RoleBinding
+  watari-controller already belongs to another object (Egress/watari)". An
+  object whose controlling owner is an Egress of the same name with another
+  UID (necessarily the deleted one), or that is being deleted, is now left
+  to the garbage collector: the operator waits quietly — `Reconciled` False
+  with the new reason `WaitingForPrevious`, a Normal event, retried every
+  2 s — and creates its own once it is gone. One check for every kind it
+  creates (StatefulSet, Deployment, Services, ConfigMaps, ServiceAccount,
+  RoleBinding, NetworkPolicies, PDB…). The generated Secrets, which the
+  operator may only create, never read, are waited for too when the object
+  has found another dependent of the deleted one: the deleted object's
+  client key is then not taken as this object's. Still there after 2 min:
+  `OwnedByOther` (Warning), untouched (a Secret: used, as before).
+  A live owner of another name is `OwnedByOther` at once, as before.
+
 ## v1.9.0-rc.5 — 2026-12-14
 
 Findings of the third round on 1.9.0-rc.4 (a real VPN server, an object of

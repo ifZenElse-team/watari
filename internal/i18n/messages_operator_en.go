@@ -13,6 +13,8 @@ func init() {
 		"op.apply_failed":       "{kind} {name} not applied: {error}",
 		"op.owned_by_other":     "{kind} {name} already belongs to another object ({owner}); leaving it alone. Rename the Egress or delete the object",
 		"op.not_owned":          "{kind} {name} already exists and does not belong to this object; leaving it alone. Rename the Egress or delete the object",
+		"op.waiting_previous":   "{kind} {name} still belongs to the deleted previous Egress of this name; waiting for Kubernetes to remove it (seconds)",
+		"op.previous_stuck":     "{kind} {name} still belongs to the deleted previous Egress of this name after {age}: Kubernetes has not removed it (a finalizer, or the garbage collector is not running); leaving it alone. Delete the object",
 		"op.rbac.role_mismatch": "RoleBinding {name} refers to {have}, not to the controller role {want} (the operator never changes or deletes RoleBindings): delete it, the operator creates it again",
 		"op.peers_conflict":     "peers cluster {cluster} is already used by Egress {other} through the common agent {agent}: the slots of both would be deleted by each other's controller, so nothing of this object is applied. Set another spec.peers.cluster here (and allow it at the agent), or remove the common server",
 

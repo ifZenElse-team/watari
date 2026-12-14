@@ -38,7 +38,7 @@ amnezia:
 peers:
   max_slots: 32                 # limit of own slots
   lease_ttl: 24h                # a slot not renewed for longer is deleted
-  startup_grace: 1h             # after the agent starts, slots do not expire before this
+  startup_grace: 1h             # a lease ending within this of the start lasts until start + this (once per confirmation)
   name_template: "watari · {cluster} · {instance}"   # entry name in the clients table; {label} is also available
   allocation: after_last        # after_last (compatible with the Amnezia app) | lowest_free
   exclude: []                   # addresses never to assign

@@ -711,7 +711,7 @@ func (c *cli) list(args []string) int {
 			}
 			l.Peers = append(l.Peers, client.Peer{Slot: s, PublicKey: sl.PublicKey, PresharedKey: sl.PresharedKey != "",
 				Address: sl.Address.String() + "/32", CreatedAt: sl.CreatedAt, ConfirmedAt: sl.ConfirmedAt,
-				ExpiresAt: sl.ConfirmedAt.Add(e.cfg.Peers.LeaseTTL)})
+				ExpiresAt: sl.ExpiresAt(e.cfg.Peers.LeaseTTL)})
 		}
 	} else if l, err = e.ag.List(ctx, filter); err != nil {
 		fmt.Fprintln(c.stderr, c.errText(err))

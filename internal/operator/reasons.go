@@ -11,10 +11,15 @@ package operator
 // come from the controller's issue kind (no_healthy_tunnels ->
 // NoHealthyTunnels, see camel).
 const (
-	ReasonReconciled            = "Reconciled"
-	ReasonInvalidSpec           = "InvalidSpec"
-	ReasonApplyFailed           = "ApplyFailed"
-	ReasonOwnedByOther          = "OwnedByOther"
+	ReasonReconciled   = "Reconciled"
+	ReasonInvalidSpec  = "InvalidSpec"
+	ReasonApplyFailed  = "ApplyFailed"
+	ReasonOwnedByOther = "OwnedByOther"
+	// ReasonWaitingForPrevious: an object the operator needs still belongs
+	// to the deleted previous Egress of the same name (deleted and created
+	// again at once); the garbage collector removes it within seconds.
+	// Reconciled False, a Normal event; OwnedByOther after previousWaitMax.
+	ReasonWaitingForPrevious    = "WaitingForPrevious"
 	ReasonSecretCreated         = "SecretCreated"
 	ReasonClientKeyGenerated    = "ClientKeyGenerated"
 	ReasonControllerUnreachable = "ControllerUnreachable"

@@ -66,7 +66,10 @@
 #               E2E_FIRSTSTART_WAIT (60) s; from the creation to ok 2/2,
 #               polled every second: never critical, no Warning event of the
 #               object, no outage in the controller's log, and the second
-#               slot within 15 s of the first;
+#               slot within 15 s of the first; then deleted and applied
+#               again at once (its pods still terminating): never critical,
+#               no Warning event of the new object (by UID), never ok
+#               before its registration, never the previous object's key;
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
@@ -1199,6 +1202,7 @@ if has firststart; then
   fs_check
   FCMD=$(jp $NS fs '{.status.peers.registerCommand}')
   [[ "$FCMD" == "bannin client add "*" -key "* ]] || fail "$NS/fs: registerCommand $FCMD"
+  FS_PIN_OLD=$(jp $NS fs '{.status.peers.clientKeyFingerprint}')
   CL_FS=$(pc $NS fs)
   FS_NAME=$(sed -E 's/.* -name ([^ ]+) .*/\1/' <<<"$FCMD")
   # As printed, on the VPN server; the common allowed_sources admit the
@@ -1225,6 +1229,56 @@ if has firststart; then
       fail "$NS/fs: the controller logged an outage during the first start"
     fi
   done
+  K -n $NS delete egress fs --timeout=120s
+  [ "$(slots "$CL_FS")" = 0 ] || fail "$CL_FS: slots left after deletion"
+  docker exec e2e-awg rm -f "/etc/bannin/clients.d/$FS_NAME.yaml"
+
+  # Round 4 of 1.9.0-rc.5: the same object deleted and applied again at
+  # once, while the previous object's pods are still terminating and its
+  # RoleBinding and Secrets are not collected yet. The new object showed
+  # critical NoHealthyTunnels -> NoInstances -> NoInstancesReachable for
+  # ~14 s and a Warning OwnedByOther for the previous object's RoleBinding.
+  # Polled every second from the creation to ok 2/2: never critical, never
+  # ok before its own registration (the previous object's state), never the
+  # previous object's key, no Warning event of the new object (by its UID).
+  log "the same object re-created at once: $NS/fs deleted and applied again while its pods terminate"
+  egress_yaml $NS fs fixed 2 | K apply -f -
+  FS_T0=$SECONDS
+  FS_SEEN=""
+  FS_REG2=""
+  FS_UID=$(K -n $NS get egress fs -o jsonpath='{.metadata.uid}')
+  echo "  pods of the previous object still there: $(K -n $NS get pods -o name | grep -c '/fs-' || true)"
+  fs_recheck() {
+    local v pin cmd w
+    v=$(jp $NS fs '{.status.verdict}/{.status.reason}' 2>/dev/null || true)
+    [[ " $FS_SEEN " == *" $v "* ]] || FS_SEEN="$FS_SEEN $v"
+    [[ "$v" != critical/* ]] || fail "$NS/fs re-created: verdict $v $((SECONDS - FS_T0))s after the creation (seen:$FS_SEEN)"
+    [ -n "$FS_REG2" ] || [[ "$v" != ok/* ]] || fail "$NS/fs re-created: ok before its registration, the previous object's state (seen:$FS_SEEN)"
+    pin=$(jp $NS fs '{.status.peers.clientKeyFingerprint}' 2>/dev/null || true)
+    cmd=$(jp $NS fs '{.status.peers.registerCommand}' 2>/dev/null || true)
+    [ "$pin" != "$FS_PIN_OLD" ] || fail "$NS/fs re-created: the previous object's key $pin in status"
+    [[ "$cmd" != *"$FS_PIN_OLD"* ]] || fail "$NS/fs re-created: the previous object's key in registerCommand: $cmd"
+    w=$(K -n $NS get events --field-selector "involvedObject.uid=$FS_UID,type=Warning" -o jsonpath='{range .items[*]}{.reason}: {.message}{"\n"}{end}')
+    [ -z "$w" ] || fail "$NS/fs re-created: Warning events $((SECONDS - FS_T0))s after the creation: $w (seen:$FS_SEEN)"
+  }
+  until reason_now $NS fs AwaitingRegistration; do
+    fs_recheck
+    [ $((SECONDS - FS_T0)) -lt 240 ] || fail "$NS/fs re-created: not AwaitingRegistration 240 s after the creation (seen:$FS_SEEN)"
+    sleep 1
+  done
+  fs_recheck
+  FCMD=$(jp $NS fs '{.status.peers.registerCommand}')
+  CL_FS=$(pc $NS fs)
+  FS_NAME=$(sed -E 's/.* -name ([^ ]+) .*/\1/' <<<"$FCMD")
+  docker exec e2e-awg sh -c "${FCMD% -source *} -config /etc/bannin/config.yaml" >/dev/null
+  FS_REG2=$SECONDS
+  until verdict_is $NS fs 2/2; do
+    fs_recheck
+    [ $((SECONDS - FS_REG2)) -lt 240 ] || fail "$NS/fs re-created: not ok 240 s after the registration (seen:$FS_SEEN)"
+    sleep 1
+  done
+  fs_recheck
+  echo "  ok: $NS/fs re-created, ok 2/2 $((SECONDS - FS_REG2))s after its registration; never critical, no Warning, never the previous key (seen:$FS_SEEN)"
   K -n $NS delete egress fs --timeout=120s
   [ "$(slots "$CL_FS")" = 0 ] || fail "$CL_FS: slots left after deletion"
   docker exec e2e-awg rm -f "/etc/bannin/clients.d/$FS_NAME.yaml"

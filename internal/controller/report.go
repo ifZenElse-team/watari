@@ -1556,15 +1556,35 @@ func healthyBeforeStart(in buildInput) bool {
 // has ever been healthy (tunnelsStarting's conditions), and this object's
 // StatefulSet was created at most tunnelsStartWindow before the controller
 // started (a new object, or one created again under the same name; not a
-// controller restarted in an egress that has been running). Without the
-// StatefulSet (no scaling block, no API access) it is not known: critical,
-// as before.
+// controller restarted in an egress that has been running). While the
+// StatefulSet is not known yet because its list is being taken, within the
+// startup window (startupGrace) of a controller that no instance has
+// answered yet, it is not known either way, and not a fact yet: starting
+// (round 4 of 1.9.0-rc.5: a recreated object whose controller took the
+// lists late went critical no_instances). Without the StatefulSet otherwise
+// (no scaling block, no API access, an old StatefulSet) it is critical, as
+// before.
 func instancesStarting(in buildInput, issues []Issue) (time.Time, bool) {
 	sts := in.scale.plan.StatefulSet
+	if sts == nil && stsPending(in) {
+		return tunnelsStarting(in, issues)
+	}
 	if sts == nil || sts.Metadata.CreationTimestamp == nil || in.started.Sub(*sts.Metadata.CreationTimestamp) > tunnelsStartWindow {
 		return time.Time{}, false
 	}
 	return tunnelsStarting(in, issues)
+}
+
+// stsPending reports whether the StatefulSet is not known yet only because
+// the controller has just started: a scaling block whose API client works
+// and whose StatefulSet list has not failed, no instance answered yet, and
+// within the startup window.
+func stsPending(in buildInput) bool {
+	if in.cfg == nil || in.cfg.Scaling == nil || in.answered || in.started.IsZero() ||
+		in.now.Sub(in.started) > startupGrace(in.cfg) {
+		return false
+	}
+	return in.scale.kcErr == nil && in.scale.stsSt.err == nil
 }
 
 // applyStartPhase: the first start of the egress is not complete yet — the
