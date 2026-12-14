@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Added
+
+- **The operator writes `object_created`** (the Egress
+  `creationTimestamp`) into the controller configuration (#54). While the
+  controller has not taken the pod lists yet, it takes the answers of the
+  instances started at or after that time — no pod of a previous object of
+  the same name starts after that object is gone — instead of polling none
+  for up to `poll.stale_after`. A controller older than 1.9.1 skips the key
+  with its unknown-keys warning.
+- **`bannin client list` shows when each client last reached the agent**
+  (#52): the time of its last admitted request and the source address
+  (`-json`: `last_seen`, `last_source`, `seen_since`), kept by the agent in
+  `<state dir>/clients-seen.json` (written at most once a minute per client
+  that keeps coming, no log line per request). `bannin check` warns about a
+  client that holds slots and has not reached the agent for longer than a
+  quarter of `peers.lease_ttl` (6 h by default).
+
+### Fixed
+
+- **The canary took up to a minute longer to become ready after an
+  operator update** (#54; 68 s from created to ready, 25 s before). Two
+  delays: a controller restarted in a running object polled no instance
+  until it had the pod lists (up to `poll.stale_after`; measured: its
+  instances and a canary seen 16 s after the restart with the lists late,
+  now at the first poll cycle with `object_created`), and the connection
+  manager reconciled at once only for an instance NAME it had not seen,
+  so the canary — a pod recreated under the same name with a new address
+  and key — waited for the next full reconciliation (up to
+  `accounts.interval`, 30 s; measured 20 s in the simulated loop, now the
+  poll cycle it answers in). The protection against a previous object's
+  pods is kept (its pods started before the object was created and are not
+  taken). The end of the wait for the pod lists is logged with its length.
+- **A poll cycle that ended while a reconciliation ran was lost** (#56):
+  the connection manager took a new poll-cycle channel at the top of every
+  turn, so a new instance brought by a cycle that finished during a
+  reconciliation got its slot only at the next full reconciliation
+  (`accounts.interval`), and `TestNewInstanceGetsSlotAtOnce` was flaky. The
+  loop now keeps its channel until it fires (the replica sync loop too);
+  the test reproduces the window deterministically.
+- **`bannin rejected` said an admitted address's "key is refused"** after
+  that key was registered (#53): an older refused key of the same address
+  (a previous object) drove the row. The row now counts only a key that is
+  not registered by now, not superseded and refused at or after the
+  address's last refusal; an older key of a client that has a newer one
+  registered from that address is shown as superseded, without a command
+  (`-json`: `superseded`).
+
 ## v1.9.0 — 2026-12-15
 
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with
