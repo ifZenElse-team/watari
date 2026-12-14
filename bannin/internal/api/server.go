@@ -162,22 +162,53 @@ func (srv *Server) HTTPServer() *http.Server {
 		WriteTimeout:      90 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    8 << 10,
-		ErrorLog:          log.New(&slogWriter{log: srv.log, m: srv.m}, "", 0),
+		ErrorLog:          log.New(&slogWriter{log: srv.log, m: srv.m, repeats: srv.repeats}, "", 0),
 	}
 }
 
-// slogWriter sends http.Server errors (failed TLS handshakes) to the log.
+// slogWriter sends http.Server errors (failed TLS handshakes) to the log,
+// rate-limited like the refusals (lograte): one record a minute per source
+// address and error, with the number left out since. A handshake failed by
+// VerifyConnection for the client's identity (errClientNotAllowed) is not
+// logged here at all: reject has logged and counted it already ("rejected:
+// client not allowed", once a minute), and every attempt would otherwise add
+// lines of its own.
 type slogWriter struct {
-	log *slog.Logger
-	m   *metrics.Metrics
+	log     *slog.Logger
+	m       *metrics.Metrics
+	repeats *lograte.Limiter
 }
+
+// handshakePrefix starts the line http.Server writes for a failed TLS
+// handshake: "http: TLS handshake error from ADDR:PORT: ERROR".
+const handshakePrefix = "http: TLS handshake error from "
 
 func (w *slogWriter) Write(p []byte) (int, error) {
 	msg := strings.TrimSpace(string(p))
-	if strings.Contains(msg, "TLS handshake error") {
+	key := "http|" + msg
+	if rest, ok := strings.CutPrefix(msg, handshakePrefix); ok {
+		w.m.Rejected("tls")
+		addr, cause, _ := strings.Cut(rest, ": ")
+		if cause == errClientNotAllowed.Error() {
+			return len(p), nil
+		}
+		host := addr
+		if ap, err := netip.ParseAddrPort(addr); err == nil {
+			host = ap.Addr().Unmap().String()
+		}
+		key = "tls_handshake|" + host + "|" + cause
+	} else if strings.Contains(msg, "TLS handshake error") {
 		w.m.Rejected("tls")
 	}
-	w.log.Warn("http", "message", msg)
+	ok, skipped := w.repeats.Allow(key)
+	if !ok {
+		return len(p), nil
+	}
+	args := []any{"message", msg}
+	if skipped > 0 {
+		args = append(args, "repeated", skipped)
+	}
+	w.log.Warn("http", args...)
 	return len(p), nil
 }
 
@@ -255,6 +286,10 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		srv.m.Rejected(reason)
+		if reason == "identity" {
+			leaf := r.TLS.PeerCertificates[0]
+			srv.recent.Load().AddIdentity(ap.Addr(), cfg.TLS.Mode, client.PinOf(leaf).String(), leaf.Subject.CommonName, uriStrings(leaf))
+		}
 		// It got this far only because a join token let its handshake through
 		// (or its rule was removed a moment ago): do not keep the connection.
 		w.Header().Set("Connection", "close")

@@ -394,6 +394,13 @@ English: [README.md](README.md)
 сравните его с зарегистрированным. Соединение с недопущенного адреса
 закрывается до TLS; смотрите `allowed_sources` клиента
 (`bannin client list`) и недавно отклонённые адреса (`bannin rejected`).
+`bannin rejected` показывает и ключи и сертификаты, отклонённые с
+разрешённого адреса (вторая таблица: отпечаток ключа, а в режиме `ca` — CN и
+URI SAN, адрес, когда и сколько раз), с командой, которая регистрирует
+каждый: новый клиент или `bannin client add -update` клиента, у которого
+этот адрес, если его ключ сменился — например, объект Egress удалили и
+создали заново, и ключ у него новый; точную команду показывает его
+`status.peers.registerCommand`.
 
 ### Быстрый старт: клиентский сертификат от центра
 
@@ -635,8 +642,11 @@ bannin client add -name east -key sha256:… -cluster east-watari-watari -max-sl
       max_slots: 12
       allowed_sources:
         - 198.51.100.7/32
-работающей службе сообщено, она применяет изменение сейчас (в её журнале: "config reloaded and applied")
+работающей службе сообщено, она применяет изменение сейчас (в её журнале: "config reloaded and applied", или "config reloaded: no changes", если действующая конфигурация от этого не меняется)
 ```
+
+`-update` с тем же содержимым, что уже в файле, ничего не пишет, службе не
+сообщает и говорит `… уже то же самое: ничего не изменено, применять нечего`.
 
 Команда пишет один файл — `clients.d/<имя>.yaml` рядом с основным конфигом
 (права 0640, группа каталога; временный файл и переименование, так что
@@ -1257,8 +1267,8 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                 зарегистрировать клиента (контроллер кластера): проверяет весь конфиг
                 с новой записью, затем пишет clients.d/N.yaml; -update заменяет файл
 bannin client list   [-config F] [-json] [-lang L]        клиенты итогового конфига: кластеры, места, предел, файл
-bannin client remove [-config F] [-delete-slots -yes] [-lang L] N
-                удалить clients.d/N.yaml; -delete-slots -yes затем удаляет места его кластеров
+bannin client remove [-config F] [-delete-slots] [-yes] [-lang L] ИМЯ   (или -name ИМЯ)
+                удалить clients.d/ИМЯ.yaml; -delete-slots -yes затем удаляет места его кластеров
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]
                      [-name N] [-max-slots N] [-ttl 1h] [-lang L]
                 одноразовый токен регистрации: контроллер кластера регистрируется по нему сам;
@@ -1269,7 +1279,10 @@ bannin rejected  [-config F] [-json] [-lang L]            адреса, кото
                 32, со временем и числом подключений, <каталог состояния>/rejected.json, пишется не
                 позже секунды после каждого отказа; адреса
                 последних 24 ч переживают перезапуск и обновление): откуда подключается ещё не
-                зарегистрированный кластер; сам ни один не разрешается
+                зарегистрированный кластер; сам ни один не разрешается. Затем ключи и
+                сертификаты, отклонённые с разрешённых адресов (последние 32: отпечаток или
+                CN/URI SAN, адрес, время, число) с командой, которая регистрирует каждый
+                (-json: "identities")
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 пара для режима pinned: закрытый ключ и самоподписанный сертификат
                 без срока; печатает отпечаток. Пару агента, созданную root на сервере с
@@ -1399,7 +1412,12 @@ docker. Комментарий в юните показывает, как доб
   поставить заново ([Удаление агента](#удаление-агента)), и поставьте выпуск
   с нуля.
 - **Изменить конфиг:** править `/etc/bannin/config.yaml` (или файл в
-  `/etc/bannin/clients.d`); служба применит его сама в течение секунды (или `systemctl reload bannin`), в журнале — `config reloaded and applied` или
+  `/etc/bannin/clients.d`); служба применит его сама в течение секунды (или `systemctl reload bannin`), в журнале — `config reloaded and applied`,
+  `config reloaded: no changes` (действующая конфигурация та же),
+  `config reloaded: changes need a restart, nothing applied` (изменены только
+  поля, которые действуют после `systemctl restart bannin`: `listen`,
+  `state.dir`, `amnezia`, `peers.reconcile_interval`,
+  `peers.lease_check_interval`) или
   `new config not applied; keeping the previous one` с причиной.
 - **Копии файлов сервера:** `/var/lib/bannin/backups/{conf,clientsTable}.<время>.bak`.
   Вернуть файл вручную: `docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/awg0.conf' < файл`
@@ -1527,7 +1545,12 @@ sh install.sh -v 1.2.3 -d /root/bannin-1.2.3
 `/etc/bannin/config.example.ru.yaml` (`/etc/bannin` — `root:bannin 0750`), создаёт
 `/var/lib/bannin` (0700) и `/etc/bannin/clients.d` (`root:bannin 0750`, файлы
 `bannin client add`; создаётся и при обновлении). Идемпотентен: повторный запуск той же версии ничего
-не меняет и службу не перезапускает. С Amnezia и Docker ничего не делает,
+не меняет и службу не перезапускает. Файл юнита, который отличается от юнита
+устанавливаемой версии (юнит прежней версии или правленный вручную),
+заменяется, и установщик об этом говорит: прежний сохраняется как
+`/etc/systemd/system/bannin.service.bak`, затем `systemctl daemon-reload`.
+Свои изменения держите в дополнении (`systemctl edit bannin`,
+`/etc/systemd/system/bannin.service.d/`), обновление его не трогает. С Amnezia и Docker ничего не делает,
 `config.yaml` не создаёт и не перезаписывает: имеющийся конфиг используется
 как есть, а если в нём нет строки `include`, установщик печатает
 строку, которая нужна для `bannin client add`. Если конфиг есть — запускает

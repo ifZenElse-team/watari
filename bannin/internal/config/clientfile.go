@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	iofs "io/fs"
@@ -60,6 +61,9 @@ type Added struct {
 	Path     string // the client file
 	Body     []byte // its content
 	Replaced bool   // the file existed
+	// Unchanged: the file existed with exactly this content and was not
+	// written.
+	Unchanged bool
 }
 
 // AddClient registers a client: it renders clients.d/<name>.yaml, loads the
@@ -86,6 +90,14 @@ func AddClient(configPath string, cl Client, sources []string, o AddOptions) (*A
 		return nil, &NotIncludedError{Path: file}
 	}
 	res := &Added{Path: file, Body: body, Replaced: exists}
+	if exists {
+		// The same content again (-update with nothing changed): the file
+		// is left alone, so the running service sees no change either.
+		if old, err := os.ReadFile(file); err == nil && bytes.Equal(old, body) { // #nosec G304 -- clients.d/<validated name>.yaml
+			res.Unchanged = true
+			return res, nil
+		}
+	}
 	if o.DryRun {
 		return res, nil
 	}

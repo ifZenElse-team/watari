@@ -404,7 +404,13 @@ If the controller is refused, the agent log has the line
 arrived: compare it with the registered one. A connection from an address
 that is not admitted is closed before TLS. Look at the client's
 `allowed_sources` (`bannin client list`) and at the addresses refused
-recently (`bannin rejected`).
+recently (`bannin rejected`). `bannin rejected` also lists the keys and
+certificates refused from an admitted address (a second table: the key
+fingerprint, or the CN and URI SANs in `ca` mode, the address, when and how
+often), with the command that registers each: a new client, or `bannin
+client add -update` of the client registered for that address when its key
+changed — for example, the Egress object was deleted and created again and
+has a new key; its `status.peers.registerCommand` shows the exact command.
 
 ### Quick start: client certificate from a CA
 
@@ -647,8 +653,12 @@ written /etc/bannin/clients.d/east.yaml:
       max_slots: 12
       allowed_sources:
         - 198.51.100.7/32
-the running service was told and applies the change now (its log: "config reloaded and applied")
+the running service was told and applies the change now (its log: "config reloaded and applied", or "config reloaded: no changes" when the effective configuration stays the same)
 ```
+
+`-update` with exactly the content the file already has writes nothing,
+does not tell the service and says `… already has this content: nothing
+changed, nothing to apply`.
 
 The command writes one file, `clients.d/<name>.yaml` next to the main config
 (mode 0640, the group of the directory; a temporary file and a rename, so
@@ -1274,8 +1284,8 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                 register a client (the controller of a cluster): validates the whole config
                 with the new entry, then writes clients.d/N.yaml; -update replaces the file
 bannin client list   [-config F] [-json] [-lang L]        clients of the effective config: clusters, slots, limit, file
-bannin client remove [-config F] [-delete-slots -yes] [-lang L] N
-                remove clients.d/N.yaml; -delete-slots -yes then deletes the slots of its clusters
+bannin client remove [-config F] [-delete-slots] [-yes] [-lang L] NAME   (or -name NAME)
+                remove clients.d/NAME.yaml; -delete-slots -yes then deletes the slots of its clusters
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]
                      [-name N] [-max-slots N] [-ttl 1h] [-lang L]
                 one-time join token: the cluster's controller registers itself with it;
@@ -1286,7 +1296,10 @@ bannin rejected  [-config F] [-json] [-lang L]            source addresses the s
                 last 32, with times and counts, <state dir>/rejected.json, written within a second
                 of each refusal; those of the last 24 h
                 survive a restart or an update): where a cluster that is not registered yet
-                connects from; nothing in it is ever admitted by itself
+                connects from; nothing in it is ever admitted by itself. Then the keys and
+                certificates refused from admitted addresses (the last 32: fingerprint or
+                CN/URI SANs, address, times, count) with the command that registers each
+                (-json: "identities")
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 key pair for pinned mode: private key and a self-signed certificate
                 without expiry; prints the fingerprint. The agent pair made by root on a
@@ -1424,7 +1437,11 @@ the firewall.
   again ([Removing the agent](#removing-the-agent)) and install the release
   anew.
 - **Change the config:** edit `/etc/bannin/config.yaml` (or a file in
-  `/etc/bannin/clients.d`); the service applies it within a second by itself (or `systemctl reload bannin`); the log says `config reloaded and applied` or
+  `/etc/bannin/clients.d`); the service applies it within a second by itself (or `systemctl reload bannin`); the log says `config reloaded and applied`,
+  `config reloaded: no changes` (the effective configuration is the same),
+  `config reloaded: changes need a restart, nothing applied` (only fields
+  that take effect after `systemctl restart bannin`: `listen`, `state.dir`,
+  `amnezia`, `peers.reconcile_interval`, `peers.lease_check_interval`) or
   `new config not applied; keeping the previous one` with the reason.
 - **Backups of server files:** `/var/lib/bannin/backups/{conf,clientsTable}.<time>.bak`.
   Restoring a file manually: `docker exec -i amnezia-awg2 sh -c 'cat > /opt/amnezia/awg/awg0.conf' < file`
@@ -1554,7 +1571,13 @@ login) and adds it to the `docker` group, installs `/usr/local/bin/bannin`,
 `/etc/bannin/config.example.ru.yaml` (`/etc/bannin` — `root:bannin 0750`), and
 creates `/var/lib/bannin` (0700) and `/etc/bannin/clients.d` (`root:bannin
 0750`, the files of `bannin client add`; created on an upgrade too). It is idempotent: running the same version
-again changes nothing and does not restart the service. It does nothing to
+again changes nothing and does not restart the service. A unit file that
+differs from the one of the installed version (the unit of an older version,
+or one edited by hand) is replaced, and the installer says so: the previous
+one is kept as `/etc/systemd/system/bannin.service.bak`, followed by `systemctl
+daemon-reload`. Put your own changes into a drop-in (`systemctl edit
+bannin`, `/etc/systemd/system/bannin.service.d/`), which an update never
+touches. It does nothing to
 Amnezia or Docker and never creates or overwrites `config.yaml`: an
 existing config is used as it is, and if it has no `include` line the
 installer prints the line that `bannin client add` needs. If a

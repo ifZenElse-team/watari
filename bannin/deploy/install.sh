@@ -262,6 +262,30 @@ say_same() {
   echo "already at bannin v$VERSION and running: nothing replaced, nothing restarted"
 }
 
+# install_unit SRC DEST — puts the systemd unit of this version in place.
+# The same file: nothing is done and nothing said. No file: installed. A
+# different file (the unit of another version, or edited by hand): the old
+# one is kept as DEST.bak and replaced, and this is said plainly — own
+# changes belong in a drop-in, which an update never touches. Sets
+# UNIT_CHANGED=1 when the unit was written (then systemd is reloaded).
+install_unit() {
+  UNIT_CHANGED=0
+  if cmp -s "$1" "$2" 2>/dev/null; then
+    return 0
+  fi
+  if [ -f "$2" ]; then
+    cp -p "$2" "$2.bak"
+    install -o root -g root -m 0644 "$1" "$2"
+    systemctl daemon-reload
+    echo "replaced the systemd unit $2 with the one of this version (the previous one saved as $2.bak; put your own changes into a drop-in: systemctl edit bannin)"
+  else
+    install -o root -g root -m 0644 "$1" "$2"
+    systemctl daemon-reload
+    echo "installed $2"
+  fi
+  UNIT_CHANGED=1
+}
+
 # For the tests of the functions above: nothing below runs.
 if [ "${BANNIN_INSTALL_FUNCTIONS_ONLY:-}" = 1 ]; then
   return 0 2>/dev/null || exit 0
@@ -355,12 +379,8 @@ if ! cmp -s "$TMP/$BIN" /usr/local/bin/bannin 2>/dev/null; then
   CHANGED=1
   say_binary "$PREV"
 fi
-if ! cmp -s "$TMP/bannin.service" /etc/systemd/system/bannin.service 2>/dev/null; then
-  install -o root -g root -m 0644 "$TMP/bannin.service" /etc/systemd/system/bannin.service
-  systemctl daemon-reload
-  CHANGED=1
-  echo "installed /etc/systemd/system/bannin.service"
-fi
+install_unit "$TMP/bannin.service" /etc/systemd/system/bannin.service
+[ "$UNIT_CHANGED" = 0 ] || CHANGED=1
 if [ "$CHANGED" = 1 ] && [ -n "$PREV" ] && [ -f /etc/bannin/config.yaml ]; then
   say_untouched
 fi

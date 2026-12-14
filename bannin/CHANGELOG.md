@@ -56,8 +56,61 @@ version.
   `already at bannin v<version> and running: nothing replaced, nothing
   restarted` (it said `no changes: version … is already installed and
   running`).
+- **The installer says when it replaces the systemd unit.** A unit that
+  differs from the one of the installed version (an older version's, or
+  edited by hand) was replaced with only `installed
+  /etc/systemd/system/bannin.service`, between the binary line and `not
+  touched: …`. Now: the same unit is left alone and not mentioned; a
+  different one is kept as `bannin.service.bak`, replaced, followed by
+  `systemctl daemon-reload`, and the installer says `replaced the systemd
+  unit … (the previous one saved as ….bak; put your own changes into a
+  drop-in: systemctl edit bannin)`. A first installation still says
+  `installed …`.
+- **Reload log wording.** A reload that changes nothing logs `config
+  reloaded: no changes` (was `config reloaded: no changes applicable live`,
+  which read as if changes had been left out); one whose only changes need
+  a restart (`config.RestartOnly`) logs `config reloaded: changes need a
+  restart, nothing applied` with the fields, after the existing warning.
+- **`bannin client add -update` with the same content** writes nothing,
+  does not tell the service, and says `… already has this content: nothing
+  changed, nothing to apply` (it said the service applies the change now,
+  while the service logged that nothing changed). The notice after a real
+  change names both log lines the service may write (`config reloaded and
+  applied`, or `config reloaded: no changes` when the effective
+  configuration stays the same).
+- **http.Server error lines are rate-limited.** Every handshake refused for
+  the client's identity added `http: TLS handshake error from …: client
+  not allowed` lines next to the once-a-minute `rejected: client not
+  allowed … repeated=N`; those duplicates are dropped (the refusal is
+  logged and counted already). Other handshake errors and other http.Server
+  messages are logged once a minute per source address and error, with
+  `repeated`; `bannin_rejected_total{reason="tls"}` still counts every
+  failed handshake. `rejected: client not allowed` also carries `remote`.
 
 ### Added
+
+- **`bannin rejected` lists refused identities** (round 3 of 1.9.0-rc.4):
+  an address that is admitted but presents a key (pinned) or certificate
+  (ca) no client has — a cluster not registered yet, or one whose object
+  was recreated with a new key — was only in the log, and `bannin
+  rejected` showed the address as "admitted by the config now". A second
+  table lists such identities: address, key fingerprint (pinned, mixed) or
+  CN and URI SANs (ca, mixed), first and last seen, count, and whether the
+  key is registered by now; under it the command that registers each:
+  `bannin client add -update` of the client registered for that address
+  (its key changed), or a new client with placeholders. The source row of
+  such an address says `admitted by the config now, but its key is refused
+  (see below)`. Kept like the source list (the last 32, written within a
+  second, those of the last 24 h restored after a restart; `identities` in
+  `rejected.json`, absent in an older agent's file). `-json` gains
+  `identities` (each with `reason: identity`, `mode`, `public_key_sha256`,
+  `cn`, `uris`, `first_seen`, `last_seen`, `connections`, `registered`,
+  `registered_as`, `client`, `command`); `sources` is unchanged.
+- **`bannin client remove -name NAME`** works (it failed with `flag
+  provided but not defined: -name`); the name is still the argument, and
+  the usage says so: `bannin client remove [-config F] [-delete-slots]
+  [-yes] NAME (or -name NAME)`, also in `bannin client remove -h`.
+  `bannin client add` takes the name as the argument too.
 
 - **The list tells a client how it is identified** (#30): `limits` of
   `GET /v1/peers` gets `uri`, `cn` and `public_key_sha256` of the caller's
