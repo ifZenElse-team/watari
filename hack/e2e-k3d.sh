@@ -60,6 +60,13 @@
 #               registration to ok, polled every second, the verdict is
 #               never critical and the controller logs no outage; the
 #               certificate reissued with a new key: the object stays ok;
+#   firststart - an ordinary first start: an Egress in e2e-a with 2 instances
+#               whose controller key is NOT registered at the agent when it
+#               is created; registered (the printed command) after
+#               E2E_FIRSTSTART_WAIT (60) s; from the creation to ok 2/2,
+#               polled every second: never critical, no Warning event of the
+#               object, no outage in the controller's log, and the second
+#               slot within 15 s of the first;
 #   addserver - a second VPN server (a second container) added to a healthy
 #               Egress: awaiting its registration, then registered; no
 #               Warning event, one ServerAdded and one ServerIntroduced;
@@ -122,11 +129,12 @@ SUBNET=${E2E_SUBNET:-172.28.0.0/16}
 AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
 AWG2_IP=${SUBNET%.*.*}.0.201 # the second VPN server (addserver)
 REGISTER_AFTER=${E2E_REGISTER_AFTER:-180} # the ca step: how long the object waits before its registration
+FIRSTSTART_WAIT=${E2E_FIRSTSTART_WAIT:-60} # the firststart step: how long the object waits before its registration (at least 60)
 K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-STEPS=${E2E_STEPS:-upgrade install managed limits ca addserver multi rollout daemonset conflict security delete nsdelete modes}
+STEPS=${E2E_STEPS:-upgrade install managed limits ca firststart addserver multi rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
@@ -1155,6 +1163,71 @@ if has ca; then
   K -n $NS delete secret ca-client >/dev/null
   docker exec e2e-awg rm -f "/etc/bannin/clients.d/$CL_CA.yaml"
   agent_client_ca "" # back to pinned
+fi
+
+if has firststart; then
+  # Round 3 of 1.9.0-rc.4: an ordinary first start of an object with two
+  # instances whose controller key is not registered when it is created
+  # (pinned). From the creation on, polled every second: the verdict is
+  # never critical, the object gets no Warning event, and the controller
+  # logs no outage; after the registration (made after FIRSTSTART_WAIT s)
+  # the object becomes ok 2/2 and the second slot comes within 15 s of the
+  # first (a new instance gets its slot in the next poll cycle, not at the
+  # next full reconciliation 30 s later).
+  log "an ordinary first start: $NS/fs (2 instances), its key registered only after ${FIRSTSTART_WAIT}s"
+  egress_yaml $NS fs fixed 2 | K apply -f -
+  FS_T0=$SECONDS
+  FS_SEEN=""
+  # fs_check: one look at the object: the verdict and reason recorded, a
+  # critical verdict or a Warning event fails the run.
+  fs_check() {
+    local v
+    v=$(jp $NS fs '{.status.verdict}/{.status.reason}' 2>/dev/null || true)
+    [[ " $FS_SEEN " == *" $v "* ]] || FS_SEEN="$FS_SEEN $v"
+    [[ "$v" != critical/* ]] || fail "$NS/fs: verdict $v $((SECONDS - FS_T0))s after the creation (seen:$FS_SEEN)"
+    [ -z "$(warnings $NS fs)" ] || fail "$NS/fs: Warning events $((SECONDS - FS_T0))s after the creation: $(warnings $NS fs) (seen:$FS_SEEN)"
+  }
+  until reason_now $NS fs AwaitingRegistration; do
+    fs_check
+    [ $((SECONDS - FS_T0)) -lt 240 ] || fail "$NS/fs: not AwaitingRegistration 240 s after the creation (seen:$FS_SEEN)"
+    sleep 1
+  done
+  while [ $((SECONDS - FS_T0)) -lt "$FIRSTSTART_WAIT" ]; do
+    fs_check
+    sleep 1
+  done
+  fs_check
+  FCMD=$(jp $NS fs '{.status.peers.registerCommand}')
+  [[ "$FCMD" == "bannin client add "*" -key "* ]] || fail "$NS/fs: registerCommand $FCMD"
+  CL_FS=$(pc $NS fs)
+  FS_NAME=$(sed -E 's/.* -name ([^ ]+) .*/\1/' <<<"$FCMD")
+  # As printed, on the VPN server; the common allowed_sources admit the
+  # cluster's address here, so -source is left out.
+  docker exec e2e-awg sh -c "${FCMD% -source *} -config /etc/bannin/config.yaml" >/dev/null
+  FS_REG=$SECONDS
+  FS_FIRST="" FS_SECOND=""
+  until verdict_is $NS fs 2/2; do
+    fs_check
+    n=$(slots "$CL_FS")
+    if [ -z "$FS_FIRST" ] && [ "$n" -ge 1 ]; then FS_FIRST=$SECONDS; fi
+    if [ -z "$FS_SECOND" ] && [ "$n" -ge 2 ]; then FS_SECOND=$SECONDS; fi
+    [ $((SECONDS - FS_REG)) -lt 240 ] || fail "$NS/fs: not ok 240 s after the registration (seen:$FS_SEEN)"
+    sleep 1
+  done
+  fs_check
+  n=$(slots "$CL_FS")
+  [ "$n" = 2 ] || fail "$CL_FS: $n slots at ok, expected 2"
+  FS_FIRST=${FS_FIRST:-$SECONDS} FS_SECOND=${FS_SECOND:-$SECONDS}
+  echo "  ok: $NS/fs ok 2/2 $((SECONDS - FS_REG))s after the registration; slots at +$((FS_FIRST - FS_REG))s and +$((FS_SECOND - FS_REG))s; never critical, no Warning (seen:$FS_SEEN)"
+  [ $((FS_SECOND - FS_FIRST)) -le 15 ] || fail "$NS/fs: the second slot $((FS_SECOND - FS_FIRST))s after the first (at most 15 s)"
+  for p in $(K -n $NS get pods -o name | grep '/fs-controller-'); do
+    if K -n $NS logs "$p" --all-containers 2>/dev/null | grep '"msg":"outage' | head -3 | grep .; then
+      fail "$NS/fs: the controller logged an outage during the first start"
+    fi
+  done
+  K -n $NS delete egress fs --timeout=120s
+  [ "$(slots "$CL_FS")" = 0 ] || fail "$CL_FS: slots left after deletion"
+  docker exec e2e-awg rm -f "/etc/bannin/clients.d/$FS_NAME.yaml"
 fi
 
 if has addserver; then
