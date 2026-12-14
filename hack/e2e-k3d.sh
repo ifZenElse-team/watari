@@ -126,6 +126,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 FROM_VERSION=${E2E_FROM_VERSION:-1.8.0}
+# from_before_19: the upgrade starts from a release before 1.9.0 (1.8.x and
+# older), whose behaviour some expectations of the upgrade step follow.
+from_before_19() { [[ "$FROM_VERSION" =~ ^(0\.|1\.[0-8]\.) ]]; }
 if [ "${E2E_OLD_AGENT:-}" = 1 ] && [ -z "${E2E_STEPS:-}" ]; then E2E_STEPS="install managed"; fi
 CL=${E2E_CLUSTER:-watari-e2e}
 SUBNET=${E2E_SUBNET:-172.28.0.0/16}
@@ -550,7 +553,8 @@ up_mode() { if [ "$1" = e2e-up-ds ]; then echo daemonset; else echo fixed; fi; }
 # E2E_UPGRADE_CA (1): the fixed object runs as a production installation in
 # CA mode does: its client certificate is issued by a CA (a URI SAN) and the
 # agent runs in mixed mode with that CA, the registration made by hand with
-# `-uri` (the 1.8.0 controller only prints `-key`); the daemonset object
+# `-uri` (a 1.8.0 controller only prints `-key`, which the person replaces;
+# since 1.9.0 it prints `-uri` itself, see from_before_19); the daemonset object
 # keeps the pinned key the operator created, as the installations of the
 # release candidates had. 0: every object pinned, the agent in pinned mode.
 UP_CA_NS=
@@ -563,9 +567,18 @@ up_register() {
   local old cmd
   old=$(jp "$1" up '{.status.peers.registerCommand}')
   echo "  $1/up: v$FROM_VERSION prints: $old"
-  [[ "$old" == *" -key sha256:"* ]] || fail "$1/up: the registerCommand of v$FROM_VERSION was expected with -key: $old"
-  # The person's registration: the printed command with -uri for -key, the
-  # source left out (the common allowed_sources admit the cluster here).
+  if from_before_19; then
+    # 1.8.0 prints -key even for a certificate from a CA: the person
+    # replaces it with -uri.
+    [[ "$old" == *" -key sha256:"* ]] || fail "$1/up: the registerCommand of v$FROM_VERSION was expected with -key: $old"
+  else
+    # Since 1.9.0 the controller identifies a certificate with a URI SAN by -uri itself.
+    [[ "$old" == *" -uri $UP_CA_URI "* && "$old" != *" -key "* ]] ||
+      fail "$1/up: the registerCommand of v$FROM_VERSION was expected with -uri $UP_CA_URI: $old"
+  fi
+  # The person's registration: the printed command with -uri (for -key, in
+  # 1.8.0), the source left out (the common allowed_sources admit the
+  # cluster here).
   cmd=$(sed -E "s# -key [^ ]+# -uri $UP_CA_URI#; s# -source .*##" <<<"$old")
   echo "  $1/up: registered by hand: $cmd"
   docker exec e2e-awg sh -c "$cmd -config /etc/bannin/config.yaml"
@@ -701,10 +714,13 @@ up_warnings() {
 #   - FailedToUpdateEndpointSlices / FailedToUpdateEndpoint: the
 #     EndpointSlice/Endpoints controller lost an optimistic-concurrency race
 #     while pods churn, and retries by itself; no traffic depends on it.
+#   - ClusterIPNotAllocated: the API server's IP allocator repair loop about
+#     a Service ("Cluster IP … is not allocated; repairing"), Kubernetes'
+#     own bookkeeping, not the operator's doing.
 up_warning_allowed() {
   case $1 in
     Unhealthy) [[ "$2" == "Readiness probe failed"* || "$2" == "Startup probe failed"* ]] ;;
-    FailedToUpdateEndpointSlices | FailedToUpdateEndpoint) return 0 ;;
+    FailedToUpdateEndpointSlices | FailedToUpdateEndpoint | ClusterIPNotAllocated) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1060,7 +1076,7 @@ if has limits; then
   LCMD=$(lim_command) || fail "no -update command in status.peers.refused: $(jp $NS lim '{.status.peers.refused}')"
   echo "  the command, run at the agent: $LCMD"
   [[ "$LCMD" == *" -name lim -key $LPIN -cluster $CL_LIM -max-slots "* ]] || fail "unexpected command: $LCMD"
-  K -n $NS get events --field-selector involvedObject.name=lim,reason=AgentSlotLimit -o name | grep -q . || fail "no AgentSlotLimit event"
+  K -n $NS get events --field-selector involvedObject.kind=Egress,involvedObject.name=lim,reason=AgentSlotLimit -o name | grep -q . || fail "no AgentSlotLimit event"
   docker exec e2e-awg sh -c "$LCMD -config /etc/bannin/config.yaml"
   wait_ok $NS lim 2/2
   [ -z "$(jp $NS lim '{.status.peers.refused}')" ] || fail "status.peers.refused not empty after -update"
@@ -1070,11 +1086,20 @@ if has limits; then
   docker exec e2e-awg rm -f /etc/bannin/clients.d/lim.yaml
 fi
 
-# warnings <ns> <name>: the Warning events of an object, "reason count" per line.
-warnings() { K -n "$1" get events --field-selector "involvedObject.name=$2,type=Warning" -o jsonpath='{range .items[*]}{.reason} {.count}{"\n"}{end}'; }
+# warnings <ns> <name>: the Warning events of the Egress object <name>,
+# "reason count" per line. Only events about the Egress itself (kind Egress
+# of this API group): Kubernetes' own events about other objects of the
+# same name (the Service <name>: ClusterIPNotAllocated from the IP
+# allocator's repair loop) are not the object's.
+warnings() {
+  K -n "$1" get events --field-selector "involvedObject.kind=Egress,involvedObject.name=$2,type=Warning" \
+    -o jsonpath='{range .items[*]}{.involvedObject.apiVersion} {.reason} {.count}{"\n"}{end}' |
+    awk -v g="$GROUP/" 'index($1, g) == 1 {print $2, $3}'
+}
 ready_reason() { K -n "$1" get egress "$2" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'; }
 reason_now() { [ "$(ready_reason "$1" "$2")" = "$3" ]; }
-event_seen() { K -n "$1" get events --field-selector "involvedObject.name=$2,reason=$3" -o name | grep -q .; }
+# event_seen <ns> <name> <reason>: the Egress object <name> has an event <reason>.
+event_seen() { K -n "$1" get events --field-selector "involvedObject.kind=Egress,involvedObject.name=$2,reason=$3" -o name | grep -q .; }
 
 if has ca; then
   log "client certificate from a CA: $NS/ca registered by -uri, the agent pinned by fingerprint (mixed mode)"
@@ -1338,7 +1363,7 @@ if has addserver; then
   wait_for 240 "$NS/add: the slots of $CL_ADD at the second agent released, SlotsReleased" released2
   [ -z "$NOT_OK" ] || fail "$NS/add not ok while vpn-2 was being removed: $NOT_OK"
   for r in SlotsReleasing SlotsReleased; do
-    msg=$(K -n $NS get events --field-selector "involvedObject.name=add,reason=$r" -o jsonpath='{.items[0].message}')
+    msg=$(K -n $NS get events --field-selector "involvedObject.kind=Egress,involvedObject.name=add,reason=$r" -o jsonpath='{.items[0].message}')
     [[ "$msg" == *vpn-2* ]] || fail "$r event does not name vpn-2: $msg"
     echo "  $r: $msg"
   done
