@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,12 +226,41 @@ func TestRestartedControllerNotStarting(t *testing.T) {
 // reconciles at once. accounts.interval is an hour here: only that can give
 // the slot.
 func TestNewInstanceGetsSlotAtOnce(t *testing.T) {
+	testNewInstanceSlot(t, false)
+}
+
+// TestNewInstanceDuringReconciliation — #56: the poll cycle that brings the
+// new instance finishes while the loop is busy with the reconciliation
+// before (here: right after it, before the loop waits again — the window
+// in which the loop took a fresh channel and lost the cycle). The trigger
+// is not lost: the slot comes without the next full reconciliation.
+func TestNewInstanceDuringReconciliation(t *testing.T) {
+	testNewInstanceSlot(t, true)
+}
+
+func testNewInstanceSlot(t *testing.T, duringTick bool) {
 	agent := peerstest.New(t)
 	f0, f1 := managedFake(t, "egress-0"), managedFake(t, "egress-1")
 	cfg := strings.Replace(ctlConfigText(agent, 2, f0.addr()), "  - {name: vpn-2}\n", "", 1)
 	tc := newCtlOpts(t, cfg, Options{}).realTime()
 	tc.tune(func(c *Config) { c.Accounts.Interval = Duration(time.Hour) })
+	slot := func(inst string) bool {
+		_, ok := agent.Places()["cluster-a/"+inst]
+		return ok
+	}
 	ctx, cancel := context.WithCancel(t.Context())
+	second := func() {
+		tc.tune(func(c *Config) { c.Discovery.Static = []string{f0.addr(), f1.addr()} })
+		tc.cycle(ctx)
+	}
+	if duringTick {
+		var once sync.Once
+		tc.acc.afterTick = func() {
+			if slot("egress-0") {
+				once.Do(second)
+			}
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -240,18 +270,14 @@ func TestNewInstanceGetsSlotAtOnce(t *testing.T) {
 		cancel()
 		<-done
 	})
-	slot := func(inst string) bool {
-		_, ok := agent.Places()["cluster-a/"+inst]
-		return ok
-	}
 	tc.cycle(t.Context())
 	waitUntil(t, "the slot of egress-0", func() bool { return slot("egress-0") })
-	if tc.acc.newInstance() {
-		t.Fatal("egress-0 is new after the reconciliation")
+	if !duringTick {
+		if tc.acc.newInstance() {
+			t.Fatal("egress-0 is new after the reconciliation")
+		}
+		second()
 	}
-
-	tc.tune(func(c *Config) { c.Discovery.Static = []string{f0.addr(), f1.addr()} })
-	tc.cycle(t.Context())
 	waitUntil(t, "the slot of egress-1", func() bool { return slot("egress-1") })
 	waitUntil(t, "nothing new after the reconciliation", func() bool { return !tc.acc.newInstance() })
 }

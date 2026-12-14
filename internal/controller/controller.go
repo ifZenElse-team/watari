@@ -727,6 +727,15 @@ type pollResult struct {
 	at   time.Time
 }
 
+// changedCh — the channel closed when the next poll cycle finishes. A
+// waiter keeps it until it fires (and only then takes the next one), so
+// that a cycle finishing while the waiter is busy is not lost.
+func (c *Controller) changedCh() chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
 // cycle is one cycle: discovery, polling all addresses in parallel, state
 // update, waking up waiting /check requests.
 func (c *Controller) cycle(ctx context.Context) {

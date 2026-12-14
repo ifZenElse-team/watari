@@ -238,14 +238,13 @@ func newReplicaSync(c *Controller) *replicaSync {
 
 // run — after every poll cycle of the instances.
 func (r *replicaSync) run(ctx context.Context) {
+	polled := r.c.changedCh() // replaced only when it has fired: a cycle during sync is not lost
 	for {
-		r.c.mu.Lock()
-		polled := r.c.changed
-		r.c.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return
 		case <-polled:
+			polled = r.c.changedCh()
 			r.sync(ctx)
 		}
 	}

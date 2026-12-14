@@ -101,6 +101,9 @@ type accountsManager struct {
 	// reconciliation saw; a poll cycle that brings one it did not see
 	// reconciles at once (newInstance).
 	stepInsts map[string]bool
+	// afterTick — set by tests only (before run starts): called after
+	// every turn of the loop.
+	afterTick func()
 }
 
 // infoRefresh — the server information (GET /v1/server: agent version, lease
@@ -429,15 +432,20 @@ func (m *accountsManager) run(ctx context.Context) {
 	defer t.Stop()
 	stepped := false // a reconciliation has run with the instances' data
 	var fullAt time.Time
+	// polled is replaced only when it has fired, before the instances are
+	// read: a poll cycle that finishes while a reconciliation runs closes
+	// the channel held here, and the next turn sees it. (Taking the current
+	// channel at the top of every turn lost such a cycle — it had closed
+	// the channel of the turn before — and a new instance it brought waited
+	// for the next full reconciliation, up to accounts.interval.)
+	polled := m.c.changedCh()
 	for {
-		m.c.mu.Lock()
-		polled := m.c.changed
-		m.c.mu.Unlock()
 		force := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-polled:
+			polled = m.c.changedCh()
 			m.refresh(ctx) // a poll cycle of the instances has finished
 			if stepped && !m.newInstance() {
 				continue
@@ -459,6 +467,9 @@ func (m *accountsManager) run(ctx context.Context) {
 		var wait time.Duration
 		var done bool
 		fullAt, wait, done = m.tick(ctx, fullAt, force)
+		if m.afterTick != nil {
+			m.afterTick()
+		}
 		stepped = stepped || done
 		t.Reset(wait)
 	}
