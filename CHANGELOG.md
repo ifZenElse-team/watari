@@ -16,8 +16,10 @@ controller is still running, it logs once that its configuration has a key
 it does not know (`object_created`) and ignores it. The instances' pod
 template changes (their readiness probe, see Changed), so the instances
 are rolled out with a canary and the gate also where `spec.image.tag` pins
-their version. Both upgrade paths are covered by the end-to-end upgrade
-step (`E2E_FROM_VERSION=1.9.0` and `1.8.0`).
+their version. The chart's admission policies are the same as in 1.9.0,
+so an upgrade with `admissionPolicy.validationActions={Deny}` refuses no
+write of the operator. Both upgrade paths are covered by the end-to-end
+upgrade step (`E2E_FROM_VERSION=1.9.0` and `1.8.0`).
 
 ### Changed
 
