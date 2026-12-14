@@ -74,11 +74,9 @@ startup grace and `bannin list` shows the expiry as before.
   with the new reason `WaitingForPrevious`, a Normal event, retried every
   2 s — and creates its own once it is gone. One check for every kind it
   creates (StatefulSet, Deployment, Services, ConfigMaps, ServiceAccount,
-  RoleBinding, NetworkPolicies, PDB…). The generated Secrets, which the
-  operator may only create, never read, are waited for too when the object
-  has found another dependent of the deleted one: the deleted object's
-  client key is then not taken as this object's. Still there after 2 min:
-  `OwnedByOther` (Warning), untouched (a Secret: used, as before).
+  RoleBinding, NetworkPolicies, PDB…), the generated Secrets included: the
+  client key Secret of the deleted object is no longer taken as this
+  object's. Still there after 2 min: `OwnedByOther` (Warning), untouched.
   A live owner of another name is `OwnedByOther` at once, as before.
 
 ## v1.9.0-rc.5 — 2026-12-14
