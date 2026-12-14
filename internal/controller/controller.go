@@ -250,10 +250,13 @@ type Controller struct {
 	// cfgMu serializes applying a configuration from its two sources (the
 	// mounted file and the ConfigMap through the API) and guards the fields
 	// below.
-	cfgMu      sync.Mutex
-	cfgHash    [32]byte // the content last applied or refused, from either source
-	fileHash   [32]byte // the content last read from the file
-	cfgReadErr string
+	cfgMu   sync.Mutex
+	cfgHash [32]byte // the content last applied or refused, from either source
+	// foreignCfgUID: the object_uid of another object's configuration last
+	// refused (applyLocked), for the log.
+	foreignCfgUID string
+	fileHash      [32]byte // the content last read from the file
+	cfgReadErr    string
 	// apiSeen: recent contents the API has delivered (newest last). The
 	// mounted file lags behind the API by up to a kubelet sync period, so
 	// when the API stops answering, a file content the API has already
@@ -290,6 +293,8 @@ type Controller struct {
 	// foreignHeld: the last cycle polled nothing because which instances
 	// are this object's was not known yet (for the log).
 	foreignHeld bool
+	// foreignHeldAt: since when (for the log when it ends).
+	foreignHeldAt time.Time
 	// okSeen: the verdict has been ok since this process started: the
 	// egress is past its first start (startPhase).
 	okSeen bool
@@ -727,6 +732,15 @@ type pollResult struct {
 	at   time.Time
 }
 
+// changedCh — the channel closed when the next poll cycle finishes. A
+// waiter keeps it until it fires (and only then takes the next one), so
+// that a cycle finishing while the waiter is busy is not lost.
+func (c *Controller) changedCh() chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.changed
+}
+
 // cycle is one cycle: discovery, polling all addresses in parallel, state
 // update, waking up waiting /check requests.
 func (c *Controller) cycle(ctx context.Context) {
@@ -760,18 +774,32 @@ func (c *Controller) cycle(ctx context.Context) {
 	for a := range c.targets {
 		list = append(list, a)
 	}
-	if !verified {
+	// byStart: which instances are this object's is not known from the
+	// lists yet, but the object's creation time is: an answer is taken
+	// only from an instance that started at or after it (foreign.go).
+	created := cfg.ObjectCreated
+	byStart := !verified && !created.IsZero()
+	switch {
+	case byStart:
+		if !c.foreignHeld {
+			c.foreignHeld, c.foreignHeldAt = true, now
+			c.log.Info("pod lists not taken yet: taking the answers of instances started after the object was created",
+				"addresses", len(c.targets), "object_created", created)
+		}
+	case !verified:
 		// Which instances are this object's is not known yet: an answer
 		// now may be a deleted object's pod (same name, terminating), and
 		// what it says would stay (its healthy tunnel, its readiness). The
 		// instances are polled once that is known (foreign.go).
 		list = list[:0]
 		if !c.foreignHeld {
-			c.foreignHeld = true
+			c.foreignHeld, c.foreignHeldAt = true, now
 			c.log.Info("instances not polled until the pod lists tell which are this object's", "addresses", len(c.targets))
 		}
-	} else {
+	case c.foreignHeld:
 		c.foreignHeld = false
+		c.log.Info("which instances are this object's is known (pod lists, or the startup window is over): every instance found is polled",
+			"after", now.Sub(c.foreignHeldAt).String())
 	}
 	c.mu.Unlock()
 
@@ -790,6 +818,9 @@ func (c *Controller) cycle(ctx context.Context) {
 
 	c.mu.Lock()
 	for _, r := range results {
+		if byStart && !c.startedOurs(r, created) {
+			continue
+		}
 		c.applyResult(r)
 	}
 	c.prune(cfg, c.now())
@@ -1049,8 +1080,24 @@ func (c *Controller) applyLocked(data []byte, h [32]byte, source string) bool {
 		c.recordReload(err)
 		return false
 	}
-	c.setUnknownKeys(unknown)
 	cur := c.cfg.Load()
+	if cur.ObjectUID != "" && next.ObjectUID != "" && next.ObjectUID != cur.ObjectUID {
+		// The configuration of another object of the same name: this
+		// controller's object was deleted and created again, and the new
+		// object's ConfigMap (same name) reaches this pod while it
+		// terminates. Taken, it would make this pod — with the previous
+		// object's client key still mounted, and its decommission lifted —
+		// act and report as the new object's controller (registering slots
+		// under the previous key). It stays the previous object's: the
+		// operator ignores its answers, and the pod goes with that object.
+		if c.foreignCfgUID != next.ObjectUID {
+			c.foreignCfgUID = next.ObjectUID
+			c.log.Warn("configuration of another object of the same name (re-created); not applied: this controller serves its own object until it stops",
+				"source", source, "object_uid", cur.ObjectUID, "configuration_object_uid", next.ObjectUID)
+		}
+		return false
+	}
+	c.setUnknownKeys(unknown)
 	if cur.Listen != next.Listen {
 		c.log.Warn("listen changed; it takes effect after a restart")
 	}

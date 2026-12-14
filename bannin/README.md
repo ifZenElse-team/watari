@@ -249,7 +249,7 @@ run on the VPN server as root.
 1. **Install** ([Installation details](#installation-details)). `V` is the
    release without `v`, the same as the watari chart:
    ```sh
-   V=1.9.0
+   V=1.9.1
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
@@ -427,6 +427,11 @@ often), with the command that registers each: a new client, or `bannin
 client add -update` of the client registered for that address when its key
 changed — for example, the Egress object was deleted and created again and
 has a new key; its `status.peers.registerCommand` shows the exact command.
+A key whose client has since had a newer key registered from the same
+address is shown as superseded, without a command (`-json`:
+`"superseded": true`), and the address row says that its key is refused
+only for a key still not registered that was refused at or after the
+address's last refusal (since 1.9.1).
 
 ### Quick start: client certificate from a CA
 
@@ -705,15 +710,32 @@ bannin client list            # -json for automation
 ```
 
 ```
-NAME             CLUSTERS            SLOTS  MAX  FILE                 IDENTITY
-demo-controller  demo                3      -    config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
-east             east-watari-watari  2      12   clients.d/east.yaml  sha256:…
+NAME             CLUSTERS            SLOTS  MAX  LAST SEEN                             FILE                 IDENTITY
+demo-controller  demo                3      -    2026-12-15 10:04:31 UTC 198.51.100.7  config.yaml          sha256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=
+east             east-watari-watari  2      12   -                                     clients.d/east.yaml  sha256:…
+LAST SEEN: the last request the service admitted and its source address, written by the service within a minute; kept since 2026-12-15 09:00:02 UTC (- : none since then)
 ```
 
 Every client of the effective configuration (the main file and the included
 ones), where it is defined and how many slots its clusters hold by the state
 file (the live server is not read; `?` when the state directory is not
-readable by the calling user).
+readable by the calling user). LAST SEEN (since 1.9.1) is when the client
+last reached the service — its last request the service admitted
+(authenticated, from an allowed address), reads included — and the address
+it came from. The agent logs changes and refusals, not reads, so this is
+where to see that a cluster which only reads is connecting at all. The
+service keeps it in memory and writes `<state dir>/clients-seen.json`: a new
+client or a new address within a second, later requests of the same client
+at most once a minute (the time shown is at most a minute old while it keeps
+coming), and once more when it stops; it is kept across restarts. Nothing
+is logged per request. `-json`: `last_seen` (null when not seen) and
+`last_source` per client, `seen_since` — since when the list is kept.
+`bannin check` warns about a client that holds slots and has not reached the
+agent for longer than a quarter of `peers.lease_ttl` (6 h by default): a
+watari controller asks every `accounts.interval` (30 s) and renews well
+within the lease, so a quarter of it without a request means it does not
+reach the agent, with three quarters of the lease left to act before its
+slots expire.
 
 ```sh
 bannin client remove east                       # the slots stay until their lease expires
@@ -1299,7 +1321,7 @@ bannin client add    [-config F] -name N (-key sha256:… | -uri U | -cn CN) -cl
                      [-max-slots N] [-source CIDR …] [-update] [-lang L]
                 register a client (the controller of a cluster): validates the whole config
                 with the new entry, then writes clients.d/N.yaml; -update replaces the file
-bannin client list   [-config F] [-json] [-lang L]        clients of the effective config: clusters, slots, limit, file
+bannin client list   [-config F] [-json] [-lang L]        clients of the effective config: clusters, slots, limit, last seen (time, address), file
 bannin client remove [-config F] [-delete-slots] [-yes] [-lang L] NAME   (or -name NAME)
                 remove clients.d/NAME.yaml; -delete-slots -yes then deletes the slots of its clusters
 bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-source …]

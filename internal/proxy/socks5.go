@@ -146,7 +146,7 @@ func (s *Server) handleSOCKS(c net.Conn) {
 		}
 		pre = int64(n)
 	}
-	upB, downB := relay(c, up, s.pol().IdleTimeout)
+	upB, downB := s.relay(c, up)
 	s.finishWith(connAttrs(up, connectD), kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
 }
 

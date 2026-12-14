@@ -145,6 +145,31 @@ func (c *Controller) dropForeign(found []discovered, foreign map[string]bool) []
 	return out
 }
 
+// startedOurs reports whether the answer r may be taken while the pod lists
+// are not taken yet, by the object's creation time (object_created, under
+// c.mu): an instance that started at or after it is this object's — no pod
+// of a previous object of the same name starts after that object is gone
+// (the operator creates the new object's StatefulSet only once the
+// previous one is gone). One that started before it is a previous object's
+// pod: it is dropped from the targets (logged once per address). A failed
+// poll, or an answer without a start time, says nothing yet: not taken,
+// as while the instances are not polled.
+func (c *Controller) startedOurs(r pollResult, created time.Time) bool {
+	if r.err != nil || r.st == nil || r.st.StartedAt.IsZero() {
+		return false
+	}
+	if !r.st.StartedAt.Before(created) {
+		return true
+	}
+	delete(c.targets, r.addr)
+	if !c.foreignSeen[r.addr] {
+		c.foreignSeen[r.addr] = true
+		c.log.Info("instance started before this object was created: another object of the same name (still terminating); its answer is not taken",
+			"address", r.addr, "instance", r.st.Instance, "started_at", r.st.StartedAt, "object_created", created)
+	}
+	return false
+}
+
 // foreignIPs is the scaler's foreignIPs for the poll cycle, and whether the
 // cycle may poll the instances. Before the first cycle it waits for them to
 // be known (at most foreignWait), so that the first answers the controller
@@ -164,7 +189,9 @@ func (c *Controller) foreignIPs(ctx context.Context, cfg *Config) (map[string]bo
 	first := c.cycles == 0
 	c.mu.Unlock()
 	verified := func() bool { return c.now().Sub(c.started) > startupGrace(cfg) }
-	if !first {
+	if !first || !cfg.ObjectCreated.IsZero() {
+		// With the object's creation time the cycle needs no lists to
+		// take its own instances' answers (startedOurs): no wait.
 		return nil, verified()
 	}
 	deadline := time.NewTimer(c.foreignWait)

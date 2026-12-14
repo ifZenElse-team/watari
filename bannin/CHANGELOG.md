@@ -9,6 +9,36 @@ version.
 
 ## [Unreleased]
 
+## [1.9.1] — 2026-12-15
+
+Updated in place from 1.9.0 or 1.8.0 (`sh install.sh -S -v 1.9.1`):
+config, keys, clients, state and slots are kept. A watari controller of
+1.8.0, 1.9.0 or 1.9.1 works with this agent; the `-json` outputs only gain
+fields. The new file `<state dir>/clients-seen.json` starts empty (a 1.9.0
+agent ignores it after a downgrade).
+
+### Added
+
+- **`bannin client list` shows when each client last reached the agent**
+  (#52): a LAST SEEN column with the time of its last admitted request
+  (reads included) and its source address; `-json` gains `last_seen`,
+  `last_source` and `seen_since`. The service keeps it in memory and writes
+  `<state dir>/clients-seen.json`: a new client or address within a second,
+  later requests of the same client at most once a minute, once more at
+  stop; restored at start. No log line per request. `bannin check` warns
+  about a client that holds slots and has not reached the agent for longer
+  than a quarter of `peers.lease_ttl` (6 h by default).
+
+### Fixed
+
+- **`bannin rejected`: "admitted by the config now, but its key is
+  refused"** was said after that key was registered (#53), driven by an
+  older refused key of the same address. The row now counts only a key not
+  registered by now, not superseded, and refused at or after the address's
+  last refusal. An older key of a client that has since had a newer key
+  registered from the same address is shown as superseded, without a
+  command (`-json`: `superseded`, added).
+
 ## [1.9.0] — 2026-12-15
 
 Updated in place from 1.8.0 (`sh install.sh -S -v 1.9.0`): config, keys,

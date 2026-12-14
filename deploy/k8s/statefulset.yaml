@@ -124,7 +124,10 @@ spec:
           readinessProbe:
             # Ready: at least one healthy tunnel. An instance without tunnels
             # drops out of the Service, and clients go to the others.
-            httpGet: {path: /readyz, port: admin}
+            # stopping=ready: a pod being deleted is out of the Service
+            # anyway; its drain is not a failed probe (a Warning event) every
+            # 5 s (1.9.1; an older instance ignores the parameter).
+            httpGet: {path: "/readyz?stopping=ready", port: admin}
             periodSeconds: 5
             failureThreshold: 2
           livenessProbe:

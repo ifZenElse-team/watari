@@ -1,11 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
+	"github.com/ifZenElse-team/watari/bannin/internal/seen"
 	"github.com/ifZenElse-team/watari/internal/testwait"
 )
 
@@ -54,5 +57,32 @@ func TestRefusedIdentityIsRemembered(t *testing.T) {
 	f, _, _ := rejected.Read(e.dir)
 	if len(f.Sources) != 0 {
 		t.Errorf("an admitted address is not a refused source: %+v", f.Sources)
+	}
+}
+
+// #52: a read of a registered client is not logged, but the service
+// remembers when the client last reached it and from where
+// (<state dir>/clients-seen.json, for `bannin client list`); a refused
+// client is not recorded.
+func TestClientSeenIsRemembered(t *testing.T) {
+	e := newPinnedEnv(t)
+	e.srv.RecordSeen(seen.NewRecorder(e.dir, nil))
+	pair, _ := selfSignedPair(t, "watari-controller")
+	e.handshakeFails(&pair)
+	before := len(e.logs.String())
+	c := e.pinnedClient(e.ctlPinned[0], e.ctlPinned[1], e.agentPin)
+	for range 3 {
+		if _, err := c.Server(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.For(t, "the client in clients-seen.json", func() bool {
+		f, _, _ := seen.Read(e.dir)
+		cl, ok := f.Find("name=demo-ctl") // config.Client.Identity of a pinned client
+		return ok && len(f.Clients) == 1 && cl.Name == "demo-ctl" && cl.Source == netip.MustParseAddr("127.0.0.1") &&
+			!cl.LastSeen.IsZero() && !f.Since.IsZero()
+	})
+	if after := e.logs.String()[before:]; strings.Contains(after, "GET") || strings.Contains(after, "/v1/server") {
+		t.Errorf("a read is logged:\n%s", after)
 	}
 }

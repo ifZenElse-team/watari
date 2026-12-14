@@ -2,6 +2,112 @@
 
 ## Unreleased
 
+## v1.9.1 — 2026-12-15
+
+**Upgrading.** In place from 1.9.0 or from 1.8.0: `helm upgrade` to the
+1.9.1 chart with `--reset-then-reuse-values` (or your values file again),
+then promote the canary of every object with the command in
+`status.rollout.hint` (from 1.8.0 the notes of v1.9.0 in CHANGELOG.md
+apply as well). The CRD, the `/status` contracts and every `-json` output
+only gain fields; agents of 1.8.0, 1.9.0 and 1.9.1 work with this
+controller and operator, and versions may be mixed (`sh install.sh -S -v
+1.9.1` on a VPN server whenever it suits). While a 1.8.0 or 1.9.0
+controller is still running, it logs once that its configuration has a key
+it does not know (`object_created`) and ignores it. The instances' pod
+template changes (their readiness probe, see Changed), so the instances
+are rolled out with a canary and the gate also where `spec.image.tag` pins
+their version. The chart's admission policies are the same as in 1.9.0,
+so an upgrade with `admissionPolicy.validationActions={Deny}` refuses no
+write of the operator. Both upgrade paths are covered by the end-to-end
+upgrade step (`E2E_FROM_VERSION=1.9.0` and `1.8.0`).
+
+### Changed
+
+- **The instances' readiness probe is `/readyz?stopping=ready`** (#59):
+  `/readyz` with that parameter answers 200 while the instance shuts down
+  (without it, 503 as before; an older instance ignores it). A pod being
+  deleted is out of the Service's ready endpoints anyway; its drain no
+  longer fails the probe — a `Readiness probe failed: 503` Warning event —
+  every 5 s. A starting instance still fails it until its first healthy
+  tunnel: that is the readiness signal itself. In normal operation `/readyz`
+  is 503 only while every tunnel of the instance is unhealthy (no periodic
+  cause in the code); each such episode starts with the log line "not
+  ready: no healthy tunnel".
+
+### Added
+
+- **The operator writes `object_created`** (the Egress
+  `creationTimestamp`) into the controller configuration (#54). While the
+  controller has not taken the pod lists yet, it takes the answers of the
+  instances started at or after that time — no pod of a previous object of
+  the same name starts after that object is gone — instead of polling none
+  for up to `poll.stale_after`. A controller older than 1.9.1 skips the key
+  with its unknown-keys warning.
+- **`bannin client list` shows when each client last reached the agent**
+  (#52): the time of its last admitted request and the source address
+  (`-json`: `last_seen`, `last_source`, `seen_since`), kept by the agent in
+  `<state dir>/clients-seen.json` (written at most once a minute per client
+  that keeps coming, no log line per request). `bannin check` warns about a
+  client that holds slots and has not reached the agent for longer than a
+  quarter of `peers.lease_ttl` (6 h by default).
+
+### Fixed
+
+- **The canary took up to a minute longer to become ready after an
+  operator update** (#54; 68 s from created to ready, 25 s before). Two
+  delays: a controller restarted in a running object polled no instance
+  until it had the pod lists (up to `poll.stale_after`; measured: its
+  instances and a canary seen 16 s after the restart with the lists late,
+  now at the first poll cycle with `object_created`), and the connection
+  manager reconciled at once only for an instance NAME it had not seen,
+  so the canary — a pod recreated under the same name with a new address
+  and key — waited for the next full reconciliation (up to
+  `accounts.interval`, 30 s; measured 20 s in the simulated loop, now the
+  poll cycle it answers in; of two pods answering under one name — a
+  DaemonSet pod replaced on its node — the one not stopping is taken). The
+  protection against a previous object's pods is kept (its pods started
+  before the object was created and are not taken). The end of the wait
+  for the pod lists is logged with its length.
+- **A poll cycle that ended while a reconciliation ran was lost** (#56):
+  the connection manager took a new poll-cycle channel at the top of every
+  turn, so a new instance brought by a cycle that finished during a
+  reconciliation got its slot only at the next full reconciliation
+  (`accounts.interval`), and `TestNewInstanceGetsSlotAtOnce` was flaky. The
+  loop now keeps its channel until it fires (the replica sync loop too);
+  the test reproduces the window deterministically.
+- **`bannin rejected` said an admitted address's "key is refused"** after
+  that key was registered (#53): an older refused key of the same address
+  (a previous object) drove the row. The row now counts only a key that is
+  not registered by now, not superseded and refused at or after the
+  address's last refusal; an older key of a client that has a newer one
+  registered from that address is shown as superseded, without a command
+  (`-json`: `superseded`).
+- **A request could fail when an instance was replaced** (#58; 2 of 589
+  probe requests, `UNEXPECTED_EOF` in TLS). A client that keeps its tunnel
+  (an HTTP connection pool, a request a second) never let it go quiet, so
+  the stopping instance waited for it until `shutdown.timeout` and then
+  closed it, possibly in the middle of a request. While draining, a CONNECT
+  or SOCKS5 tunnel whose last bytes went to the client and that has been
+  quiet for 0.3 s is now closed at once: the client drops it and sends its
+  next request through another instance. A tunnel with a request waiting
+  for its response runs on as before. The e2e daemonset step rolls the
+  object with such a client and fails on any failed request.
+- **An object deleted and applied again at once could show and use the
+  previous object's client key** (also in 1.9.0). The new object's
+  ConfigMap has the same name and reached a controller pod of the deleted
+  object before it was removed: the pod took the new `object_uid` (so the
+  operator took its answers for the new object's: `clientKeyFingerprint`
+  and `registerCommand` showed the previous key) and the lifted
+  decommission, and registered a slot under the previous key. A controller
+  now never takes a configuration with another `object_uid` than its own.
+- Docs: `status.servers[].slotsExpireAt` is a countdown set only while the agent
+  cannot be reached or refuses the controller; the current lease in normal
+  operation is `/status` `upstreams[].agent.lease_expires_at` (#60; CRD
+  description and docs).
+- Docs (GitOps): the promote annotation stays on the object after a rollout, is
+  harmless, how to keep the promotion in git instead, and what removing it
+  mid-rollout does (#61).
+
 ## v1.9.0 — 2026-12-15
 
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with

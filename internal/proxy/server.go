@@ -119,6 +119,8 @@ type Server struct {
 	// afterFunc starts the keep-alive idle timers (idle.go): time.AfterFunc;
 	// tests replace it to expire a timer at a moment of their choosing.
 	afterFunc func(time.Duration, func()) idleTimer
+	// tunnels are the open CONNECT and SOCKS5 relays (drain.go).
+	tunnels tunnels
 }
 
 // Options are the parameters set at start.
@@ -377,7 +379,16 @@ func (s *Server) Shutdown(ctx context.Context) {
 	}
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
+	drained := 0
+	defer func() {
+		if drained > 0 {
+			s.log.Info("shutdown: tunnels idle after a response closed", "tunnels", drained)
+		}
+	}()
 	for s.active.Load() > 0 {
+		// A tunnel waiting for the client's next request is closed now,
+		// not cut at the deadline in the middle of that request (drain.go).
+		drained += s.tunnels.closeIdle(time.Now(), drainQuiet)
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
@@ -423,9 +434,10 @@ func classify(err error) string {
 	}
 }
 
-// relay copies data both ways until the end or until idle for longer than
-// idle. It returns the bytes from the client (up) and to the client (down).
-func relay(client, dst net.Conn, idle time.Duration) (up, down int64) {
+// relayTracked copies data both ways until the end or until idle for longer
+// than idle. It returns the bytes from the client (up) and to the client
+// (down). The direction and time of the last bytes go to t (drain.go).
+func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down int64) {
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
 	var wg sync.WaitGroup
@@ -433,7 +445,7 @@ func relay(client, dst net.Conn, idle time.Duration) (up, down int64) {
 	closeBoth := func() {
 		once.Do(func() { _ = client.Close(); _ = dst.Close() })
 	}
-	pipe := func(to, from net.Conn, n *int64) {
+	pipe := func(to, from net.Conn, n *int64, dir *atomic.Int64) {
 		defer wg.Done()
 		bp := bufPool.Get().(*[]byte)
 		defer bufPool.Put(bp)
@@ -442,7 +454,9 @@ func relay(client, dst net.Conn, idle time.Duration) (up, down int64) {
 			_ = from.SetReadDeadline(time.Now().Add(idle))
 			k, err := from.Read(buf)
 			if k > 0 {
-				last.Store(time.Now().UnixNano())
+				now := time.Now().UnixNano()
+				last.Store(now)
+				dir.Store(now)
 				_ = to.SetWriteDeadline(time.Now().Add(idle))
 				if _, werr := to.Write(buf[:k]); werr != nil {
 					closeBoth()
@@ -472,8 +486,8 @@ func relay(client, dst net.Conn, idle time.Duration) (up, down int64) {
 		}
 	}
 	wg.Add(2)
-	go pipe(dst, client, &up)
-	go pipe(client, dst, &down)
+	go pipe(dst, client, &up, &t.lastUp)
+	go pipe(client, dst, &down, &t.lastDown)
 	wg.Wait()
 	closeBoth()
 	return up, down

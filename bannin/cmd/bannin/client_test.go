@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/host/fake"
+	"github.com/ifZenElse-team/watari/bannin/internal/seen"
 )
 
 // testPin is a fingerprint in hex form made of one letter (A…F).
@@ -244,13 +246,13 @@ func TestClientList(t *testing.T) {
 		t.Fatalf("list: %d %s", code, errs)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if len(lines) != 4 || !strings.HasPrefix(lines[0], "NAME") {
+	if len(lines) != 5 || !strings.HasPrefix(lines[0], "NAME") || !strings.Contains(lines[4], "not written the list yet") {
 		t.Fatalf("table:\n%s", out)
 	}
 	for i, want := range [][]string{
-		{"one", "one", "1", "-", "config.yaml", "spiffe://example/one"},
-		{"-", "two", "0", "-", "config.yaml", "spiffe://example/two"},
-		{"three", "three,three-b", "3", "5", "clients.d/three.yaml", "spiffe://example/three"},
+		{"one", "one", "1", "-", "-", "config.yaml", "spiffe://example/one"},
+		{"-", "two", "0", "-", "-", "config.yaml", "spiffe://example/two"},
+		{"three", "three,three-b", "3", "5", "-", "clients.d/three.yaml", "spiffe://example/three"},
 	} {
 		if got := strings.Fields(lines[i+1]); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Errorf("row %d: %q, want %q", i, got, want)
@@ -520,5 +522,73 @@ func TestClientLanguage(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"client", "list", "-config", cfg}, &out, &errb); code != 0 || strings.HasPrefix(out.String(), "NAME") {
 		t.Fatalf("the config language is not used: %d\n%s", code, out.String())
+	}
+}
+
+// #52: the agent logs no successful read, so a person could not tell
+// whether a cluster that only reads reaches the agent at all. `bannin
+// client list` shows when each client last reached it and from where (the
+// list the service writes); `bannin check` warns about a client holding
+// slots that has not for longer than a quarter of peers.lease_ttl.
+func TestClientLastSeen(t *testing.T) {
+	cfg, _ := clientEnv(t, "one/egress-0", "two/egress-0")
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	rec := seen.NewRecorder(c.State.Dir, nil)
+	f := seen.File{Since: now.Add(-7 * time.Hour), Clients: []seen.Client{
+		{Identity: "spiffe://example/one", Name: "one", Source: netip.MustParseAddr("198.51.100.7"), LastSeen: now.Add(-time.Minute), FirstSeen: now.Add(-7 * time.Hour)},
+	}}
+	rec.Now = func() time.Time { return now }
+	rec.Restore(f)
+	if err := rec.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := bannin(t, "client", "list", "-config", cfg)
+	if code != 0 || !strings.Contains(out, fmtUTC(now.Add(-time.Minute))+" 198.51.100.7") || !strings.Contains(out, "kept since "+fmtUTC(now.Add(-7*time.Hour))) {
+		t.Fatalf("list: %d\n%s%s", code, out, errs)
+	}
+	_, out, _ = bannin(t, "client", "list", "-config", cfg, "-json")
+	var doc struct {
+		SeenSince time.Time `json:"seen_since"`
+		Clients   []struct {
+			LastSeen   *time.Time `json:"last_seen"`
+			LastSource string     `json:"last_source"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || len(doc.Clients) != 2 || doc.Clients[0].LastSeen == nil ||
+		!doc.Clients[0].LastSeen.Equal(now.Add(-time.Minute)) || doc.Clients[0].LastSource != "198.51.100.7" ||
+		doc.Clients[1].LastSeen != nil || !doc.SeenSince.Equal(now.Add(-7*time.Hour)) {
+		t.Fatalf("-json: %v\n%s", err, out)
+	}
+
+	// two holds a slot and has not come since the list is kept (7 h, more
+	// than a quarter of the 24 h lease); one came a minute ago.
+	_, out, _ = bannin(t, "check", "-config", cfg)
+	if !strings.Contains(out, "WARN  client spiffe://example/two holds 1 slot(s) and has not reached the agent since "+fmtUTC(now.Add(-7*time.Hour))) ||
+		strings.Contains(out, "client one holds") {
+		t.Fatalf("check:\n%s", out)
+	}
+	f.Clients = append(f.Clients, seen.Client{Identity: "spiffe://example/two", Source: netip.MustParseAddr("192.0.2.9"), LastSeen: now.Add(-5 * time.Hour)})
+	rec = seen.NewRecorder(c.State.Dir, nil)
+	rec.Now = func() time.Time { return now }
+	rec.Restore(f)
+	if err := rec.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ = bannin(t, "check", "-config", cfg); !strings.Contains(out, "OK    clients holding slots: 2, each reached the agent within 6h0m0s") {
+		t.Fatalf("check, all seen:\n%s", out)
+	}
+	f.Clients[1].LastSeen = now.Add(-7 * time.Hour)
+	rec = seen.NewRecorder(c.State.Dir, nil)
+	rec.Now = func() time.Time { return now }
+	rec.Restore(f)
+	if err := rec.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ = bannin(t, "check", "-config", cfg); !strings.Contains(out, "has not reached the agent since "+fmtUTC(now.Add(-7*time.Hour))+" (from 192.0.2.9), longer than 6h0m0s") {
+		t.Fatalf("check, two late:\n%s", out)
 	}
 }

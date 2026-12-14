@@ -217,7 +217,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		pre = int64(n)
 	}
-	upB, downB := relay(c, up, s.pol().IdleTimeout)
+	upB, downB := s.relay(c, up)
 	s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
 }
 

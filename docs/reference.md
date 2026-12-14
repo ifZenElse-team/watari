@@ -454,6 +454,9 @@ at the expiry it says that the slots expired — the agent deletes them at its
 next lease check and the tunnels through that server stop; once the agent is
 reached, the controller registers them again. `/status`:
 `upstreams[].agent.slots_expire_at`; the object: `status.servers[].slotsExpireAt`.
+Both are set only while the agent cannot be reached or refuses the
+controller (a countdown) and are empty in normal operation; the current
+lease is `upstreams[].agent.lease_expires_at` in `/status`.
 The same sentence is added to `source_not_admitted` and
 `not_registered_at_agent` once the cluster has held a slot there: an agent
 that refuses this cluster does not renew its slots either.
@@ -617,8 +620,10 @@ controller only observes, as before. A reconciliation runs every
 `accounts.interval` (30 s), and at once after a poll cycle that brings an
 instance the last reconciliation did not see (a new pod, the second instance
 of a new object, a recreated pod: it gets its slot and parameters within a
-poll cycle, not up to `accounts.interval` later; since 1.9.0), for each
-agent in `accounts.servers`:
+poll cycle, not up to `accounts.interval` later; since 1.9.0; a pod
+recreated under the same name — another address or key, the canary of a
+rollout — since 1.9.1, and a poll cycle that ends while a reconciliation
+runs is not missed), for each agent in `accounts.servers`:
 
 1. `GET /v1/peers?live=0` — the cluster's own slots and the server fingerprint,
    **without** live interface data (the agent does not call `awg show`); live
@@ -1153,7 +1158,14 @@ were removed, see [Controller configuration](#controller-configuration)).
   reason, the instance leaves the Service.
 - Shutdown (SIGTERM): `/readyz` — 503, the listeners are closed, current
   connections and requests run until `shutdown.timeout`, the rest are closed
-  forcibly. The service waits for **all** handlers — those still connecting to
+  forcibly. A CONNECT or SOCKS5 tunnel that waits for its client's next
+  request — its last bytes went to the client and it has been quiet for
+  0.3 s — is closed at once rather than at the deadline (since 1.9.1): a
+  client that keeps its tunnel (an HTTP connection pool) drops the closed
+  connection and sends its next request through another instance, instead
+  of losing a request cut in the middle at the deadline. A tunnel whose
+  last bytes came from the client (a request waiting for its response), or
+  that has carried nothing yet, runs on. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices
@@ -1302,7 +1314,7 @@ has `kind`, `basis`, `value`, `baseline`, `text`.
 | Path | What |
 |---|---|
 | `/healthz` | the process is alive (200) |
-| `/readyz` | 200 — at least one healthy tunnel; 503 — none, shutting down, or a proxy listener stopped. Does not depend on Redis |
+| `/readyz` | 200 — at least one healthy tunnel; 503 — none, shutting down, or a proxy listener stopped. With `?stopping=ready` (since 1.9.1; the readiness probe the operator renders) it is 200 while shutting down: a pod being deleted is out of the Service anyway, and its drain is no failed probe (a Warning event) every period. Does not depend on Redis |
 | `/status` | JSON: instance, readiness, policy, for each upstream — `state` (unavailable/unknown/healthy/unhealthy), `problem`, `last_error`, `probe_latency_ms`, `handshake_age_seconds`, tunnel and payload bytes, connections (active, total, failed), probes, server and exit; the last reload; notifications (configured and active store, queue); node. No secrets (below). Texts in the language of `?lang=` / `Accept-Language`, otherwise the instance language |
 | `/metrics` | metrics in Prometheus format; also served on the metrics port (below) |
 | `PUT /v1/tunnels/{upstream}` | parameters of a managed upstream from the controller (see [Managed connections](#managed-connections)) |
@@ -2679,7 +2691,27 @@ StatefulSet not known yet for that reason counts as a new object's: the
 first answers the controller reports are always its own instances', and a
 recreated object is `unknown` (`no_answer_yet`, `tunnels_starting`) until
 they answer, never `critical` for the previous object's pods (round 4).
-Example: `deploy/k8s/controller.yaml` (a test checks it).
+A controller never takes a configuration whose `object_uid` differs from
+its own (since 1.9.1): the re-created object's ConfigMap has the same name
+and reaches the previous object's terminating controller pods too; that
+pod keeps its own object's configuration (logged once: "configuration of
+another object of the same name") instead of acting with the previous
+object's client key as the new object's controller.
+
+`object_created` (since 1.9.1; the operator writes it — the Egress
+object's `creationTimestamp`, RFC 3339; a controller older than 1.9.1 skips
+the key with the unknown-keys warning): while the pod lists are not taken
+yet, a controller with it does not wait for them; it polls the instances
+and takes the answer of an instance started (`started_at`) at or after the
+object's creation — no pod of a previous object of the same name starts
+after that object is gone. An instance started before it is a previous
+object's pod: its answer is not taken (logged once per address: "instance
+started before this object was created"); an instance that does not answer
+waits for the lists as above. A controller restarted in a running object
+(an operator update) thus sees its instances, and the canary, from its
+first poll cycle rather than after the startup window; when the lists are
+taken, the log says after how long. Example: `deploy/k8s/controller.yaml`
+(a test checks it).
 
 ```yaml
 log_level: info

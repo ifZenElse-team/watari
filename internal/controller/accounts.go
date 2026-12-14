@@ -98,9 +98,14 @@ type accountsManager struct {
 	// awaiting-registration word (older than 1.9.0, accounts_awaiting.go).
 	noAwaiting map[string]bool
 	// stepInsts — the instances (with fresh data) the last full
-	// reconciliation saw; a poll cycle that brings one it did not see
-	// reconciles at once (newInstance).
-	stepInsts map[string]bool
+	// reconciliation saw, by name: their identity (instIdentity); a poll
+	// cycle that brings one it did not see — a new name, or a pod of the
+	// same name recreated (another address or key: the canary of a
+	// rollout) — reconciles at once (newInstance).
+	stepInsts map[string]string
+	// afterTick — set by tests only (before run starts): called after
+	// every turn of the loop.
+	afterTick func()
 }
 
 // infoRefresh — the server information (GET /v1/server: agent version, lease
@@ -429,15 +434,20 @@ func (m *accountsManager) run(ctx context.Context) {
 	defer t.Stop()
 	stepped := false // a reconciliation has run with the instances' data
 	var fullAt time.Time
+	// polled is replaced only when it has fired, before the instances are
+	// read: a poll cycle that finishes while a reconciliation runs closes
+	// the channel held here, and the next turn sees it. (Taking the current
+	// channel at the top of every turn lost such a cycle — it had closed
+	// the channel of the turn before — and a new instance it brought waited
+	// for the next full reconciliation, up to accounts.interval.)
+	polled := m.c.changedCh()
 	for {
-		m.c.mu.Lock()
-		polled := m.c.changed
-		m.c.mu.Unlock()
 		force := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-polled:
+			polled = m.c.changedCh()
 			m.refresh(ctx) // a poll cycle of the instances has finished
 			if stepped && !m.newInstance() {
 				continue
@@ -459,6 +469,9 @@ func (m *accountsManager) run(ctx context.Context) {
 		var wait time.Duration
 		var done bool
 		fullAt, wait, done = m.tick(ctx, fullAt, force)
+		if m.afterTick != nil {
+			m.afterTick()
+		}
 		stepped = stepped || done
 		t.Reset(wait)
 	}
@@ -477,12 +490,26 @@ func (m *accountsManager) newInstance() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for name := range in.insts {
-		if !m.stepInsts[name] {
+	for name, ai := range in.insts {
+		if id, ok := m.stepInsts[name]; !ok || id != instIdentity(ai) {
 			return true
 		}
 	}
 	return false
+}
+
+// instIdentity tells a pod of an instance from an earlier pod of the same
+// name (recreated: the canary of a rollout, an evicted pod): its address and
+// the public keys of its managed upstreams.
+func instIdentity(ai accInstance) string {
+	var b strings.Builder
+	b.WriteString(ai.addr)
+	for _, name := range slices.Sorted(maps.Keys(ai.ups)) {
+		if us := ai.ups[name]; us.KeySource == config.KeySourceManaged && us.Managed != nil {
+			b.WriteString("|" + name + "=" + us.Managed.PublicKey)
+		}
+	}
+	return b.String()
 }
 
 // minFastWait — the loop never wakes for refusal retries more often than this.
@@ -593,16 +620,26 @@ func (c *Controller) accountsInput(cfg *Config, now time.Time) (accInput, bool) 
 	}
 	stale := cfg.Poll.StaleAfter.D()
 	best := map[string]time.Time{}
+	stopping := map[string]bool{}
 	for _, t := range c.targets {
 		name := t.displayName()
 		if name == "" || !t.inDiscovery {
 			continue
 		}
 		in.visible[name] = true
-		if t.status == nil || now.Sub(t.lastOK) > stale || t.lastOK.Before(best[name]) {
+		if t.status == nil || now.Sub(t.lastOK) > stale {
 			continue
 		}
-		best[name] = t.lastOK
+		// Two pods of one name (a DaemonSet pod replaced on its node, the
+		// old one still terminating): the one that is not stopping, else
+		// the fresher — not one or the other by the order of answers, which
+		// would make the instance look new at every poll cycle
+		// (newInstance) and register the stopping pod's key.
+		if _, dup := in.insts[name]; dup && (t.status.Stopping && !stopping[name] ||
+			t.status.Stopping == stopping[name] && t.lastOK.Before(best[name])) {
+			continue
+		}
+		best[name], stopping[name] = t.lastOK, t.status.Stopping
 		ai := accInstance{name: name, addr: t.addr, version: t.status.Version, ups: map[string]*upstreamStatus{}}
 		for i := range t.status.Upstreams {
 			u := t.status.Upstreams[i]
@@ -656,9 +693,9 @@ func (m *accountsManager) stepOnly(ctx context.Context, only map[string]bool) bo
 		return false // no poll cycle yet — no instances visible
 	}
 	if only == nil {
-		seen := make(map[string]bool, len(in.insts))
-		for name := range in.insts {
-			seen[name] = true
+		seen := make(map[string]string, len(in.insts))
+		for name, ai := range in.insts {
+			seen[name] = instIdentity(ai)
 		}
 		m.mu.Lock()
 		m.stepInsts = seen

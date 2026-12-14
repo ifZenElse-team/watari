@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/agent"
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
+	"github.com/ifZenElse-team/watari/bannin/internal/seen"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 )
 
@@ -219,6 +221,53 @@ type clientView struct {
 	// clients.d (`bannin client remove` can remove it).
 	File    string `json:"file"`
 	Managed bool   `json:"managed"`
+	// LastSeen — its last request the service admitted, and the address it
+	// came from (LastSource); null — not since the service keeps the list
+	// (seen_since) or the list cannot be read. Added in 1.9.1.
+	LastSeen   *time.Time `json:"last_seen"`
+	LastSource string     `json:"last_source,omitempty"`
+}
+
+// seenThreshold: a client holding slots that has not reached the agent for
+// longer is warned about by `bannin check` — a quarter of peers.lease_ttl
+// (6 h by default). A watari controller asks every accounts.interval (30 s)
+// and renews well within the lease, so a quarter of it without a single
+// request means it does not reach the agent, and leaves three quarters of
+// the lease to act before its slots expire.
+func seenThreshold(cfg *config.Config) time.Duration { return cfg.Peers.LeaseTTL / 4 }
+
+// checkSeen is the part of `bannin check` about the clients holding slots:
+// a warning for each that has not reached the agent for longer than
+// seenThreshold (by the list the service writes; nothing when it has none
+// yet).
+func (c *cli) checkSeen(cfg *config.Config, st *state.State, ok, warn func(i18n.Message)) {
+	f, found, err := seen.Read(cfg.State.Dir)
+	if err != nil || !found {
+		return
+	}
+	now, limit := time.Now(), seenThreshold(cfg)
+	holding, late := 0, 0
+	for _, cl := range cfg.Clients {
+		n := slotCount(st, cl.Clusters)
+		if n == nil || *n == 0 {
+			continue
+		}
+		holding++
+		name := cmp.Or(cl.Name, cl.Identity())
+		e, seenOK := f.Find(cl.Identity())
+		switch {
+		case seenOK && now.Sub(e.LastSeen) > limit:
+			late++
+			warn(i18n.M("check.client_not_seen", "client", name, "slots", *n, "at", fmtUTC(e.LastSeen),
+				"source", e.Source.String(), "limit", limit.String()))
+		case !seenOK && now.Sub(f.Since) > limit:
+			late++
+			warn(i18n.M("check.client_never_seen", "client", name, "slots", *n, "since", fmtUTC(f.Since), "limit", limit.String()))
+		}
+	}
+	if holding > 0 && late == 0 {
+		ok(i18n.M("check.clients_seen", "n", holding, "limit", limit.String()))
+	}
 }
 
 // slotCount counts the own slots of the clusters by the state file; nil
@@ -269,10 +318,17 @@ func (c *cli) clientList(args []string) int {
 	if stErr != nil {
 		st = nil
 	}
+	// When each client last reached the service (written by it at most a
+	// minute after the request); unreadable — unknown.
+	sf, sfFound, sfErr := seen.Read(cfg.State.Dir)
 	views := make([]clientView, 0, len(cfg.Clients))
 	for _, cl := range cfg.Clients {
 		v := clientView{Name: cl.Name, URI: cl.URI, CN: cl.CN, Keys: cl.PublicKeySHA256, Clusters: cl.Clusters,
 			MaxSlots: cl.MaxSlots, Sources: cl.Sources, Slots: slotCount(st, cl.Clusters), File: cl.File()}
+		if e, ok := sf.Find(cl.Identity()); ok && sfErr == nil {
+			at := e.LastSeen.UTC()
+			v.LastSeen, v.LastSource = &at, e.Source.String()
+		}
 		_, v.Managed = managedName(cl.File())
 		if v.File == "" {
 			v.File = filepath.Base(*path)
@@ -283,7 +339,11 @@ func (c *cli) clientList(args []string) int {
 		enc := json.NewEncoder(c.stdout)
 		enc.SetIndent("", "  ")
 		enc.SetEscapeHTML(false)
-		_ = enc.Encode(map[string]any{"config": *path, "clients": views})
+		out := map[string]any{"config": *path, "clients": views}
+		if sfFound && sfErr == nil {
+			out["seen_since"] = sf.Since.UTC()
+		}
+		_ = enc.Encode(out)
 		return 0
 	}
 	tw := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
@@ -308,11 +368,23 @@ func (c *cli) clientList(args []string) int {
 		if v.Slots != nil {
 			slots = fmt.Sprint(*v.Slots)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", name, strings.Join(v.Clusters, ","), slots, limit, v.File, strings.Join(id, ","))
+		last := "-"
+		if v.LastSeen != nil {
+			last = fmtUTC(*v.LastSeen) + " " + v.LastSource
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, strings.Join(v.Clusters, ","), slots, limit, last, v.File, strings.Join(id, ","))
 	}
 	_ = tw.Flush()
 	if stErr != nil {
 		c.say(c.stderr, "client.list.state_unreadable", "error", c.errText(stErr))
+	}
+	switch {
+	case sfErr != nil:
+		c.say(c.stderr, "client.list.seen_unreadable", "error", c.errText(sfErr))
+	case sfFound:
+		c.say(c.stdout, "client.list.seen_since", "since", fmtUTC(sf.Since))
+	default:
+		c.say(c.stdout, "client.list.seen_none")
 	}
 	return 0
 }

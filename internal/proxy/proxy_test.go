@@ -483,6 +483,45 @@ func TestShutdownGraceful(t *testing.T) {
 	}
 }
 
+// #58: a request failed when an instance was replaced — the client kept
+// its tunnel (a pooled TLS connection) and the proxy cut it at the shutdown
+// deadline, possibly in the middle of a request. A tunnel that has
+// delivered a response and is quiet is now closed early in the drain (the
+// client opens a new one elsewhere for its next request); one that has
+// carried nothing yet is still left until the deadline.
+func TestShutdownClosesTunnelsIdleAfterResponse(t *testing.T) {
+	e := setup(t, opts{upstreams: []string{"a"}})
+	target := "dst.test:" + strconv.Itoa(int(e.echo))
+	_, used := connect(t, e.http, target)
+	echoRoundTrip(t, used)
+	_, fresh := connect(t, e.http, target)
+	deadline := testwait.Budget(time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { e.srv.Shutdown(ctx); close(done) }()
+	_ = used.SetReadDeadline(time.Now().Add(deadline))
+	start := time.Now()
+	if _, err := used.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the idle tunnel was not closed")
+	}
+	if d := time.Since(start); d >= deadline {
+		t.Fatalf("the idle tunnel was closed only at the deadline (%v)", d)
+	}
+	select {
+	case <-done:
+		t.Fatal("Shutdown finished while a tunnel that carried nothing was open")
+	default:
+	}
+	echoRoundTrip(t, fresh) // still works
+	_ = fresh.Close()
+	select {
+	case <-done:
+	case <-time.After(testwait.Budget(testwait.Default)):
+		t.Fatal("Shutdown did not finish after the last connection closed")
+	}
+}
+
 func TestPolicyChangeOnTheFly(t *testing.T) {
 	e := setup(t, opts{upstreams: []string{"a"}})
 	if code, _ := connect(t, e.http, "dst.test:"+strconv.Itoa(int(e.echo))); code != 200 {

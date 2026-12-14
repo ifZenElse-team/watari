@@ -103,3 +103,58 @@ func TestRejectedListsRefusedIdentities(t *testing.T) {
 		t.Errorf("an empty sources list is still there:\n%s", out)
 	}
 }
+
+// #53: the address row said "its key is refused" while the identity table
+// listed the refused key as registered by now: an OLDER refused key of the
+// same address (a previous object, deleted and created again) drove it.
+// Now the row counts only refusals still unresolved and not older than the
+// address's last refusal; an older key of a client that has a newer one
+// registered from that address is marked superseded, without a command.
+func TestRejectedStaleKeyNotRefusedNow(t *testing.T) {
+	cfg := pinnedConfig(t, true)
+	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east",
+		"-source", "198.51.100.7/32"); code != 0 {
+		t.Fatalf("add: %d %s", code, errs)
+	}
+	older := refusedKey("198.51.100.7", testPin("C"), 5)
+	older.FirstSeen, older.LastSeen = older.FirstSeen.Add(-time.Hour), older.LastSeen.Add(-time.Hour)
+	writeRejectedFile(t, cfg, rejected.File{
+		Sources:    []rejected.Source{refused("198.51.100.7", 10*time.Minute, 12, rejected.ReasonSource)},
+		Identities: []rejected.Identity{refusedKey("198.51.100.7", testPin("B"), 3), older},
+	})
+	code, out, _ := bannin(t, "rejected", "-config", cfg)
+	if code != 0 || strings.Contains(out, "its key is refused") || !strings.Contains(out, "admitted by the config now") ||
+		!strings.Contains(out, "superseded: client east has a newer key from this address registered") ||
+		!strings.Contains(out, "registered by now (client east)") || strings.Contains(out, "bannin client add") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	_, out, _ = bannin(t, "rejected", "-config", cfg, "-json")
+	var got struct {
+		Identities []identityView `json:"identities"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got.Identities) != 2 {
+		t.Fatalf("-json: %v\n%s", err, out)
+	}
+	if id := got.Identities[1]; !id.Superseded || id.Registered || id.Command != "" || id.Client != "east" {
+		t.Errorf("the older key: %+v", id)
+	}
+
+	// A key refused before the address's last refusal (an earlier
+	// admission of the address) does not make the row "key refused"; one
+	// refused after it does.
+	if code, _, errs := bannin(t, "client", "add", "-config", cfg, "-name", "west", "-key", testPin("E"), "-cluster", "west",
+		"-source", "192.0.2.5/32"); code != 0 {
+		t.Fatalf("add west: %d %s", code, errs)
+	}
+	key := refusedKey("192.0.2.5", testPin("D"), 2)
+	src := rejected.Source{Address: key.Address, Reason: rejected.ReasonSource, FirstSeen: key.LastSeen, LastSeen: key.LastSeen.Add(time.Minute), Connections: 1}
+	writeRejectedFile(t, cfg, rejected.File{Sources: []rejected.Source{src}, Identities: []rejected.Identity{key}})
+	if _, out, _ = bannin(t, "rejected", "-config", cfg); strings.Contains(out, "its key is refused") {
+		t.Errorf("a key refused before the address's last refusal:\n%s", out)
+	}
+	key.LastSeen = src.LastSeen.Add(time.Minute)
+	writeRejectedFile(t, cfg, rejected.File{Sources: []rejected.Source{src}, Identities: []rejected.Identity{key}})
+	if _, out, _ = bannin(t, "rejected", "-config", cfg); !strings.Contains(out, "admitted by the config now, but its key is refused (see below)") {
+		t.Errorf("a key refused after the address was admitted:\n%s", out)
+	}
+}
