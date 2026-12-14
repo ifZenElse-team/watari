@@ -29,6 +29,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/lograte"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
+	"github.com/ifZenElse-team/watari/bannin/internal/seen"
 )
 
 // Server is the agent API. The config, certificates and rate limiter are
@@ -50,7 +51,14 @@ type Server struct {
 	// recent remembers the refused source addresses for `bannin rejected`
 	// (nil: not kept, see RecordRejected).
 	recent atomic.Pointer[rejected.Recorder]
+	// seen remembers when each client last reached the agent (nil: not
+	// kept, see RecordSeen).
+	seen atomic.Pointer[seen.Recorder]
 }
+
+// RecordSeen keeps when each registered client last reached the agent in r
+// (written to the state directory for `bannin client list`).
+func (srv *Server) RecordSeen(r *seen.Recorder) { srv.seen.Store(r) }
 
 // RecordRejected keeps the recently refused source addresses in r (written
 // to the state directory for `bannin rejected`).
@@ -322,6 +330,8 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, lang, http.StatusTooManyRequests, client.CodeRateLimited, i18n.M("api.rate_limited"))
 		return
 	}
+	// The client reached the agent (no log line per request: seen.go).
+	srv.seen.Load().Seen(cl.Identity(), cl.Name, ap.Addr())
 	r.Body = http.MaxBytesReader(w, r.Body, cfg.Limits.MaxBodyBytes)
 	ctx := i18n.WithLang(context.WithValue(r.Context(), keyActor, info), lang)
 	r = r.WithContext(ctx)

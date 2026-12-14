@@ -54,6 +54,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
+	"github.com/ifZenElse-team/watari/bannin/internal/seen"
 	"github.com/ifZenElse-team/watari/bannin/internal/state"
 	"github.com/ifZenElse-team/watari/bannin/internal/tokens"
 	"github.com/ifZenElse-team/watari/bannin/internal/version"
@@ -394,6 +395,18 @@ func (c *cli) serve(args []string) int {
 			"sources", rec.Restore(f), "identities", rec.RestoreIdentities(f), "max_age", rejected.RestoreMaxAge.String())
 	}
 	srv.RecordRejected(rec)
+	// When each client last reached the agent, for `bannin client list` and
+	// `bannin check` (written at most once a minute per client that keeps
+	// coming; kept across restarts).
+	seenRec := seen.NewRecorder(e.cfg.State.Dir, func(err error) {
+		e.log.Warn("list of clients last seen not written", "path", seen.Path(e.cfg.State.Dir), "error", err.Error())
+	})
+	if f, ok, err := seen.Read(e.cfg.State.Dir); err != nil {
+		e.log.Warn("list of clients last seen not read; it starts empty", "path", seen.Path(e.cfg.State.Dir), "error", err.Error())
+	} else if ok {
+		seenRec.Restore(f)
+	}
+	srv.RecordSeen(seenRec)
 	ln, err := srv.Listen()
 	if err != nil {
 		e.log.Error("API port", "error", err.Error())
@@ -439,7 +452,8 @@ func (c *cli) serve(args []string) int {
 	defer cancel()
 	_ = hs.Shutdown(sctx)
 	_ = local.Shutdown(sctx)
-	_ = rec.Sync() // the refusals of the last second (errors are logged by the recorder)
+	_ = rec.Sync()     // the refusals of the last second (errors are logged by the recorder)
+	_ = seenRec.Sync() // the requests since the last write
 	e.log.Info("bannin stopped")
 	return code
 }
@@ -574,6 +588,7 @@ func (c *cli) check(args []string) int {
 		bad(i18n.M("check.state_error", "error", c.errText(err)))
 	} else {
 		ok(i18n.M("check.state_ok", "slots", len(st.Slots), "retired", len(st.Retired)))
+		c.checkSeen(e.cfg, st, ok, warn)
 	}
 
 	// Join tokens: while one is active, its sources may complete TLS with an
