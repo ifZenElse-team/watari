@@ -44,9 +44,11 @@ it does not know (`object_created`) and ignores it.
   so the canary — a pod recreated under the same name with a new address
   and key — waited for the next full reconciliation (up to
   `accounts.interval`, 30 s; measured 20 s in the simulated loop, now the
-  poll cycle it answers in). The protection against a previous object's
-  pods is kept (its pods started before the object was created and are not
-  taken). The end of the wait for the pod lists is logged with its length.
+  poll cycle it answers in; of two pods answering under one name — a
+  DaemonSet pod replaced on its node — the one not stopping is taken). The
+  protection against a previous object's pods is kept (its pods started
+  before the object was created and are not taken). The end of the wait
+  for the pod lists is logged with its length.
 - **A poll cycle that ended while a reconciliation ran was lost** (#56):
   the connection manager took a new poll-cycle channel at the top of every
   turn, so a new instance brought by a cycle that finished during a
