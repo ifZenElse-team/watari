@@ -250,10 +250,13 @@ type Controller struct {
 	// cfgMu serializes applying a configuration from its two sources (the
 	// mounted file and the ConfigMap through the API) and guards the fields
 	// below.
-	cfgMu      sync.Mutex
-	cfgHash    [32]byte // the content last applied or refused, from either source
-	fileHash   [32]byte // the content last read from the file
-	cfgReadErr string
+	cfgMu   sync.Mutex
+	cfgHash [32]byte // the content last applied or refused, from either source
+	// foreignCfgUID: the object_uid of another object's configuration last
+	// refused (applyLocked), for the log.
+	foreignCfgUID string
+	fileHash      [32]byte // the content last read from the file
+	cfgReadErr    string
 	// apiSeen: recent contents the API has delivered (newest last). The
 	// mounted file lags behind the API by up to a kubelet sync period, so
 	// when the API stops answering, a file content the API has already
@@ -1077,8 +1080,24 @@ func (c *Controller) applyLocked(data []byte, h [32]byte, source string) bool {
 		c.recordReload(err)
 		return false
 	}
-	c.setUnknownKeys(unknown)
 	cur := c.cfg.Load()
+	if cur.ObjectUID != "" && next.ObjectUID != "" && next.ObjectUID != cur.ObjectUID {
+		// The configuration of another object of the same name: this
+		// controller's object was deleted and created again, and the new
+		// object's ConfigMap (same name) reaches this pod while it
+		// terminates. Taken, it would make this pod — with the previous
+		// object's client key still mounted, and its decommission lifted —
+		// act and report as the new object's controller (registering slots
+		// under the previous key). It stays the previous object's: the
+		// operator ignores its answers, and the pod goes with that object.
+		if c.foreignCfgUID != next.ObjectUID {
+			c.foreignCfgUID = next.ObjectUID
+			c.log.Warn("configuration of another object of the same name (re-created); not applied: this controller serves its own object until it stops",
+				"source", source, "object_uid", cur.ObjectUID, "configuration_object_uid", next.ObjectUID)
+		}
+		return false
+	}
+	c.setUnknownKeys(unknown)
 	if cur.Listen != next.Listen {
 		c.log.Warn("listen changed; it takes effect after a restart")
 	}

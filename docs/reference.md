@@ -2691,6 +2691,12 @@ StatefulSet not known yet for that reason counts as a new object's: the
 first answers the controller reports are always its own instances', and a
 recreated object is `unknown` (`no_answer_yet`, `tunnels_starting`) until
 they answer, never `critical` for the previous object's pods (round 4).
+A controller never takes a configuration whose `object_uid` differs from
+its own (since 1.9.1): the re-created object's ConfigMap has the same name
+and reaches the previous object's terminating controller pods too; that
+pod keeps its own object's configuration (logged once: "configuration of
+another object of the same name") instead of acting with the previous
+object's client key as the new object's controller.
 
 `object_created` (since 1.9.1; the operator writes it — the Egress
 object's `creationTimestamp`, RFC 3339; a controller older than 1.9.1 skips
