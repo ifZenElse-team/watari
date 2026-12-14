@@ -173,6 +173,26 @@ func TestRecreatedByStartTime(t *testing.T) {
 	e.waitSynced(t)
 }
 
+// TestTwoPodsOfOneNameNotStoppingChosen — a DaemonSet pod replaced on its
+// node answers under the same name as the old one, still terminating: the
+// connection manager takes the one that is not stopping, whatever the order
+// of answers, so the instance does not look new at every poll cycle.
+func TestTwoPodsOfOneNameNotStoppingChosen(t *testing.T) {
+	agent := peerstest.New(t)
+	old, fresh := managedFake(t, "node-a"), managedFake(t, "node-a")
+	old.set(func(r *app.StatusReport) { r.Stopping = true })
+	tc := newCtlOpts(t, ctlConfigText(agent, 1, old.addr(), fresh.addr()), Options{}).realTime()
+	for range 5 {
+		old.set(func(r *app.StatusReport) {}) // answers again, maybe later than fresh
+		tc.cycle(t.Context())
+		in, ok := tc.accountsInput(tc.cfg.Load(), tc.clk.Now())
+		if !ok || len(in.insts) != 1 || in.insts["node-a"].addr != fresh.addr() {
+			t.Fatalf("chosen: %+v", in.insts)
+		}
+		tc.clk.Add(time.Second)
+	}
+}
+
 // TestRecreatedPodGetsSlotAtOnce — #54: the canary is a pod recreated under
 // the same name, with another address and key. The connection manager
 // reconciled at once only for a NAME the last full reconciliation had not

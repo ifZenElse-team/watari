@@ -620,16 +620,26 @@ func (c *Controller) accountsInput(cfg *Config, now time.Time) (accInput, bool) 
 	}
 	stale := cfg.Poll.StaleAfter.D()
 	best := map[string]time.Time{}
+	stopping := map[string]bool{}
 	for _, t := range c.targets {
 		name := t.displayName()
 		if name == "" || !t.inDiscovery {
 			continue
 		}
 		in.visible[name] = true
-		if t.status == nil || now.Sub(t.lastOK) > stale || t.lastOK.Before(best[name]) {
+		if t.status == nil || now.Sub(t.lastOK) > stale {
 			continue
 		}
-		best[name] = t.lastOK
+		// Two pods of one name (a DaemonSet pod replaced on its node, the
+		// old one still terminating): the one that is not stopping, else
+		// the fresher — not one or the other by the order of answers, which
+		// would make the instance look new at every poll cycle
+		// (newInstance) and register the stopping pod's key.
+		if _, dup := in.insts[name]; dup && (t.status.Stopping && !stopping[name] ||
+			t.status.Stopping == stopping[name] && t.lastOK.Before(best[name])) {
+			continue
+		}
+		best[name], stopping[name] = t.lastOK, t.status.Stopping
 		ai := accInstance{name: name, addr: t.addr, version: t.status.Version, ups: map[string]*upstreamStatus{}}
 		for i := range t.status.Upstreams {
 			u := t.status.Upstreams[i]
