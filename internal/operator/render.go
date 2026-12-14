@@ -377,6 +377,13 @@ func controllerConfig(in *renderInput) (string, error) {
 		// the same name that is still terminating behind the same Service.
 		cfg["object_uid"] = uid
 	}
+	if ts := in.eg.Metadata.CreationTimestamp; ts != "" {
+		// When it was created: the controller takes the answers of the
+		// instances started after it before it has the pod lists (a
+		// controller restarted in a running object does not wait for
+		// them). An older controller ignores the key (with a warning).
+		cfg["object_created"] = ts
+	}
 	if len(s.Controller.DegradeOn) > 0 {
 		cfg["verdict"] = obj{"degrade_on": s.Controller.DegradeOn}
 	}

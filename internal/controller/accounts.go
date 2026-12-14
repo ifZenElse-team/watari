@@ -98,9 +98,11 @@ type accountsManager struct {
 	// awaiting-registration word (older than 1.9.0, accounts_awaiting.go).
 	noAwaiting map[string]bool
 	// stepInsts — the instances (with fresh data) the last full
-	// reconciliation saw; a poll cycle that brings one it did not see
-	// reconciles at once (newInstance).
-	stepInsts map[string]bool
+	// reconciliation saw, by name: their identity (instIdentity); a poll
+	// cycle that brings one it did not see — a new name, or a pod of the
+	// same name recreated (another address or key: the canary of a
+	// rollout) — reconciles at once (newInstance).
+	stepInsts map[string]string
 	// afterTick — set by tests only (before run starts): called after
 	// every turn of the loop.
 	afterTick func()
@@ -488,12 +490,26 @@ func (m *accountsManager) newInstance() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for name := range in.insts {
-		if !m.stepInsts[name] {
+	for name, ai := range in.insts {
+		if id, ok := m.stepInsts[name]; !ok || id != instIdentity(ai) {
 			return true
 		}
 	}
 	return false
+}
+
+// instIdentity tells a pod of an instance from an earlier pod of the same
+// name (recreated: the canary of a rollout, an evicted pod): its address and
+// the public keys of its managed upstreams.
+func instIdentity(ai accInstance) string {
+	var b strings.Builder
+	b.WriteString(ai.addr)
+	for _, name := range slices.Sorted(maps.Keys(ai.ups)) {
+		if us := ai.ups[name]; us.KeySource == config.KeySourceManaged && us.Managed != nil {
+			b.WriteString("|" + name + "=" + us.Managed.PublicKey)
+		}
+	}
+	return b.String()
 }
 
 // minFastWait — the loop never wakes for refusal retries more often than this.
@@ -667,9 +683,9 @@ func (m *accountsManager) stepOnly(ctx context.Context, only map[string]bool) bo
 		return false // no poll cycle yet — no instances visible
 	}
 	if only == nil {
-		seen := make(map[string]bool, len(in.insts))
-		for name := range in.insts {
-			seen[name] = true
+		seen := make(map[string]string, len(in.insts))
+		for name, ai := range in.insts {
+			seen[name] = instIdentity(ai)
 		}
 		m.mu.Lock()
 		m.stepInsts = seen

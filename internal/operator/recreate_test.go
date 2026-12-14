@@ -64,10 +64,12 @@ func TestRecreatedObjectNotFilledFromOldController(t *testing.T) {
 	}
 }
 
-// TestControllerConfigHasObjectUID — the controller is told whose it is.
+// TestControllerConfigHasObjectUID — the controller is told whose it is,
+// and since when the object exists (object_created, #54).
 func TestControllerConfigHasObjectUID(t *testing.T) {
 	eg := sampleEgress()
 	v1.Default(&eg.Spec)
+	eg.Metadata.CreationTimestamp = "2026-12-09T10:00:00Z"
 	text, err := controllerConfig(sampleInput(eg))
 	if err != nil {
 		t.Fatal(err)
@@ -78,6 +80,9 @@ func TestControllerConfigHasObjectUID(t *testing.T) {
 	}
 	if cfg.ObjectUID == "" || cfg.ObjectUID != eg.Metadata.UID {
 		t.Fatalf("object_uid %q, want %q", cfg.ObjectUID, eg.Metadata.UID)
+	}
+	if want := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC); !cfg.ObjectCreated.Equal(want) {
+		t.Fatalf("object_created %v, want %v", cfg.ObjectCreated, want)
 	}
 }
 

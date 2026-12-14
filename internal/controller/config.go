@@ -57,6 +57,13 @@ type Config struct {
 	// for this one's: neither by the operator (the object's status) nor by
 	// the replicas (the leader election).
 	ObjectUID string `yaml:"object_uid"`
+	// ObjectCreated — when the Egress object was created (its
+	// creationTimestamp; the operator writes it since 1.9.1; zero — not
+	// known). An instance that answers with a start time (started_at) at or
+	// after it is this object's: no pod of a previous object of the same
+	// name starts after that object is gone (foreign.go). With it a
+	// controller does not need the pod lists to poll its instances.
+	ObjectCreated time.Time `yaml:"object_created"`
 	// ExpectedInstances — how many proxy instances there should be (replicas
 	// of the StatefulSet). Fewer — verdict degraded, none — critical. Not set
 	// together with a scaling block: the expected number is derived from it

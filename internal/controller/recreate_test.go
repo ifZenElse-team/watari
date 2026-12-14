@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ifZenElse-team/watari/internal/app"
 )
 
 // recreateCtl: a recreated object (uid-new) whose StatefulSet is new, with
@@ -42,6 +44,7 @@ func recreateCtl(t *testing.T) (*testCtl, *scaleEnv, *fakeResolver, func()) {
 	fresh.neverHealthy = true
 	fresh.mu.Unlock()
 	fresh.setUpstreams(map[string]bool{"vpn-1": false})
+	fresh.set(func(r *app.StatusReport) { r.StartedAt = tc.clk.Now() }) // the previous object's pod started earlier (newFake)
 	pn.set("10.42.0.1:9090", fresh)
 	pn.set("10.42.0.2:9090", newFake(t, "egress-1", "v1", map[string]bool{"vpn-1": true}))
 	res.set([]string{"10.42.0.1", "10.42.0.2"}, nil)

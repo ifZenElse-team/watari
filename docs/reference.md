@@ -617,8 +617,10 @@ controller only observes, as before. A reconciliation runs every
 `accounts.interval` (30 s), and at once after a poll cycle that brings an
 instance the last reconciliation did not see (a new pod, the second instance
 of a new object, a recreated pod: it gets its slot and parameters within a
-poll cycle, not up to `accounts.interval` later; since 1.9.0), for each
-agent in `accounts.servers`:
+poll cycle, not up to `accounts.interval` later; since 1.9.0; a pod
+recreated under the same name — another address or key, the canary of a
+rollout — since 1.9.1, and a poll cycle that ends while a reconciliation
+runs is not missed), for each agent in `accounts.servers`:
 
 1. `GET /v1/peers?live=0` — the cluster's own slots and the server fingerprint,
    **without** live interface data (the agent does not call `awg show`); live
@@ -2679,7 +2681,21 @@ StatefulSet not known yet for that reason counts as a new object's: the
 first answers the controller reports are always its own instances', and a
 recreated object is `unknown` (`no_answer_yet`, `tunnels_starting`) until
 they answer, never `critical` for the previous object's pods (round 4).
-Example: `deploy/k8s/controller.yaml` (a test checks it).
+
+`object_created` (since 1.9.1; the operator writes it — the Egress
+object's `creationTimestamp`, RFC 3339; a controller older than 1.9.1 skips
+the key with the unknown-keys warning): while the pod lists are not taken
+yet, a controller with it does not wait for them; it polls the instances
+and takes the answer of an instance started (`started_at`) at or after the
+object's creation — no pod of a previous object of the same name starts
+after that object is gone. An instance started before it is a previous
+object's pod: its answer is not taken (logged once per address: "instance
+started before this object was created"); an instance that does not answer
+waits for the lists as above. A controller restarted in a running object
+(an operator update) thus sees its instances, and the canary, from its
+first poll cycle rather than after the startup window; when the lists are
+taken, the log says after how long. Example: `deploy/k8s/controller.yaml`
+(a test checks it).
 
 ```yaml
 log_level: info

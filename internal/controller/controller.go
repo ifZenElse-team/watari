@@ -290,6 +290,8 @@ type Controller struct {
 	// foreignHeld: the last cycle polled nothing because which instances
 	// are this object's was not known yet (for the log).
 	foreignHeld bool
+	// foreignHeldAt: since when (for the log when it ends).
+	foreignHeldAt time.Time
 	// okSeen: the verdict has been ok since this process started: the
 	// egress is past its first start (startPhase).
 	okSeen bool
@@ -769,18 +771,32 @@ func (c *Controller) cycle(ctx context.Context) {
 	for a := range c.targets {
 		list = append(list, a)
 	}
-	if !verified {
+	// byStart: which instances are this object's is not known from the
+	// lists yet, but the object's creation time is: an answer is taken
+	// only from an instance that started at or after it (foreign.go).
+	created := cfg.ObjectCreated
+	byStart := !verified && !created.IsZero()
+	switch {
+	case byStart:
+		if !c.foreignHeld {
+			c.foreignHeld, c.foreignHeldAt = true, now
+			c.log.Info("pod lists not taken yet: taking the answers of instances started after the object was created",
+				"addresses", len(c.targets), "object_created", created)
+		}
+	case !verified:
 		// Which instances are this object's is not known yet: an answer
 		// now may be a deleted object's pod (same name, terminating), and
 		// what it says would stay (its healthy tunnel, its readiness). The
 		// instances are polled once that is known (foreign.go).
 		list = list[:0]
 		if !c.foreignHeld {
-			c.foreignHeld = true
+			c.foreignHeld, c.foreignHeldAt = true, now
 			c.log.Info("instances not polled until the pod lists tell which are this object's", "addresses", len(c.targets))
 		}
-	} else {
+	case c.foreignHeld:
 		c.foreignHeld = false
+		c.log.Info("which instances are this object's is known (pod lists, or the startup window is over): every instance found is polled",
+			"after", now.Sub(c.foreignHeldAt).String())
 	}
 	c.mu.Unlock()
 
@@ -799,6 +815,9 @@ func (c *Controller) cycle(ctx context.Context) {
 
 	c.mu.Lock()
 	for _, r := range results {
+		if byStart && !c.startedOurs(r, created) {
+			continue
+		}
 		c.applyResult(r)
 	}
 	c.prune(cfg, c.now())
