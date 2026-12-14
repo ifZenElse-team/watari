@@ -123,7 +123,7 @@ confirmation + `lease_ttl`, or — if the service started less than
 confirmation + `startup_grace`, whichever is later. The check runs every
 `peers.lease_check_interval` (1 min), so the removal comes within a minute
 after that time. If the controller never comes back, the slots are removed
-at that time however often the service restarts. (Before 1.9.0-rc.6 the
+at that time however often the service restarts. (Before 1.9.0 the
 grace was counted from each start of the process and not written: every
 restart extended it, and `bannin list` counted it from the start of the
 command, showing an expiry an hour after the command once the lease was
@@ -249,7 +249,7 @@ run on the VPN server as root.
 1. **Install** ([Installation details](#installation-details)). `V` is the
    release without `v`, the same as the watari chart:
    ```sh
-   V=1.8.0
+   V=1.9.0
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
@@ -915,7 +915,7 @@ server drop in between.
 ### Changing the config without a restart
 
 `systemctl reload bannin` (SIGHUP) or simply write the file — the service
-checks the main file and the included ones every second (since 1.9.0-rc.4;
+checks the main file and the included ones every second (since 1.9.0;
 10 s before), and `bannin client add` / `remove` tell it at once on the
 local port (`POST /reload` on `listen.local`: it only makes the service
 check its files; an older service answers 404 and the command says that its

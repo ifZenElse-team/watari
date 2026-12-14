@@ -53,7 +53,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    (`хост:порт`), его открытый ключ, адрес агента и отпечаток агента.
 
 2. **Оператор** — в своём namespace (CRD ставится тем же чартом; `<версия>` —
-   выпуск без «v», например `1.8.0`):
+   выпуск без «v», например `1.9.0`):
 
    ```sh
    helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <версия> \
@@ -168,7 +168,7 @@ NET_ADMIN, без root), несколько серверов одновреме�
    ```sh
    kubectl get egress -A
    # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
-   # watari      watari   ok        1/1     v1.8.0    done      AllHealthy   2m
+   # watari      watari   ok        1/1     v1.9.0    done      AllHealthy   2m
    ```
 
    Если вердикт остаётся `unknown` или `critical`, `kubectl -n watari

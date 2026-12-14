@@ -2,439 +2,80 @@
 
 ## Unreleased
 
-## v1.9.0-rc.6 — 2026-12-14
-
-Findings of the fourth round on 1.9.0-rc.5 (a real VPN server; a
-controller refused by source for a day; an object deleted and applied
-again at once). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
-from an rc it is the same `helm upgrade` and promotion (no CRD change; the
-`Reconciled` condition and the events gain the reason
-`WaitingForPrevious`). `/status` and the CRD status are unchanged. The
-agents are updated whenever it suits (`sh install.sh -p -S -v
-1.9.0-rc.6`): the state file gains `grace_until` per slot, which an older
-agent ignores; with an older agent every restart still extends the
-startup grace and `bannin list` shows the expiry as before.
-
-### Changed
-
-- **The agent's startup grace is granted once per confirmation** (round 4;
-  bannin): a slot not confirmed by its controller is removed at its last
-  confirmation + `peers.lease_ttl`, or — if the service started less than
-  `peers.startup_grace` (1 h) before that or after it — at the first such
-  start since the confirmation + `startup_grace`, whichever is later. The
-  grace is written to the state file (`grace_until` of the slot); a later
-  restart does not extend it, the next confirmation ends it. Before, the
-  grace was counted from each start of the process and never written: an
-  agent restarted at least once an hour never expired a slot of a
-  controller that did not come back. An agent of an earlier version ignores
-  the new field. See the bannin README, "Lease".
-
-### Fixed
-
-- **`bannin list` showed a wrong expiry** (round 4: EXPIRES 13:46 at 12:46,
-  13:47 at 12:47, for slots last confirmed at 13:01 the day before): the
-  command counted the startup grace from its own start, so within an hour
-  of the end of a lease it showed "an hour after now". It shows the time the
-  service removes the slot now (`-no-live` too), and so do the API's
-  `expires_at` and the controller's `slotsExpireAt`.
-- **The controller did not say when the slots at an agent that refuses it
-  expire**: `source_not_admitted` and `not_registered_at_agent` (after the
-  cluster has held a slot there) said only what to run on the server, while
-  the slots there were not renewed — a day of refusals by source in round 4
-  ended with no warning. They now add "the slots of this cluster there
-  expire in … (at … UTC)", as `agent_unreachable`, and that they expired;
-  `slotsExpireAt` was already set.
-- **A recreated object went `critical` for ~14 s** (round 4): deleted and
-  applied again at once, while the previous object's pods were still
-  terminating, the object showed `critical` `NoHealthyTunnels` →
-  `NoInstances` → `NoInstancesReachable` before `AwaitingRegistration`; a
-  new object never did. The new controller could not take the pod lists
-  that tell its own instances from the previous object's within the 3 s its
-  first poll cycle waits (the network admits a new controller pod to the
-  API late), so it polled every pod in DNS, the previous object's included:
-  their tunnels had been healthy, so "starting" no longer applied, and the
-  StatefulSet not known yet made the empty DNS answer that followed
-  `NoInstances`. Now, while those lists are not taken (with `object_uid`
-  and a scaling block, as the operator writes them), the controller polls
-  no instance — for at most the startup window (`poll.stale_after`), then
-  every instance found, as before — and a StatefulSet not known yet for
-  that reason, within that window and before any instance answered, counts
-  as a new object's. The object stays `unknown` (`ControllerStarting`,
-  `NoAnswerYet`, `TunnelsStarting`) until its own instances and the agent
-  answer. The e2e step `firststart` now also deletes the object and applies
-  it again at once and checks: never critical, no Warning event of the new
-  object, never `ok` before its registration, never the previous key.
-- **A false `OwnedByOther` Warning on re-creation** (round 4): an object
-  deleted and applied again at once found the RoleBinding of the deleted
-  one (same name, the old UID) not collected yet and said "RoleBinding
-  watari-controller already belongs to another object (Egress/watari)". An
-  object whose controlling owner is an Egress of the same name with another
-  UID (necessarily the deleted one), or that is being deleted, is now left
-  to the garbage collector: the operator waits quietly — `Reconciled` False
-  with the new reason `WaitingForPrevious`, a Normal event, retried every
-  2 s — and creates its own once it is gone. One check for every kind it
-  creates (StatefulSet, Deployment, Services, ConfigMaps, ServiceAccount,
-  RoleBinding, NetworkPolicies, PDB…). The generated Secrets, which the
-  operator may only create, never read, are waited for too when the object
-  has found another dependent of the deleted one: the deleted object's
-  client key is then not taken as this object's. Still there after 2 min:
-  `OwnedByOther` (Warning), untouched (a Secret: used, as before).
-  A live owner of another name is `OwnedByOther` at once, as before.
-
-## v1.9.0-rc.5 — 2026-12-14
-
-Findings of the third round on 1.9.0-rc.4 (a real VPN server, an object of
-two instances deleted and created again, registered late). **Upgrading**
-from 1.8.0 is as for rc.1 (see its section); from an rc it is the same
-`helm upgrade` and promotion (no CRD change). The controller configuration
-gains `object_uid` (written by the operator); `/status` only gains
-`controller.object_uid`; a controller that does not report it is taken at its
-word, as before. The agents are updated whenever it suits
-(`sh install.sh -p -S -v 1.9.0-rc.5`); with an older agent everything works,
-but `bannin rejected` does not list refused keys.
-
-### Added
-
-- **`bannin rejected` lists refused keys and certificates** (round 3): an
-  address can be admitted while the key (pinned) or certificate (ca) it
-  presents belongs to no client — a cluster not registered yet, or an object
-  deleted and created again with a new key. Such refusals were only in the
-  agent log (`rejected: client not allowed`), and `bannin rejected` showed
-  the address as "admitted by the config now". A second table now lists
-  them: address, key fingerprint (or CN and URI SANs), first and last seen,
-  count, and whether the key is registered by now; under it the command for
-  each — `bannin client add -update` of the client registered for that
-  address (its key changed), or a new client; the object's
-  `status.peers.registerCommand` has the exact command. `-json` gains
-  `identities` (`reason: identity`); `sources` is unchanged. Kept like the
-  source list (the last 32, those of the last day across a restart). Needs
-  the agent of this release.
-- **The controller tells whose it is**: `/status` `controller.object_uid`
-  and the `/healthz` header `X-Watari-Object-Uid`, from the new controller
-  configuration key `object_uid` that the operator writes (the UID of the
-  Egress object). See the fixes below.
-
-### Fixed
-
-- **A recreated object showed the previous object's state** (round 3): after
-  `kubectl delete egress` and an apply under the same name, for ~3 s
-  `kubectl get egress` showed `ok 2/2` and `registerCommand` carried the
-  deleted object's key. The controller Service still reached the previous
-  object's controller pods (terminating), and the operator took their
-  answer; that also set `firstReadyTime`, so the start reasons that followed
-  were written as Warning events. The operator now takes the state only from
-  a controller that reports this object's UID (one that reports none — older
-  than 1.9.0-rc.5 — as before) and shows the state of a controller that has
-  not answered yet meanwhile; its memory of an object is bound to the UID.
-  The controller replicas of another object are not peers in the leader
-  election.
-- **The new controller polled the previous object's instances** (round 3):
-  the pods of a deleted object of the same name stay in the DNS of the
-  headless Service while they terminate. The controller counted their
-  healthy tunnels as its own, so after the registration the verdict was
-  `critical` `NoHealthyTunnels` instead of `TunnelsStarting`. With
-  `object_uid` and a scaling block (the operator's default) it does not poll
-  an instance pod owned by a StatefulSet (or DaemonSet) of that name other
-  than its object's, nor takes such a StatefulSet for its own.
-- **False alarms on an ordinary first start** (round 3; the rc.4 fix covered
-  only the moment before the first tunnel): after the registration the
-  object went `critical` → `degraded` `InstancesMissing` →
-  `InstanceNeverAnswered` → `InstanceNotReady` → `ok`, with a Warning event
-  for each. Within the start window (3 min from the later of the controller's
-  start and the agent's admission), while the verdict has never been ok and
-  no instance says it was healthy before the controller started, the
-  instances not there yet, not answering yet, not ready yet or waiting for
-  their slot are notes, and the verdict is `unknown` `tunnels_starting`
-  ("the egress is starting: 1 of 2 instances are ready…"): `Ready` False with
-  `TunnelsStarting`, `Degraded` False, a Normal event, no alert. So is a new
-  object (its StatefulSet created at most 3 min before the controller
-  started) whose instances are not there or do not answer yet, which was
-  `critical` `NoInstances`. A start that does not complete within the
-  window, any other problem, an egress that was ok once or up before the
-  controller started are reported as before.
-- **The second instance waited 30 s for its slot** (round 3: 31 s): only the
-  first poll cycle triggered a reconciliation of the slots; an instance that
-  appeared later waited for the next one (`accounts.interval`, 30 s). A poll
-  cycle that brings an instance the last reconciliation did not see now
-  reconciles at once: a new or recreated pod gets its slot and parameters
-  within a poll cycle. (Why the second pod itself appeared only after the
-  registration: its name was still taken by the previous object's pod,
-  which was terminating, and the Kubernetes StatefulSet controller retries
-  the creation with a growing backoff; it created the pod when the first
-  pod's readiness changed. An object created fresh starts both at once.)
-- **"expire in 1d" with 23 h 56 min left**: the time left before the slots
-  at an unreachable agent expire was rounded up; it is rounded down now
-  ("23h"; whole hours above an hour, minutes below, seconds in the last
-  minute).
-- **`bannin client remove -name NAME`** failed with "flag provided but not
-  defined: -name"; it works now, and the usage shows the positional form
-  `bannin client remove [-config F] [-delete-slots] [-yes] NAME`.
-- **The agent log repeated identity refusals**: each refused handshake added
-  `http: TLS handshake error from …: client not allowed` lines next to the
-  once-a-minute `rejected: client not allowed … repeated=N`. Those lines are
-  dropped; other handshake errors are logged once a minute per address and
-  error.
-- **`bannin client add -update` with unchanged content** said the service
-  applies the change ("config reloaded and applied") while the service
-  logged that nothing changed. It now writes nothing and says nothing
-  changed. The agent logs `config reloaded: no changes` (was `… no changes
-  applicable live`), and `config reloaded: changes need a restart, nothing
-  applied` when only restart-only fields changed.
-- **The agent installer says when it replaces the systemd unit**: a unit
-  that differed from the one shipped was replaced with only "installed
-  /etc/systemd/system/bannin.service". The previous unit is now kept as
-  `bannin.service.bak`, `systemctl daemon-reload` runs, and the message says
-  so and points to a drop-in (`systemctl edit bannin`). An identical unit is
-  neither touched nor mentioned.
-
-## v1.9.0-rc.4 — 2026-12-13
-
-Findings of the second round on 1.9.0-rc.3 (a real VPN server).
-**Upgrading** from 1.8.0 is as for rc.1 (see its section); from an rc it is
-the same `helm upgrade` and promotion (the CRD gains
-`status.servers[].slotsExpireAt`). The agents are updated whenever it suits
-(`sh install.sh -p -S -v 1.9.0-rc.4`); with an older agent everything works,
-but `bannin client add` there is applied by the agent's own 10 s poll and
-`bannin rejected` lags as before. `/status` and the CRD status only gain
-fields; the issue kind `tunnels_starting` (reason `TunnelsStarting`) is new.
-
-### Changed
-
-- **A silent agent is retried at least once a minute** (`accounts.retry_max`
-  defaults to `1m`, was `5m`; round 2 measured 4 m 16 s between fixing a
-  firewall and the reconnection). An agent that does not answer at all is
-  retried 30 s, then every minute; the reconnection comes within 1.5 min of
-  the fix. The 10 s retry of an agent that refuses is unchanged; the same
-  limit applies to the per-slot retries. An explicit `retry_max` in a
-  hand-written controller config is kept.
-
-### Added
-
-- **The controller says when the slots at an unreachable agent expire**
-  (round 2): while an agent cannot be reached the leases are not renewed,
-  and when they run out (a day by default) the agent deletes the slots and
-  the tunnels die with no warning before. `agent_unreachable` now adds
-  "the slots of this cluster there expire in 18h (at … UTC) unless the agent
-  is reached: then the agent deletes them and the tunnels through this
-  server stop" (the agent's own expiry; for an agent that does not tell
-  one, the last confirmation plus its lease). It is a note while more than
-  a quarter of the lease or 6 h (whichever is smaller) is left, then
-  degraded (`Ready` reason `AgentUnreachable`, a Warning event), and says
-  so when they have expired. New fields: `/status`
-  `upstreams[].agent.slots_expire_at`, the CRD `status.servers[].slotsExpireAt`
-  (the chart's CRD is updated by `helm upgrade`), the web UI ("Slots
-  expire") and the text view. The per-slot `account_lease_expiring` is not
-  repeated for such an agent.
-
-### Fixed
-
-- **A false `critical` and outage between the registration and the
-  tunnels** (round 2 of rc.3): the moment the agent admitted a cluster that
-  had waited for its registration, and before the instances got their slots
-  and brought the tunnels up (seconds), the object showed `critical`
-  `NoHealthyTunnels`, and after a wait longer than `alert.hold` the
-  controller logged `outage` at once (a configured alert fired at the moment
-  of a successful registration). Two causes: an `unknown` verdict (the wait)
-  did not end the alerter's critical stretch, so a critical cycle before the
-  wait counted it towards `alert.hold`; and "no healthy tunnel" did not tell
-  a first start from a loss. Now an `unknown` cycle restarts the count of
-  `alert.hold`, and while no tunnel has ever been healthy (none reported to
-  the controller since it started, none by an instance's own word since it
-  started) for less than 3 min from the later of the controller's start and
-  the agent's admission, the verdict is `unknown` with the new issue kind
-  `tunnels_starting` (the object: `Ready` False, reason `TunnelsStarting`,
-  `Degraded` False, a Normal event) — no alert. Tunnels that were healthy
-  and are lost, a start that does not complete within 3 min, and an agent
-  that refuses or cannot be reached stay critical as before.
-- **The agent applies `bannin client add` / `remove` at once** (round 2:
-  9.5 / 7.6 / 4.7 s measured, half of the registration delay): the command
-  now tells the running service on its local port (`POST /reload` on
-  `listen.local`, which only makes it check its config files), and the
-  service checks the files every second instead of every 10 s (a hand edit).
-  The command says what is true: told and applying now; an older service
-  (404) applies it by its own poll within 10 s; nothing answering is said as
-  such and the command still succeeds. The 10 s interval had not changed
-  since 1.8.0: the 1.2–1.5 s seen on rc.1 were the phase of the poll.
-- **`bannin rejected` lagged up to a minute** (LAST SEEN, CONNECTIONS): the
-  agent wrote the list it reads only for a new address and once a minute;
-  now within a second of each refusal (at most a write a second), and on
-  shutdown. The log line stays once a minute.
-- **`bannin rejected` also says what to do when a registered cluster
-  connects from a new address** (its nodes or NAT changed): the same
-  command with `-update` and all its addresses.
-- **`bannin keygen` over ssh with `2>&1` could print the fingerprint before
-  the explanation** (separate pipes forwarded by sshd in the order it reads
-  them); it is reliably the last line now, and stdout still holds it alone.
-- **The quick start manifests name their namespace** (`metadata.namespace:
-  watari`, `egress` in the example with several objects), next to the `-n`
-  of the command: a manifest copied and applied without `-n` no longer
-  lands in `default`.
-
-## v1.9.0-rc.3 — 2026-12-13
-
-rc.2 was tagged but not published; rc.3 = rc.2 + this fix. Upgrading is as
-for rc.2 (see its section).
-
-### Fixed
-
-- **A connection reset during connect from an agent that closes a
-  not-admitted connection was reported as an unreachable agent** (a Warning
-  `AgentUnreachable` instead of awaiting the registration, on Linux): the
-  agent's source filter closes such a connection right after accepting it,
-  and when the reset arrives before the client's `connect()` returns, the
-  dial itself fails with `connect: connection reset by peer`. That form now
-  counts as the source refusal; a refused connect (nothing listens), a
-  timeout, no route and DNS stay unreachable.
-
-## v1.9.0-rc.2 — 2026-12-13
-
-Findings of the first round on 1.9.0-rc.1 (a real cluster and VPN server,
-both modes). **Upgrading** from 1.8.0 is as for rc.1 (see its section);
-from rc.1 it is the same `helm upgrade` and promotion. The agents are
-updated whenever it suits (`sh install.sh -p -S -v 1.9.0-rc.2`); with an
-agent of 1.8.0 or rc.1 everything works, but while a cluster waits for its
-registration that agent logs each refused handshake (this controller asks
-every 10 s), which the agent of this version rate-limits. `/status` and the
-CRD status only gain fields; `kubectl get egress` gains the REASON column.
-
-### Changed
-
-- **`kubectl get egress` shows REASON by default** (the reason of the
-  `Ready` condition: `AllHealthy`, `AwaitingRegistration`, …, between
-  ROLLOUT and AGE; it was only in `-o wide`, which keeps MODE). A script
-  that reads the default columns by position sees one more; `-o jsonpath`
-  and `-o custom-columns` are not affected.
-- **`install.sh` on an update says what it replaced**: `updated bannin
-  v1.8.0 → v1.9.0-rc.2` (it printed the line of a first installation) and
-  that the configuration, keys, clients and state were not touched; on the
-  version already running, `already at bannin v<version>`.
-
-### Fixed
-
-- **A refusing agent read as unreachable now and then** (a Warning
-  `AgentUnreachable` while an object waited for its registration, frequent
-  with the 10 s retry): the agent refuses by closing the connection, and
-  the controller recognised only some of the forms the client then reads.
-  A broken pipe or a reset while writing (the ClientHello, the HTTP/2
-  preface) and HTTP/2's "client conn could not be established" now count
-  too — by the source filter before the handshake reached the agent, by
-  the key after it; a connection never made, DNS and timeouts stay
-  unreachable. The reported cause changes from one failure to another only
-  when two consecutive attempts agree, so one odd attempt changes no reason
-  and writes no event.
-- **`status.reason` (the REASON column) follows the headline in every
-  state**: it is the reason of the `Ready` condition, also when the
-  operator keeps the last known state through a controller restart from a
-  status that had none (`kubectl get egress` showed an empty REASON while
-  `conditions[Ready].reason` said `AwaitingRegistration`).
-- **Agent quick start: one numbering**: the hint of `install.sh` uses the
-  README's step numbers (it said "-client-ca FILE in step 1" where step 1 of
-  the README is the installation), gains the "go live" step and names the
-  choice of the mode in the config step, as the README's quick starts now
-  do too. `bannin check` warns when a client CA is installed but
-  `tls.mode` is `pinned` (the CA is not used).
-- **CA quick start**: after `bannin keygen … -client-ca FILE` the command
-  and the README say that FILE is no longer needed (the agent reads its
-  copy).
-- **`bannin client add` without `-source`** (the common `allowed_sources`
-  empty) leads with the refused addresses and the command to run, the
-  reason last in one short line, instead of starting with the config's
-  validation error. **`bannin rejected`** prints its closing advice only
-  while a listed address is still refused; "admitted" is computed when the
-  list is read (`-json` gains `checked_at` and `config_error`).
-- **`bannin rejected` was empty after an agent restart or update**: the
-  service now takes back the refusals of the last 24 hours from
-  `<state dir>/rejected.json` at its start instead of overwriting the file
-  with the new ones; the text of an empty list no longer says "since it
-  started".
-
-- **Silence after `bannin client add`**: the slots came 31–110 s after the
-  registration, because the controller backed off from an agent that
-  refused it (30 s, 1 min, 2 min, … up to `retry_max`), so the longer the
-  object had waited, the longer the person who had just run the command
-  saw nothing. An agent that answers and refuses for a cause fixed on the
-  server — the cluster not registered (`awaiting_registration`,
-  `not_registered_at_agent`), its address not admitted, or a slot refused
-  for a slot limit, a full server, a cluster not allowed, exhausted
-  addresses or read-only mode — is now asked every 10 s (or
-  `accounts.interval` if shorter) for as long as it refuses, between the
-  regular reconciliations and only that agent: the slots follow the fix
-  within seconds. An agent that does not answer keeps the backoff. The
-  controller logs such a refusal as one WARN, then an INFO a minute (a
-  refusal no longer reads as a new error when the transport says EOF one
-  time and a reset the next), a refused slot as a WARN at most once a
-  minute, and tells the waiting instances once per interval. The agent of
-  this version rate-limits its log of these refusals (see
-  `bannin/CHANGELOG.md`); a 1.8.0 agent logs every refused handshake
-  (`rejected: client not allowed`), six a minute per controller replica
-  while the cluster waits. The e2e `ca` step registers after the object
-  has waited 3 minutes and asserts the slot within 20 s.
-
-- **A starting instance of a rollout read as broken** for a few seconds
-  (verdict `degraded`, READY 1/2, a Warning `InstanceNotReady: … no
-  healthy tunnels`): seen during the operator upgrade on a real server,
-  where the canary's tunnel takes a few seconds to come up. The successor
-  pod existed and was starting, and the report of a controller replica that
-  had not evaluated since (the follower between two of its evaluations, or a
-  controller just replaced by the upgrade, which had not evaluated at all)
-  did not know it was part of a rollout. The report now derives it from the
-  fresh lists in both modes: a pod on the target version, created within
-  the start grace (the verification time with a controller-run rollout),
-  not ready and never ready since its creation, while other pods of the set
-  are still on another version, or while the last evaluation named it as
-  the instance being verified, evicted or next. A pod recreated outside a
-  rollout is still reported at once. The end-to-end upgrade step now runs
-  with a VPN server that applies new peers late (`E2E_UPGRADE_PEER_DELAY`,
-  8 s), so it would catch this.
-
-## v1.9.0-rc.1 — 2026-12-13
+## v1.9.0 — 2026-12-15
 
 **Upgrading from 1.8.0.** In place: `helm upgrade` to the 1.9.0 chart with
-`--reset-then-reuse-values`, then promote the canary of every object (the
-command is in `status.rollout.hint`). Nothing is registered again: the peers
-cluster, the controller's client key and the slots at the agents stay; an
-object whose client certificate comes from a CA, registered by hand with
-`-uri` under 1.8.0, keeps that registration and now prints the `-uri`
-command itself. The agents on the VPN servers are updated whenever it
-suits (`sh install.sh -S -v <version>`): a 1.8.0 agent works with this
-controller, which then repeats its own identification in the `-update`
-commands. **On by default after the upgrade:** the admission policies, in
-`[Warn, Audit]` (they report and never refuse), and the operator
-NetworkPolicy (ingress to port 9090 only). To keep them off set
-`admissionPolicy.enabled=false` and `networkPolicy.enabled=false`; an
-install with namespace rights only must set `admissionPolicy.enabled=false`;
-a release that had `admissionPolicy.enabled: true` (then `Deny`) sets
-`admissionPolicy.validationActions={Deny}` to keep denying. **Removed:**
-`scaling.mode: per-node` and the rollout scheme with `RollingUpdate` and
-`partition`. Neither is reachable under the operator, so an installation
-under it is not affected; in an installation without the operator a
-controller configuration that still says `per-node` is refused (`-check`
-fails, the controller does not start with it, a running one keeps its
-previous configuration on reload), and a StatefulSet with an update
-strategy other than `OnDelete` gets `rollout.blocked_by: update_strategy`
-and the warning `statefulset_update_strategy` while Kubernetes keeps
-updating it by itself (see Removed for how to move). `/check` answers 400
-to a parameter it does not know. New waiting states instead of failures:
-`AwaitingRegistration` for an agent that has not registered the cluster
-yet, `introducing` for a server being added, `leaving` for a server removed
-while its slots are released. `/status` and the CRD status only gain fields.
+`--reset-then-reuse-values` (or your values file again), then promote the
+canary of every object with the command in `status.rollout.hint`. The CRD
+is updated by the chart (with `crds.enabled: false` apply
+`deploy/crd/egresses.yaml` first); its status only gains fields. Nothing is
+registered again: the peers cluster, the controller's client key and the
+slots at the agents stay, and a client certificate from a CA registered by
+hand with `-uri` keeps that registration. Before upgrading, check:
+
+- **Two chart defaults are now on**: the admission policies, in
+  `[Warn, Audit]` (they report, never refuse), and the operator
+  NetworkPolicy (ingress to port 9090 only). A release that relied on the
+  old defaults gets them; to keep them off set
+  `admissionPolicy.enabled=false` and `networkPolicy.enabled=false`. An
+  install with namespace rights only must set
+  `admissionPolicy.enabled=false` (the policies are cluster-wide objects;
+  the upgrade fails with a permission error otherwise). A release that had
+  `admissionPolicy.enabled: true` was in `Deny` and now gets
+  `[Warn, Audit]`: set `admissionPolicy.validationActions={Deny}` to keep
+  denying.
+- **`scaling.mode: per-node` and the `RollingUpdate`/`partition` rollout are
+  removed.** Neither is reachable under the operator; an installation
+  without the operator must move first (see Removed).
+- **`/check` answers 400 to a parameter it does not know**: check the URLs
+  of probes and pipelines.
+- **`kubectl get egress` has a REASON column**: a script that reads the
+  default columns by position sees one more.
+- **`accounts.retry_max` defaults to 1 min** (was 5 min); an explicit value
+  in a hand-written controller configuration is kept.
+
+The agents on the VPN servers are updated whenever it suits
+(`sh install.sh -S -v 1.9.0`); agent, operator and controller versions may
+be mixed. With a 1.8.0 agent everything works, but: `bannin rejected` does
+not exist there, `bannin client add` is applied by its own 10 s poll, it
+logs every refused handshake while a cluster waits for its registration,
+every restart of it extends the startup grace of its slots (see Changed),
+and the controller repeats its own identification in the `-update`
+commands. During the upgrade a 1.8.0 controller does not release the slots
+of a removed server (the operator stops at `spec.deletion.timeout` with a
+Warning), and 1.8.0 instances show "no data" in the connection statistics.
 
 ### Security
 
 - **Hardening on by default** (#36): the chart's admission policies, which
   limit what the operator's and the controllers' ServiceAccounts may write,
   and the operator NetworkPolicy are installed by default, the policies in
-  `[Warn, Audit]` (they report, never refuse). See Changed for what an
-  upgrade turns on and how to enforce them with `[Deny]`.
+  `[Warn, Audit]`. See Changed.
 
 ### Changed
 
-- **`/check` answers 400 to a parameter it does not know** (it used to
-  ignore it): a misspelt parameter no longer yields a false ok (#29). The
-  accepted parameters are `level`, `wait`, `instance`, `upstream`,
-  `version`, `converged`, `settled`, `rollout`, `release` and `lang`; the
-  400 answer lists them.
-
+- **Chart defaults: the admission policies and the operator NetworkPolicy
+  are on** (#36). `admissionPolicy.enabled` and `networkPolicy.enabled` are
+  `true` by default. The new value `admissionPolicy.validationActions`,
+  `[Warn, Audit]` by default: a violation is reported (a warning that the
+  operator logs as `Kubernetes API warning`, an audit annotation, the API
+  server's `apiserver_validating_admission_policy_check_total`) and never
+  refused, so turning them on cannot stop the reconciliation of an egress;
+  set `[Deny]` to enforce them once the log is clean. The operator
+  NetworkPolicy admits only the service port 9090 (metrics, probes) and
+  leaves egress open (`docs/operator.md`, "The operator NetworkPolicy").
+  What an upgrade turns on and how to keep the old state: see Upgrading.
+- The admission policies follow the operator where it is told to accept
+  more: with `allowUnsafeSecurityContext` their security context rules are
+  left out, as the operator's own check is; and the label
+  `app.kubernetes.io/managed-by` is no longer required of Services, whose
+  labels `spec.proxy.service.labels` may replace. Before, such valid
+  objects were refused under the policies.
+- **`/check` answers 400 to a parameter it does not know** (#29; it used to
+  ignore it, so a misspelt parameter gave a false ok). The accepted
+  parameters are `level`, `wait`, `instance`, `upstream`, `version`,
+  `converged`, `settled`, `rollout`, `release` and `lang`; the 400 answer
+  lists them.
 - **A client certificate from a CA is registered by its identity, not its
   key** (#30). The controller decides by its own certificate: a
   self-signed one (the pair the operator creates, a pinned pair in
@@ -447,8 +88,7 @@ while its slots are released. `/status` and the CRD status only gain fields.
   (an agent of 1.9.0), else the controller's own. New status fields
   `status.peers.clientIdentityKind` (`key`, `uri`, `cn`) and
   `clientIdentity`; in `/status` `accounts.client_identity_kind` and
-  `client_identity`. With a controller of 1.8.0 the operator prints the
-  `-key` command as before.
+  `client_identity`.
 - **Waiting for the registration is not a failure** (#32). An agent at
   which the cluster has never held a slot and that does not let it in yet
   (a new object, a server just added) is the issue
@@ -457,108 +97,104 @@ while its slots are released. `/status` and the CRD status only gain fields.
   False with the reason `AwaitingRegistration`, `Degraded` False and only
   Normal events. Once the cluster has held a slot there, a refusal is
   `NotRegisteredAtAgent` / `AgentSourceNotAdmitted` as before. The operator
-  now writes `servers[].held` into the controller configuration for a
+  now writes `servers[].held` into the controller configuration of a
   working object too (it did only on deletion).
+- **A first start is not a failure.** From the agent's admission (or the
+  object's start) until the tunnels and the instances are up, at most 3 min
+  from the later of the controller's start and the agent's admission, the
+  verdict is `unknown` with the new issue `tunnels_starting` ("the egress
+  is starting: 1 of 2 instances are ready…"): `Ready` False with the reason
+  `TunnelsStarting`, `Degraded` False, a Normal event, no alert. It covers a
+  new object (its StatefulSet created at most 3 min before the controller
+  started) whose instances are not there or not answering yet, and the
+  instances not there yet, not answering, not ready or waiting for their
+  slot, while the verdict has never been ok and no instance says it was
+  healthy before the controller started. Before, an ordinary start went
+  `critical` `NoHealthyTunnels` / `NoInstances`, then `degraded`
+  `InstancesMissing` → `InstanceNeverAnswered` → `InstanceNotReady`, with a
+  Warning event for each, and a configured alert could fire at the moment
+  of a successful registration. A start that does not complete within the
+  window, tunnels that were healthy and are lost, an egress that was ok once
+  or up before the controller started, and an agent that refuses or cannot
+  be reached are reported as before. An `unknown` cycle now also restarts
+  the count of `alert.hold`, so a wait never counts towards an outage.
 - **Adding a server to a working object raises no warnings** (#34). A
   server that has never been healthy on all its instances is being
   introduced (added while the controller runs, or a managed server at
   whose agent the cluster has never held a slot) while its agent awaits
-  the registration or within the start grace (`scaling.start_grace`, 3
-  min): its `upstream_not_configured`, `upstream_down`, `upstream_partial`
-  and `account_pending` are not raised, a `planned_change` note and the
-  planned change `server_added` say what is going on, the verdict stays
-  `ok`. `upstreams[].introducing` in `/status`,
-  `status.servers[].introducing`, one Normal event `ServerAdded` and one
-  `ServerIntroduced`. The instances report the loss of an upstream added
-  to their configuration only after it has been healthy once or 3 minutes
-  have passed.
+  the registration or within `scaling.start_grace` (3 min): its
+  `upstream_not_configured`, `upstream_down`, `upstream_partial` and
+  `account_pending` are not raised, a `planned_change` note and the planned
+  change `server_added` say what is going on, the verdict stays `ok`.
+  `upstreams[].introducing` in `/status`, `status.servers[].introducing`,
+  one Normal event `ServerAdded` and one `ServerIntroduced`. The instances
+  report the loss of an upstream added to their configuration only after it
+  has been healthy once or 3 minutes have passed.
 - **`account_pending` counts from when the agent lets the controller in**
-  (#35): the time a person had not yet registered the cluster, and the
-  time the agent refused a slot, are not counted; no warning in the
-  reconciliation in which the registration succeeds.
+  (#35): the time before the registration and the time the agent refused a
+  slot are not counted; no warning in the reconciliation in which the
+  registration succeeds.
+- **An agent that refuses is asked again every 10 s.** An agent that answers
+  and refuses for a cause fixed on the VPN server — the cluster not
+  registered (`awaiting_registration`, `not_registered_at_agent`), its
+  address not admitted, or a slot refused for a slot limit, a full server, a
+  cluster not allowed, exhausted addresses or read-only mode — is asked
+  every 10 s (or `accounts.interval` if shorter) for as long as it refuses,
+  between the regular reconciliations and only that agent: the slots follow
+  `bannin client add` (or the fix) within seconds, however long the object
+  has waited. Before, the controller backed off (30 s, 1 min, 2 min, … up to
+  `retry_max`), so the slots came up to minutes later. The controller logs
+  such a refusal as one WARN, then an INFO a minute, a refused slot as a
+  WARN at most once a minute.
+- **A silent agent is retried at least once a minute**:
+  `accounts.retry_max` defaults to `1m` (was `5m`). An agent that does not
+  answer is retried after 30 s, then every minute; the reconnection comes
+  within 1.5 min of the fix. An explicit `retry_max` in a hand-written
+  controller configuration is kept.
+- **`kubectl get egress` shows REASON by default** (the reason of the
+  `Ready` condition, between ROLLOUT and AGE; it was only in `-o wide`,
+  which keeps MODE). A script that reads the default columns by position
+  sees one more; `-o jsonpath` and `-o custom-columns` are not affected.
+- **The agent's startup grace is granted once per confirmation** (bannin):
+  a slot not confirmed by its controller is removed at its last
+  confirmation + `peers.lease_ttl`, or — if the service started less than
+  `peers.startup_grace` (1 h) before that or after it — at the first such
+  start since the confirmation + `startup_grace`, whichever is later. The
+  grace is written to the state file (`grace_until` of the slot); a later
+  restart does not extend it, the next confirmation ends it. Before, it was
+  counted from each start of the process: an agent restarted at least once
+  an hour never expired the slots of a controller that did not come back.
+  An older agent ignores the new field. See the bannin README, "Lease".
+- **The agent applies `bannin client add` / `remove` at once**: the command
+  tells the running service on its local port (`POST /reload` on
+  `listen.local`, which only makes it check its config files), and the
+  service checks the files every second instead of every 10 s (a hand
+  edit). The command says what happened: told; an older service (404)
+  applies it by its own poll within 10 s; nothing answering.
+- **The agent logs repeated refusals once a minute**: `rejected: client not
+  allowed`, `rejected: source address not allowed for this client` and the
+  audit record of a refused slot are one record a minute per client (and
+  address or slot), with `repeated`; the `http: TLS handshake error … client
+  not allowed` duplicates are dropped, other handshake errors are logged
+  once a minute per address and error. The metrics count every refusal as
+  before.
 - **`bannin egress` prints `agent.pins` whenever the agent certificate is
   self-signed** (#30), also in `ca` and `mixed` modes; the
   `spec.peers.caSecretRef` hint only for a CA-issued one. `bannin check`
   says how a controller verifies the agent.
-- **Chart defaults: the admission policies and the operator NetworkPolicy
-  are on** (#36). `admissionPolicy.enabled` and `networkPolicy.enabled` are
-  `true` by default. The policies come with the new value
-  `admissionPolicy.validationActions`, by default `[Warn, Audit]`: a
-  violation is reported (a warning that the operator logs as `Kubernetes API
-  warning`, an audit annotation, the API server's
-  `apiserver_validating_admission_policy_check_total`) and never refused,
-  so turning them on cannot stop the reconciliation of an egress; set
-  `[Deny]` to enforce them once the log is clean. The operator
-  NetworkPolicy admits only the service port 9090 (metrics, probes) and
-  leaves egress open (`docs/operator.md`, "The operator NetworkPolicy").
-  **An upgrade of a release that relied on the old defaults turns them
-  on**: to keep them off set `admissionPolicy.enabled=false` and
-  `networkPolicy.enabled=false`. The policies are cluster-wide objects: an
-  install with namespace rights only (`watch.mode: own` without the CRD and
-  node access) must set `admissionPolicy.enabled=false`, or the upgrade
-  fails with a permission error. **A release that set
-  `admissionPolicy.enabled: true` before** had them in `Deny` and now gets
-  `[Warn, Audit]`: set `admissionPolicy.validationActions={Deny}` to keep
-  denying.
-- The admission policies follow the operator where it is told to accept
-  more: with `allowUnsafeSecurityContext` their security context rules
-  (privileged, privilege escalation, added capabilities, procMount,
-  Unconfined profiles) are left out, as the operator's own check is; and
-  the label `app.kubernetes.io/managed-by` is no longer required of
-  Services, whose labels `spec.proxy.service.labels` may replace (the Egress
-  owner still is). Before, such valid objects were refused under the
-  policies.
+- **`install.sh` says what an update replaced**: `updated bannin v1.8.0 →
+  v1.9.0` and that the configuration, keys, clients and state were not
+  touched; on the version already running, `already at bannin v<version>`.
+  A systemd unit that differs from the one shipped is kept as
+  `bannin.service.bak` before it is replaced, `systemctl daemon-reload`
+  runs, and the message says so and points to a drop-in (`systemctl edit
+  bannin`); an identical unit is neither touched nor mentioned.
+- The agent's reload log: `config reloaded: no changes` (was `… no changes
+  applicable live`), and `config reloaded: changes need a restart, nothing
+  applied` when only restart-only fields changed.
 
 ### Added
 
-- **The agent tells a client how it is identified** (#30): `limits` of
-  `GET /v1/peers` gets `uri`, `cn`, `public_key_sha256` of the caller's own
-  entry (fields only added; a controller of 1.8.0 ignores them).
-- **`bannin rejected`: the source addresses the agent refused recently**
-  (#33): the last 32 distinct addresses with times and counts
-  (`<state dir>/rejected.json`); `bannin client add` without `-source`
-  shows them with the command to run. Nothing is admitted by itself. The
-  messages with the register command say where `<address>` is found:
-  `bannin rejected` on the VPN server, or the agent log line `rejected:
-  source address not allowed`.
-- **A quick start for the recommended setup** (#31): a client certificate
-  from a CA, the agent's own key pinned by the cluster — "Quick start:
-  client certificate from a CA" in `bannin/README.md`, the cluster side in
-  `docs/operator.md` ("Client certificate from a CA") and step by step in
-  `docs/reference.md`. `bannin keygen … -client-ca FILE` installs the
-  client CA with the right owner and mode and prints the config lines; the
-  example config has the block ready; the `install.sh` hint names the
-  choice of mode.
-- The operator logs the warnings the Kubernetes API server returns with a
-  response (`"msg":"Kubernetes API warning"`, with the method, the path and
-  the text): an admission policy in `Warn` mode, a deprecated API.
-- End-to-end run (`hack/e2e-k3d.sh`): the step `upgrade` (first in the
-  default order) upgrades a release of the **published** chart
-  `E2E_FROM_VERSION` (1.8.0), installed with default values, to the chart and
-  image of the tree with `helm upgrade --reset-then-reuse-values`, with a
-  fixed and a daemonset object carrying traffic, the fixed one in CA mode as
-  production runs it (a client certificate from a CA, the agent in mixed
-  mode, registered by hand with `-uri`; `E2E_UPGRADE_CA=0` keeps everything
-  pinned): no failed request through the proxies, no new registration at
-  the agent (peers cluster, client key, slots unchanged; the `-uri`
-  registration survives and is now printed), promotion with the command of
-  `status.rollout.hint`, the old ConfigMaps retired, no unexpected Warning
-  event, the admission policies of the defaults never refuse or warn. When
-  the released chart or image cannot be pulled the step is skipped and the
-  final line says so; `E2E_REQUIRE_UPGRADE=1` makes that a failure.
-  `E2E_OLD_AGENT=1` runs the released agent (checked against the
-  release's `SHA256SUMS`) with the tree's controller. New steps `ca` (a
-  client certificate from a throw-away CA: `AwaitingRegistration`, the
-  `-uri` command works as printed, a reissue with a new key changes
-  nothing) and `addserver` (a second VPN server added to a healthy object:
-  no Warning event, one `ServerAdded` and one `ServerIntroduced`). The run
-  waits for a usable cluster (every node Ready, CoreDNS available and a
-  name resolved from a pod), retries every image and chart pull (5 times,
-  15 s apart) and can have the nodes pull docker.io images through a mirror
-  (`E2E_REGISTRY_MIRROR`). The e2e workflow has the inputs `from_version`,
-  `upgrade_modes`, `old_agent`, `registry_mirror` and `require_upgrade`
-  (on by default: in the workflow a skipped upgrade step is a failure), and
-  runs every step when `steps` is empty (its default now).
 - **Connection statistics per server** (#37): broken and slow connections
   behind the proxy, per server, at the cost of counters only. The
   instances count, per upstream, the connections that ended abnormally
@@ -582,6 +218,79 @@ while its slots are released. `/status` and the CRD status only gain fields.
   zeros. `status.servers[]` of the Egress gets `abnormalRatio` and
   `slowRatio` over the last hour in whole percent. How to read them:
   `docs/reference.md`, "Connection statistics per server".
+- **The controller says when the slots at an agent it cannot renew
+  expire.** While an agent cannot be reached, or refuses this cluster after
+  it has held a slot there (`source_not_admitted`,
+  `not_registered_at_agent`), the leases are not renewed, and when they run
+  out (a day by default) the agent deletes the slots and the tunnels stop.
+  The issue now adds "the slots of this cluster there expire in 18h (at …
+  UTC)" (the agent's own expiry, rounded down), and that they expired.
+  `agent_unreachable` is a note while more than a quarter of the lease or
+  6 h (whichever is smaller) is left, then degraded (`Ready` reason
+  `AgentUnreachable`, a Warning event). New fields: `/status`
+  `upstreams[].agent.slots_expire_at`, the CRD
+  `status.servers[].slotsExpireAt`, the web UI ("Slots expire") and the
+  text view. The per-slot `account_lease_expiring` is not repeated for such
+  an agent.
+- **`bannin rejected`: what the agent refused recently** (#33). The source
+  addresses it refused (closed before TLS, or a registered key from an
+  address outside its client's own `allowed_sources`), and the keys (pinned)
+  or certificates (ca: CN and URI SANs) it refused at an admitted address —
+  a cluster not registered yet, or an object deleted and created again with
+  a new key — with first and last seen, counts and, under the tables, the
+  command to run: `bannin client add` with `-source`, `-update` of the
+  client registered for that address (its key or address changed), or a
+  new client. The last 32 of each, written within a second to
+  `<state dir>/rejected.json` and restored after a restart (those of the
+  last 24 h); `-json` for scripts. `bannin client add` without `-source`
+  leads with the refused addresses and the command to run. Nothing is
+  admitted by itself. The messages with the register command say where
+  `<address>` is found.
+- **The agent tells a client how it is identified** (#30): `limits` of
+  `GET /v1/peers` gets `uri`, `cn`, `public_key_sha256` of the caller's own
+  entry (fields only added; a controller of 1.8.0 ignores them).
+- **A quick start for the recommended setup** (#31): a client certificate
+  from a CA, the agent's own key pinned by the cluster — "Quick start:
+  client certificate from a CA" in `bannin/README.md`, the cluster side in
+  `docs/operator.md` ("Client certificate from a CA") and step by step in
+  `docs/reference.md`. `bannin keygen … -client-ca FILE` installs the
+  client CA with the right owner and mode and prints the config lines; the
+  example config has the block ready; the `install.sh` hint uses the
+  README's step numbers and names the choice of mode; `bannin check` warns
+  when a client CA is installed but `tls.mode` is `pinned`.
+- **The controller tells whose it is**: `/status` `controller.object_uid`
+  and the `/healthz` header `X-Watari-Object-Uid`, from the controller
+  configuration key `object_uid` that the operator writes (the UID of the
+  Egress object). See Fixed, "An object deleted and applied again".
+- **Removing a server releases its slots** (#43). A server removed from
+  `spec.servers` of a working object left the instances' slots at its agent
+  until their lease ran out. Now the operator keeps the removed server in
+  `status.peers.leaving` (written before the new configuration is applied;
+  never a secret) and lists it in the controller configuration as
+  `accounts.leaving`; the controller waits until no instance reports the
+  server (at most 3 minutes), then releases the cluster's slots there, as
+  the deletion of the object does (`/status` `accounts.leaving`). Meanwhile
+  it is a planned change (`server_removed`), the verdict stays `ok`, and the
+  events `SlotsReleasing` / `SlotsReleased` name it; bounded by
+  `spec.deletion.timeout`, after which the Warning `SlotsReleaseTimeout`
+  names the slots that may be left and the cleanup command;
+  `spec.deletion.releaseSlots: false` applies. A server added back before
+  the release keeps its slots; a renamed server (the same agent URL)
+  releases nothing; removing the last managed server releases its slots
+  too. The web UI lists the servers being removed.
+- The operator logs the warnings the Kubernetes API server returns with a
+  response (`"msg":"Kubernetes API warning"`, with the method, the path and
+  the text): an admission policy in `Warn` mode, a deprecated API.
+- End-to-end run (`hack/e2e-k3d.sh`): the step `upgrade` (first in the
+  default order) upgrades a release of the published chart
+  `E2E_FROM_VERSION` (1.8.0) to the tree with `helm upgrade
+  --reset-then-reuse-values`, with traffic, in CA and pinned mode, and
+  checks no failed request, no new registration, the promotion and no
+  unexpected Warning event (`E2E_OLD_AGENT=1` runs the released agent);
+  new steps `ca`, `addserver` and `firststart` (an ordinary start and an
+  object deleted and applied again at once: never critical, no Warning
+  event). The e2e workflow gains the inputs `from_version`,
+  `upgrade_modes`, `old_agent`, `registry_mirror` and `require_upgrade`.
 
 ### Removed
 
@@ -591,110 +300,113 @@ while its slots are released. `/status` and the CRD status only gain fields.
   configuration that still says `per-node` is refused: `-check` fails, the
   controller does not start with it, and a running controller that meets
   it on reload keeps its previous configuration (`controller.config_error`
-  says why). With it go the warning `scaling_mode_deprecated` and the
-  `blocked_by` codes `nodes_unknown`, `nodes_stale`, `no_gain`, the issues
-  `scaling_clamped`, `scaling_nodes_stale`. The `/status` fields
-  `scaling.deprecated` and `scaling.clamped` stay (fields are only added)
-  and are always `""`. **How to move:** set `scaling.mode: daemonset` (one
-  instance on every suitable node, a real DaemonSet derived from the
-  StatefulSet template and run by the controller); `min` and
-  `node_selector` keep their meaning, remove `max`. The switch happens
-  without an interruption (`docs/reference.md`, "Switching modes"); an
-  installation under the operator is not affected.
-- **The previous rollout scheme** (#29): a StatefulSet with
-  `updateStrategy: RollingUpdate` and `partition`, rolled out by
-  Kubernetes step by step while the controller only reported it. The
-  controller-run rollout (`OnDelete`: canary, verification, promotion gate,
-  the rest one by one) is the only scheme; the operator has always rendered
-  `OnDelete`, so only a hand-written StatefulSet of an installation without
-  the operator can still have another strategy. The controller now treats
-  that as a configuration problem: `rollout.phase: blocked`,
-  `rollout.blocked_by: update_strategy` and the warning
-  `statefulset_update_strategy` saying how to fix the manifest. It does not
-  follow `partition`, evicts nothing and no longer holds scaling back with
-  `blocked_by: rollout` for it; Kubernetes keeps updating such instances by
-  itself. Gone: `rollout.mode` and `rollout.phase` `partition`.
-  `scaling.actual.partition` stays in `/status` as information (the value
-  read, or 0). `/check` keeps `version=` and `converged=1` (they look at
-  the versions the instances report, under any scheme) and now answers an
-  unknown parameter with 400 and the list of the known ones instead of
-  ignoring it. **How to move:** in the StatefulSet manifest set
-  `updateStrategy: {type: OnDelete}` and remove `rollingUpdate`; release
-  versions by changing the image in git and promoting the canary
-  (`rollout.promote`, `/check?rollout=canary|done&release=…`) instead of
-  `deploy-canary` / `deploy-all` with `partition`.
+  says why). With it go the warning `scaling_mode_deprecated`, the
+  `blocked_by` codes `nodes_unknown`, `nodes_stale`, `no_gain` and the
+  issues `scaling_clamped`, `scaling_nodes_stale`. The `/status` fields
+  `scaling.deprecated` and `scaling.clamped` stay and are always `""`.
+  **How to move:** set `scaling.mode: daemonset` (one instance on every
+  suitable node, a real DaemonSet derived from the StatefulSet template and
+  run by the controller); `min` and `node_selector` keep their meaning,
+  remove `max`. The switch happens without an interruption
+  (`docs/reference.md`, "Switching modes").
+- **The rollout scheme with `RollingUpdate` and `partition`** (#29), where
+  Kubernetes rolled a StatefulSet out step by step while the controller
+  only reported it. The controller-run rollout (`OnDelete`: canary,
+  verification, promotion gate, the rest one by one) is the only scheme;
+  the operator has always rendered `OnDelete`, so only a hand-written
+  StatefulSet of an installation without the operator can have another
+  strategy. The controller treats that as a configuration problem:
+  `rollout.phase: blocked`, `rollout.blocked_by: update_strategy` and the
+  warning `statefulset_update_strategy`; it does not follow `partition`,
+  evicts nothing, and Kubernetes keeps updating such instances by itself.
+  Gone: `rollout.mode` and `rollout.phase` `partition`;
+  `scaling.actual.partition` stays in `/status` as information. `/check`
+  keeps `version=` and `converged=1`. **How to move:** in the StatefulSet
+  manifest set `updateStrategy: {type: OnDelete}` and remove
+  `rollingUpdate`; release versions by changing the image in git and
+  promoting the canary (`rollout.promote`,
+  `/check?rollout=canary|done&release=…`) instead of `deploy-canary` /
+  `deploy-all` with `partition`.
 
 ### Fixed
 
+- **An object deleted and applied again at once** showed the previous
+  object's state and went `critical`: for a few seconds `kubectl get
+  egress` showed the deleted object's `ok 2/2` and `registerCommand` its
+  key (the controller Service still reached the previous controller pods,
+  which were terminating), the new controller polled the previous object's
+  terminating instance pods as its own and then reported
+  `NoHealthyTunnels` → `NoInstances` → `NoInstancesReachable`, and the
+  operator raised a false `OwnedByOther` Warning for the deleted object's
+  RoleBinding. Now the operator takes the state only from a controller that
+  reports this object's UID (a controller older than 1.9.0 is taken at its
+  word); the controller polls neither the instance pods of another object
+  of that name nor, while it cannot tell them apart yet, any instance (for
+  at most `poll.stale_after`); its replicas do not take another object's
+  for peers in the leader election; and an object whose controlling owner
+  is a deleted Egress of the same name is left to the garbage collector:
+  `Reconciled` False with the new reason `WaitingForPrevious`, a Normal
+  event, retried every 2 s (`OwnedByOther` after 2 min). The recreated
+  object stays `unknown` until its own instances and the agent answer.
+- **A refusing agent was read as unreachable now and then** (a Warning
+  `AgentUnreachable` while an object waited for its registration): the
+  agent refuses by closing the connection, and the controller recognised
+  only some of the forms the client then reads. A broken pipe or a reset
+  while writing, a reset during connect (Linux), and HTTP/2's "client conn
+  could not be established" now count too; a connection never made (nothing
+  listens), DNS, no route and timeouts stay unreachable. The reported
+  cause changes only when two consecutive attempts agree.
+- **A starting instance of a rollout read as broken or missing** for a few
+  seconds (verdict `degraded`, a Warning `InstanceNotReady` or
+  `InstancesMissing`): the report of a controller replica that had not
+  evaluated since (the follower, or a controller just replaced by the
+  upgrade) did not know the pod was part of a rollout. The report now
+  derives it from the fresh pod lists in both modes; a pod recreated
+  outside a rollout is still reported at once.
+- **A new or recreated instance waited up to 30 s for its slot**: only the
+  first poll cycle triggered a reconciliation of the slots. A poll cycle
+  that brings an instance the last reconciliation did not see now
+  reconciles at once.
+- **`status.reason` (the REASON column) follows the headline in every
+  state**, also when the operator keeps the last known state through a
+  controller restart.
+- An object waiting for its registration at an agent still got one
+  instance-side `managed_waiting` notification after `managed.alert_after`.
+  The leader now tells the waiting instances so (`PUT
+  /v1/tunnels/{upstream}/awaiting`, additive; shown as
+  `managed.awaiting_registration_until`), and they hold the notification.
+  Instances of 1.8.0 notify as before.
 - The controller's `/metrics` failed as a whole (a recovered panic) while a
-  tunnel was absent on an instance (the upstream not in its configuration):
-  the exit metric read the absent tunnel's exit.
-- Documentation: the agent is updated with `sh install.sh -S -v <new
-  version>` (the signature checked) everywhere; `docs/operator.md` and the
-  closing note of `bannin/README.md` gave it without `-S`.
+  tunnel was absent on an instance.
 - A tunnel whose slot the agent refuses because it does not know this
-  cluster said "the agent does not know this cluster's key" in its status
-  and in the planned-change phase even when the agents recognise the
-  controller by its certificate's URI SAN or Common Name (CA mode): the
-  short text now names the certificate identity
-  (`accounts.client_identity_kind`).
+  cluster said "the agent does not know this cluster's key" even when the
+  agents recognise the controller by its certificate's URI SAN or Common
+  Name; the text now names the certificate identity.
 - Operator: an Egress with the AppArmor annotation
   `container.apparmor.security.beta.kubernetes.io/*: unconfined` in
   `spec.copies.podAnnotations` was applied and then refused by the chart's
-  admission policy, so the object did not say why its pods did not change.
-  The operator now refuses it itself (`Reconciled=False`, reason
-  `InvalidSpec`, the same text as the other unsafe security-context
-  settings) unless `allowUnsafeSecurityContext` is on.
-- Documentation: `docs/operator.md` did not list the event reasons
-  `SecretCreated`, `VerdictDegraded`, `SlotsReleasing`, `SlotsReleased` and
-  others; it now has a table of every event reason the operator writes
-  (type and when), and a test keeps it complete against the source.
-- An object waiting for its registration at an agent still got one
-  instance-side `managed_waiting` notification after `managed.alert_after`:
-  the instance cannot know the agent refuses the cluster. The leader now
-  tells the waiting instances so (`PUT /v1/tunnels/{upstream}/awaiting`, an
-  additive endpoint; the instance shows it as
-  `managed.awaiting_registration_until`), and they hold the notification
-  while it is said, counting the wait from the last word. Instances of
-  1.8.0 have no such endpoint and notify as before.
-- **Removing a server releases its slots** (#43). A server removed from
-  `spec.servers` of a working object left the instances' slots at its
-  agent until their lease ran out: the controller forgot the server at once
-  and sent no delete, the object was `ok` without an event. Now the
-  operator keeps the removed server's agent address, name and fingerprints
-  in `status.peers.leaving` (written before the new configuration is
-  applied, so an operator or controller restart does not lose it; never a
-  secret) and lists it in the controller configuration as
-  `accounts.leaving`; the controller waits until no instance reports the
-  server (at most 3 minutes), then releases the cluster's slots there, as
-  the deletion of the object does, and reports it in `/status`
-  `accounts.leaving` (an additive field). Meanwhile it is a planned change
-  (`server_removed`), the verdict stays `ok`, `status.peers.slotsHeldAt`
-  keeps the server, and the events `SlotsReleasing` / `SlotsReleased` name
-  it; bounded by `spec.deletion.timeout`, after which the Warning
-  `SlotsReleaseTimeout` names the slots that may be left and the cleanup
-  command; `spec.deletion.releaseSlots: false` applies. A server added back
-  before the release keeps its slots; a renamed server (the same agent URL)
-  releases nothing. Removing the last managed server releases its slots
-  too: the controller keeps the `accounts` block (with only the leaving
-  server; `accounts.servers` may be empty then) and the client key pair
-  until the release is over. A 1.8.0 controller (only during an upgrade:
-  it reads its own generation's configuration) does not release a removed
-  server; the operator then stops at the timeout with the Warning. The web
-  UI lists the servers being removed. Closes #43.
-- A controller replica that did not evict a pod itself (the follower, of
-  the two the chart runs) could report an instance being recreated by a
-  rollout as missing (`instances_missing`, verdict degraded, a Warning
-  `InstancesMissing` on the object) for up to one evaluation interval: when
-  the old pod was gone before that replica's next evaluation and the
-  successor was not created yet. Seen in the end-to-end upgrade of a
-  daemonset-mode object during the promotion. The report now covers the
-  instances whose pod an active controller-run rollout is replacing by the
-  fresh pod list (terminating or gone), in both modes.
+  admission policy. The operator now refuses it itself (`Reconciled=False`,
+  `InvalidSpec`) unless `allowUnsafeSecurityContext` is on.
 - A text relayed from another process (an instance's `/status`, the
-  leader's `/v1/replica`) rendered as empty the part of it that was a
-  nested message with a code this binary does not have (a peer of another
-  version during an upgrade); it now falls back to the text as received.
+  leader's `/v1/replica`) rendered as empty the part with a message code
+  this binary does not have (a peer of another version during an upgrade);
+  it now falls back to the text as received.
+- **`bannin list` showed a wrong expiry**: it counted the startup grace from
+  its own start, so within an hour of the end of a lease it showed "an hour
+  after now". It shows the time the service removes the slot now
+  (`-no-live` too), and so does the API's `expires_at`.
+- **`bannin client remove -name NAME`** failed with "flag provided but not
+  defined: -name"; it works now.
+- **`bannin client add -update` with unchanged content** said the service
+  applies the change; it now writes nothing and says nothing changed.
+- **`bannin keygen` over ssh with `2>&1` could print the fingerprint before
+  the explanation**; it is reliably the last line now, and stdout still
+  holds it alone.
+- Documentation: the quick start manifests name their namespace, next to
+  the `-n` of the command, so a manifest applied without `-n` no longer
+  lands in `default`; the agent is updated with `sh install.sh -S -v <new
+  version>` (the signature checked) everywhere; `docs/operator.md` has a
+  table of every event reason the operator writes, kept complete by a test.
 
 ## v1.8.0 — 2026-12-12
 
