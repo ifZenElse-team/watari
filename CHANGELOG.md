@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v1.9.2 — 2026-12-15
+
+**Upgrading.** In place from 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
+1.9.2 chart with `--reset-then-reuse-values` (or your values file again),
+then promote the canary of every object with the command in
+`status.rollout.hint` (from 1.8.0 or 1.9.0 the notes of the versions in
+between apply as well). No RBAC, CRD or admission policy changes; the
+`/status` contracts only gain fields; agents of 1.8.0 to 1.9.2 work with
+this controller and operator (bannin has no changes). While a controller
+older than 1.9.2 is still running, it logs once that its configuration has
+a key it does not know (`scaling.controller_selector`) and ignores it; the
+previous ConfigMaps of the upgrade are deleted once the new controller
+reports that no pod mounts them. The instances' pod template gains the
+annotation `<group>/version`, so the instances are rolled out with a
+canary and the gate (as with any operator update with a new image). The
+end-to-end upgrade step takes `E2E_FROM_VERSION=1.9.1` as well as 1.9.0
+and 1.8.0.
+
 ### Added
 
 - **`/status` `scaling.config_mounts`**: the ConfigMaps that the instance

@@ -9,6 +9,13 @@ version.
 
 ## [Unreleased]
 
+## [1.9.2] — 2026-12-15
+
+No change in the agent; released together with watari 1.9.2. Updated in
+place from 1.9.1, 1.9.0 or 1.8.0 (`sh install.sh -S -v 1.9.2`), or keep
+the agent you run: a watari controller of 1.9.2 works with agents of
+1.8.0 to 1.9.2.
+
 ## [1.9.1] — 2026-12-15
 
 Updated in place from 1.9.0 or 1.8.0 (`sh install.sh -S -v 1.9.1`):
