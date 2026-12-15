@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## v1.10.0-rc.3 — 2026-12-16
+
+**Upgrading.** In place from 1.10.0-rc.2 or 1.10.0-rc.1, or from 1.9.3,
+1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.3 chart with
+`--reset-then-reuse-values` (or your values file again), then promote the
+canary of every object with the command in `status.rollout.hint`. From
+1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
+older those of the versions in between). No RBAC, admission policy, CRD,
+chart value or configuration key changes; the `/status` contracts, the
+metrics, the CRD status and the log lines are unchanged since 1.10.0-rc.2.
+Only the shutdown drain of the instances changes (see Fixed).
+
+### Fixed
+
+- **The drain could cut an HTTP/2 request with a body whose
+  acknowledgements came in parts** (#80; since 1.10.0-rc.1, TLS 1.3
+  tunnels). A loaded server may acknowledge part of the body in one record
+  and pile the rest of its WINDOW_UPDATE frames into a later one (measured
+  72 to 94 after a 1 MiB body). The first record used up the allowance of
+  the body records sent before it, so the later one was taken for a
+  response, the tunnel for idle, and the request still waiting for its
+  answer was cut (`unexpected EOF` on the client; seen about once in 50
+  to 100 runs of `TestShutdownKeepsHTTP2RequestInFlight` under load). The
+  same happened when the server's HTTP/2 SETTINGS, which a client does not
+  wait for, came after the first records of the body: taken for a
+  response, it cleared what those records allowed. And two frames for
+  every body record were too few: a Go server acknowledges every 4 KiB it
+  reads (measured up to 263 frames for the 73 records of a 1 MiB body).
+  The allowance is now a running count: every body record of the client
+  adds two WINDOW_UPDATE frames for every 4 KiB of it, every server record
+  taken for flow-control frames uses up as many as it holds, and only the
+  client's next request after a response (more than 50 ms after its
+  previous record) clears it. TLS 1.2 and protocols other than TLS are not
+  affected. An HTTP/1.1 server inside TLS 1.3 sends no flow-control
+  frames, and its responses are taken as before, except that right after
+  a request with a body (or in requests less than 50 ms apart) a small
+  response somewhat larger than before may be taken for them: that defers
+  the close to the next response or the deadline and never cuts a request.
+  `docs/reference.md`, "Shutdown", gives the allowance.
+
 ## v1.10.0-rc.2 — 2026-12-15
 
 **Upgrading.** In place from 1.10.0-rc.1, or from 1.9.3, 1.9.2, 1.9.1,
