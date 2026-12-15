@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+## v1.10.0-rc.1 — 2026-12-15
+
+**Upgrading.** In place from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm
+upgrade` to the 1.10.0-rc.1 chart with `--reset-then-reuse-values` (or your
+values file again), then promote the canary of every object with the
+command in `status.rollout.hint` (from 1.9.2 or older the notes of the
+versions in between apply as well). The instances are rolled out with a
+canary and the gate, as with any operator update with a new image. No RBAC
+or admission policy changes; the CRD changes only in a description (the
+new phase `pending` of `status.rollout.phase`); no new configuration keys
+of the controller or the instances. New chart values for the monitoring,
+all off by default: `metrics.grafanaDashboard` (`enabled: false`,
+`namespace`, `label: grafana_dashboard`, `labelValue: "1"`, `labels`,
+`annotations`) and, in `metrics.prometheusRule` (itself still off),
+`disabled`, `runbookURL` (not set: the docs of the chart's own release
+tag), `for.degraded`, `for.standsOut`, `for.slots`,
+`for.agentRefused`, `for.agentDown`, `for.certificate`, the same keys under
+`severity`, `thresholds.slotsRatio` (0.9) and `thresholds.certificateDays`
+(14). A release that already has `metrics.prometheusRule.enabled: true`
+gets the six new alerts with the upgrade; list any it does not want in
+`metrics.prometheusRule.disabled`. The agent bannin gains `GET /v1/metrics`
+(API protocol 1.4, only an added path); the agents on the VPN servers are
+updated whenever it suits (`sh install.sh -S -v <version>`): an agent of
+1.8.0 to 1.9.3 works with this controller and operator, only without the
+agent metrics (it answers 404: no error, no warning). The `/status`
+contracts and the CRD status only gain a field
+(`summary.instances_expected_pending`) and a value: the phase `pending` of
+`rollout.phase` and `status.rollout.phase` is new, so anything that
+matches the phase by value should know it; an operator of 1.10.0 shows
+the `blocked` of an older controller with `blocked_by: converging` as
+`pending`. The controller's series with the label `instance` gain the
+label `watari_instance`: Prometheus stores them as new series from the
+upgrade on (a one-time series churn). Queries by metric name and the
+existing labels keep working; recording rules and dashboards that match
+the full label set may need a look. The end-to-end upgrade step takes
+`E2E_FROM_VERSION=1.9.3` as well as 1.9.2, 1.9.1, 1.9.0 and 1.8.0.
+
+**What the drain still cannot do** (#66; `docs/reference.md`, "Shutdown").
+A kept HTTP/2 tunnel inside TLS 1.3 is now closed between two requests
+(see Fixed), once the connection has shown its acknowledgements (in the
+measurements after its third request). TLS 1.2 and protocols other than
+TLS keep the rule of 1.9.1 (#58): an HTTP/2 client over TLS 1.2 may still
+have its tunnel cut at `shutdown.timeout`. A client that has sent a request
+while another one on the same connection waited keeps its tunnel until the
+deadline. A request in flight can still be cut early in two HTTP/2 cases
+the records cannot show: requests multiplexed on one connection that were
+sent together, or while another response was arriving, when one response
+ends while another request waits; and a request as small as an
+acknowledgement the connection has sent, sent within 50 ms of a response.
+A request the client sends after the drain has decided to close the tunnel
+never reaches the destination and fails before any response byte: clients
+should retry it (`docs/operator.md`, "What a restart of an instance does to
+connections").
+
+### Changed
+
+- **The shutdown drain looks for idle tunnels every 25 ms** (was 100 ms), so
+  the close reaches a client's pool sooner before its next request; the log
+  line "shutdown deadline expired" gains `tunnels`, the CONNECT and SOCKS5
+  tunnels still open then (#66).
+- **The chart's PrometheusRule moved** from `templates/monitoring.yaml`
+  to `templates/prometheusrule.yaml` (same object, same name). Only
+  matters for `helm template --show-only`.
+
 ### Added
 
 - **Monitoring: a Grafana dashboard, alerts and the agents' metrics** (#47).
@@ -24,7 +88,9 @@
     `WatariAgentUnreachable` and `WatariClientCertificateExpiry` next to the
     three it had, each with a `runbook_url` to its paragraph in the docs
     (en and ru). New values: `disabled` (leave alerts out by name),
-    `runbookURL`, `for.*` and `severity.*` for the new alerts, and
+    `runbookURL` (not set: `docs/operator.md` of the chart's own release,
+    `blob/<tag>` on GitHub, the tag from `appVersion`; empty: none),
+    `for.*` and `severity.*` for the new alerts, and
     `thresholds.slotsRatio` (0.9) and `thresholds.certificateDays` (14).
     The three existing alerts keep their expressions and defaults.
   - **The agents' metrics through the controller.** The controller that
@@ -47,25 +113,16 @@
   - **`watari_instance`** on every controller series that has the label
     `instance` (same value). A scrape renames that label to
     `exported_instance` unless `honor_labels` is set; `watari_instance`
-    keeps its name whatever the scrape configuration. `instance` stays.
+    keeps its name whatever the scrape configuration. `instance` stays, but
+    with the added label these are new series to Prometheus (see
+    Upgrading).
   - **`watari_operator_build_info{version}`.**
   - **A stability promise for the metrics** from 1.10.0
     (`docs/operator.md`, "Metrics"): within 1.x names, types, units and
     label names are only added to; a rename keeps the old name for at least
     one minor version and is listed here as deprecated first. This release
-    renames and deprecates nothing: existing installations keep every
-    series they had.
-
-### Changed
-
-- **The shutdown drain looks for idle tunnels every 25 ms** (was 100 ms), so
-  the close reaches a client's pool sooner before its next request; the log
-  line "shutdown deadline expired" gains `tunnels`, the CONNECT and SOCKS5
-  tunnels still open then (#66).
-
-- **The chart's PrometheusRule moved** from `templates/monitoring.yaml`
-  to `templates/prometheusrule.yaml` (same object, same name). Only
-  matters for `helm template --show-only`.
+    renames and deprecates nothing: every metric name and label of 1.9.3
+    stays (the controller's series with `instance` gain `watari_instance`).
 
 ### Fixed
 
@@ -133,7 +190,10 @@
   1.9.3): after the body, the server's last bytes are its WINDOW_UPDATE
   frames while the response is still to come, and the rule of #58 took them
   for a response delivered. Over TLS 1.3 they no longer count as a
-  response, nor does a server's PING while a request waits.
+  response, nor does a server's PING while a request waits, also when a
+  loaded server piles many of them into one record (two more allowed per
+  body record of the client since the server's last record; measured 72
+  after a 1 MiB body).
 - **The drain could cut a request waiting on an HTTP/2 connection that
   multiplexes requests** (also in 1.9.1 to 1.9.3, with a client that sends
   nothing after a response) when the response to another request on it
@@ -146,7 +206,10 @@
   decided to close the tunnel** (also in 1.9.1 to 1.9.3). A tunnel's quiet
   now starts when its last write ends, and once the drain has taken a
   tunnel for idle nothing more is relayed on it: a request the client sends
-  then never reaches the destination.
+  then never reaches the destination. Whether a tunnel's last bytes were a
+  response is still decided by the order the relay read them in, not by
+  when their writes ended, so a destination that answers at once does not
+  leave a delivered response looking like a waiting request.
 - Docs: what a replaced instance does to kept-alive tunnels, why a client
   without a retry on a stale pooled connection still sees an error now and
   then, and that clients should retry a request that failed on a reused

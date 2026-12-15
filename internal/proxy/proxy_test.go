@@ -488,25 +488,34 @@ func TestShutdownGraceful(t *testing.T) {
 // deadline, possibly in the middle of a request. A tunnel that has
 // delivered a response and is quiet is now closed early in the drain (the
 // client opens a new one elsewhere for its next request); one that has
-// carried nothing yet is still left until the deadline.
+// carried nothing yet is still left until the deadline. The echo answers at
+// once, so the relay's two directions race to record their writes (the
+// response's write may be recorded before the request's): every tunnel of
+// several must be taken for idle. The tunnels' idle timeout is longer than
+// the test, so only the drain can close them.
 func TestShutdownClosesTunnelsIdleAfterResponse(t *testing.T) {
-	e := setup(t, opts{upstreams: []string{"a"}})
-	target := "dst.test:" + strconv.Itoa(int(e.echo))
-	_, used := connect(t, e.http, target)
-	echoRoundTrip(t, used)
-	_, fresh := connect(t, e.http, target)
 	deadline := testwait.Budget(time.Minute)
+	e := setup(t, opts{upstreams: []string{"a"}, policy: func(p *proxy.Policy) { p.IdleTimeout = 10 * deadline }})
+	target := "dst.test:" + strconv.Itoa(int(e.echo))
+	used := make([]net.Conn, 16)
+	for i := range used {
+		_, used[i] = connect(t, e.http, target)
+		echoRoundTrip(t, used[i])
+	}
+	_, fresh := connect(t, e.http, target)
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 	done := make(chan struct{})
-	go func() { e.srv.Shutdown(ctx); close(done) }()
-	_ = used.SetReadDeadline(time.Now().Add(deadline))
 	start := time.Now()
-	if _, err := used.Read(make([]byte, 1)); err == nil {
-		t.Fatal("the idle tunnel was not closed")
-	}
-	if d := time.Since(start); d >= deadline {
-		t.Fatalf("the idle tunnel was closed only at the deadline (%v)", d)
+	go func() { e.srv.Shutdown(ctx); close(done) }()
+	for i, c := range used {
+		_ = c.SetReadDeadline(start.Add(deadline))
+		if _, err := c.Read(make([]byte, 1)); err == nil {
+			t.Fatalf("idle tunnel %d was not closed", i)
+		}
+		if d := time.Since(start); d >= deadline {
+			t.Fatalf("idle tunnel %d was closed only at the deadline (%v)", i, d)
+		}
 	}
 	select {
 	case <-done:

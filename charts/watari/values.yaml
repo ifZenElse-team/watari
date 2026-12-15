@@ -209,9 +209,12 @@ metrics:
     labels: {}
     # Alerts left out, by name.
     disabled: []
-    # Each alert's runbook_url is this address with the alert's anchor; empty:
-    # no runbook_url.
-    runbookURL: https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md
+    # Each alert's runbook_url is this address with the alert's anchor;
+    # empty: no runbook_url. Not set (or null): docs/operator.md of this
+    # chart's own release, https://github.com/ifZenElse-team/watari/blob/<tag>/docs/operator.md
+    # with the tag of appVersion (main for a chart from the source tree,
+    # whose appVersion is not a tag).
+    # runbookURL: https://docs.example.com/watari/operator.md
     # How long each condition holds before the alert fires.
     for:
       verdict: 5m

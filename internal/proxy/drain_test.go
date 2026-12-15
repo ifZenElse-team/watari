@@ -26,11 +26,20 @@ func TestTunnelIdleDirectionRule(t *testing.T) {
 		{"next request sent, waiting", 500 * time.Millisecond, 700 * time.Millisecond, false},
 	} {
 		tn := &tunnel{}
-		if c.up != 0 {
-			see(tn, true, []byte("GET / HTTP/1.1\r\n\r\n"), now.Add(-c.up))
+		// In the order of time, as the relay reads them.
+		request := func() {
+			if c.up != 0 {
+				see(tn, true, []byte("GET / HTTP/1.1\r\n\r\n"), now.Add(-c.up))
+			}
 		}
-		if c.down != 0 {
+		if c.down != 0 && c.down > c.up {
 			see(tn, false, []byte("HTTP/1.1 200 OK\r\n\r\n"), now.Add(-c.down))
+			request()
+		} else {
+			request()
+			if c.down != 0 {
+				see(tn, false, []byte("HTTP/1.1 200 OK\r\n\r\n"), now.Add(-c.down))
+			}
 		}
 		if tn.framing != framingOther && c.up != 0 {
 			t.Errorf("%s: plain HTTP taken for TLS records", c.name)
@@ -65,6 +74,53 @@ func TestTunnelWritesAndClosing(t *testing.T) {
 	}
 	if tn.observe(true, []byte("GET / HTTP/1.1\r\n\r\n"), t0.Add(1301*ms)) {
 		t.Error("a request relayed after the drain took the tunnel for idle")
+	}
+}
+
+// A destination that answers at once: the server-to-client goroutine reads
+// the response, writes it and records that before the client-to-server
+// goroutine records the end of the write that passed the request on. The
+// response was read after the request, so the tunnel waits for its next
+// request (it used to look like a request waiting, and was cut at the
+// deadline: TestShutdownClosesTunnelsIdleAfterResponse on a loaded runner).
+func TestTunnelIdleWriteEndsOutOfOrder(t *testing.T) {
+	plain := func(tn *tunnel, at time.Time) time.Time {
+		tn.observe(true, []byte("GET / HTTP/1.1\r\n\r\n"), at)
+		tn.observe(false, []byte("HTTP/1.1 200 OK\r\n\r\n"), at.Add(10*time.Microsecond))
+		tn.passed(false, at.Add(20*time.Microsecond))
+		tn.passed(true, at.Add(30*time.Microsecond)) // the request's write end, recorded last
+		return at.Add(30 * time.Microsecond)
+	}
+	tn := &tunnel{}
+	end := plain(tn, t0)
+	if tn.idleAfterResponse(end.Add(drainQuiet-ms), drainQuiet) {
+		t.Error("idle before the quiet")
+	}
+	if !tn.idleAfterResponse(end.Add(drainQuiet), drainQuiet) {
+		t.Error("a delivered response not taken for idle after the quiet: the order of the write ends counted")
+	}
+	// The order of the reads still decides: a request read after the
+	// response waits, whatever the order of the write ends.
+	tn.observe(true, []byte("GET / HTTP/1.1\r\n\r\n"), end.Add(time.Second))
+	tn.passed(true, end.Add(time.Second))
+	if tn.idleAfterResponse(end.Add(3*time.Second), drainQuiet) {
+		t.Error("a request read after the response taken for idle")
+	}
+
+	// TLS 1.3: the record rule orders requests and responses by the reads
+	// already; the late write end only delays the quiet.
+	tn = &tunnel{}
+	at := run(tn, t0, steps(handshake13(), cycles(3))).Add(800 * ms)
+	tn.observe(true, app(29), at)                        // HEADERS
+	tn.observe(false, app(55), at.Add(200*ms))           // the response and a PING
+	tn.passed(false, at.Add(200*ms+10*time.Microsecond)) //
+	tn.passed(true, at.Add(200*ms+20*time.Microsecond))  // the request's write end, recorded last
+	end = run(tn, at.Add(200*ms+20*time.Microsecond), []step{{200 * time.Microsecond, true, app(17)}})
+	if tn.framing != framingTLS13 {
+		t.Fatalf("framing %d, want TLS 1.3", tn.framing)
+	}
+	if !tn.idleAfterResponse(end.Add(drainQuiet), drainQuiet) {
+		t.Error("TLS 1.3: an acknowledged response not taken for idle after the quiet")
 	}
 }
 
@@ -166,6 +222,15 @@ func cyclesAck(n, ack int) []step {
 	return s
 }
 
+// body is n DATA records of a request body, sent at once.
+func body(n int) []step {
+	s := make([]step, n)
+	for i := range s {
+		s[i] = step{0, true, app(16384)}
+	}
+	return s
+}
+
 func steps(parts ...[]step) []step {
 	var s []step
 	for _, p := range parts {
@@ -211,6 +276,11 @@ func TestTunnelIdleRecordRule(t *testing.T) {
 		{"after a request body only flow control from the server", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(40)}, {0, true, app(16000)}, {1 * ms, false, app(13)}, {0, false, app(26)},
 		}), 2 * time.Second, false},
+		{"after a 1 MiB body, 72 window updates in one record (a loaded server)", steps(handshake13(), cycles(3),
+			[]step{{800 * ms, true, app(40)}}, body(64), []step{{1 * ms, false, app(72 * 13)}}), 2 * time.Second, false},
+		{"a response of 65 windows' size after a GET", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {200 * ms, false, app(65 * 13)},
+		}), 400 * ms, true},
 		{"a PING from the server while a request waits", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(29)}, {5 * time.Second, false, app(17)}, {200 * time.Microsecond, true, app(17)},
 		}), 2 * time.Second, false},
@@ -302,8 +372,11 @@ func TestControlSizes(t *testing.T) {
 	}
 	for n, want := range map[int]bool{9: true, 13: true, 17: true, 26: true, 30: true, 91: true, 429: true, 64*13 + 17: true,
 		0: false, 27: false, 34: false, 55: false, 65 * 13: false, 2648: false} {
-		if serverControl(n) != want {
+		if serverControl(n, maxServerWindows) != want {
 			t.Errorf("serverControl(%d) = %v", n, !want)
 		}
+	}
+	if !serverControl(72*13, maxServerWindows+windowsPerRecord*4) || serverControl(73*13, maxServerWindows+windowsPerRecord*4) {
+		t.Error("serverControl: the windows allowed by the body records")
 	}
 }

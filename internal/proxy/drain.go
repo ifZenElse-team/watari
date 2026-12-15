@@ -23,9 +23,11 @@ import (
 // finish. The proxy cannot read the requests inside TLS; two rules tell
 // "between requests" from "waiting for a response".
 //
-// The direction rule (#58), for any tunnel: the last bytes went to the
-// client (a response delivered) and the tunnel has been quiet since for
-// drainQuiet. It fails for HTTP/2 (#66): the client answers a response with
+// The direction rule (#58), for any tunnel: the last bytes read were the
+// server's (a response, delivered: no write is under way) and the tunnel
+// has been quiet since for drainQuiet. The order is that of the reads, not
+// of the ends of the writes, which the two directions record each on its
+// own (1.10.0). It fails for HTTP/2 (#66): the client answers a response with
 // a few bytes of its own (a PING acknowledgement, WINDOW_UPDATE), so its
 // tunnel never qualifies and is cut at the deadline. And it can be wrong
 // for HTTP/2 the other way: after a request with a body, the last bytes are
@@ -124,6 +126,13 @@ const (
 	framePing        = 17
 	maxControl       = 4 * framePing
 	maxServerWindows = 64
+	// A server acknowledges each DATA frame with at most two WINDOW_UPDATE
+	// frames (the connection's and the stream's). When its writes are
+	// delayed (a loaded machine) they pile up into one record: measured 65
+	// and 72 after a 1 MiB body, beyond maxServerWindows. So every client
+	// record larger than control frames (a DATA record of a body) since the
+	// server's last record allows two more.
+	windowsPerRecord = 2
 )
 
 // controlSize[n]: n bytes are 1 to 4 control frames.
@@ -147,14 +156,14 @@ var controlSize = func() (t [maxControl + 1]bool) {
 func isControl(n int) bool { return n >= 0 && n <= maxControl && controlSize[n] }
 
 // serverControl reports whether n bytes from the server may be control
-// frames only: up to maxServerWindows WINDOW_UPDATE frames (a server
-// acknowledges a request body with them, many to a record: measured up to
-// 33) and one SETTINGS acknowledgement or PING at most. A response of such a
-// size is not taken for one: the tunnel waits for the next response or the
-// deadline.
-func serverControl(n int) bool {
+// frames only: up to windows WINDOW_UPDATE frames (a server acknowledges a
+// request body with them, many to a record: measured up to 33 on an idle
+// machine) and one SETTINGS acknowledgement or PING at most. A response of
+// such a size is not taken for one: the tunnel waits for the next response
+// or the deadline.
+func serverControl(n, windows int) bool {
 	for _, x := range []int{0, frameSettingsAck, framePing} {
-		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= maxServerWindows && n > 0 {
+		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= windows && n > 0 {
 			return true
 		}
 	}
@@ -188,10 +197,17 @@ type tunnel struct {
 	mu               sync.Mutex
 	closing          bool      // taken for idle by the drain: nothing more is relayed
 	passing          int       // writes under way (observe, then passed)
-	lastUp, lastDown time.Time // the last bytes from and to the client
-	framing          framing
-	up, down         records
-	hello            []byte // the server's bytes until its first record is whole (framingUnknown)
+	lastUp, lastDown time.Time // the last bytes from and to the client (the end of their write)
+	// reads, both directions, in the order observe saw them; upRead and
+	// downRead: the last one from the client and from the server. The
+	// direction rule orders by them, not by lastUp and lastDown: a write
+	// ends after the read it passes on, and the other direction's goroutine
+	// may read the answer to it, write and record that before this one
+	// records the end of its write (a destination that answers at once).
+	reads, upRead, downRead uint64
+	framing                 framing
+	up, down                records
+	hello                   []byte // the server's bytes until its first record is whole (framingUnknown)
 
 	seq               uint64    // records so far, both directions
 	lastReq, lastResp uint64    // seq of the last request and response records
@@ -199,6 +215,7 @@ type tunnel struct {
 	firm              uint64    // seq of the last client record that cannot be an acknowledgement
 	firmAt            time.Time // when it came
 	answered          uint64    // seq of the last response or server handshake record
+	bodyRecords       int       // client records larger than maxControl since the last server record
 	concurrent        bool      // the client has sent a request while another one waited
 	pend              struct {  // the client records since the last server record, if they may be acknowledgements
 		sizes [2]uint64 // content sizes, a bit each
@@ -219,10 +236,11 @@ func (t *tunnel) observe(up bool, p []byte, now time.Time) bool {
 	if t.closing {
 		return false
 	}
+	t.reads++
 	if up {
-		t.lastUp = now
+		t.lastUp, t.upRead = now, t.reads
 	} else {
-		t.lastDown = now
+		t.lastDown, t.downRead = now, t.reads
 	}
 	if t.framing != framingOther {
 		t.frame(up, p, now)
@@ -361,12 +379,17 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	if !up {
 		t.settle(settledRequest) // the server answered what the client sent last
 		t.chain = true
-		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size) {
+		windows := maxServerWindows + windowsPerRecord*t.bodyRecords
+		t.bodyRecords = 0
+		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size, windows) {
 			t.lastResp, t.answered = t.seq, t.seq
 		} else if typ == recHandshake {
 			t.answered = t.seq // the ClientHello's answer
 		}
 		return
+	}
+	if typ == recApplicationData && size > maxControl {
+		t.bodyRecords++
 	}
 	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
 		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
@@ -442,7 +465,7 @@ func (t *tunnel) idle(now time.Time, quiet time.Duration) bool {
 		return false
 	}
 	if t.framing != framingTLS13 {
-		return !t.lastDown.Before(t.lastUp) // the direction rule
+		return t.downRead > t.upRead // the direction rule: the last read was the server's
 	}
 	return !t.concurrent && t.lastResp > t.lastReq && !t.up.halfway() && !t.down.halfway()
 }

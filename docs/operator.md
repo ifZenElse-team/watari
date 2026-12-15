@@ -2135,8 +2135,11 @@ example `grafana_folder`).
 Prometheus loads the same groups as a rules file, path 2 above). The
 labels are those of the paths above. Each alert can be left out
 (`disabled: [<name>]`); `for.*`, `severity.*` and `thresholds.*` set when
-it fires and how loud; `runbook_url` points to the paragraphs below
-(`runbookURL`). All but the last need the controllers' metrics
+it fires and how loud; `runbook_url` points to the paragraphs below in
+the docs of the chart's own release (`blob/<tag>/docs/operator.md` on
+GitHub, the tag from the chart's `appVersion`; `main` for a chart from the
+source tree); `runbookURL` sets another address (your copy of the docs),
+empty: no `runbook_url`. All but the last need the controllers' metrics
 (`spec.metrics.enabled`): a controller that is not scraped at all gives no
 series and no alert, so also alert on `absent(watari_controller_verdict)`
 if every cluster is expected to have an object.

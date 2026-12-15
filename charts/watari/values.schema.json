@@ -157,7 +157,7 @@
             "disabled": {"type": "array", "uniqueItems": true, "items": {"enum": ["WatariEgressVerdict", "WatariEgressDegraded",
               "WatariRolloutWaitingPromotion", "WatariServerStandsOut", "WatariAgentSlotsNearLimit", "WatariAgentRefusesCluster",
               "WatariAgentUnreachable", "WatariClientCertificateExpiry", "WatariOperatorNoLeader"]}},
-            "runbookURL": {"type": "string"},
+            "runbookURL": {"type": ["string", "null"]},
             "for": {
               "type": "object", "additionalProperties": false,
               "properties": {
