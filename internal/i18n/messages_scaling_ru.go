@@ -156,10 +156,11 @@ func init() {
 		"scaling.config_wait.expired": "вторая копия контроллера ({peer}) не получила новую конфигурацию за {wait} — число копий меняется по конфигурации ведущей",
 
 		// issues[] of the scaling area.
-		"scaling.issue.forbidden": "управление копиями: нет прав в API Kubernetes — число копий не меняется: {error}",
-		"scaling.issue.sts_stale": "данные StatefulSet устарели",
-		"scaling.issue.api":       "управление копиями: API Kubernetes недоступен — число копий не меняется: {error}",
-		"scaling.issue.pending":   "управление копиями: {reason} — не делается: {why}",
+		"scaling.issue.forbidden":     "управление копиями: нет прав в API Kubernetes — число копий не меняется: {error}",
+		"scaling.issue.sts_stale":     "данные StatefulSet устарели",
+		"scaling.issue.api":           "управление копиями: API Kubernetes недоступен — число копий не меняется: {error}",
+		"scaling.issue.lists_pending": "управление копиями: контроллер только что запущен и читает списки Kubernetes ({age}; API, не ответивший за {limit}, будет показан недоступным)",
+		"scaling.issue.pending":       "управление копиями: {reason} — не делается: {why}",
 		// Почему изменение числа копий ждёт — для людей
 		// (scaling.plan.waiting): по фразе на каждый код blocked_by.
 		"scaling.waiting.interval":              "между изменениями не меньше {interval} ({setting})",

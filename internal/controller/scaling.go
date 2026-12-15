@@ -126,17 +126,21 @@ type scaler struct {
 	// API client and when the next one is due.
 	kcBackoff time.Duration
 	kcRetryAt time.Time
-	listStop  context.CancelFunc
-	sts       *reflector[kStatefulSet]
-	pods      *reflector[kPod]
-	podsSel   string
-	podsStop  context.CancelFunc
-	nodes     *reflector[kNode]
-	nodeStop  context.CancelFunc
-	ds        *reflector[kDaemonSet]
-	dsName    string
-	tracks    map[string]*nodeTrack
-	tracked   bool // node grace tracking has started (the first list is taken without grace)
+	// listsSince: when the lists were started for the current access
+	// settings (zero: not started); until they are read the state is not
+	// known yet (listsStarting).
+	listsSince time.Time
+	listStop   context.CancelFunc
+	sts        *reflector[kStatefulSet]
+	pods       *reflector[kPod]
+	podsSel    string
+	podsStop   context.CancelFunc
+	nodes      *reflector[kNode]
+	nodeStop   context.CancelFunc
+	ds         *reflector[kDaemonSet]
+	dsName     string
+	tracks     map[string]*nodeTrack
+	tracked    bool // node grace tracking has started (the first list is taken without grace)
 	// ctlPods: the controller's own pods (scaling.controller_selector), for
 	// the ConfigMaps they mount (configMounts).
 	ctlPods *reflector[kPod]
@@ -275,6 +279,7 @@ func (s *scaler) ensure(sc *Scaling) {
 			s.c.log.Info("scaling: Kubernetes API client created")
 		}
 		s.kc, s.kcErr, s.kcBackoff = kc, nil, 0
+		s.listsSince = s.c.now()
 		life := watchLife(sc.Kubernetes.StaleAfter.D())
 		ctx, cancel := context.WithCancel(s.base)
 		s.listStop = cancel

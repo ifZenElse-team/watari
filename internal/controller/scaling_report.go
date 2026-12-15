@@ -20,6 +20,7 @@ const (
 	IssueScalingFailed         = "scaling_failed"         // note: the last change of the number of instances failed (on the leader)
 	IssueInstanceUnschedulable = "instance_unschedulable" // note: an instance is Pending, no suitable node
 	IssueInstanceStuck         = "instance_stuck"         // degraded: an instance is terminating on an unavailable node, the StatefulSet will not recreate it
+	IssueScalingListsPending   = "scaling_lists_pending"  // note: the controller has just started and is reading its lists from the Kubernetes API (listsStarting)
 )
 
 // ScalingInfo is /status -> scaling: managing the number of instances.
@@ -429,7 +430,10 @@ func relayText(l i18n.Lang, code string, params map[string]any, text string) str
 
 // ScalingAPI is the access to the Kubernetes API.
 type ScalingAPI struct {
-	OK          bool        `json:"ok"`
+	OK bool `json:"ok"`
+	// Pending: the controller has just started its lists and has not read
+	// them yet (none has failed); not an error (since 1.9.3).
+	Pending     bool        `json:"pending"`
 	Error       string      `json:"error"`
 	Forbidden   bool        `json:"forbidden"`
 	StatefulSet ScalingList `json:"statefulset"`
@@ -480,6 +484,11 @@ type scalingView struct {
 	// from (nil: the list is not running).
 	instMounts, ctlMounts []string
 	instSt, ctlSt         *refState
+	// listsPending: the lists the controller judges the instances by have
+	// been started and are not read yet, and none of them has failed;
+	// listsSince: when they were started (listsStarting).
+	listsPending bool
+	listsSince   time.Time
 }
 
 func (s *scaler) view(cfg *Config) scalingView {
@@ -529,7 +538,68 @@ func (s *scaler) view(cfg *Config) scalingView {
 		_, st := s.nodes.snapshot()
 		v.nodesSt = &st
 	}
+	v.listsSince = s.listsSince
+	// Read, but not evaluated with them yet (the planned changes they
+	// show): pending as well.
+	pending, failed := s.listsPendingLocked(cfg.Scaling)
+	v.listsPending = s.kc != nil && !failed && (pending || !v.planned.ok)
 	return v
+}
+
+// listsPendingLocked reports whether a list the controller needs to judge
+// its instances has not been read yet (under s.mu): the StatefulSet, the
+// instance pods (started once the StatefulSet is known) and, in daemonset
+// mode, the DaemonSet and the nodes; failed: one of them has failed (that
+// is an error, reported as such, not a start).
+func (s *scaler) listsPendingLocked(sc *Scaling) (pending, failed bool) {
+	if s.sts == nil || sc == nil {
+		return false, false
+	}
+	items, st := s.sts.snapshot()
+	sts := []refState{st}
+	if st.synced && len(items) == 1 {
+		if s.pods == nil {
+			pending = true
+		} else {
+			_, ps := s.pods.snapshot()
+			sts = append(sts, ps)
+		}
+	}
+	if sc.Mode == ScaleDaemonSet {
+		if s.ds != nil {
+			_, ds := s.ds.snapshot()
+			sts = append(sts, ds)
+		}
+		if s.nodes != nil {
+			_, ns := s.nodes.snapshot()
+			sts = append(sts, ns)
+		}
+	}
+	for _, r := range sts {
+		if r.err != nil {
+			return false, true
+		}
+		pending = pending || !r.synced
+	}
+	return pending, false
+}
+
+// listsStarting reports whether the controller has just started (or
+// restarted) its lists from the Kubernetes API and has not read them yet,
+// and for how long: the lists are pending (none has failed, the API client
+// works) and they were started at most startupGrace ago. The state the
+// lists tell is then not known yet: the StatefulSet's data is not "stale"
+// and the API is not "unavailable", and an instance that is stopping or not
+// ready may be one of a planned change the lists will show. A list that
+// fails, or lists that take longer than the window, are reported as
+// before (scaling_api_error).
+func listsStarting(in buildInput) (time.Duration, bool) {
+	v := in.scale
+	if in.cfg == nil || in.cfg.Scaling == nil || !v.listsPending || v.kcErr != nil || v.listsSince.IsZero() {
+		return 0, false
+	}
+	age := in.now.Sub(v.listsSince)
+	return age, age <= startupGrace(in.cfg)
 }
 
 func listInfo(l i18n.Lang, st refState, now time.Time, stale time.Duration) ScalingList {
@@ -699,6 +769,8 @@ func applyScaling(rep *Report, in buildInput) {
 	}
 	info.API.OK = info.API.Error == "" && info.API.StatefulSet.Fresh &&
 		(sc.Mode != ScaleDaemonSet || info.API.DaemonSet.Fresh && info.API.Nodes.Fresh)
+	listsAge, listsAreStarting := listsStarting(in)
+	info.API.Pending = listsAreStarting && info.API.Error == ""
 	if v.instSt != nil && v.instSt.fresh(now, stale) {
 		info.ConfigMounts.InstancesKnown, info.ConfigMounts.Instances = true, v.instMounts
 	}
@@ -717,6 +789,10 @@ func applyScaling(rep *Report, in buildInput) {
 	switch {
 	case p.Forbidden:
 		rep.add(sev, IssueScalingForbidden, i18n.T(l, "scaling.issue.forbidden", "error", oneline.SummaryIn(l, i18n.Text(l, p.APIError))), nil, nil)
+	case info.API.Error == "" && listsAreStarting:
+		// Not read yet, not lost (#68).
+		rep.add(SeverityNote, IssueScalingListsPending, i18n.T(l, "scaling.issue.lists_pending", "age", i18n.Age(listsAge),
+			"limit", i18n.Age(startupGrace(in.cfg))), nil, nil)
 	case info.API.Error != "" || !info.API.StatefulSet.Fresh:
 		why := info.API.Error
 		if why == "" {

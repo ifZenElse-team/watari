@@ -26,6 +26,11 @@ const (
 		"issues":[{"severity":"unknown","kind":"no_answer_yet","text":"the controller has just started: the first poll is in progress"},
 			{"severity":"degraded","kind":"instance_never_answered","text":"egress-0 is not answering: connection refused"}],
 		"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":0},"scaling":{"mode":"fixed"}}`
+	// #68: a controller that reads its lists (1.9.3).
+	startLists = `{"verdict":"unknown","reason":"the controller has just started and is reading the Kubernetes lists",
+		"issues":[{"severity":"unknown","kind":"lists_pending","text":"the controller has just started and is reading the Kubernetes lists"},
+			{"severity":"note","kind":"instance_stopping","text":"egress-2 is shutting down"}],
+		"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3},"scaling":{"mode":"fixed"}}`
 	startCritical = `{"verdict":"critical","reason":"no instance is answering",
 		"issues":[{"severity":"critical","kind":"no_instances_reachable","text":"no instance is answering"}],
 		"summary":{"instances_expected":3,"instances_visible":3,"instances_ready":0},"scaling":{"mode":"fixed"}}`
@@ -107,9 +112,9 @@ func wantCond(t *testing.T, st *v1.EgressStatus, typ, status, reason string) *v1
 }
 
 func TestStartingIssueKinds(t *testing.T) {
-	if issueNoPollYet != controller.IssueNoPollYet || issueNoAnswerYet != controller.IssueNoAnswerYet {
-		t.Fatalf("issue kinds %q, %q differ from the controller's %q, %q",
-			issueNoPollYet, issueNoAnswerYet, controller.IssueNoPollYet, controller.IssueNoAnswerYet)
+	if issueNoPollYet != controller.IssueNoPollYet || issueNoAnswerYet != controller.IssueNoAnswerYet || issueListsPending != controller.IssueListsPending {
+		t.Fatalf("issue kinds %q, %q, %q differ from the controller's %q, %q, %q",
+			issueNoPollYet, issueNoAnswerYet, issueListsPending, controller.IssueNoPollYet, controller.IssueNoAnswerYet, controller.IssueListsPending)
 	}
 }
 
@@ -132,6 +137,7 @@ func TestControllerRestartKeepsState(t *testing.T) {
 		{"not reachable", "", ReasonControllerUnreachable, "controller state not received: HTTP 503"},
 		{"no poll yet", startNoPoll, ReasonControllerStarting, "the instance poll has not completed even once yet"},
 		{"no answer yet", startNoAnswer, ReasonControllerStarting, "the controller has just started: the first poll is in progress"},
+		{"lists pending", startLists, ReasonControllerStarting, "the controller has just started and is reading the Kubernetes lists"},
 	} {
 		e.add(5 * time.Second)
 		st = e.step(tt.report)
