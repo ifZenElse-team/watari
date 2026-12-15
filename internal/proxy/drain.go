@@ -22,19 +22,6 @@ import (
 // request opens a new tunnel through another instance. A tunnel whose last
 // bytes came from the client (a request waiting for its response — a long
 // poll too), or that has carried nothing yet, is left to finish.
-//
-// A client that speaks HTTP/2 inside the tunnel (curl, browsers, most HTTP
-// libraries over TLS) answers every response at once with a few bytes of its
-// own — flow control (WINDOW_UPDATE), acknowledgements — so its last bytes
-// are always the client's and the rule above never saw it idle: the e2e
-// client of #58 (curl, a request a second) kept its tunnel until the
-// deadline in every replaced instance and passed only when the cut fell
-// between two requests. Bytes from the client within drainAck of the last
-// bytes to it are taken for such an answer to the response, not for a new
-// request: a client's next request comes later than that (a request a
-// second, a pool of idle connections), and a client that sends its next
-// request within drainAck of a response and then waits longer than
-// drainQuiet would have been cut at the deadline as well.
 
 // drainQuiet is how long a tunnel must have been quiet after bytes to the
 // client to be taken for idle between requests: longer than the usual
@@ -45,12 +32,6 @@ import (
 // deadline — it would most likely be cut there anyway.
 const drainQuiet = 300 * time.Millisecond
 
-// drainAck is how soon after the last bytes to the client its own bytes are
-// taken for an answer to that response (HTTP/2 flow control and
-// acknowledgements: within a round trip and the client's reaction, about a
-// millisecond in a cluster) rather than for its next request.
-const drainAck = 50 * time.Millisecond
-
 // tunnel is the direction and time of the last bytes of one relay.
 type tunnel struct {
 	lastUp, lastDown atomic.Int64 // unix nanoseconds; 0 — none yet
@@ -58,14 +39,10 @@ type tunnel struct {
 }
 
 // idleAfterResponse reports whether the tunnel has carried a response to the
-// client, nothing from it since but its answer to that response (within
-// drainAck), and has been quiet for at least quiet.
+// client, nothing from it since, and has been quiet for at least quiet.
 func (t *tunnel) idleAfterResponse(now time.Time, quiet time.Duration) bool {
 	down, up := t.lastDown.Load(), t.lastUp.Load()
-	if down == 0 || up-down > int64(drainAck) {
-		return false
-	}
-	return now.Sub(time.Unix(0, max(up, down))) >= quiet
+	return down != 0 && down >= up && now.Sub(time.Unix(0, down)) >= quiet
 }
 
 // tunnels is the set of open relays of a server.

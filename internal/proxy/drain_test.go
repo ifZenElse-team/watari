@@ -22,11 +22,6 @@ func TestTunnelIdleAfterResponse(t *testing.T) {
 		{"response delivered, quiet", at(time.Second), at(500 * time.Millisecond), true},
 		{"response delivered just now", at(time.Second), at(100 * time.Millisecond), false},
 		{"next request sent, waiting", at(500 * time.Millisecond), at(700 * time.Millisecond), false},
-		// HTTP/2 inside TLS: the client answers the response at once
-		// (WINDOW_UPDATE and the like), its bytes are the last ones.
-		{"response answered by the client, quiet", at(999 * time.Millisecond), at(time.Second), true},
-		{"response answered by the client just now", at(99 * time.Millisecond), at(100 * time.Millisecond), false},
-		{"next request 0.2 s after the response, waiting", at(800 * time.Millisecond), at(time.Second), false},
 	} {
 		tn := &tunnel{}
 		tn.lastUp.Store(c.up)
