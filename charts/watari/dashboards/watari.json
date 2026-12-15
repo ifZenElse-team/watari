@@ -745,6 +745,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
+      "description": "The controller's polls of the instances' /status by result. Brief rises of errors during a rollout are expected: the instances being stopped stop answering (no alert uses this rate).",
       "fieldConfig": {
         "defaults": {
           "color": {
