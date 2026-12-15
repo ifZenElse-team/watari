@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+## v1.9.3 — 2026-12-15
+
+**Upgrading.** In place from 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade`
+to the 1.9.3 chart with `--reset-then-reuse-values` (or your values file
+again), then promote the canary of every object with the command in
+`status.rollout.hint` (from 1.9.1 or older the notes of the versions in
+between apply as well). No RBAC, CRD, admission policy or chart template
+changes and no new configuration keys; the `/status` contracts only gain
+fields (`scaling.api.pending`, the issue kinds `lists_pending` and
+`scaling_lists_pending`); agents of 1.8.0 to 1.9.3 work with this
+controller and operator (bannin has no changes). The instances are rolled
+out with a canary and the gate, as with any operator update with a new
+image. With GitOps and `image.digest` (the chart version and the digest
+changed together) the controllers and the instances are now rolled out
+once, also when the new digest reaches the release before the new chart.
+The end-to-end upgrade step takes `E2E_FROM_VERSION=1.9.2` as well as
+1.9.1, 1.9.0 and 1.8.0, and updates as Flux does by default.
+
+**Known issue.** When an instance is replaced, a client that keeps its
+tunnel and speaks HTTP/2 inside it (curl, most HTTP libraries over TLS)
+still has the tunnel cut at `shutdown.timeout` rather than between two
+requests, so a request in flight at that moment can fail (#66).
+
+### Fixed
+
+- **An operator update through GitOps rolled out the controllers and the
+  instances twice** (#67; a configuration generation that lived a few
+  seconds). Flux applies new values (`image.digest`) before it has fetched
+  the new chart, so the new build first ran under the previous chart's tag
+  (`…:v1.9.1@sha256:<1.9.2>`) and seconds later under its own. The
+  configuration generation hashes the operator's image, and the operator
+  writes its image into the pod templates, so the same build rendered two
+  generations and two templates: two new ReplicaSets of the controller
+  Deployment and two revisions of the instances within seconds (the first
+  start of the new build, not the old operator, rendered the intermediate
+  one; reproduced in the end-to-end upgrade). Where the image reference has
+  a digest, the operator now uses the version of its own build as the tag
+  (the digest is what runs, the tag is only a name), so both starts render
+  the same and the second changes nothing. The end-to-end upgrade step
+  records the object's ConfigMaps and pod templates every second, reports
+  an intermediate generation, and fails on a template changed more than
+  once.
+- **A controller that had just started logged a degraded verdict with
+  "Kubernetes API unavailable"** (#68), and often "<instance> is shutting
+  down", "not ready" or "not answering", while the API answered: its first
+  evaluation ran before its lists from the Kubernetes API had returned, and
+  without the pod lists it cannot tell an instance replaced by a rollout
+  from a fault. Until the lists are read (at most `poll.stale_after` after
+  they were started, none of them failed), the scaling block says
+  `scaling_lists_pending` (a note; `scaling.api.pending: true`) instead of
+  `scaling_api_error`, such instance problems are notes and the verdict is
+  `unknown` (`lists_pending`), and a first `unknown` verdict is logged at
+  info level. A list that fails is reported at once, lists not read within
+  the window as before. The operator keeps the object's last known state
+  meanwhile, as for `no_answer_yet`. The end-to-end upgrade and managed
+  steps check the logs of starting controllers.
+
 ## v1.9.2 — 2026-12-15
 
 **Upgrading.** In place from 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
