@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+## v1.10.0-rc.2 — 2026-12-15
+
+**Upgrading.** In place from 1.10.0-rc.1, or from 1.9.3, 1.9.2, 1.9.1,
+1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.2 chart with
+`--reset-then-reuse-values` (or your values file again), then promote the
+canary of every object with the command in `status.rollout.hint`. From
+1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
+older those of the versions in between). No RBAC, admission policy, CRD,
+chart value or configuration key changes; the `/status` contracts, the
+metrics and the CRD status are unchanged since 1.10.0-rc.1. Only log
+levels change: anything that alerts on the warning "no instance names from
+SRV, discovering by addresses" now sees it only when SRV keeps failing.
+
+### Fixed
+
+- **"no instance names from SRV, discovering by addresses" was a warning
+  on every rollout** (#77). The SRV record of the headless Service lags a
+  little behind its endpoints, so while an instance is replaced one lookup
+  fails and the next one answers. The first failure of a run is now at info
+  level (with `warn_after`); a warning only once SRV has been failing for
+  `poll.stale_after` (by default three poll intervals: the time after which
+  the controller also takes an instance's data for stale), with
+  `failing_for` and `failed_cycles`, and again only for a new error text.
+  After a warning, one info line "instance names from SRV again" (`after`,
+  `failed_cycles`) says it answers again. `discovery.srv_error` in
+  `/status` and the note `discovery_no_names` still show every failure from
+  the first failed cycle.
+
 ## v1.10.0-rc.1 — 2026-12-15
 
 **Upgrading.** In place from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm

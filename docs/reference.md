@@ -1725,7 +1725,13 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   (`name_source`: `dns` → `status`). If SRV did not answer (or
   `port_name: ""`), discovery uses A/AAAA, as before: until the first answer the
   instance is visible under its address (`name_source: address`), note
-  `discovery_no_names`. The poll port is `discovery.port`. If an instance calls
+  `discovery_no_names`. The SRV record lags a little behind the endpoints, so
+  while an instance is replaced one lookup may fail: the log line "no
+  instance names from SRV, discovering by addresses" is at info level, and a
+  warning only once SRV has been failing for `poll.stale_after`; after a
+  warning, "instance names from SRV again" (info) says it answers again
+  (since 1.10.0; the note and `srv_error` show every failure, as before).
+  The poll port is `discovery.port`. If an instance calls
   itself differently than DNS does, the name is taken from the answer, note
   `instance_name_mismatch`. Changes in the set are picked up by themselves:
   - a new address is polled from the next cycle; until it answers —

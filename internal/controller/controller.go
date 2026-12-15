@@ -203,6 +203,60 @@ type discoveryState struct {
 	lastRun time.Time
 }
 
+// srvStreak is the run of consecutive cycles in which SRV gave no names, for
+// the log only (/status and the report keep showing discoveryState.srvErr
+// from the first failed cycle). The SRV record of the headless Service lags
+// a little behind its endpoints, so while an instance is replaced one lookup
+// may fail and the next one answer: that is logged as INFO. A warning is
+// logged once SRV has been failing for poll.stale_after (by default three
+// poll intervals): the time after which the controller also takes an
+// instance's own data for stale. The first failure is at most as old as the
+// current cycle, so one failed lookup never reaches it.
+type srvStreak struct {
+	since  time.Time // the first cycle of the run; zero — SRV answers (or is not asked)
+	cycles int       // failed cycles in the run
+	warned bool      // the run was logged as a warning
+	last   string    // the error text last logged
+}
+
+// logSRV logs the outcome of the SRV lookup of a cycle (under c.mu). asked:
+// SRV was queried at all (discovery.dns, discovery.port_name and a resolver
+// that answers SRV).
+func (c *Controller) logSRV(cfg *Config, asked bool, srvErr error, now time.Time) {
+	s := &c.srvLog
+	if srvErr == nil {
+		if !s.since.IsZero() {
+			lvl := slog.LevelDebug
+			if s.warned && asked {
+				lvl = slog.LevelInfo
+			}
+			c.log.Log(context.Background(), lvl, "instance names from SRV again",
+				"after", now.Sub(s.since).String(), "failed_cycles", s.cycles)
+		}
+		*s = srvStreak{}
+		return
+	}
+	text := srvErr.Error()
+	s.cycles++
+	switch grace := cfg.Poll.StaleAfter.D(); {
+	case s.since.IsZero():
+		s.since, s.last = now, text
+		c.log.Info("no instance names from SRV, discovering by addresses",
+			"error", srvErr, "warn_after", grace.String())
+	case !s.warned && now.Sub(s.since) >= grace:
+		s.warned, s.last = true, text
+		c.log.Warn("no instance names from SRV, discovering by addresses",
+			"error", srvErr, "failing_for", now.Sub(s.since).String(), "failed_cycles", s.cycles)
+	case s.warned && text != s.last:
+		s.last = text
+		c.log.Warn("no instance names from SRV, discovering by addresses", "error", srvErr,
+			"failing_for", now.Sub(s.since).String(), "failed_cycles", s.cycles)
+	case text != s.last:
+		s.last = text
+		c.log.Debug("no instance names from SRV, discovering by addresses", "error", srvErr, "failed_cycles", s.cycles)
+	}
+}
+
 // Options are the controller's parameters.
 type Options struct {
 	ConfigPath string
@@ -279,6 +333,7 @@ type Controller struct {
 	mu        sync.Mutex
 	targets   map[string]*target
 	disc      discoveryState
+	srvLog    srvStreak // for the log of SRV failures (logSRV)
 	cycles    uint64
 	lastCycle time.Time
 	changed   chan struct{} // closed and replaced after every poll cycle
@@ -681,6 +736,12 @@ func (c *Controller) discover(ctx context.Context, cfg *Config) (list []discover
 	return compactDiscovered(list), true, srvErr, nil
 }
 
+// srvAsked: discovery queries SRV records (see discover).
+func (c *Controller) srvAsked(cfg *Config) bool {
+	_, isSRV := c.opt.Resolver.(SRVResolver)
+	return cfg.Discovery.DNS != "" && cfg.Discovery.PortName != "" && isSRV
+}
+
 // discoverSRV returns addresses and pod names from the SRV records of the
 // headless Service: _<port_name>._tcp.<dns> → <pod>.<service>… → address.
 // Any failure (no records, a target did not resolve) is an error: discovery
@@ -750,8 +811,8 @@ func (c *Controller) cycle(ctx context.Context) {
 
 	c.mu.Lock()
 	c.disc.lastRun = now
-	if srvErr != nil && errText(i18n.Default, c.disc.srvErr) != srvErr.Error() {
-		c.log.Warn("no instance names from SRV, discovering by addresses", "error", srvErr)
+	if ctx.Err() == nil { // a lookup cut short by the shutdown says nothing about SRV
+		c.logSRV(cfg, c.srvAsked(cfg), srvErr, now)
 	}
 	c.disc.srvErr = srvErr
 	if derr != nil {
