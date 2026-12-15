@@ -117,10 +117,10 @@ fi
 # not name the product (nameOverride replaces "watari" there).
 for pair in "watari:watari-operator" "my-watari:my-watari-operator" "prod:prod-watari-operator" \
   "watari-operator:watari-operator" "egress:egress-watari-operator"; do
-  got=$(helm template "${pair%%:*}" "$CH" -n watari-system --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+  got=$(helm template "${pair%%:*}" "$CH" -n watari-system --show-only templates/deployment.yaml | awk '$1 == "name:" && !n++ { print $2 }')
   [ "$got" = "${pair##*:}" ] || { echo "release ${pair%%:*}: the operator is named $got, not ${pair##*:}"; fail=1; }
 done
-got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
+got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" && !n++ { print $2 }')
 [ "$got" = prod-proxy-operator ] || { echo "nameOverride=proxy: the operator is named $got, not prod-proxy-operator"; fail=1; }
 
 # The Grafana dashboard ConfigMap: the sidecar label (configurable), and the
