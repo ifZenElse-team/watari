@@ -21,13 +21,22 @@
 #               in e2e-up-ds (daemonset, the pinned key), registered and
 #               ok; a 1 req/s probe through each proxy; `helm upgrade
 #               --reset-then-reuse-values` to the chart and image of this
-#               tree with default values (the VPN server applies new
-#               peers late until the rollout is done:
+#               tree with default values, as Flux applies a new chart
+#               version and image.digest (E2E_UPGRADE_DIGEST): the
+#               previous chart with the new image digest first, the new
+#               chart E2E_UPGRADE_CHART_LAG seconds later (the VPN server
+#               applies new peers late until the rollout is done:
 #               E2E_UPGRADE_PEER_DELAY); the rollout gate, promotion with
 #               the command of status.rollout.hint, done. Asserted: no failed
 #               probe request, the peers cluster, the client fingerprint,
 #               the agent's clients and the slot names unchanged, no Warning
 #               event outside an allow-list, the old ConfigMaps retired,
+#               the configuration generations recorded every second
+#               (an intermediate one is reported) and no pod template of
+#               the controller Deployment, the StatefulSet or the DaemonSet
+#               changed more than once (no extra rollout, #67), the new
+#               controllers' first verdict not degraded and no
+#               "Kubernetes API unavailable" in their logs (#68),
 #               VERDICT/READY sane at every sample, the admission policies
 #               of the tree's defaults never refuse or warn, the registration
 #               by -uri survives (registerCommand now prints -uri). Then the
@@ -41,7 +50,9 @@
 #               default peers cluster, which ends with the identifier of this
 #               Kubernetes cluster): objects, slots, HTTPS through the
 #               proxy, the controller NetworkPolicy (the operator from another
-#               namespace gets in, other pods do not);
+#               namespace gets in, other pods do not); both controller pods
+#               of the settled object replaced: their logs have no degraded
+#               verdict and no "Kubernetes API unavailable" (#68);
 #   limits    - an Egress in e2e-a registered with `bannin client add
 #               -max-slots 1` (the count), the count raised to 2: within 60 s
 #               the object says AgentSlotLimit with the -update command in
@@ -107,6 +118,11 @@
 #     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
 #     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and imported);
 #   E2E_UPGRADE_MODES ("fixed daemonset"): the objects of the upgrade step;
+#   E2E_UPGRADE_DIGEST (1): the upgrade step updates as Flux does with
+#     image.digest in the values: the chart of E2E_FROM_VERSION with this
+#     tree's image digest (under the tag v<E2E_FROM_VERSION>) first, this
+#     tree's chart E2E_UPGRADE_CHART_LAG (8) seconds later; 0: one helm
+#     upgrade without a digest;
 #   E2E_UPGRADE_CA (1): the fixed object of the upgrade step in CA mode (0:
 #     every object and the agent pinned);
 #   E2E_REQUIRE_UPGRADE=1: a skipped upgrade step (the released chart or
@@ -544,6 +560,9 @@ agent_mode() { docker exec e2e-awg awk '$1 == "mode:" {print $2; exit}' /etc/ban
 UP_CHART=oci://ghcr.io/ifzenelse-team/charts/watari
 UP_SLOW=${E2E_UPGRADE_SLOW:-3}
 UP_PEER_DELAY=${E2E_UPGRADE_PEER_DELAY:-8}
+UP_DIGEST=${E2E_UPGRADE_DIGEST:-1}
+UP_CHART_LAG=${E2E_UPGRADE_CHART_LAG:-8}
+UP_NEW_IMAGE=$IMG:$TAG1 # with E2E_UPGRADE_DIGEST, <image>@<digest>
 UP_NS=()
 for m in ${E2E_UPGRADE_MODES:-fixed daemonset}; do
   case $m in
@@ -629,7 +648,7 @@ up_done() {
   [ "$(jp "$1" up '{.status.rollout.phase}{.status.verdict}')" = doneok ] || return 1
   local imgs
   imgs=$(up_images "$1")
-  [ -n "$imgs" ] && ! grep -qvxF "$IMG:$TAG1" <<<"$imgs"
+  [ -n "$imgs" ] && ! grep -qvxF "$UP_NEW_IMAGE" <<<"$imgs"
 }
 # up_old_cms_gone <ns> <names...>: none of the ConfigMaps left, and the
 # StatefulSet and the Deployment no longer list previous configurations.
@@ -776,6 +795,107 @@ up_vap_new() {
 # kept for the diagnostics: its "Kubernetes API warning" lines name the
 # writes an admission policy warned on.
 up_operator_logs() { K -n $OPNS logs -l app.kubernetes.io/name=watari-operator --tail=-1 --timestamps --prefix > "$1" 2>&1 || true; }
+# img_digest <image>: the digest under which the nodes know an imported
+# image (its manifest), for a reference with a digest as GitOps writes it.
+# Every node gets the reference <repository>@<digest> too (an imported image
+# is known by its name only; a pod whose image has a digest is resolved by
+# the digest, and with pullPolicy IfNotPresent nothing is pulled).
+img_digest() {
+  local node dg
+  dg=$(docker exec "k3d-$CL-server-0" ctr -n k8s.io images ls "name==$1" 2>/dev/null | awk 'NR == 2 {print $3}')
+  [[ "$dg" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "the digest of $1 on the nodes is not known (ctr images ls: ${dg:-nothing})"
+  for node in $(k3d node list --no-headers | awk -v c="$CL" '$3 == c && $2 != "loadbalancer" {print $1}'); do
+    docker exec "$node" ctr -n k8s.io images tag --force "$1" "${1%:*}@$dg" >/dev/null ||
+      fail "$node: the image $1 cannot be tagged by its digest"
+  done
+  echo "$dg"
+}
+# up_gen_sampler: every second, one line per object: the time, the
+# namespace, the ConfigMaps of the object, and what the pod templates of the
+# controller Deployment, the StatefulSet and the DaemonSet mount and run
+# ("<kind>/<name>=<ConfigMap>|<image>"; a ConfigMap has neither). In the
+# background until $WORK/up/stop exists or the script is gone.
+up_gen_sampler() {
+  local ns s
+  while [ ! -f "$WORK/up/stop" ] && kill -0 $$ 2>/dev/null; do
+    for ns in "${UP_NS[@]}"; do
+      s=$(K -n "$ns" get cm,deploy,sts,ds -l app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}|{.spec.template.spec.containers[0].image}{" "}{end}' 2>/dev/null) || s=read-error
+      echo "$(date -u +%H:%M:%S) $ns $s"
+    done >> "$WORK/up/generations.txt"
+    sleep 1
+  done
+}
+# up_gen_states <ns> <kind/name>: the states of that pod template over the
+# samples, in order, repeats folded ("<ConfigMap>|<image>" per line).
+up_gen_states() {
+  awk -v ns="$1" -v k="$2=" '$2 == ns {for (i = 3; i <= NF; i++) if (index($i, k) == 1) {s = substr($i, length(k) + 1); if (s != last) print s; last = s}}' "$WORK/up/generations.txt"
+}
+# up_new_revisions <ns> <owner kind> <owner> <since>: the ReplicaSets
+# (Deployment) or ControllerRevisions (StatefulSet, DaemonSet) of a workload
+# created at or after <since> (RFC 3339), one "<created> <name>" per line:
+# one per pod template the workload got, so the rollouts it went through.
+up_new_revisions() {
+  local res=controllerrevisions
+  [ "$2" = Deployment ] && res=replicasets
+  K -n "$1" get "$res" -o jsonpath='{range .items[*]}{.metadata.creationTimestamp} {.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name} {.metadata.name}{"\n"}{end}' 2>/dev/null |
+    awk -v o="$2/$3" -v t="$4" '$2 == o && $1 >= t {print $1, $3}' | sort
+}
+# up_generations <ns>: the configuration generations of the upgrade. Every
+# ConfigMap seen that is neither one of v$FROM_VERSION nor one of the end is
+# an intermediate generation, reported with how long it lived. The upgrade
+# fails when a pod template went through more than one change (an extra
+# rollout of the controller Deployment or of the instances): by the samples
+# (A -> B -> C) and by the ReplicaSets and ControllerRevisions created since
+# the upgrade began (#67).
+up_generations() {
+  local ns=$1 seen name first last w states n bad=0
+  seen=$(awk -v ns="$ns" '$2 == ns {for (i = 3; i <= NF; i++) if ($i ~ /^ConfigMap\//) {split($i, a, "="); print substr(a[1], 11)}}' "$WORK/up/generations.txt" | sort -u)
+  for name in $seen; do
+    if grep -qxF "$name" <<<"$(up_get "$ns" cms)" || grep -qxF "$name" <<<"$(up_cms "$ns")"; then continue; fi
+    first=$(awk -v ns="$ns" -v c="ConfigMap/$name=" '$2 == ns && index($0, " " c) {print $1; exit}' "$WORK/up/generations.txt")
+    last=$(awk -v ns="$ns" -v c="ConfigMap/$name=" '$2 == ns && index($0, " " c) {t = $1} END {print t}' "$WORK/up/generations.txt")
+    echo "  $ns/up: intermediate configuration generation $name, seen $first to $last"
+    echo "$ns $name $first $last" >> "$WORK/up/intermediate.txt"
+  done
+  for w in Deployment/up-controller StatefulSet/up DaemonSet/up-node; do
+    states=$(up_gen_states "$ns" "$w")
+    n=$(grep -c . <<<"$states" || true)
+    [ "$n" -gt 0 ] || continue
+    echo "  $ns $w: pod template states $(xargs <<<"$states" | sed 's/ / -> /g')"
+    if [ "$n" -gt 2 ]; then
+      echo "    the template of $ns $w changed $((n - 1)) times during the upgrade"
+      bad=$((bad + 1))
+    fi
+    n=$(up_new_revisions "$ns" "${w%%/*}" "${w#*/}" "$UP_T0" | grep -c . || true)
+    if [ "$n" -gt 1 ]; then
+      echo "    $ns $w: $n revisions since the upgrade began: $(up_new_revisions "$ns" "${w%%/*}" "${w#*/}" "$UP_T0" | awk '{print $2}' | xargs)"
+      bad=$((bad + 1))
+    fi
+  done
+  [ "$bad" = 0 ] || fail "$ns/up: an extra rollout of the controller or the instances during the upgrade (#67; $WORK/up/generations.txt)"
+}
+# ctl_start_quiet <ns> <pod...>: the controller pods logged no degraded or
+# critical verdict as their first one, and nothing about an unavailable
+# Kubernetes API (it answers here): a controller that has not read its
+# lists yet does not know the state, it has not lost the API (#68). With
+# CTL_START_STRICT=1 no degraded or critical verdict at all.
+ctl_start_quiet() {
+  local ns=$1 p logs first; shift
+  for p in "$@"; do
+    logs=$(K -n "$ns" logs "$p" -c controller 2>/dev/null || K -n "$ns" logs "$p" 2>/dev/null) || fail "$ns/$p: no log"
+    if grep 'Kubernetes API unavailable' <<<"$logs" | head -3 | grep .; then
+      fail "$ns/$p: the controller logged an unavailable Kubernetes API while the API answers (#68)"
+    fi
+    first=$(grep '"msg":"verdict changed"' <<<"$logs" | head -1)
+    if [[ "$first" == *'"to":"degraded"'* || "$first" == *'"to":"critical"'* ]]; then
+      fail "$ns/$p: the controller's first verdict: $first (#68)"
+    fi
+    if [ "${CTL_START_STRICT:-}" = 1 ] && grep '"msg":"verdict changed"' <<<"$logs" | grep -E '"to":"(degraded|critical)"' | head -3 | grep .; then
+      fail "$ns/$p: the controller logged a degraded or critical verdict after its start (#68)"
+    fi
+    echo "  $ns/$p: start without a degraded verdict or an unavailable API; verdicts: $(grep '"msg":"verdict changed"' <<<"$logs" | sed -E 's/.*"from":"([a-z]*)".*"to":"([a-z]*)".*/\1>\2/' | xargs)"
+  done
+}
 # up_policy_rendered <kind> <name>: the tree's chart with default values renders that object.
 up_policy_rendered() {
   helm template watari charts/watari -n $OPNS --set image.repository=$IMG --set image.tag="$TAG1" |
@@ -897,6 +1017,7 @@ if has upgrade; then
     done
     for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe gets its first answer" up_probe_ready "$ns"; done
     up_sampler & UP_SAMPLER=$!
+    up_gen_sampler & UP_GEN_SAMPLER=$!
     up_warnings > "$WORK/up/warnings-before.txt"
     for ns in "${UP_NS[@]}"; do failed_mounts "$ns" > "$WORK/up/failedmount-$ns.txt"; done
     up_vap_decisions > "$WORK/up/vap-before.txt"
@@ -911,7 +1032,24 @@ if has upgrade; then
     log "upgrade: helm upgrade --reset-then-reuse-values to this tree (chart and image $IMG:$TAG1)"
     t0=$SECONDS
     up_operator_logs "$WORK/up/operator-before.log" # the old operator's log is gone with its pod
-    helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
+    UP_T0=$(date -u +%Y-%m-%dT%H:%M:%SZ) # the ReplicaSets and ControllerRevisions of the upgrade are created from here on
+    if [ "$UP_DIGEST" = 1 ]; then
+      # As Flux applies an update of the chart version and image.digest
+      # made in one commit: the new values (the digest) reach the release
+      # first, with the chart it has (the previous one, its image tag
+      # v$FROM_VERSION), and the new chart follows seconds later. The same
+      # build runs under two image references one after the other (#64, #67).
+      UP_DG=$(img_digest "$IMG:$TAG1")
+      UP_NEW_IMAGE=$IMG:$TAG1@$UP_DG
+      echo "  the values first: the chart of v$FROM_VERSION with the image $IMG:v$FROM_VERSION@$UP_DG (the build of this tree)"
+      helm --kube-context "k3d-$CL" upgrade watari "$WORK/up/watari-$FROM_VERSION.tgz" -n $OPNS --reset-then-reuse-values \
+        --set image.repository=$IMG --set image.tag="v$FROM_VERSION" --set image.digest="$UP_DG" --wait --timeout 6m >/dev/null
+      echo "  operator image $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}'); the chart follows in ${UP_CHART_LAG}s"
+      sleep "$UP_CHART_LAG"
+      helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --set image.digest="$UP_DG" --wait --timeout 6m >/dev/null
+    else
+      helm_new upgrade watari charts/watari -n $OPNS --reset-then-reuse-values --wait --timeout 6m >/dev/null
+    fi
     echo "  helm upgrade done in $((SECONDS - t0))s; operator image $(K -n $OPNS get deploy watari-operator -o jsonpath='{.spec.template.spec.containers[0].image}')"
     # What the defaults of this tree install is asserted to be there.
     for b in watari-operator-operator-objects watari-operator-controller-daemonsets; do
@@ -932,7 +1070,7 @@ if has upgrade; then
     log "upgrade: the instances wait for promotion; promoted with status.rollout.hint"
     for ns in "${UP_NS[@]}"; do
       wait_for 600 "$ns/up: canary verified, rollout awaiting promotion" up_phase_is "$ns" waiting_promotion
-      n_new=$(up_images "$ns" | grep -cxF "$IMG:$TAG1" || true)
+      n_new=$(up_images "$ns" | grep -cxF "$UP_NEW_IMAGE" || true)
       [ "$n_new" = 1 ] || fail "$ns/up: $n_new instances on the new version before promotion (expected exactly the canary)"
     done
     for ns in "${UP_NS[@]}"; do
@@ -950,7 +1088,13 @@ if has upgrade; then
     for ns in "${UP_NS[@]}"; do K -n "$ns" exec up-probe -- touch /tmp/stop; done
     for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe has stopped" up_probe_ended "$ns"; done
     touch "$WORK/up/stop"
-    wait "$UP_SAMPLER" 2>/dev/null || true
+    wait "$UP_SAMPLER" "$UP_GEN_SAMPLER" 2>/dev/null || true
+    for ns in "${UP_NS[@]}"; do up_generations "$ns"; done
+    [ -s "$WORK/up/intermediate.txt" ] || echo "  no intermediate configuration generation"
+    for ns in "${UP_NS[@]}"; do
+      # shellcheck disable=SC2046 # pod names, one per line
+      ctl_start_quiet "$ns" $(K -n "$ns" get pods -l app.kubernetes.io/name=watari-controller,app.kubernetes.io/instance=up -o name)
+    done
     for ns in "${UP_NS[@]}"; do
       K -n "$ns" logs up-probe > "$WORK/up/probe-$ns.txt"
       grep -E '^PROBE (fail|slow)' "$WORK/up/probe-$ns.txt" | head -20 | sed 's/^/    /' || true
@@ -1094,6 +1238,29 @@ if has managed; then
   wait_for 20 "StatefulSet e2e: spec.replicas 3 within 20 s of the second change" sts_replicas_are 3
   wait_ok $NS e2e 3/3
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"count":2,"changeInterval":"20s"}}}'
+  wait_ok $NS e2e 2/2
+  # A controller that starts has not read its lists yet: it does not know
+  # the state, it has not lost the API (#68). Both replicas are replaced
+  # in a settled object; their logs say neither degraded nor unavailable.
+  log "a controller start in a settled object: no degraded verdict, no unavailable Kubernetes API"
+  wait_for 240 "StatefulSet e2e: 2 instances ready and available, nothing in progress" sts_settled 2
+  ctl_pods() { K -n $NS get pods -l app.kubernetes.io/name=watari-controller,app.kubernetes.io/instance=e2e -o name; }
+  old_ctl=$(ctl_pods | xargs)
+  # shellcheck disable=SC2086 # pod names
+  K -n $NS delete $old_ctl --wait=false >/dev/null
+  ctl_replaced() {
+    local p n=0
+    for p in $(ctl_pods); do
+      [[ " $old_ctl " == *" $p "* ]] && return 1
+      [ "$(K -n $NS get "$p" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ] || return 1
+      n=$((n + 1))
+    done
+    [ "$n" -ge 2 ]
+  }
+  wait_for 180 "$NS/e2e: both controller replicas replaced and ready" ctl_replaced
+  sleep 20 # a few poll cycles and evaluations after the start
+  # shellcheck disable=SC2046 # pod names
+  CTL_START_STRICT=1 ctl_start_quiet $NS $(ctl_pods)
   wait_ok $NS e2e 2/2
   echo "  status.rollout.hint / promote command: $(K -n $NS get cm "$(K -n $NS get deploy e2e-controller -o jsonpath='{.spec.template.spec.volumes[?(@.name=="config")].configMap.name}')" -o jsonpath='{.data.controller\.yaml}' | grep promote_hint)"
 fi
