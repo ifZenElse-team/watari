@@ -23,9 +23,11 @@ import (
 // finish. The proxy cannot read the requests inside TLS; two rules tell
 // "between requests" from "waiting for a response".
 //
-// The direction rule (#58), for any tunnel: the last bytes went to the
-// client (a response delivered) and the tunnel has been quiet since for
-// drainQuiet. It fails for HTTP/2 (#66): the client answers a response with
+// The direction rule (#58), for any tunnel: the last bytes read were the
+// server's (a response, delivered: no write is under way) and the tunnel
+// has been quiet since for drainQuiet. The order is that of the reads, not
+// of the ends of the writes, which the two directions record each on its
+// own (1.10.0). It fails for HTTP/2 (#66): the client answers a response with
 // a few bytes of its own (a PING acknowledgement, WINDOW_UPDATE), so its
 // tunnel never qualifies and is cut at the deadline. And it can be wrong
 // for HTTP/2 the other way: after a request with a body, the last bytes are
@@ -188,10 +190,17 @@ type tunnel struct {
 	mu               sync.Mutex
 	closing          bool      // taken for idle by the drain: nothing more is relayed
 	passing          int       // writes under way (observe, then passed)
-	lastUp, lastDown time.Time // the last bytes from and to the client
-	framing          framing
-	up, down         records
-	hello            []byte // the server's bytes until its first record is whole (framingUnknown)
+	lastUp, lastDown time.Time // the last bytes from and to the client (the end of their write)
+	// reads, both directions, in the order observe saw them; upRead and
+	// downRead: the last one from the client and from the server. The
+	// direction rule orders by them, not by lastUp and lastDown: a write
+	// ends after the read it passes on, and the other direction's goroutine
+	// may read the answer to it, write and record that before this one
+	// records the end of its write (a destination that answers at once).
+	reads, upRead, downRead uint64
+	framing                 framing
+	up, down                records
+	hello                   []byte // the server's bytes until its first record is whole (framingUnknown)
 
 	seq               uint64    // records so far, both directions
 	lastReq, lastResp uint64    // seq of the last request and response records
@@ -219,10 +228,11 @@ func (t *tunnel) observe(up bool, p []byte, now time.Time) bool {
 	if t.closing {
 		return false
 	}
+	t.reads++
 	if up {
-		t.lastUp = now
+		t.lastUp, t.upRead = now, t.reads
 	} else {
-		t.lastDown = now
+		t.lastDown, t.downRead = now, t.reads
 	}
 	if t.framing != framingOther {
 		t.frame(up, p, now)
@@ -442,7 +452,7 @@ func (t *tunnel) idle(now time.Time, quiet time.Duration) bool {
 		return false
 	}
 	if t.framing != framingTLS13 {
-		return !t.lastDown.Before(t.lastUp) // the direction rule
+		return t.downRead > t.upRead // the direction rule: the last read was the server's
 	}
 	return !t.concurrent && t.lastResp > t.lastReq && !t.up.halfway() && !t.down.halfway()
 }
