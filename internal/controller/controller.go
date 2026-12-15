@@ -201,59 +201,116 @@ type discoveryState struct {
 	errAt   time.Time
 	srvErr  error // SRV gave no names (addresses come from A/AAAA); nil — it did or was not asked
 	lastRun time.Time
+	// found: discovery has returned at least one address since the
+	// controller started. Until then a discovery that fails or finds
+	// nothing is not yet a fact about the instances (the network or DNS of
+	// a new pod may not be ready in its first seconds, #82): unknown within
+	// the startup window, see discoveryPending.
+	found bool
 }
 
-// srvStreak is the run of consecutive cycles in which SRV gave no names, for
-// the log only (/status and the report keep showing discoveryState.srvErr
-// from the first failed cycle). The SRV record of the headless Service lags
-// a little behind its endpoints, so while an instance is replaced one lookup
-// may fail and the next one answer: that is logged as INFO. A warning is
-// logged once SRV has been failing for poll.stale_after (by default three
-// poll intervals): the time after which the controller also takes an
-// instance's own data for stale. The first failure is at most as old as the
+// failStreak is a run of consecutive cycles in which a discovery lookup
+// failed, for the log only (/status and the report show the error from the
+// first failed cycle). A lookup may fail once and answer in the next cycle:
+// the SRV record of the headless Service lags a little behind its endpoints
+// while an instance is replaced (#77), the DNS of a controller pod is not
+// reachable in its first second (#82). That is logged as INFO. A warning is
+// logged once the run has lasted poll.stale_after (by default three poll
+// intervals): the time after which the controller also takes an instance's
+// own data for stale, and after which a starting controller that has found
+// no instance reports critical. The first failure is at most as old as the
 // current cycle, so one failed lookup never reaches it.
-type srvStreak struct {
-	since  time.Time // the first cycle of the run; zero — SRV answers (or is not asked)
+type failStreak struct {
+	since  time.Time // the first cycle of the run; zero — the lookup works (or is not made)
 	cycles int       // failed cycles in the run
 	warned bool      // the run was logged as a warning
 	last   string    // the error text last logged
 }
 
-// logSRV logs the outcome of the SRV lookup of a cycle (under c.mu). asked:
-// SRV was queried at all (discovery.dns, discovery.port_name and a resolver
-// that answers SRV).
-func (c *Controller) logSRV(cfg *Config, asked bool, srvErr error, now time.Time) {
-	s := &c.srvLog
-	if srvErr == nil {
-		if !s.since.IsZero() {
-			lvl := slog.LevelDebug
-			if s.warned && asked {
-				lvl = slog.LevelInfo
-			}
-			c.log.Log(context.Background(), lvl, "instance names from SRV again",
-				"after", now.Sub(s.since).String(), "failed_cycles", s.cycles)
+// streakStep is what the outcome of a cycle means for the log of a run.
+type streakStep int
+
+const (
+	streakQuiet     streakStep = iota // nothing new to log
+	streakFirst                       // the first failure of a run: INFO
+	streakWarn                        // the run has lasted the grace, or a new error after the warning: WARN
+	streakChanged                     // a new error text before the warning: DEBUG
+	streakRecovered                   // the lookup works again after a run
+)
+
+// step records the outcome of a cycle (err nil — the lookup worked) and
+// says what to log. The returned run is the current one; after
+// streakRecovered, the one that has just ended.
+func (s *failStreak) step(err error, now time.Time, grace time.Duration) (streakStep, failStreak) {
+	if err == nil {
+		run := *s
+		*s = failStreak{}
+		if run.since.IsZero() {
+			return streakQuiet, run
 		}
-		*s = srvStreak{}
-		return
+		return streakRecovered, run
 	}
-	text := srvErr.Error()
+	text := err.Error()
 	s.cycles++
-	switch grace := cfg.Poll.StaleAfter.D(); {
+	switch {
 	case s.since.IsZero():
 		s.since, s.last = now, text
-		c.log.Info("no instance names from SRV, discovering by addresses",
-			"error", srvErr, "warn_after", grace.String())
+		return streakFirst, *s
 	case !s.warned && now.Sub(s.since) >= grace:
 		s.warned, s.last = true, text
-		c.log.Warn("no instance names from SRV, discovering by addresses",
-			"error", srvErr, "failing_for", now.Sub(s.since).String(), "failed_cycles", s.cycles)
-	case s.warned && text != s.last:
-		s.last = text
-		c.log.Warn("no instance names from SRV, discovering by addresses", "error", srvErr,
-			"failing_for", now.Sub(s.since).String(), "failed_cycles", s.cycles)
+		return streakWarn, *s
 	case text != s.last:
 		s.last = text
-		c.log.Debug("no instance names from SRV, discovering by addresses", "error", srvErr, "failed_cycles", s.cycles)
+		if s.warned {
+			return streakWarn, *s
+		}
+		return streakChanged, *s
+	}
+	return streakQuiet, *s
+}
+
+// logSRV logs the outcome of the SRV lookup of a cycle (under c.mu). asked:
+// SRV was queried at all (discovery.dns, discovery.port_name and a resolver
+// that answers SRV). The end of a run is INFO only after a warning (a
+// transient failure that was INFO ends at DEBUG).
+func (c *Controller) logSRV(cfg *Config, asked bool, srvErr error, now time.Time) {
+	const msg = "no instance names from SRV, discovering by addresses"
+	grace := cfg.Poll.StaleAfter.D()
+	switch step, run := c.srvLog.step(srvErr, now, grace); step {
+	case streakRecovered:
+		lvl := slog.LevelDebug
+		if run.warned && asked {
+			lvl = slog.LevelInfo
+		}
+		c.log.Log(context.Background(), lvl, "instance names from SRV again",
+			"after", now.Sub(run.since).String(), "failed_cycles", run.cycles)
+	case streakFirst:
+		c.log.Info(msg, "error", srvErr, "warn_after", grace.String())
+	case streakWarn:
+		c.log.Warn(msg, "error", srvErr, "failing_for", now.Sub(run.since).String(), "failed_cycles", run.cycles)
+	case streakChanged:
+		c.log.Debug(msg, "error", srvErr, "failed_cycles", run.cycles)
+	}
+}
+
+// logDiscovery logs the outcome of the address lookup of a cycle (under
+// c.mu): derr — its error (nil — it answered), keep — the previous address
+// list is kept (a DNS error other than "no such name"). The pattern of
+// logSRV (#82): the first failure is INFO, a warning once it has lasted
+// poll.stale_after (or for a new error after that), one INFO line when
+// discovery answers again.
+func (c *Controller) logDiscovery(cfg *Config, derr error, keep bool, now time.Time) {
+	const msg = "instance discovery failed"
+	grace := cfg.Poll.StaleAfter.D()
+	switch step, run := c.discLog.step(derr, now, grace); step {
+	case streakRecovered:
+		c.log.Info("instance discovery answers again", "after", now.Sub(run.since).String(), "failed_cycles", run.cycles)
+	case streakFirst:
+		c.log.Info(msg, "error", derr, "keep_previous", keep, "warn_after", grace.String())
+	case streakWarn:
+		c.log.Warn(msg, "error", derr, "keep_previous", keep, "failing_for", now.Sub(run.since).String(), "failed_cycles", run.cycles)
+	case streakChanged:
+		c.log.Debug(msg, "error", derr, "keep_previous", keep, "failed_cycles", run.cycles)
 	}
 }
 
@@ -333,7 +390,8 @@ type Controller struct {
 	mu        sync.Mutex
 	targets   map[string]*target
 	disc      discoveryState
-	srvLog    srvStreak // for the log of SRV failures (logSRV)
+	srvLog    failStreak // for the log of SRV failures (logSRV)
+	discLog   failStreak // for the log of discovery failures (logDiscovery)
 	cycles    uint64
 	lastCycle time.Time
 	changed   chan struct{} // closed and replaced after every poll cycle
@@ -811,17 +869,18 @@ func (c *Controller) cycle(ctx context.Context) {
 
 	c.mu.Lock()
 	c.disc.lastRun = now
-	if ctx.Err() == nil { // a lookup cut short by the shutdown says nothing about SRV
+	if ctx.Err() == nil { // a lookup cut short by the shutdown says nothing about DNS
 		c.logSRV(cfg, c.srvAsked(cfg), srvErr, now)
+		c.logDiscovery(cfg, derr, !dok, now)
 	}
 	c.disc.srvErr = srvErr
 	if derr != nil {
-		if c.disc.err != derr.Error() {
-			c.log.Warn("instance discovery failed", "error", derr, "keep_previous", !dok)
-		}
 		c.disc.err, c.disc.errAt = derr.Error(), now
 	} else {
 		c.disc.err = ""
+	}
+	if dok && len(found) > 0 {
+		c.disc.found = true
 	}
 	if dok {
 		c.disc.addrs = c.disc.addrs[:0:0]

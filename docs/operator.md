@@ -1912,7 +1912,7 @@ got a cluster (blocked by a conflict from the start) is deleted at once
 **A controller restart does not flip the object.** While the controller
 does not tell the state — it is not reachable (its Deployment is being
 upgraded or restarted) or it has just started and says `unknown` with
-`no_poll_yet` / `no_answer_yet` / `lists_pending` (since 1.9.3; see "The start of the controller" in
+`no_poll_yet` / `no_answer_yet` / `lists_pending` (since 1.9.3) / `discovery_pending` (since 1.10.0-rc.4; see "The start of the controller" in
 [reference.md](reference.md)) — the object keeps its last known state for up
 to a minute: `status.verdict`, `reason`, `message`, READY and the `Ready` and
 `Degraded` conditions stay as they were, and no event is written. What is
@@ -2167,7 +2167,10 @@ servers are down. Typical causes: the VPN servers are down or unreachable
 from the cluster (check the server, its firewall, the cluster's egress),
 the instances crash (`kubectl get pods -l app.kubernetes.io/instance=<name>`),
 or the controller cannot reach them (NetworkPolicies, DNS). Unknown with
-running instances: the controller itself is stuck or restarting.
+running instances: the controller itself is stuck or restarting. A
+controller that has just started says unknown (`no_answer_yet`,
+`lists_pending`, `discovery_pending`) for at most `poll.stale_after` (15 s),
+far below `for.verdict`: a controller restart does not fire the alert.
 
 #### WatariEgressDegraded
 

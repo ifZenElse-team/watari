@@ -160,7 +160,11 @@ func TestDNSResolverUsed(t *testing.T) {
 	if res.asks != 1 || r.Controller.Discovery.LastError != "boom" {
 		t.Errorf("resolver: %d %+v", res.asks, r.Controller.Discovery)
 	}
-	wantVerdict(t, r, VerdictCritical, "no instance found (boom)")
+	// Nothing found since the start: unknown within the startup window
+	// (#82), then critical.
+	wantVerdict(t, r, VerdictUnknown, "has not found any instance yet: instance discovery failed (boom)")
+	tc.clk.Add(16 * time.Second)
+	wantVerdict(t, tc.cycleNow(t), VerdictCritical, "no instance found (boom)")
 }
 
 func TestConfigValidation(t *testing.T) {
