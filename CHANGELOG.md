@@ -40,6 +40,9 @@
     `watari_controller_accounts_agent_slots{upstream,scope}`,
     `watari_controller_accounts_agent_slots_limit{upstream,scope}`,
     `watari_controller_accounts_client_certificate_not_after_timestamp_seconds`;
+    `watari_controller_instances_expected_pending` (1 while
+    `summary.instances_expected_pending`, so a rule on "instances below
+    expected" can leave that window out);
     `op="metrics"` in `watari_controller_accounts_operations_total`.
   - **`watari_instance`** on every controller series that has the label
     `instance` (same value). A scrape renames that label to

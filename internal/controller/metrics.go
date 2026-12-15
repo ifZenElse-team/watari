@@ -99,6 +99,8 @@ var (
 		"issues[] entries by severity: unknown, critical, degraded, warning, note.", []string{"severity"}, nil)
 	descInstances = prometheus.NewDesc("watari_controller_instances",
 		"Instances: expected, visible (in discovery), reachable (fresh data), ready, missing.", []string{"kind"}, nil)
+	descInstExpPending = prometheus.NewDesc("watari_controller_instances_expected_pending",
+		"1 while the expected number of instances is not known yet (summary.instances_expected_pending: a new controller has not read its Kubernetes lists); kind=\"expected\" of watari_controller_instances is not reliable then.", nil, nil)
 	descRollout = prometheus.NewDesc("watari_controller_rollout_in_progress",
 		"1 if instances run different versions (a rolling update is in progress).", nil, nil)
 	descPairHealthy = prometheus.NewDesc("watari_controller_upstream_healthy",
@@ -155,7 +157,7 @@ var (
 )
 
 func (s *snapshotCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{descVerdict, descIssues, descInstances, descRollout, descPairHealthy,
+	for _, d := range []*prometheus.Desc{descVerdict, descIssues, descInstances, descInstExpPending, descRollout, descPairHealthy,
 		descUpHealthyInst, descUpState, descInstUp, descInstReady, descDataAge, descPollErr, descLastPoll, descBuild,
 		descTunnels, descDisc, descExitInfo, descNode, descAlertActive,
 		descAccLeader, descAccAgentUp, descAccSlots, descAccLease, descAccRenew, descAccTunnels, descConnStandsOut,
@@ -193,6 +195,7 @@ func (s *snapshotCollector) Collect(ch chan<- prometheus.Metric) {
 	g(descInstances, float64(sm.InstancesReachable), "reachable")
 	g(descInstances, float64(sm.InstancesReady), "ready")
 	g(descInstances, float64(sm.InstancesMissing), "missing")
+	g(descInstExpPending, b2f(sm.InstancesExpectedPending))
 	g(descRollout, b2f(r.RolloutInProgress))
 	g(descAlertActive, b2f(r.Alert.Active))
 	g(descBuild, 1, s.c.opt.Version)

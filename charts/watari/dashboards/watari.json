@@ -138,6 +138,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
+      "description": "Ready instances and the expected number; the expected number is left out while a new controller has not read its Kubernetes lists yet (watari_controller_instances_expected_pending).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -194,7 +195,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "max by (namespace, app_kubernetes_io_instance) (watari_controller_instances{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", kind=\"expected\"})",
+          "expr": "max by (namespace, app_kubernetes_io_instance) (watari_controller_instances{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", kind=\"expected\"}) unless on (namespace, app_kubernetes_io_instance) (max by (namespace, app_kubernetes_io_instance) (watari_controller_instances_expected_pending{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\"}) == 1)",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} expected",
           "range": true,
@@ -1982,7 +1983,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "status.rollout.phase over time (1 while the phase holds): a canary waiting for promotion stays in waiting_promotion.",
+      "description": "status.rollout.phase over time (1 while the phase holds): pending is the short convergence at the start of a rollout (not a block), blocked a real block, waiting_promotion a verified canary waiting for promotion.",
       "fieldConfig": {
         "defaults": {
           "color": {

@@ -2694,6 +2694,8 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   `watari_controller_verdict` (0 ok, 1 degraded, 2 critical,
   3 unknown; alert on `>= 2`), `watari_controller_issues{severity}`,
   `watari_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `watari_controller_instances_expected_pending` (1.10.0; 1 while
+  `summary.instances_expected_pending`: `kind="expected"` is not reliable then),
   `watari_controller_upstream_healthy{instance,upstream}`,
   `watari_controller_upstream_healthy_instances{upstream}`,
   `watari_controller_upstream_state{upstream,state}`,

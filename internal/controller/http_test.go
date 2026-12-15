@@ -209,6 +209,7 @@ func TestHealthReadyMetrics(t *testing.T) {
 	for _, want := range []string{
 		"watari_controller_verdict 1",
 		`watari_controller_instances{kind="expected"} 2`,
+		`watari_controller_instances_expected_pending 0`,
 		`watari_controller_instances{kind="visible"} 2`,
 		`watari_controller_instances{kind="reachable"} 1`,
 		`watari_controller_instances{kind="ready"} 1`,

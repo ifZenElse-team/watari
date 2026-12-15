@@ -101,9 +101,10 @@ func Panels() []Panel {
 			Description: "The controller's verdict of each Egress object: ok, degraded, critical, unknown (no fresh poll cycle).",
 			Queries:     []Query{q(`max by (`+by+`) (watari_controller_verdict{`+selObj+`})`, legObj)}},
 		{Type: "stat", Title: "Instances ready / expected", W: 6, H: 5,
+			Description: "Ready instances and the expected number; the expected number is left out while a new controller has not read its Kubernetes lists yet (watari_controller_instances_expected_pending).",
 			Queries: []Query{
 				q(`max by (`+by+`) (watari_controller_instances{`+selObj+`, kind="ready"})`, legObj+" ready"),
-				q(`max by (`+by+`) (watari_controller_instances{`+selObj+`, kind="expected"})`, legObj+" expected"),
+				q(`max by (`+by+`) (watari_controller_instances{`+selObj+`, kind="expected"}) unless on (`+by+`) (max by (`+by+`) (watari_controller_instances_expected_pending{`+selObj+`}) == 1)`, legObj+" expected"),
 			}},
 		{Type: "stat", Title: "Servers by state", W: 6, H: 5,
 			Description: "Servers (spec.servers) of the selected objects by their summary state: healthy, partial, down.",
@@ -187,7 +188,7 @@ func Panels() []Panel {
 
 		row("Rollout and scaling"),
 		{Type: "timeseries", Title: "Rollout phase", W: 8, H: 7, Min: f(0), Max: f(1),
-			Description: "status.rollout.phase over time (1 while the phase holds): a canary waiting for promotion stays in waiting_promotion.",
+			Description: "status.rollout.phase over time (1 while the phase holds): pending is the short convergence at the start of a rollout (not a block), blocked a real block, waiting_promotion a verified canary waiting for promotion.",
 			Queries:     []Query{q(`max by (`+by+`, phase) (watari_controller_rollout_phase{`+selObj+`})`, legObj+" {{phase}}")}},
 		{Type: "timeseries", Title: "Rollout: instances updated / total", W: 8, H: 7,
 			Queries: []Query{q(`max by (`+by+`, kind) (watari_controller_rollout_copies{`+selObj+`})`, legObj+" {{kind}}")}},
