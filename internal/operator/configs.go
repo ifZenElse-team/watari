@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -50,10 +51,41 @@ import (
 
 // configGeneration identifies the build of the operator that renders the
 // configurations: 10 hex characters of the hash of its image and version.
+// The image is the canonical one (canonicalImage), so one build under one
+// digest is one generation whatever tag it was started with.
 func configGeneration(image, version string) string {
 	sum := sha256.Sum256([]byte(image + "\x00" + version))
 	return hex.EncodeToString(sum[:])[:10]
 }
+
+// canonicalImage is the operator image as the operator writes it into the
+// pod templates and hashes it into the configuration generation: where the
+// reference has a digest, its tag is the build version of the operator.
+//
+// The digest is what runs (a reference with a digest is pulled by the
+// digest; the tag is only a name then), and the operator knows its own
+// build. With GitOps the tag and the digest change separately: Flux applies
+// new values (image.digest) before it has fetched the new chart, so the new
+// build runs for a few seconds as "<repo>:<previous tag>@<new digest>", and
+// then the new chart restarts it as "<repo>:<new tag>@<new digest>". Both
+// pods are the same build, but they rendered two configuration generations
+// and two pod templates, so the controller Deployment and the instances
+// were changed twice within seconds (#67). With the tag taken from the
+// build, both render the same.
+//
+// Without a digest the tag is what is pulled and stays as it is; so does a
+// build without a version ("dev", a local build) or one whose version is not
+// a valid tag.
+func canonicalImage(image, version string) string {
+	repo, tag, digest := splitImage(image)
+	if digest == "" || tag == version || version == "dev" || !imageTagRe.MatchString(version) {
+		return image
+	}
+	return imageRef(repo, version, digest)
+}
+
+// imageTagRe is a valid image tag (the OCI distribution grammar).
+var imageTagRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 
 // copiesCM is the name of the instance ConfigMap of this generation.
 func (in *renderInput) copiesCM() string { return generationName(in.n.copiesConfig(), in.configGen) }
