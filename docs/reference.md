@@ -1812,6 +1812,17 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   seconds later.) A new object whose instances are not there yet is
   `tunnels_starting`, as before.
 
+  A controller that starts while a rollout stops an instance has never had
+  an answer from it. SRV gives a DaemonSet pod no name (its target is the
+  address with dashes), so the name (the node) comes from the pod list —
+  since 1.10.0-rc.4 also for a pod that is terminating. Before, such an
+  instance was known only by its address, its "not answering" matched no
+  planned change, and the new controller went `degraded` ("10.42.…:9090 is
+  not answering") on a planned rollout, a few seconds before `ok` "… a
+  planned change is in progress". Now it is part of the rollout, as for a
+  controller that had polled it: suppressed within its time limit. An
+  instance whose pod runs and that does not answer is `degraded` as before.
+
   `/readyz` answers 503 until the first poll cycle has completed. With DNS
   or the Kubernetes API not answering yet, the first cycle takes up to
   `poll.timeout` for discovery, up to 3 s waiting for the lists and up to
