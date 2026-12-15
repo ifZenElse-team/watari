@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Added
+
+- **`/status` `scaling.config_mounts`**: the ConfigMaps that the instance
+  and controller pods mount, by the controller's pod lists (any phase,
+  terminating pods included), with `instances_known` / `controllers_known`
+  (#63). The controller lists its own pods with the new configuration key
+  `scaling.controller_selector`, which the operator sets (a controller older
+  than 1.9.2 skips the key with its unknown-keys warning). No new RBAC: the
+  controller's Role already lists the pods of its namespace.
+- **The annotation `<group>/version` on the instances' pod template**: the
+  build of the operator, written when the instances run the operator's own
+  image (not with `spec.image`); the rollout target reads it (#64).
+
+### Fixed
+
+- **A previous configuration's ConfigMap was deleted while old pods still
+  mounted it** (#63; `FailedMount` Warning events on old instance pods
+  during a rollout). The operator judged by the workloads' status and the
+  controller's rollout report, and both could say "done" too early: a
+  controller just restarted by the upgrade has not read its pod lists yet
+  and reported every instance on the current template (in daemonset mode
+  the StatefulSet with 0 replicas was trivially settled too), and a
+  Deployment's status does not count terminating pods. A previous
+  ConfigMap is now deleted only when, in addition, the controller reports
+  from its pod lists that no instance or controller pod — any phase,
+  terminating included — mounts it; until it reports the lists (just
+  started, or older than 1.9.2) the ConfigMaps stay. The e2e rollout,
+  daemonset and upgrade steps fail on any new `FailedMount` event in the
+  object's namespace.
+- **At the start of a rollout the status showed the previous version as
+  the target** (#64; for a few seconds after an operator update through
+  Flux). With the chart from an OCI repository and `image.digest` in the
+  values, the new digest was applied with the previous chart's image tag
+  before the new chart arrived (`…:v1.9.0@sha256:<1.9.1>`), and the target
+  version is read from the tag. The operator now writes its build into the
+  instances' template (`<group>/version`, above), and the controller takes
+  it as the target version when the image has a digest and the tag says
+  otherwise; the promotion hint names that version and promoting it
+  passes the gate.
+
 ## v1.9.1 — 2026-12-15
 
 **Upgrading.** In place from 1.9.0 or from 1.8.0: `helm upgrade` to the
