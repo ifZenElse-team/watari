@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- **The shutdown drain looks for idle tunnels every 25 ms** (was 100 ms), so
+  the close reaches a client's pool sooner before its next request; the log
+  line "shutdown deadline expired" gains `tunnels`, the CONNECT and SOCKS5
+  tunnels still open then (#66).
+
 ### Fixed
 
 - **A starting controller's verdict said "3 of 0 instances ready"** (#70).
@@ -41,6 +48,51 @@
   `stopping` saying why; an instance whose pod runs is still a warning.
   The end-to-end upgrade, rollout and daemonset steps fail on a warning
   "instance poll failed" from the controllers during the rollout.
+- **A replaced instance cut the kept tunnel of an HTTP/2 client at the
+  shutdown deadline** (#66), possibly in the middle of a request. Such a
+  client answers every response with a few bytes of its own (a PING or
+  WINDOW_UPDATE acknowledgement), so the rule of #58 — the last bytes went
+  to the client — never took its tunnel for idle. For TLS 1.3 tunnels the
+  drain now follows the framing of the encrypted records (their sizes stay
+  visible; the ServerHello tells the version and the cipher): a record from
+  the server is a response unless it can be flow-control frames only; a
+  record from the client is a request unless it is an acknowledgement this
+  very connection has shown — a small record right after the server's
+  bytes, that the server did not answer and the client did not follow at
+  once, seen twice and never otherwise. Sizes alone cannot tell (measured:
+  the HEADERS of a repeated request on a reused connection is 15–17 bytes,
+  the size of a PING acknowledgement). A tunnel waits for its next request
+  when its last response came after its last request, no record is half-way
+  and it has been quiet for 0.3 s. Measured through a test relay with curl
+  8.11 (HTTP/2 and HTTP/1.1), Go `net/http` and Python httpx (HTTP/2 and
+  HTTP/1.1): taken for idle between every two requests once the connection
+  has shown its acknowledgements (after its third request), never while a
+  request waited. TLS 1.2 and protocols other than TLS keep the rule of
+  #58. The end-to-end daemonset step runs an HTTP/1.1 keep-alive client
+  next to the HTTP/2 one and fails if a replaced instance cuts tunnels at
+  the deadline.
+- **The drain could cut an HTTP/2 request with a body** (also in 1.9.1 to
+  1.9.3): after the body, the server's last bytes are its WINDOW_UPDATE
+  frames while the response is still to come, and the rule of #58 took them
+  for a response delivered. Over TLS 1.3 they no longer count as a
+  response, nor does a server's PING while a request waits.
+- **The drain could cut a request waiting on an HTTP/2 connection that
+  multiplexes requests** (also in 1.9.1 to 1.9.3, with a client that sends
+  nothing after a response) when the response to another request on it
+  ended. A client that has sent a request while another one on the same
+  connection waited now keeps its tunnel until the deadline. Requests sent
+  at the same moment, or while another response arrives, are still not
+  told apart (see `docs/reference.md`, "Shutdown").
+- **The drain could close a tunnel while a response was still being
+  written to a slow client, or pass on a request that arrived just as it
+  decided to close the tunnel** (also in 1.9.1 to 1.9.3). A tunnel's quiet
+  now starts when its last write ends, and once the drain has taken a
+  tunnel for idle nothing more is relayed on it: a request the client sends
+  then never reaches the destination.
+- Docs: what a replaced instance does to kept-alive tunnels, why a client
+  without a retry on a stale pooled connection still sees an error now and
+  then, and that clients should retry a request that failed on a reused
+  connection before any response byte, with notes per HTTP stack (#66).
 
 ## v1.9.3 — 2026-12-15
 

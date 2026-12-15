@@ -1782,7 +1782,9 @@ they are closed (the pod's grace period is 35 s,
 `copies.terminationGracePeriodSeconds`). A tunnel that a client keeps open
 between its requests (an HTTP connection pool) is closed as soon as it is
 quiet after a response, so the client's next request goes through another
-instance instead of being cut in the middle at the end (since 1.9.1). A
+instance instead of being cut in the middle at the end (since 1.9.1; a
+client speaking HTTP/2 inside TLS, since 1.10.0 — before, its tunnel was
+cut at the end, see below). A
 long-lived CONNECT stream (a
 download, a WebSocket) through that instance is therefore cut about 30 s
 after the pod was told to stop, and the client has to reconnect; it then
@@ -1792,6 +1794,52 @@ instance waits for the connections the grace period minus 10 s (the 5 s of
 them run for 5 minutes. A grace period below 35 s does not shorten the 25 s
 (Kubernetes then stops the pod at the end of the grace period). A rollout touches one instance at a time, so with two or
 more instances new connections always have somewhere to go.
+
+**Clients that keep their connections (keep-alive).** An HTTP client's
+pool keeps one tunnel per connection (CONNECT to an `https://` destination,
+or SOCKS5) and sends request after request through it. When the instance
+carrying the tunnel is replaced, it closes the tunnel at a moment the
+connection waits for the client's next request, HTTP/1.1 and HTTP/2
+alike, and leaves a request in flight to finish (`docs/reference.md`,
+"Shutdown", has the rules and the cases they cannot tell). It does so as
+soon as it gets SIGTERM, that is after the 5 s of `preStop`, by which time
+the pod is out of the Service's endpoints: closing earlier would send the
+client's new connection back to the same instance. From then on it relays
+nothing more on such a tunnel, so a request sent into it never reaches the
+destination.
+
+What the client sees depends on its HTTP stack. Most drop a pooled
+connection the server has closed before they reuse it; but the close can
+cross the client's next request on the wire, and that request then fails
+on the reused connection before any response byte ("connection reset",
+"server closed the connection", "broken pipe", "Remote end closed
+connection without response"). **A client should retry a request that
+failed on a reused connection before any response byte, on a new
+connection.** Outside the HTTP/2 cases named in the reference such a
+request has not reached the destination; still, retry a request that is
+not idempotent only where a duplicate is harmless (or send an idempotency
+key). Measured with a client that does not retry (Python `http.client`, a
+request a second over two kept connections): 3 failed requests of about
+1100 during an update that replaced three instances; on new connections,
+none. By stack:
+
+- Go `net/http`: notices the close as it arrives and drops the
+  connection; retries a request that failed on a reused connection before
+  any response byte when it can be replayed (GET, HEAD, OPTIONS, TRACE, or
+  with an `Idempotency-Key` header; no body, or `GetBody` set, which
+  `http.NewRequest` sets for an in-memory body).
+- curl and libcurl: retry once on a new connection. Browsers: retry.
+- Python `requests`: urllib3 checks a pooled connection before reuse and
+  replaces one the server has closed, but `requests` does not retry by
+  default (`max_retries` 0); mount an `HTTPAdapter(max_retries=Retry(...))`.
+  urllib3 used directly (`PoolManager`) retries by default.
+- Python `httpx`: replaces a pooled connection it finds closed, does not
+  retry a request that fails afterwards (`RemoteProtocolError: Server
+  disconnected without sending a response`); retry in the application (API
+  client libraries built on it often do: check their `max_retries`).
+- Python `http.client`, or any connection reused by hand: neither checks
+  nor retries; reconnect and retry.
+- Java OkHttp: retries (`retryOnConnectionFailure`, on by default).
 
 **Removing a server.** Delete its entry from `spec.servers` (adding one is
 described in [status](#status), `introducing`). The instances drop it when
@@ -2298,7 +2346,7 @@ namespaces and checks:
 | `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event. Then it is removed from the object: its slots at the second agent are gone within 4 minutes, `SlotsReleasing` and `SlotsReleased` name it, no Warning event, verdict ok throughout |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest; the rollout phase, recorded every second and as the controllers log it, is never `blocked` (#71), and the controllers log no warning "instance poll failed" for the instances it replaces (#72: that is info with the reason) |
-| `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); a rollout of the daemonset object with a client that keeps its tunnel, checked as in `rollout`; back to fixed |
+| `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); a rollout of the daemonset object with two clients that keep their tunnels (curl, HTTP/2 and HTTP/1.1 keep-alive inside TLS, a request a second), checked as in `rollout`, and in addition: no request fails, and no replaced instance cuts tunnels at the shutdown deadline (#58, #66); back to fixed |
 | `conflict` | an Egress in `e2e-c` with the peers cluster of `e2e-a/e2e` at the same agent (and the agent even allows its client for that cluster): `PeersClusterConflict`, nothing of it created, the first object keeps its slots and verdict; after another cluster is set it works; its deletion releases only its own slots |
 | `security` | `kubectl auth can-i` of the operator and a controller (the table in [Permissions](#permissions-and-threat-model); of namespaces the operator may only get `kube-system`); the admission policy denials |
 | `delete` | deleting an object: its slots released (0), the others intact, all its objects (with the ServiceAccount and RoleBinding) removed, its node-reader entry removed |

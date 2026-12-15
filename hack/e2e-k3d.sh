@@ -250,9 +250,9 @@ diag() {
     docker exec e2e-awg2 cat /var/log/peers.log > "$d/bannin-agent-2.log" 2>&1
     docker exec e2e-awg2 awg show > "$d/awg-show-2.txt" 2>&1
   fi
-  # The daemonset step's client that keeps its tunnel, and the instances'
+  # The daemonset step's clients that keep their tunnels, and the instances'
   # logs of its rollout.
-  cp "$WORK/ds-pool.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
+  cp "$WORK/ds-pool.txt" "$WORK/ds-pool-h1.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
   # The rollout phases of the rollout and daemonset steps (#71).
   cp "$WORK"/phases-*.txt "$d/" 2>/dev/null
   # The upgrade step: its samples, probe results and policy checks.
@@ -1725,13 +1725,15 @@ if has daemonset; then
     verdict_is $NSB e2e "$NODES/$NODES" || fail "$NSB/e2e not ok"
   fi
 
-  # #58: a rollout of the daemonset object loses no request of a client that
-  # keeps its tunnel (curl reuses one connection through the proxy for a
-  # request a second, as an HTTP client's pool does): a replaced instance
+  # #58, #66: a rollout of the daemonset object loses no request of a client
+  # that keeps its tunnel (curl reuses one connection through the proxy for
+  # a request a second, as an HTTP client's pool does): a replaced instance
   # closes such a tunnel between two requests, not in the middle of one.
+  # Two such clients: HTTP/2 inside TLS, which answers every response with
+  # a PING acknowledgement (#66), and HTTP/1.1 keep-alive.
   cur=$(jp $NS e2e '{.spec.image.tag}')
   if [ "$cur" = "${TAG1}-b" ]; then ds_to=$TAG1; else ds_to=${TAG1}-b; fi
-  log "daemonset rollout to $ds_to with a client that keeps its tunnel (#58)"
+  log "daemonset rollout to $ds_to with clients that keep their tunnels (#58, #66)"
   client $NS
   # Every request is capped (--max-time): a request that hangs is a failure
   # line (000 … Operation timed out), not a silent stop of the client. Each
@@ -1741,17 +1743,23 @@ if has daemonset; then
   # the lines still in the buffer were lost when the client was stopped at
   # the end, so a short rollout looked like a client that had stopped after
   # its first request. The instances' logs of the whole rollout
-  # (the replaced pods' logs are gone with them) and the client's lines are
-  # kept for diag (ds-pool.txt, ds-instances.log).
+  # (the replaced pods' logs are gone with them) and the clients' lines are
+  # kept for diag (ds-pool.txt, ds-pool-h1.txt, ds-instances.log).
   K -n $NS logs -f -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e --prefix --timestamps \
     --max-log-requests 20 > "$WORK/ds-instances.log" 2>&1 &
   ds_logs_pid=$!
-  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s --max-time 20 -o /dev/null \
-    -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" \
-    "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > /tmp/pool.pid; wait' pool "http://e2e.$NS.svc:8888" \
-    > "$WORK/ds-pool.txt" 2>&1 &
+  # pooled <curl option> <pid file>: a client keeping its tunnel in e2e-client.
+  pooled() {
+    K -n $NS exec e2e-client -- sh -c 'curl -sS "$2" -x "$1" --rate 1/s --max-time 20 -o /dev/null \
+      -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" \
+      "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > "$3"; wait' pool "http://e2e.$NS.svc:8888" "$1" "$2"
+  }
+  pooled --http2 /tmp/pool.pid > "$WORK/ds-pool.txt" 2>&1 &
   pool_pid=$!
-  wait_for 60 "the pooled client answered" grep -q '^204 ' "$WORK/ds-pool.txt"
+  pooled --http1.1 /tmp/pool1.pid > "$WORK/ds-pool-h1.txt" 2>&1 &
+  pool1_pid=$!
+  pooled_answered() { grep -q '^204 ' "$WORK/ds-pool.txt" && grep -q '^204 ' "$WORK/ds-pool-h1.txt"; }
+  wait_for 60 "the pooled clients answered" pooled_answered
   ds_rolled() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qvx -- "$IMG:$1" && ds_ready; }
   ds_since=$(date -u +%Y-%m-%dT%H:%M:%S)
   phase_sampler "$WORK/phases-daemonset.txt" $NS/e2e & ds_phases=$!
@@ -1760,26 +1768,31 @@ if has daemonset; then
   K -n $NS annotate egress e2e "$GROUP/promote=$ds_to" --overwrite
   wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
   phase_stop "$WORK/phases-daemonset.txt" "$ds_phases"
-  K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)"' >/dev/null 2>&1 || true
-  wait "$pool_pid" 2>/dev/null || true
+  K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)" "$(cat /tmp/pool1.pid)"' >/dev/null 2>&1 || true
+  wait "$pool_pid" "$pool1_pid" 2>/dev/null || true
   kill "$ds_logs_pid" 2>/dev/null || true
   wait "$ds_logs_pid" 2>/dev/null || true
-  n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/ds-pool.txt" || true)
-  conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/ds-pool.txt")
-  bad=$(grep -v '^204 ' "$WORK/ds-pool.txt" | head -20 || true)
-  echo "  pooled client: $n requests over $conns connections during the rollout"
-  [ -z "$bad" ] || fail "requests of a client keeping its tunnel failed during the daemonset rollout:
+  # Every request of both clients must succeed. curl, like most HTTP stacks,
+  # retries a request that finds its reused connection closed before any
+  # response byte; a client without that retry gets an error there (docs).
+  for f in ds-pool.txt:HTTP/2 ds-pool-h1.txt:HTTP/1.1; do
+    n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/${f%%:*}" || true)
+    conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/${f%%:*}")
+    bad=$(grep -v '^204 ' "$WORK/${f%%:*}" | head -20 || true)
+    echo "  pooled ${f#*:} client: $n requests over $conns connections during the rollout"
+    [ -z "$bad" ] || fail "requests of the ${f#*:} client keeping its tunnel failed during the daemonset rollout:
 $bad"
-  [ "$n" -ge 30 ] || fail "only $n requests of the pooled client: it did not run through the rollout"
-  # How the replaced instances let the client's tunnel go: between two
-  # requests (idle after a response), or cut at the shutdown deadline. The
-  # second is what a client speaking HTTP/2 inside TLS (this curl) gets
-  # today, a request in flight then failing (#66); it is a note, not a
-  # failure: a lost or failed request fails the step above.
+    [ "$n" -ge 30 ] || fail "only $n requests of the pooled ${f#*:} client: it did not run through the rollout"
+  done
+  # How the replaced instances let the clients' tunnels go: between two
+  # requests (idle after a response), or cut at the shutdown deadline,
+  # possibly in the middle of a request. Before #66 the HTTP/2 client's
+  # tunnel was always cut there; now no tunnel of these clients may be.
   idle=$(grep -c 'tunnels idle after a response closed' "$WORK/ds-instances.log" || true)
-  cut=$(grep -c 'shutdown deadline expired' "$WORK/ds-instances.log" || true)
-  echo "  replaced instances: $idle closed the client's tunnel between two requests"
-  [ "$cut" = 0 ] || echo "  note: $cut instance(s) cut tunnels at the shutdown deadline (HTTP/2 client, #66)"
+  cut=$(grep 'shutdown deadline expired' "$WORK/ds-instances.log" || true)
+  echo "  replaced instances: $idle closed clients' tunnels between two requests"
+  [ -z "$cut" ] || fail "replaced instances cut tunnels at the shutdown deadline (#66):
+$cut"
   phases_check "$WORK/phases-daemonset.txt" "daemonset rollout"
   ctl_rollout_logs $NS e2e "$ds_since" "daemonset rollout"
 

@@ -377,7 +377,7 @@ func (s *Server) Shutdown(ctx context.Context) {
 	for _, h := range srvs {
 		go func() { _ = h.Shutdown(ctx) }()
 	}
-	t := time.NewTicker(100 * time.Millisecond)
+	t := time.NewTicker(drainTick)
 	defer t.Stop()
 	drained := 0
 	defer func() {
@@ -397,7 +397,7 @@ func (s *Server) Shutdown(ctx context.Context) {
 				left = append(left, c)
 			}
 			s.mu.Unlock()
-			s.log.Warn("shutdown deadline expired, closing connections forcibly", "connections", len(left))
+			s.log.Warn("shutdown deadline expired, closing connections forcibly", "connections", len(left), "tunnels", s.tunnels.count())
 			s.cancel()
 			for _, c := range left {
 				_ = c.Close()
@@ -436,7 +436,7 @@ func classify(err error) string {
 
 // relayTracked copies data both ways until the end or until idle for longer
 // than idle. It returns the bytes from the client (up) and to the client
-// (down). The direction and time of the last bytes go to t (drain.go).
+// (down). Every read is shown to t before it is passed on (drain.go).
 func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down int64) {
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
@@ -445,7 +445,7 @@ func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down
 	closeBoth := func() {
 		once.Do(func() { _ = client.Close(); _ = dst.Close() })
 	}
-	pipe := func(to, from net.Conn, n *int64, dir *atomic.Int64) {
+	pipe := func(to, from net.Conn, n *int64, fromClient bool) {
 		defer wg.Done()
 		bp := bufPool.Get().(*[]byte)
 		defer bufPool.Put(bp)
@@ -454,11 +454,16 @@ func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down
 			_ = from.SetReadDeadline(time.Now().Add(idle))
 			k, err := from.Read(buf)
 			if k > 0 {
-				now := time.Now().UnixNano()
-				last.Store(now)
-				dir.Store(now)
+				now := time.Now()
+				last.Store(now.UnixNano())
+				if !t.observe(fromClient, buf[:k], now) {
+					closeBoth() // the drain closes the tunnel
+					return
+				}
 				_ = to.SetWriteDeadline(time.Now().Add(idle))
-				if _, werr := to.Write(buf[:k]); werr != nil {
+				_, werr := to.Write(buf[:k])
+				t.passed(fromClient, time.Now())
+				if werr != nil {
 					closeBoth()
 					return
 				}
@@ -486,8 +491,8 @@ func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down
 		}
 	}
 	wg.Add(2)
-	go pipe(dst, client, &up, &t.lastUp)
-	go pipe(client, dst, &down, &t.lastDown)
+	go pipe(dst, client, &up, true)
+	go pipe(client, dst, &down, false)
 	wg.Wait()
 	closeBoth()
 	return up, down
