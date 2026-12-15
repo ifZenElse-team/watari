@@ -228,6 +228,9 @@ diag() {
     docker exec e2e-awg2 cat /var/log/peers.log > "$d/bannin-agent-2.log" 2>&1
     docker exec e2e-awg2 awg show > "$d/awg-show-2.txt" 2>&1
   fi
+  # The daemonset step's client that keeps its tunnel, and the instances'
+  # logs of its rollout.
+  cp "$WORK/ds-pool.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
   # The upgrade step: its samples, probe results and policy checks.
   if [ -d "$WORK/up" ]; then
     cp -R "$WORK/up" "$d/upgrade" 2>/dev/null
@@ -1493,7 +1496,21 @@ if has daemonset; then
   if [ "$cur" = "${TAG1}-b" ]; then ds_to=$TAG1; else ds_to=${TAG1}-b; fi
   log "daemonset rollout to $ds_to with a client that keeps its tunnel (#58)"
   client $NS
-  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s -o /dev/null -w "%{http_code} %{num_connects}\n" \
+  # Every request is capped (--max-time): a request that hangs is a failure
+  # line (000 … Operation timed out), not a silent stop of the client. Each
+  # line: code, new connections, time, the request number (about the second
+  # since the start), the error. The lines go to stderr (%{stderr}), which is
+  # not buffered: curl's stdout into a pipe is (1 KiB in the curl image), and
+  # the lines still in the buffer were lost when the client was stopped at
+  # the end, so a short rollout looked like a client that had stopped after
+  # its first request. The instances' logs of the whole rollout
+  # (the replaced pods' logs are gone with them) and the client's lines are
+  # kept for diag (ds-pool.txt, ds-instances.log).
+  K -n $NS logs -f -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e --prefix --timestamps \
+    --max-log-requests 20 > "$WORK/ds-instances.log" 2>&1 &
+  ds_logs_pid=$!
+  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s --max-time 20 -o /dev/null \
+    -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" \
     "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > /tmp/pool.pid; wait' pool "http://e2e.$NS.svc:8888" \
     > "$WORK/ds-pool.txt" 2>&1 &
   pool_pid=$!
@@ -1505,6 +1522,8 @@ if has daemonset; then
   wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
   K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)"' >/dev/null 2>&1 || true
   wait "$pool_pid" 2>/dev/null || true
+  kill "$ds_logs_pid" 2>/dev/null || true
+  wait "$ds_logs_pid" 2>/dev/null || true
   n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/ds-pool.txt" || true)
   conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/ds-pool.txt")
   bad=$(grep -v '^204 ' "$WORK/ds-pool.txt" | head -20 || true)
@@ -1512,6 +1531,13 @@ if has daemonset; then
   [ -z "$bad" ] || fail "requests of a client keeping its tunnel failed during the daemonset rollout:
 $bad"
   [ "$n" -ge 30 ] || fail "only $n requests of the pooled client: it did not run through the rollout"
+  # The replaced instances closed the client's tunnel between two requests,
+  # not at the shutdown deadline (where a request in flight is cut, and the
+  # check above passes only by luck).
+  cut=$(grep 'shutdown deadline expired' "$WORK/ds-instances.log" | head -5 || true)
+  [ -z "$cut" ] || fail "a replaced instance kept a tunnel until its shutdown deadline instead of closing it between two requests (#58):
+$cut"
+  echo "  replaced instances: $(grep -c 'tunnels idle after a response closed' "$WORK/ds-instances.log" || true) closed the client's tunnel between two requests, none at the deadline"
 
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
   wait_for 600 "back to fixed: StatefulSet 2, DaemonSet deleted, verdict ok" fixed_again
