@@ -1163,8 +1163,12 @@ were removed, see [Controller configuration](#controller-configuration)).
   0.3 s — is closed at once rather than at the deadline (since 1.9.1): a
   client that keeps its tunnel (an HTTP connection pool) drops the closed
   connection and sends its next request through another instance, instead
-  of losing a request cut in the middle at the deadline. A tunnel whose
-  last bytes came from the client (a request waiting for its response), or
+  of losing a request cut in the middle at the deadline. Bytes the client
+  sends within 50 ms of the last bytes to it count as its answer to that
+  response, not as a new request (since 1.9.2): a client speaking HTTP/2
+  inside TLS answers every response at once (flow control), and before
+  1.9.2 its tunnel was never taken for idle. A tunnel whose last bytes came
+  from the client later than that (a request waiting for its response), or
   that has carried nothing yet, runs on. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
