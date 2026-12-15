@@ -37,7 +37,9 @@
 #               changed more than once (no extra rollout, #67), the new
 #               controllers' first verdict not degraded and no
 #               "Kubernetes API unavailable" in their logs (#68),
-#               VERDICT/READY sane at every sample, the admission policies
+#               the rollout phases recorded every second and logged by the
+#               new controllers never blocked (#71), no WARN "instance poll
+#               failed" from them (#72), VERDICT/READY sane at every sample, the admission policies
 #               of the tree's defaults never refuse or warn, the registration
 #               by -uri survives (registerCommand now prints -uri). Then the
 #               release and its objects are removed (the CRD stays) and the
@@ -91,8 +93,12 @@
 #               a second one in e2e-a: independent objects, kubectl get egress
 #               -A, the node-reader binding lists every controller;
 #   rollout   - canary, awaiting promotion, promote annotation, the rest;
+#               the rollout phases (recorded every second and in the
+#               controllers' logs) never blocked (#71), no WARN "instance
+#               poll failed" for the instances it replaces (#72);
 #   daemonset - switch to daemonset and back (two daemonset objects at once:
-#               slot names differ only by the peers cluster);
+#               slot names differ only by the peers cluster); its rollout
+#               checked as in the rollout step;
 #   conflict  - an Egress whose peers cluster and agent clash with e2e-a/e2e
 #               (and whose client the agent even allows): not applied
 #               (PeersClusterConflict), the first one keeps its slots; fixed
@@ -247,6 +253,8 @@ diag() {
   # The daemonset step's client that keeps its tunnel, and the instances'
   # logs of its rollout.
   cp "$WORK/ds-pool.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
+  # The rollout phases of the rollout and daemonset steps (#71).
+  cp "$WORK"/phases-*.txt "$d/" 2>/dev/null
   # The upgrade step: its samples, probe results and policy checks.
   if [ -d "$WORK/up" ]; then
     cp -R "$WORK/up" "$d/upgrade" 2>/dev/null
@@ -456,6 +464,58 @@ pc() {
   c=$(jp "$1" "$2" '{.status.peers.cluster}') || fail "$1/$2: the Egress object cannot be read"
   [ -n "$c" ] || fail "$1/$2: no status.peers.cluster"
   printf '%s' "$c"
+}
+# phase_sampler <file> <ns/name>...: every second, one line per object:
+# "<time> <ns/name> <phase>|<target>|<message>" of status.rollout. In the
+# background until <file>.stop exists or the script is gone (phase_stop).
+phase_sampler() {
+  local f=$1 o s; shift
+  rm -f "$f.stop"
+  while [ ! -f "$f.stop" ] && kill -0 $$ 2>/dev/null; do
+    for o in "$@"; do
+      s=$(K -n "${o%%/*}" get egress "${o#*/}" -o jsonpath='{.status.rollout.phase}|{.status.rollout.target}|{.status.rollout.message}' 2>/dev/null) || s=read-error
+      echo "$(date -u +%H:%M:%S) $o $s"
+    done >> "$f"
+    sleep 1
+  done
+}
+# phase_stop <file> <pid>: stops the sampler of that file.
+phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
+# phases_check <file> <step>: the rollout phases recorded per object, in
+# order, repeats folded; the step fails on a sample with the phase blocked
+# (#71: a rollout that is about to start, or a set still being updated to
+# the new template, is pending, not blocked). A step that provokes a block
+# on purpose does not record its phases here.
+phases_check() {
+  local f=$1 step=$2 o
+  for o in $(awk '{print $2}' "$f" | sort -u); do
+    echo "  $step: $o rollout phases: $(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")"
+  done
+  awk '{split($3, a, "|"); if (a[1] == "blocked") print}' "$f" > "$f.blocked"
+  if [ -s "$f.blocked" ]; then
+    head -5 "$f.blocked" | sed 's/^/    /'
+    fail "$step: the rollout phase was blocked although nothing blocked it (#71; $f)"
+  fi
+}
+# ctl_rollout_logs <ns> <name> <since> <step>: the controllers of the
+# object, in their log lines from <since> (UTC, 2006-01-02T15:04:05) on: no
+# rollout phase blocked (#71; a phase shorter than the operator's poll is
+# only in their log) and no WARN "instance poll failed" (#72: an instance
+# the rollout replaces is expected not to answer, that is info with why;
+# the instances that are not replaced answer). The phases each controller
+# logged and its info lines are printed.
+ctl_rollout_logs() {
+  local ns=$1 name=$2 since=$3 step=$4 p logs x bad=0
+  for p in $(K -n "$ns" get pods -l app.kubernetes.io/name=watari-controller,app.kubernetes.io/instance="$name" -o name); do
+    logs=$(K -n "$ns" logs "$p" -c controller 2>/dev/null || K -n "$ns" logs "$p" 2>/dev/null) || fail "$ns/$p: no log"
+    logs=$(awk -v s="$since" 'match($0, /"time":"[^"]*"/) && substr($0, RSTART + 8, 19) >= s' <<<"$logs")
+    echo "  $step: $ns/$p rollout phases $(grep '"msg":"rollout phase changed"' <<<"$logs" | sed -E 's/.*"to":"([a-z_]*)".*/\1/' | xargs); failed polls of stopping instances (info): $(grep '"msg":"instance poll failed"' <<<"$logs" | grep -c '"stopping":' || true)"
+    x=$(grep '"msg":"rollout phase changed"' <<<"$logs" | grep '"to":"blocked"' || true)
+    if [ -n "$x" ]; then head -3 <<<"$x" | sed 's/^/    /'; bad=1; fi
+    x=$(grep '"msg":"instance poll failed"' <<<"$logs" | grep '"level":"WARN"' || true)
+    if [ -n "$x" ]; then head -3 <<<"$x" | sed 's/^/    /'; bad=1; fi
+  done
+  [ "$bad" = 0 ] || fail "$step: a controller logged the rollout as blocked (#71) or a WARN instance poll failed during the rollout (#72)"
 }
 sts_replicas_are() { [ "$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas}')" = "$1" ]; }
 # sts_settled <n>: StatefulSet e2e has n replicas and nothing in progress:
@@ -1018,6 +1078,8 @@ if has upgrade; then
     for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe gets its first answer" up_probe_ready "$ns"; done
     up_sampler & UP_SAMPLER=$!
     up_gen_sampler & UP_GEN_SAMPLER=$!
+    # shellcheck disable=SC2046 # ns/name, no spaces
+    phase_sampler "$WORK/up/phases.txt" $(printf '%s/up ' "${UP_NS[@]}") & UP_PHASE_SAMPLER=$!
     up_warnings > "$WORK/up/warnings-before.txt"
     for ns in "${UP_NS[@]}"; do failed_mounts "$ns" > "$WORK/up/failedmount-$ns.txt"; done
     up_vap_decisions > "$WORK/up/vap-before.txt"
@@ -1089,7 +1151,10 @@ if has upgrade; then
     for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe has stopped" up_probe_ended "$ns"; done
     touch "$WORK/up/stop"
     wait "$UP_SAMPLER" "$UP_GEN_SAMPLER" 2>/dev/null || true
+    phase_stop "$WORK/up/phases.txt" "$UP_PHASE_SAMPLER"
     for ns in "${UP_NS[@]}"; do up_generations "$ns"; done
+    phases_check "$WORK/up/phases.txt" upgrade
+    for ns in "${UP_NS[@]}"; do ctl_rollout_logs "$ns" up "${UP_T0%Z}" upgrade; done
     [ -s "$WORK/up/intermediate.txt" ] || echo "  no intermediate configuration generation"
     for ns in "${UP_NS[@]}"; do
       # shellcheck disable=SC2046 # pod names, one per line
@@ -1620,6 +1685,8 @@ rollout_done() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = 
 if has rollout; then
   log "rollout: spec.image.tag ${TAG1}-b; canary, promotion gate"
   failed_mounts $NS > "$WORK/failedmount-rollout.txt"
+  ro_since=$(date -u +%Y-%m-%dT%H:%M:%S)
+  phase_sampler "$WORK/phases-rollout.txt" $NS/e2e & ro_phases=$!
   K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"image\":{\"tag\":\"${TAG1}-b\"}}}"
   wait_for 300 "canary verified, rollout awaiting promotion" phase_is waiting_promotion
   n_new=$(copies_images | grep -c -- "${TAG1}-b" || true)
@@ -1632,7 +1699,10 @@ if has rollout; then
   # acted on within seconds, not when the kubelet refreshes the mounted file.
   wait_for 20 "promotion acted on within 20 s (phase no longer waiting_promotion)" phase_not waiting_promotion
   wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
+  phase_stop "$WORK/phases-rollout.txt" "$ro_phases"
   copies_images
+  phases_check "$WORK/phases-rollout.txt" rollout
+  ctl_rollout_logs $NS e2e "$ro_since" rollout
   no_new_failed_mounts $NS "$WORK/failedmount-rollout.txt" rollout
 fi
 
@@ -1683,10 +1753,13 @@ if has daemonset; then
   pool_pid=$!
   wait_for 60 "the pooled client answered" grep -q '^204 ' "$WORK/ds-pool.txt"
   ds_rolled() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qvx -- "$IMG:$1" && ds_ready; }
+  ds_since=$(date -u +%Y-%m-%dT%H:%M:%S)
+  phase_sampler "$WORK/phases-daemonset.txt" $NS/e2e & ds_phases=$!
   K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"image\":{\"tag\":\"$ds_to\"}}}"
   wait_for 600 "daemonset canary verified, rollout awaiting promotion" phase_is waiting_promotion
   K -n $NS annotate egress e2e "$GROUP/promote=$ds_to" --overwrite
   wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
+  phase_stop "$WORK/phases-daemonset.txt" "$ds_phases"
   K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)"' >/dev/null 2>&1 || true
   wait "$pool_pid" 2>/dev/null || true
   kill "$ds_logs_pid" 2>/dev/null || true
@@ -1707,6 +1780,8 @@ $bad"
   cut=$(grep -c 'shutdown deadline expired' "$WORK/ds-instances.log" || true)
   echo "  replaced instances: $idle closed the client's tunnel between two requests"
   [ "$cut" = 0 ] || echo "  note: $cut instance(s) cut tunnels at the shutdown deadline (HTTP/2 client, #66)"
+  phases_check "$WORK/phases-daemonset.txt" "daemonset rollout"
+  ctl_rollout_logs $NS e2e "$ds_since" "daemonset rollout"
 
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
   wait_for 600 "back to fixed: StatefulSet 2, DaemonSet deleted, verdict ok" fixed_again

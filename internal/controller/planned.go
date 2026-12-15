@@ -1031,7 +1031,7 @@ func applyPlanned(rep *Report, in buildInput, visible map[string]bool, transit m
 		swG.text = i18n.Plain(sw.Text)
 		swG.ch.Overdue = sw.Overdue
 	}
-	if ro := rep.Rollout; ro.Mode == "controller" && ro.Phase != RolloutIdle && ro.Phase != RolloutDone && ro.Phase != RolloutOff && ro.Phase != RolloutUnknown && ro.Phase != RolloutBlocked {
+	if ro := rep.Rollout; ro.Mode == "controller" && ro.Phase != RolloutIdle && ro.Phase != RolloutDone && ro.Phase != RolloutOff && ro.Phase != RolloutUnknown && ro.Phase != RolloutBlocked && ro.Phase != RolloutPending {
 		since, dl := now, time.Time{}
 		if ro.StartedAt != nil {
 			since = *ro.StartedAt

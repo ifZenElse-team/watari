@@ -2232,6 +2232,7 @@ change the verdict: the verdict is in the `verdict` field).
 | `tunnel_rx_bytes`, `tunnel_tx_bytes` | number, bytes | traffic of the AmneziaWG devices (with overhead) |
 | `discrepancies` | number | discrepancies across all upstreams |
 | `instances_changing` | number | instances in a planned transition (starting, updating, waiting for a node): they are in `instances[]` but are not counted in the per-upstream and per-tunnel summary while the transition is within its deadline |
+| `instances_expected_pending` | bool | the expected number is not known yet (since 1.10.0): the controller has just started and has not read or evaluated the Kubernetes lists it comes from (with a `scaling` block), so `instances_expected` is a guess; the `ok` reason then says "N instances ready (how many are expected is not known yet…)" rather than "N of M", and the operator keeps the last known number in the object |
 
 Counters are over reachable instances (`reachable`); instances in a planned
 transition are not counted in the tunnel counters and `upstreams[]`.
@@ -4389,7 +4390,8 @@ not restart pods by itself. The number of instances is not needed in CI.
   DaemonSet, `daemonset.plan`), and vice versa, a mode switch postpones a
   rollout (`rollout.phase: blocked`, `blocked_by: mode_switch`). In
   daemonset mode the DaemonSet is first updated to the StatefulSet
-  template, then the pods.
+  template, then the pods; until the DaemonSet is updated the phase is
+  `pending` (`blocked_by: converging`).
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including
@@ -4426,7 +4428,7 @@ version is running.
 | Field | Type | Meaning |
 |---|---|---|
 | `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable). A follower shows its leader's block as received: a leader of 1.8.0 may still say `partition` there |
-| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch, or the StatefulSet's update strategy is not `OnDelete`: `blocked_by: update_strategy`); in words |
+| `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `idle` (no rollout), `pending` (since 1.10.0: the rollout is about to start, the set is still being brought to the new template: the DaemonSet is being updated, or the StatefulSet controller has not processed the template yet; `blocked_by: converging`; nothing blocks it, and older controllers said `blocked`, which the operator shows as `pending`), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch, or the StatefulSet's update strategy is not `OnDelete`: `blocked_by: update_strategy`); in words. Every controller replica logs a change of the phase at info level (`rollout phase changed`, since 1.10.0) |
 | `set` | string | `statefulset` / `daemonset` |
 | `target` | object | the version from git: `version` (image tag or the start of the digest; under the operator, when the image has a digest and the pod template carries the annotation `<group>/version` with another release version (`vX.Y.Z`; the tag is a release version too or absent), that version: the operator writes the build it runs into the template when the instances run its own image, so a tag of the previous chart next to the new digest is not shown as the target), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |

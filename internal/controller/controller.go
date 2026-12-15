@@ -815,13 +815,15 @@ func (c *Controller) cycle(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
+	// Read before c.mu: the two locks are never held together.
+	stop := c.scale.stopping(cfg, c.now())
 
 	c.mu.Lock()
 	for _, r := range results {
 		if byStart && !c.startedOurs(r, created) {
 			continue
 		}
-		c.applyResult(r)
+		c.applyResult(r, stop)
 	}
 	c.prune(cfg, c.now())
 	c.cycles++
@@ -884,7 +886,11 @@ func (c *Controller) applyDiscovery(found []discovered, now time.Time) {
 	}
 }
 
-func (c *Controller) applyResult(r pollResult) {
+// applyResult takes the result of a poll (under c.mu). A failed poll of an
+// instance that is not expected to answer (stop: a rollout replaces it, its
+// pod is terminating or gone; or it said it was stopping) is logged at info
+// level with why, others as a warning (#72).
+func (c *Controller) applyResult(r pollResult, stop stoppingView) {
 	t, ok := c.targets[r.addr]
 	if !ok {
 		return
@@ -892,7 +898,15 @@ func (c *Controller) applyResult(r pollResult) {
 	t.lastAttempt = r.at
 	if r.err != nil {
 		if t.pollErr == nil {
-			c.log.Warn("instance poll failed", "address", r.addr, "instance", t.name, "error", r.err)
+			why := stop.why(r.addr)
+			if why == "" && t.status != nil && t.status.Stopping {
+				why = "it said it was stopping"
+			}
+			if why != "" {
+				c.log.Info("instance poll failed", "address", r.addr, "instance", t.displayName(), "error", r.err, "stopping", why)
+			} else {
+				c.log.Warn("instance poll failed", "address", r.addr, "instance", t.displayName(), "error", r.err)
+			}
 		}
 		t.pollErr, t.pollErrAt = r.err, r.at
 		return

@@ -50,9 +50,10 @@ func init() {
 		"report.issue.instances_missing":       "instances missing: {visible} of {expected} visible",
 
 		// The verdict's reason.
-		"report.reason.ok":       "{ready} of {expected} instances ready, {healthy} of {total} upstreams healthy on all instances",
-		"report.reason.changing": "{reason}; a planned change is in progress",
-		"report.reason.more":     "{reasons} (and {n} more)",
+		"report.reason.ok":                  "{ready} of {expected} instances ready, {healthy} of {total} upstreams healthy on all instances",
+		"report.reason.ok_expected_pending": "{ready} instances ready (how many are expected is not known yet: the controller is reading the Kubernetes lists), {healthy} of {total} upstreams healthy on all instances",
+		"report.reason.changing":            "{reason}; a planned change is in progress",
+		"report.reason.more":                "{reasons} (and {n} more)",
 
 		// instances[].status_text and planned_text.
 		"report.instance.planned_now":   "planned change — {planned}; now: {status}",
