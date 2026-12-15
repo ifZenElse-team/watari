@@ -1168,7 +1168,11 @@ were removed, see [Controller configuration](#controller-configuration)).
   cannot read inside TLS; it tells the two apart this way:
   - **TLS 1.3** (since 1.10.0), by the encrypted records, whose sizes stay
     visible. A record from the server is a response unless it can be
-    HTTP/2 flow-control frames only. A record from the client is a
+    HTTP/2 flow-control frames only: WINDOW_UPDATE frames (and a PING or
+    SETTINGS acknowledgement), at most 64 and two for every 4 KiB of the
+    client's request body records the server's earlier records have not
+    yet acknowledged (counted from the client's first request after a
+    response). A record from the client is a
     request, unless it is an acknowledgement this very connection has
     shown: a small record (an HTTP/2 PING or WINDOW_UPDATE
     acknowledgement) sent right after the server's bytes, that the server
