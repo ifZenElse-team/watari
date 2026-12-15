@@ -222,6 +222,15 @@ func cyclesAck(n, ack int) []step {
 	return s
 }
 
+// body is n DATA records of a request body, sent at once.
+func body(n int) []step {
+	s := make([]step, n)
+	for i := range s {
+		s[i] = step{0, true, app(16384)}
+	}
+	return s
+}
+
 func steps(parts ...[]step) []step {
 	var s []step
 	for _, p := range parts {
@@ -267,6 +276,11 @@ func TestTunnelIdleRecordRule(t *testing.T) {
 		{"after a request body only flow control from the server", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(40)}, {0, true, app(16000)}, {1 * ms, false, app(13)}, {0, false, app(26)},
 		}), 2 * time.Second, false},
+		{"after a 1 MiB body, 72 window updates in one record (a loaded server)", steps(handshake13(), cycles(3),
+			[]step{{800 * ms, true, app(40)}}, body(64), []step{{1 * ms, false, app(72 * 13)}}), 2 * time.Second, false},
+		{"a response of 65 windows' size after a GET", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {200 * ms, false, app(65 * 13)},
+		}), 400 * ms, true},
 		{"a PING from the server while a request waits", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(29)}, {5 * time.Second, false, app(17)}, {200 * time.Microsecond, true, app(17)},
 		}), 2 * time.Second, false},
@@ -358,8 +372,11 @@ func TestControlSizes(t *testing.T) {
 	}
 	for n, want := range map[int]bool{9: true, 13: true, 17: true, 26: true, 30: true, 91: true, 429: true, 64*13 + 17: true,
 		0: false, 27: false, 34: false, 55: false, 65 * 13: false, 2648: false} {
-		if serverControl(n) != want {
+		if serverControl(n, maxServerWindows) != want {
 			t.Errorf("serverControl(%d) = %v", n, !want)
 		}
+	}
+	if !serverControl(72*13, maxServerWindows+windowsPerRecord*4) || serverControl(73*13, maxServerWindows+windowsPerRecord*4) {
+		t.Error("serverControl: the windows allowed by the body records")
 	}
 }

@@ -126,6 +126,13 @@ const (
 	framePing        = 17
 	maxControl       = 4 * framePing
 	maxServerWindows = 64
+	// A server acknowledges each DATA frame with at most two WINDOW_UPDATE
+	// frames (the connection's and the stream's). When its writes are
+	// delayed (a loaded machine) they pile up into one record: measured 65
+	// and 72 after a 1 MiB body, beyond maxServerWindows. So every client
+	// record larger than control frames (a DATA record of a body) since the
+	// server's last record allows two more.
+	windowsPerRecord = 2
 )
 
 // controlSize[n]: n bytes are 1 to 4 control frames.
@@ -149,14 +156,14 @@ var controlSize = func() (t [maxControl + 1]bool) {
 func isControl(n int) bool { return n >= 0 && n <= maxControl && controlSize[n] }
 
 // serverControl reports whether n bytes from the server may be control
-// frames only: up to maxServerWindows WINDOW_UPDATE frames (a server
-// acknowledges a request body with them, many to a record: measured up to
-// 33) and one SETTINGS acknowledgement or PING at most. A response of such a
-// size is not taken for one: the tunnel waits for the next response or the
-// deadline.
-func serverControl(n int) bool {
+// frames only: up to windows WINDOW_UPDATE frames (a server acknowledges a
+// request body with them, many to a record: measured up to 33 on an idle
+// machine) and one SETTINGS acknowledgement or PING at most. A response of
+// such a size is not taken for one: the tunnel waits for the next response
+// or the deadline.
+func serverControl(n, windows int) bool {
 	for _, x := range []int{0, frameSettingsAck, framePing} {
-		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= maxServerWindows && n > 0 {
+		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= windows && n > 0 {
 			return true
 		}
 	}
@@ -208,6 +215,7 @@ type tunnel struct {
 	firm              uint64    // seq of the last client record that cannot be an acknowledgement
 	firmAt            time.Time // when it came
 	answered          uint64    // seq of the last response or server handshake record
+	bodyRecords       int       // client records larger than maxControl since the last server record
 	concurrent        bool      // the client has sent a request while another one waited
 	pend              struct {  // the client records since the last server record, if they may be acknowledgements
 		sizes [2]uint64 // content sizes, a bit each
@@ -371,12 +379,17 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	if !up {
 		t.settle(settledRequest) // the server answered what the client sent last
 		t.chain = true
-		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size) {
+		windows := maxServerWindows + windowsPerRecord*t.bodyRecords
+		t.bodyRecords = 0
+		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size, windows) {
 			t.lastResp, t.answered = t.seq, t.seq
 		} else if typ == recHandshake {
 			t.answered = t.seq // the ClientHello's answer
 		}
 		return
+	}
+	if typ == recApplicationData && size > maxControl {
+		t.bodyRecords++
 	}
 	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
 		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
