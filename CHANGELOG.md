@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+## v1.10.0-rc.4 — 2026-12-16
+
+**Upgrading.** In place from 1.10.0-rc.3, rc.2 or rc.1, or from 1.9.3,
+1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.4 chart with
+`--reset-then-reuse-values` (or your values file again), then promote the
+canary of every object with the command in `status.rollout.hint`. From
+1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
+older those of the versions in between). No RBAC, admission policy, CRD,
+chart value or configuration key changes. The `/status` contract only
+gains the issue kind `discovery_pending` (unknown); fields are unchanged.
+Log levels change: anything that alerts on the warning "instance discovery
+failed" now sees it only when discovery keeps failing for
+`poll.stale_after`.
+
+### Fixed
+
+- **A starting controller whose DNS was not reachable yet said critical**
+  (#82). In the first second of a new controller pod (the CNI still
+  programming its network) the discovery lookup timed out, and the
+  controller logged "verdict changed from "" to critical" ("no instance
+  found (lookup … i/o timeout)") with a warning "instance discovery
+  failed", and was ok a few seconds later. While discovery has not found a
+  single address since the start (it fails or returns none), the verdict
+  is now `unknown` with the new issue `discovery_pending` ("the controller
+  has just started … has not found any instance yet: instance discovery
+  failed (…)") for at most `poll.stale_after` from the start, then
+  `critical` `no_instances` as before. A controller that has found
+  instances once keeps the usual rules (a DNS error keeps the previous
+  list, "no such name" is critical at once), and a new object whose
+  instances are not there yet is `tunnels_starting` as before. The operator
+  takes `discovery_pending` as "the controller has just started": the
+  object keeps its last known state, without events.
+- **"instance discovery failed" was a warning on the first failure.** It
+  now follows the rule of the SRV line (#77): the first failure of a run is
+  at info level (with `warn_after`), a warning once discovery has been
+  failing for `poll.stale_after` (with `failing_for` and `failed_cycles`)
+  and again only for a new error text, and one info line "instance
+  discovery answers again" (`after`, `failed_cycles`) ends the run.
+  `discovery.last_error` and the note `discovery_error` still show every
+  failure. The readiness probe of the controller (`/readyz`, 503 until the
+  first poll cycle completes, never because of the verdict) and the alerts
+  (`WatariEgressVerdict` holds for `for.verdict`, 5 min; the controller's
+  own `alert.hold`) were checked and are unchanged: a new pod whose first
+  cycle waits for DNS and the Kubernetes lists may fail one or two
+  readiness probes, which keeps it out of the Service until it has a
+  verdict. `docs/reference.md`, "The start of the controller", says so.
+- **A controller started during a DaemonSet rollout said degraded for the
+  instance being stopped** (#82). It had never had an answer from that
+  instance, SRV gives a DaemonSet pod no name, and the pod list gave the
+  name (the node) only to pods that are not terminating, so the instance
+  was known by its address only: "10.42.…:9090 is not answering" matched
+  no planned change and the controller logged a warning "verdict changed
+  … to degraded" on a planned rollout, then ok "… a planned change is in
+  progress" a few seconds later. A terminating pod now keeps its name (a
+  running pod with the same address wins), so the instance is part of the
+  rollout, as for a controller that had polled it. An instance whose pod
+  runs and that does not answer is degraded as before, under its name.
+
 ## v1.10.0-rc.3 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.2 or 1.10.0-rc.1, or from 1.9.3,
