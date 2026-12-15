@@ -13,7 +13,7 @@ the end-to-end run evaluates them.
 {{- with .Values.metrics.prometheusRule }}
 {{- if .enabled }}
 {{- $off := .disabled | default list }}
-{{- $rb := .runbookURL }}
+{{- $rb := include "watari.runbookURL" $ }}
 {{- $obj := "{{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}" }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule

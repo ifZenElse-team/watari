@@ -98,3 +98,17 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 server acts on, held only by the controllers (and by subjects with every
 verb). The admission policies recognize a controller by it. */}}
 {{- define "watari.controllerMarkerVerb" -}}watari-controller{{- end -}}
+
+{{/* The runbook address of the alerts: metrics.prometheusRule.runbookURL when
+     set (empty: none; null: as not set), otherwise docs/operator.md of the chart's own release
+     (appVersion is the tag), main for a chart from the source tree. */}}
+{{- define "watari.runbookURL" -}}
+{{- $p := .Values.metrics.prometheusRule -}}
+{{- if and (hasKey $p "runbookURL") (not (kindIs "invalid" $p.runbookURL)) -}}
+{{- $p.runbookURL -}}
+{{- else -}}
+{{- $ref := .Chart.AppVersion -}}
+{{- if not (regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $ref) }}{{ $ref = "main" }}{{ end -}}
+https://github.com/ifZenElse-team/watari/blob/{{ $ref }}/docs/operator.md
+{{- end -}}
+{{- end -}}

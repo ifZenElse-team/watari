@@ -47,6 +47,9 @@ if [ -n "${PACKAGE:-}" ]; then
   grep -qF -- "value: \"${IMAGE}:${APP_VERSION}\"" <<<"$out" || { echo "package: WATARI_IMAGE is not ${IMAGE}:${APP_VERSION}"; fail=1; }
   meta=$(helm show chart "$PACKAGE")
   grep -qF -- "image: ${IMAGE}:${APP_VERSION}" <<<"$meta" || { echo "package: artifacthub.io/images does not name ${IMAGE}:${APP_VERSION}"; fail=1; }
+  rules=$(helm template watari "$PACKAGE" -n watari-system --set metrics.prometheusRule.enabled=true --show-only templates/prometheusrule.yaml)
+  n=$(grep -cF "runbook_url: \"https://github.com/ifZenElse-team/watari/blob/${APP_VERSION}/docs/operator.md#" <<<"$rules" || true)
+  [ "$n" = 9 ] || { echo "package: $n of 9 runbooks point at the docs of ${APP_VERSION}"; fail=1; }
   if helm show all "$PACKAGE" | grep -n 'registry\.example\.com/watari:' ; then
     echo "package: the placeholder image is still referenced"; fail=1
   fi
@@ -147,6 +150,19 @@ got=$(helm template watari "$CH" -n watari-system --set metrics.prometheusRule.e
 if grep -qF WatariEgressDegraded <<<"$got" || grep -qF runbook_url <<<"$got"; then
   echo "prometheusRule: disabled or runbookURL is not used"; fail=1
 fi
+# runbookURL not set: the docs of the chart's own release (appVersion, the
+# tag), main from the source tree; set: as given.
+want='runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariegressverdict"'
+grep -qF -- "$want" <<<"$rules" || { echo "prometheusRule: the runbook of a source-tree chart is not on main"; fail=1; }
+got=$(helm template watari "$CH" -n watari-system --set metrics.prometheusRule.enabled=true \
+  --set metrics.prometheusRule.runbookURL=https://docs.example.com/watari/ops.md --show-only templates/prometheusrule.yaml)
+grep -qF -- 'runbook_url: "https://docs.example.com/watari/ops.md#watarioperatornoleader"' <<<"$got" ||
+  { echo "prometheusRule: runbookURL is not used"; fail=1; }
+helm package "$CH" --version 9.8.7-rc.6 --app-version v9.8.7-rc.6 -d "$tmp/tagged" >/dev/null
+got=$(helm template watari "$tmp/tagged/watari-9.8.7-rc.6.tgz" -n watari-system --set metrics.prometheusRule.enabled=true \
+  --show-only templates/prometheusrule.yaml)
+n=$(grep -cF 'runbook_url: "https://github.com/ifZenElse-team/watari/blob/v9.8.7-rc.6/docs/operator.md#' <<<"$got" || true)
+[ "$n" = 9 ] || { echo "prometheusRule: $n of 9 runbooks point at the docs of the chart's tag v9.8.7-rc.6"; fail=1; }
 
 # Values that must be rejected with a message (not rendered).
 reject() {
