@@ -997,6 +997,7 @@ HTTPS на `listen.api` (по умолчанию `:7443`), **только mTLS**
 | `POST /v1/peers/{…}/renew` | подтвердить одно место (404 — нет) |
 | `DELETE /v1/peers/{…}` | удалить своё место, идемпотентно: `deleted` / `absent` |
 | `POST /v1/join` | зарегистрировать ключ этого соединения клиентом по одноразовому токену регистрации: `{"token": "bnj_…", "cluster": "…"?}` → `{"name", "clusters", "max_slots"}`. Единственный вызов, открытый ключу, которого агент не знает, и только пока действует токен для адреса вызывающего («Регистрация кластера по токену регистрации»); `cluster`, если передан, должен быть среди кластеров токена |
+| `GET /v1/metrics` | (1.10.0) метрики для вызывающего клиента в текстовом формате Prometheus: состояние агента (`bannin_build_info`, `bannin_read_only`, `bannin_slots`, `bannin_slots_limit`, `bannin_reconcile_total`, `bannin_reconcile_last_success_timestamp_seconds`, `bannin_drift`, `bannin_tls_certificate_not_after_timestamp_seconds`) и цифры самого клиента (`bannin_client_slots`, `bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`, `bannin_client_rejected_total{reason}`); ничего о других клиентах, без имён клиентов. Контроллер watari читает его раз в минуту и отдаёт на своём порту метрик, так что метрики агента доходят до Prometheus без нового порта на сервере |
 
 Решения:
 
@@ -1115,7 +1116,8 @@ not logged one by one`, со счётчиками `connections` и `sources` и 
 `bannin_tls_certificate_not_after_timestamp_seconds` (в pinned — 9999 год),
 `bannin_tls_reloads_total`, `bannin_tls_mode{mode}`,
 `bannin_config_reloads_total{result}` (ok, unchanged, error),
-`bannin_build_info{version}`.
+`bannin_build_info{version}`. Ряды `GET /v1/metrics` для клиента
+(`bannin_client_*`) есть только там, на порту API.
 
 ### Клиент для контроллера
 

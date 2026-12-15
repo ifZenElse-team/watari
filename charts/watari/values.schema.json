@@ -154,22 +154,57 @@
             "enabled": {"type": "boolean"},
             "namespace": {"$ref": "#/definitions/optionalNamespace"},
             "labels": {"$ref": "#/definitions/stringMap"},
+            "disabled": {"type": "array", "uniqueItems": true, "items": {"enum": ["WatariEgressVerdict", "WatariEgressDegraded",
+              "WatariRolloutWaitingPromotion", "WatariServerStandsOut", "WatariAgentSlotsNearLimit", "WatariAgentRefusesCluster",
+              "WatariAgentUnreachable", "WatariClientCertificateExpiry", "WatariOperatorNoLeader"]}},
+            "runbookURL": {"type": "string"},
             "for": {
               "type": "object", "additionalProperties": false,
               "properties": {
                 "verdict": {"$ref": "#/definitions/duration"},
+                "degraded": {"$ref": "#/definitions/duration"},
                 "promotion": {"$ref": "#/definitions/duration"},
-                "leader": {"$ref": "#/definitions/duration"}
+                "leader": {"$ref": "#/definitions/duration"},
+                "standsOut": {"$ref": "#/definitions/duration"},
+                "slots": {"$ref": "#/definitions/duration"},
+                "agentRefused": {"$ref": "#/definitions/duration"},
+                "agentDown": {"$ref": "#/definitions/duration"},
+                "certificate": {"$ref": "#/definitions/duration"}
               }
             },
             "severity": {
               "type": "object", "additionalProperties": false,
               "properties": {
                 "verdict": {"type": "string", "minLength": 1},
+                "degraded": {"type": "string", "minLength": 1},
                 "promotion": {"type": "string", "minLength": 1},
-                "leader": {"type": "string", "minLength": 1}
+                "leader": {"type": "string", "minLength": 1},
+                "standsOut": {"type": "string", "minLength": 1},
+                "slots": {"type": "string", "minLength": 1},
+                "agentRefused": {"type": "string", "minLength": 1},
+                "agentDown": {"type": "string", "minLength": 1},
+                "certificate": {"type": "string", "minLength": 1}
+              }
+            },
+            "thresholds": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "slotsRatio": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                "certificateDays": {"type": "number", "exclusiveMinimum": 0}
               }
             }
+          }
+        },
+        "grafanaDashboard": {
+          "title": "The Grafana dashboard as a ConfigMap for the dashboard sidecar",
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespace": {"$ref": "#/definitions/optionalNamespace"},
+            "label": {"type": "string", "minLength": 1},
+            "labelValue": {"type": "string"},
+            "labels": {"$ref": "#/definitions/stringMap"},
+            "annotations": {"$ref": "#/definitions/stringMap"}
           }
         }
       }

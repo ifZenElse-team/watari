@@ -416,7 +416,7 @@ func TestDetailMetrics(t *testing.T) {
 		`watari_controller_upstream_discrepancy{kind="country_mismatch",upstream="vpn-1"} 0`,
 		`watari_controller_upstream_exit_info{country="SE",exit_ip="198.51.100.2",upstream="vpn-2"} 3`,
 		`watari_controller_upstream_exit_info{country="DE",exit_ip="198.51.100.3",upstream="vpn-3"} 1`,
-		`watari_controller_instance_node_info{instance="egress-1",node="node-1"} 1`,
+		`watari_controller_instance_node_info{instance="egress-1",node="node-1",watari_instance="egress-1"} 1`,
 	} {
 		if !strings.Contains(m, want) {
 			t.Errorf("missing in /metrics: %s", want)

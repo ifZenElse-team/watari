@@ -121,9 +121,9 @@ func TestConnStatsWindows(t *testing.T) {
 	// The controller's metrics: monotonic sums since it first saw the pair.
 	m := metricsText(t, tc.metrics.reg)
 	for _, want := range []string{
-		`watari_controller_tunnel_connections_established_total{instance="egress-0",upstream="vpn-1"} 170`,
-		`watari_controller_tunnel_connections_abnormal_total{cause="reset",instance="egress-0",upstream="vpn-1"} 3`,
-		`watari_controller_tunnel_first_byte_seconds_bucket{instance="egress-0",upstream="vpn-1",le="0.5"}`,
+		`watari_controller_tunnel_connections_established_total{instance="egress-0",upstream="vpn-1",watari_instance="egress-0"} 170`,
+		`watari_controller_tunnel_connections_abnormal_total{cause="reset",instance="egress-0",upstream="vpn-1",watari_instance="egress-0"} 3`,
+		`watari_controller_tunnel_first_byte_seconds_bucket{instance="egress-0",upstream="vpn-1",watari_instance="egress-0",le="0.5"}`,
 		`watari_controller_upstream_stands_out{kind="abnormal",upstream="vpn-1"} 0`,
 	} {
 		if !strings.Contains(m, want) {

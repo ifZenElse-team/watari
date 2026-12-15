@@ -189,7 +189,7 @@ func newScaler(c *Controller) *scaler {
 		}}
 }
 
-func (s *scaler) registerMetrics(reg *prometheus.Registry) {
+func (s *scaler) registerMetrics(reg prometheus.Registerer) {
 	reg.MustRegister(s.m.actions, s.m.apiErrors)
 }
 

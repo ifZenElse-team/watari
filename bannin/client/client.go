@@ -177,12 +177,35 @@ func slotPath(s Slot) string {
 // maxResponse is the response body limit.
 const maxResponse = 4 << 20
 
+// Metrics calls GET /v1/metrics: the agent's metrics this client may read,
+// in the Prometheus text format (agents of 1.10.0 and newer; an older agent
+// answers 404 with the code not_found).
+func (c *Client) Metrics(ctx context.Context) ([]byte, error) {
+	return c.doRaw(ctx, http.MethodGet, "/v1/metrics", nil, "text/plain")
+}
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	raw, err := c.doRaw(ctx, method, path, in, "application/json")
+	if err != nil {
+		return err
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return fmt.Errorf("bannin: decoding response: %w", err)
+	}
+	return nil
+}
+
+// doRaw makes the request and returns the body of a successful answer; an
+// answer of 300 or more is an *Error.
+func (c *Client) doRaw(ctx context.Context, method, path string, in any, accept string) ([]byte, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
@@ -192,36 +215,30 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	u.RawQuery = query
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(raw) > maxResponse {
-		return errors.New("bannin: response larger than 4 MiB")
+		return nil, errors.New("bannin: response larger than 4 MiB")
 	}
 	if resp.StatusCode >= 300 {
 		var eb ErrorBody
 		if json.Unmarshal(raw, &eb) == nil && eb.Error.Code != "" {
-			return &Error{Status: resp.StatusCode, Code: eb.Error.Code, Message: eb.Error.Message, Limit: eb.Error.Limit}
+			return nil, &Error{Status: resp.StatusCode, Code: eb.Error.Code, Message: eb.Error.Message, Limit: eb.Error.Limit}
 		}
-		return &Error{Status: resp.StatusCode, Code: "http_" + fmt.Sprint(resp.StatusCode), Message: truncate(string(raw), 200)}
+		return nil, &Error{Status: resp.StatusCode, Code: "http_" + fmt.Sprint(resp.StatusCode), Message: truncate(string(raw), 200)}
 	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("bannin: decoding response: %w", err)
-	}
-	return nil
+	return raw, nil
 }

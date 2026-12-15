@@ -479,7 +479,7 @@ func TestDiscoverySRVNames(t *testing.T) {
 	if is := findIssue(r, IssueInstanceNeverAnswered); is == nil || !slices.Equal(is.Instances, []string{"egress-1"}) {
 		t.Errorf("issue: %+v", is)
 	}
-	if l := metricLine(t, srv.URL, `watari_controller_instance_reachable{instance="egress-1"}`); l == "" {
+	if l := metricLine(t, srv.URL, `watari_controller_instance_reachable{instance="egress-1",watari_instance="egress-1"}`); l == "" {
 		t.Errorf("no metric with the name from DNS")
 	}
 

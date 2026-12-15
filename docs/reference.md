@@ -1297,7 +1297,8 @@ disappears): `watari_controller_tunnel_connections_established_total{instance,up
 `watari_controller_tunnel_connect_duration_seconds{instance,upstream}`,
 `watari_controller_tunnel_first_byte_seconds{instance,upstream}`,
 `watari_controller_tunnel_response_header_seconds{instance,upstream}`
-(histograms), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
+(histograms; each also with `watari_instance`, see the controller's
+`GET /metrics`), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
 
 **The note `server_stands_out`** (severity `note`: it never changes the
 verdict, the alert or the rollout). Over the last hour a server stands out
@@ -2475,8 +2476,36 @@ Metrics: `watari_controller_accounts_leader`, `watari_controller_accounts_agent_
 `watari_controller_accounts_lease_remaining_seconds{upstream}`,
 `watari_controller_accounts_last_renew_timestamp_seconds{upstream}`,
 `watari_controller_accounts_tunnels{state}`,
-`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
-(`get` — a follower replica reading one slot).
+`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join|metrics,result=ok|error}`
+(`get` — a follower replica reading one slot; `metrics` — reading the
+agent's metrics, below); since 1.10.0 also
+`watari_controller_accounts_agent_refused{upstream,reason=source|key}` (1 for
+the current refusal, see `refused` above),
+`watari_controller_accounts_slot_refusals{upstream,kind}` (instances whose
+slots the agent refuses, by the issue kind of `slot_refusals`),
+`watari_controller_accounts_agent_slots{upstream,scope=client|server}` and
+`watari_controller_accounts_agent_slots_limit{upstream,scope=client|server}`
+(from `limits`: this cluster's and the server's; no limit series where
+there is no limit), and
+`watari_controller_accounts_client_certificate_not_after_timestamp_seconds`
+(the controller's client certificate, `client_cert_not_after`).
+
+**The agents' metrics.** The replica that leads the connection manager
+reads each agent's `GET /v1/metrics` (bannin 1.10.0 and newer: the agent's
+health and this cluster's own figures, on the mTLS API the manager already
+uses) at most once a minute, after a successful list, and serves the
+answer on its `/metrics` with the label `upstream`: `bannin_build_info{version}`,
+`bannin_read_only`, `bannin_slots`, `bannin_slots_limit`,
+`bannin_reconcile_total{result}`,
+`bannin_reconcile_last_success_timestamp_seconds`, `bannin_drift{kind}`,
+`bannin_tls_certificate_not_after_timestamp_seconds`, `bannin_client_slots`,
+`bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`,
+`bannin_client_rejected_total{reason}`. Only these names with exactly
+these labels pass, at most 200 series per agent; an answer older than five
+minutes is no longer served, and a follower serves none. An agent without
+the endpoint (1.8.0 to 1.9.x) answers 404: it gives no agent metrics, is
+not counted as an error, and is asked again only when its version changes
+(or after an hour).
 
 #### The `matrix[instance][upstream]` cell
 
@@ -2665,6 +2694,8 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   `watari_controller_verdict` (0 ok, 1 degraded, 2 critical,
   3 unknown; alert on `>= 2`), `watari_controller_issues{severity}`,
   `watari_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `watari_controller_instances_expected_pending` (1.10.0; 1 while
+  `summary.instances_expected_pending`: `kind="expected"` is not reliable then),
   `watari_controller_upstream_healthy{instance,upstream}`,
   `watari_controller_upstream_healthy_instances{upstream}`,
   `watari_controller_upstream_state{upstream,state}`,
@@ -2678,16 +2709,21 @@ timeout (usually 60 s); for long waits, call from inside the cluster.
   `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (the value is how many instances see it),
   `watari_controller_instance_node_info{instance,node}`, the connection statistics
   `watari_controller_tunnel_*{instance,upstream}` and `watari_controller_upstream_stands_out{upstream,kind}`
-  (see [Connection statistics per server](#connection-statistics-per-server)). The `instance` label
-  is the pod name from the first cycle on (SRV). Metric names, labels and
+  (see [Connection statistics per server](#connection-statistics-per-server)), the
+  scaling and rollout series `watari_controller_scaling_*`,
+  `watari_controller_rollout_phase{phase}`, `watari_controller_rollout_copies{kind}`,
+  `watari_controller_planned_changes{overdue}`, the alert's
+  `watari_controller_alert_*`, and those of the connection manager and the
+  agents (below). The `instance` label is the pod name from the first cycle
+  on (SRV); every series with it also has `watari_instance` with the same
+  value (since 1.10.0): a scrape gives each target an `instance` label of
+  its own and renames this one to `exported_instance` unless `honor_labels`
+  is set, while `watari_instance` keeps its name. Metric names, labels and
   HELP texts are English and do not depend on the language.
 
-  **The metrics exist, but nothing collects them in the cluster yet**: there
-  is no Prometheus in the cluster and no alerts. Once collection appears, one
-  alert covers everything: `watari_controller_verdict >= 2` plus
-  `absent(watari_controller_verdict)` (controller unreachable = unknown). The
-  controller does not duplicate per-tunnel latencies or traffic and
-  connection counters in its metrics: every instance has them
+  Collection, the dashboard and the alerts: `docs/operator.md`, "Metrics"
+  and "Alerts". The controller does not duplicate per-tunnel latencies or
+  traffic and connection counters in its metrics: every instance has them
   (`watari_upstream_*`); the controller adds only what a single instance does
   not have: the combined state, the comparison of instances, discrepancies.
 

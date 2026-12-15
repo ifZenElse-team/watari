@@ -29,6 +29,7 @@ import (
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/managed"
+	"github.com/ifZenElse-team/watari/internal/metricnames"
 	"github.com/ifZenElse-team/watari/internal/notify"
 	"github.com/ifZenElse-team/watari/internal/proxy"
 	"github.com/ifZenElse-team/watari/internal/upstream"
@@ -165,6 +166,17 @@ func New(o Options) (*App, error) {
 	a.setUnknownKeys(unknown)
 	a.managed = managed.New(managed.Options{Dir: cfg.Managed.StateDir, Log: log.With("component", "managed")})
 	a.cfg.Store(cfg)
+	a.newMetrics(a.reg)
+	a.mReloadSrc.WithLabelValues(reloadConfig).Set(1)
+	a.mReloadSrc.WithLabelValues(reloadTunnel).Set(1)
+	a.mBuildInfo.WithLabelValues(Version, inst).Set(1)
+	a.mReloadOK.Set(1)
+	return a, nil
+}
+
+// newMetrics creates the instance's own metrics and registers them with reg
+// (the pool's, the proxy's and the notifier's are registered by Run).
+func (a *App) newMetrics(reg prometheus.Registerer) {
 	a.mReloads = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "watari_config_reloads_total",
 		Help: "Reloads: source=config (the configuration file) or tunnel (the key files), result=success|error.",
@@ -185,22 +197,30 @@ func New(o Options) (*App, error) {
 		Name: "watari_build_info",
 		Help: "Build version and instance name.",
 	}, []string{"version", "instance"})
-	a.reg.MustRegister(a.mReloads, a.mReloadOK, a.mReloadSrc, a.mReloadTS, a.mBuildInfo)
-	a.mManaged = newManagedMetrics(a.reg)
-	a.mReloadSrc.WithLabelValues(reloadConfig).Set(1)
-	a.mReloadSrc.WithLabelValues(reloadTunnel).Set(1)
-	a.mBuildInfo.WithLabelValues(Version, inst).Set(1)
+	reg.MustRegister(a.mReloads, a.mReloadOK, a.mReloadSrc, a.mReloadTS, a.mBuildInfo)
+	a.mManaged = newManagedMetrics(reg)
 	if a.node != "" {
 		nodeInfo := prometheus.NewGauge(prometheus.GaugeOpts{
 			Name:        "watari_instance_node_info",
 			Help:        "The cluster node the instance runs on (the value is always 1).",
-			ConstLabels: prometheus.Labels{"instance": inst, "node": a.node},
+			ConstLabels: prometheus.Labels{"instance": a.instance, "node": a.node},
 		})
 		nodeInfo.Set(1)
-		a.reg.MustRegister(nodeInfo)
+		reg.MustRegister(nodeInfo)
 	}
-	a.mReloadOK.Set(1)
-	return a, nil
+}
+
+// MetricNames returns the names of the metrics an instance registers (for
+// the dashboard and alert tests), from the constructors New and Run use.
+func MetricNames() []string {
+	var r metricnames.Recorder
+	r.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	a := &App{instance: "x", node: "x"}
+	a.newMetrics(&r)
+	notify.New(config.Notify{}, notify.Options{Registerer: &r})
+	r.MustRegister(upstream.NewCollector(nil))
+	proxy.RegisterMetrics(&r)
+	return r.Names()
 }
 
 func parseLevel(s string) slog.Level {

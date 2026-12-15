@@ -92,6 +92,19 @@
 #   multi     - a second Egress with the same name in e2e-b (daemonset mode) and
 #               a second one in e2e-a: independent objects, kubectl get egress
 #               -A, the node-reader binding lists every controller;
+#   metrics   - the chart's ServiceMonitor, PodMonitor, PrometheusRule and
+#               dashboard ConfigMap render (the ConfigMap passes a
+#               server-side dry run); two Egress objects in e2e-m with
+#               spec.metrics.enabled; a plain Prometheus (E2E_PROM_IMAGE,
+#               no Prometheus Operator) with the scrape configuration of
+#               docs/operator.md verbatim and the chart's alerts as a
+#               rules file; traffic through both proxies; then every
+#               dashboard query that must have data has some (the operator,
+#               controller and instance targets up, the agent's metrics
+#               through the controllers among them), the others (data only
+#               after an event or a failure) and every alert expression run
+#               without error, every rule is loaded and healthy; then the
+#               objects and Prometheus are removed;
 #   rollout   - canary, awaiting promotion, promote annotation, the rest;
 #               the rollout phases (recorded every second and in the
 #               controllers' logs) never blocked (#71), no WARN "instance
@@ -119,6 +132,7 @@
 #   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
 #   E2E_BANNIN_BIN: a ready bannin agent binary for linux/amd64 (otherwise it is
 #     built from bannin/ of this tree),
+#   E2E_PROM_IMAGE (mirror.gcr.io/prom/prometheus:v3.17.0): the metrics step;
 #   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps;
 #   E2E_FROM_VERSION (1.8.0): the released version the upgrade step starts
 #     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
@@ -162,7 +176,8 @@ K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
 AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
 GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
 CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-STEPS=${E2E_STEPS:-upgrade install managed limits ca firststart addserver multi rollout daemonset conflict security delete nsdelete modes}
+PROM_IMAGE=${E2E_PROM_IMAGE:-mirror.gcr.io/prom/prometheus:v3.17.0} # the metrics step
+STEPS=${E2E_STEPS:-upgrade install managed limits ca firststart addserver multi metrics rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
 NSB=e2e-b
@@ -1674,6 +1689,113 @@ if has multi; then
   done
   echo "  per-object ServiceAccounts and RoleBindings (owner: their Egress):"
   K get sa,rolebinding -A -l app.kubernetes.io/managed-by=watari-operator -o custom-columns='NS:.metadata.namespace,KIND:.kind,NAME:.metadata.name,OWNER:.metadata.ownerReferences[0].name'
+fi
+
+# --- metrics: a plain Prometheus, the dashboard and the alerts ---------------
+if has metrics; then
+  log "metrics: the chart's ServiceMonitor, PodMonitor, PrometheusRule and dashboard ConfigMap render"
+  mon=$(helm template watari charts/watari -n $OPNS --set metrics.serviceMonitor.enabled=true --set metrics.podMonitor.enabled=true \
+    --set metrics.prometheusRule.enabled=true --set metrics.grafanaDashboard.enabled=true \
+    --show-only templates/monitoring.yaml --show-only templates/prometheusrule.yaml --show-only templates/dashboard.yaml) ||
+    fail "helm template of the monitoring objects"
+  for kind in ServiceMonitor PodMonitor PrometheusRule ConfigMap; do
+    grep -qx "kind: $kind" <<<"$mon" || fail "monitoring: no $kind rendered"
+  done
+  helm template watari charts/watari -n $OPNS --set metrics.grafanaDashboard.enabled=true --show-only templates/dashboard.yaml |
+    K apply --dry-run=server -f - >/dev/null || fail "the dashboard ConfigMap is refused by the API server"
+  echo "  ok: ServiceMonitor, PodMonitor, PrometheusRule, the dashboard ConfigMap (accepted by the API server)"
+  helm template watari charts/watari -n $OPNS --set metrics.prometheusRule.enabled=true \
+    --show-only templates/prometheusrule.yaml > "$WORK/prometheusrule.yaml" || fail "helm template of the PrometheusRule"
+
+  log "metrics: two objects with spec.metrics.enabled in e2e-m"
+  MNS=e2e-m
+  K create namespace $MNS >/dev/null
+  K label namespace $MNS $ALLOW >/dev/null
+  { egress_yaml $MNS m1 fixed 2; echo "  metrics: {enabled: true}"; } | K apply -f -
+  { egress_yaml $MNS m2 fixed 1; echo "  metrics: {enabled: true}"; } | K apply -f -
+  register $MNS m1
+  register $MNS m2
+  wait_ok $MNS m1 2/2
+  wait_ok $MNS m2 1/1
+
+  log "metrics: a plain Prometheus ($PROM_IMAGE) with the scrape configuration of docs/operator.md"
+  pull_image "$PROM_IMAGE"
+  k3d image import "$PROM_IMAGE" -c "$CL" >/dev/null
+  # The documented block, verbatim (promcheck config takes it from the
+  # docs), plus a short interval and the chart's alerts as a rules file.
+  go run ./hack/e2e/promcheck config -doc docs/operator.md -rules /etc/prometheus/rules/watari-rules.yaml > "$WORK/prometheus.yml" ||
+    fail "the scrape configuration of docs/operator.md"
+  go run ./hack/e2e/promcheck rules < "$WORK/prometheusrule.yaml" > "$WORK/watari-rules.yaml" || fail "the rules file"
+  K create namespace monitoring >/dev/null
+  K -n monitoring create configmap prometheus --from-file=prometheus.yml="$WORK/prometheus.yml" >/dev/null
+  K -n monitoring create configmap prometheus-rules --from-file=watari-rules.yaml="$WORK/watari-rules.yaml" >/dev/null
+  K apply -f - >/dev/null <<YAML
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: prometheus, namespace: monitoring}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: e2e-prometheus}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: e2e-prometheus}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: e2e-prometheus}
+subjects: [{kind: ServiceAccount, name: prometheus, namespace: monitoring}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: prometheus, namespace: monitoring, labels: {app.kubernetes.io/name: prometheus}}
+spec:
+  serviceAccountName: prometheus
+  containers:
+    - name: prometheus
+      image: $PROM_IMAGE
+      imagePullPolicy: IfNotPresent
+      args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=1h]
+      ports: [{name: web, containerPort: 9090}]
+      volumeMounts:
+        - {name: config, mountPath: /etc/prometheus/prometheus.yml, subPath: prometheus.yml}
+        - {name: rules, mountPath: /etc/prometheus/rules}
+        - {name: data, mountPath: /prometheus}
+  volumes:
+    - {name: config, configMap: {name: prometheus}}
+    - {name: rules, configMap: {name: prometheus-rules}}
+    - {name: data, emptyDir: {}}
+YAML
+  wait_for 180 "Prometheus ready" K -n monitoring wait --for=condition=Ready pod/prometheus --timeout=5s
+
+  log "metrics: traffic through both objects while Prometheus scrapes"
+  client $MNS
+  # A request every 2 s through each proxy for about 4 minutes (the rates,
+  # the connection statistics and the histograms need traffic); the
+  # requests run inside the client pod, in the background.
+  traffic=()
+  for o in m1 m2; do
+    K -n $MNS exec e2e-client -- sh -c "i=0; while [ \$i -lt 120 ]; do curl -s -m 10 -o /dev/null -x http://$o.$MNS.svc:8888 https://www.gstatic.com/generate_204; i=\$((i+1)); sleep 2; done" >/dev/null 2>&1 &
+    traffic+=($!)
+  done
+  sleep 60
+  K -n monitoring port-forward pod/prometheus 19190:9090 >/dev/null 2>&1 & PF=$!
+  sleep 3
+  # Every dashboard query that must have data has it (the targets of both
+  # jobs up, the agent's metrics through the controllers among them); the
+  # others and every alert expression run without error; the rules are
+  # loaded and healthy.
+  go run ./hack/e2e/promcheck check -url http://127.0.0.1:19190 -rules "$WORK/prometheusrule.yaml" -wait 5m ||
+    { kill $PF "${traffic[@]}" 2>/dev/null; fail "metrics: the dashboard or the alerts"; }
+  kill $PF "${traffic[@]}" 2>/dev/null || true
+
+  log "metrics: cleanup"
+  K delete namespace monitoring --wait=false >/dev/null
+  K delete clusterrolebinding,clusterrole e2e-prometheus >/dev/null
+  K -n $MNS delete egress m1 m2 --wait=false >/dev/null
+  wait_for 300 "$MNS objects deleted" gone -n $MNS get egress m1
+  wait_for 120 "$MNS/m2 deleted" gone -n $MNS get egress m2
+  K delete namespace $MNS --wait=false >/dev/null
 fi
 
 # copies_images: the images of the e2e instances (one line per pod).

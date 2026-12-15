@@ -958,7 +958,8 @@ validates the values: a mistyped key is an error.
 | `service.annotations` | `{}` | the metrics Service |
 | `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, release namespace, `30s` | the operator's metrics; requires the Prometheus Operator CRDs ([Metrics](#metrics)) |
 | `metrics.podMonitor.*` (the same keys) | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
-| `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | three alerts: verdict, rollout waiting for promotion, operator without a leader |
+| `metrics.prometheusRule.enabled`, `namespace`, `labels`, `disabled`, `runbookURL`, `for.*`, `severity.*`, `thresholds.*` | `false` | the alerts ([Alerts](#alerts)) |
+| `metrics.grafanaDashboard.enabled`, `namespace`, `label`, `labelValue`, `labels`, `annotations` | `false`, release namespace, `grafana_dashboard`, `"1"` | the Grafana dashboard as a ConfigMap for the Grafana dashboard sidecar ([Metrics](#metrics)) |
 | `networkPolicy.enabled`, `metricsFrom` | `true`, `[]` | NetworkPolicy for the operator pods: ingress only to the service port 9090 (metrics, probes), from `metricsFrom` (empty: everyone); egress is not restricted ([The operator NetworkPolicy](#the-operator-networkpolicy)) |
 | `admissionPolicy.enabled`, `validationActions`, `deniedNamespaces`, `namespaceLabel` | `true`, `[Warn, Audit]`, `kube-system`/`kube-public`/`kube-node-lease`, `""` | ValidatingAdmissionPolicies for the controllers and the operator; `validationActions: [Deny]` enforces them ([Admission policies](#admission-policies)) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | disabled | Ingress for the web UI of one object, created next to it. `egressName`, `egressNamespace`, `host` and `tls` are required: the UI listens on plain HTTP, and the chart refuses to render an Ingress without TLS. Further objects: an Ingress by hand per object ([Several exit points](#several-exit-points)) |
@@ -1976,71 +1977,273 @@ stays as closed as before. The pod template changes, so the controller
 Deployment is rolled and the instances go through the usual rollout (canary,
 gates).
 
-How Prometheus finds the pods:
+What is collected where:
 
-- annotations (`metrics.podAnnotations`, on by default):
-  `prometheus.io/scrape: "true"`, `prometheus.io/port: "9091"`,
-  `prometheus.io/path: /metrics` on the instance and controller pods, for a
-  Prometheus with annotation-based pod discovery. A key that is also set in
-  `copies.podAnnotations` keeps the value from there: remove an old
-  `prometheus.io/port: "9090"` from it;
-- Prometheus Operator: the chart value `metrics.podMonitor.enabled: true`
-  creates one PodMonitor for the controllers and instances of every object
-  (pods with the labels `app.kubernetes.io/managed-by: watari-operator`,
-  `app.kubernetes.io/name` `watari` or `watari-controller` and a port named
-  `metrics`; every namespace in `watch.mode: all`, otherwise the watched
-  ones). The object name becomes the target label
-  `app_kubernetes_io_instance`. Set `podAnnotations: false` in the objects
-  then, so that the pods are not scraped twice, and admit Prometheus in
-  `spec.metrics.from`. A PodMonitor of your own works the same way: select
-  the pods by `app.kubernetes.io/instance: X` with
-  `podMetricsEndpoints: [{port: metrics}]`;
-- a plain Prometheus, without the operator and without annotations:
+- **the instances** (`watari_upstream_*`, `watari_proxy_*`,
+  `watari_config_*`, `watari_notify_*`, `watari_build_info`): their tunnels,
+  connections and traffic;
+- **the controller** of each object (`watari_controller_*`): the verdict,
+  the instances, the servers, the per-server connection statistics, the
+  rollout and scaling, the connection manager;
+- **the bannin agents** (`bannin_*`), through the controller: the agent on
+  the VPN server serves its metrics on the API the controller already uses
+  (`GET /v1/metrics`, mTLS, agents of 1.10.0 and newer), and the controller
+  that leads the connection manager reads them once a minute and serves them
+  on its own metrics port with the label `upstream`. Nothing listens on
+  the VPN server for this and no firewall rule changes there; an agent
+  reads to a cluster only the agent's health (version, read-only mode,
+  reconciliation, drift, certificate expiry, all slots and its slot limit)
+  and that cluster's own figures (its slots and limit, its operations and
+  refused requests), never anything about other clusters. An agent of
+  1.8.0 to 1.9.x has no endpoint: it simply gives no `bannin_*` series
+  (no error, no warning);
+- **the operator** (`watari_operator_*`) on port 9090 of its own pods.
 
-  ```yaml
-  scrape_configs:
-    - job_name: watari                    # controllers and instances of the Egress objects
-      kubernetes_sd_configs: [{role: pod}]
-      relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: watari-operator}
-        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
-        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
-        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
-        - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance], target_label: app_kubernetes_io_instance}
-    - job_name: watari-operator           # the operator's own metrics (port 9090 of its pods)
-      kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
-      relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: watari-operator}
-        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
-        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
-        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
-  ```
+Each path below works as written: pick one.
 
-Metric names: `docs/reference.md` ("Service port", "Other endpoints"). The
-operator's own metrics (`watari_operator_reconciles_total{result}`,
-`watari_operator_egresses`, `watari_operator_leader`) are a different
-endpoint, the port 9090 of the operator pods, set up by the chart:
-`metrics.serviceMonitor` (a ServiceMonitor; `namespace`, `interval`,
-`scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings`) and
-`networkPolicy.metricsFrom`.
+**1. Prometheus Operator** (kube-prometheus-stack and the like):
 
-**Alerts.** `metrics.prometheusRule.enabled: true` creates a PrometheusRule
-with a minimal set (the same expressions work in a plain rules file; the
-labels are those of the PodMonitor, the ServiceMonitor and the scrape
-config above):
+```sh
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari -n watari-system --reuse-values \
+  --set metrics.serviceMonitor.enabled=true --set metrics.podMonitor.enabled=true \
+  --set metrics.prometheusRule.enabled=true --set metrics.grafanaDashboard.enabled=true
+# your Prometheus selects monitors and rules by a label, often release: <its release>:
+#   --set metrics.serviceMonitor.labels.release=prometheus (the same for podMonitor, prometheusRule)
+kubectl patch egresses.watari.ifzenelse.space watari -n watari --type merge \
+  -p '{"spec":{"metrics":{"enabled":true,"podAnnotations":false}}}'
+```
 
-| Alert | Expression | Fires after |
-|---|---|---|
-| `WatariEgressVerdict` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2` (2 critical, 3 unknown) | `for.verdict`, 5 min |
-| `WatariRolloutWaitingPromotion` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1` | `for.promotion`, 1 h |
-| `WatariOperatorNoLeader` | `(sum(watari_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1` | `for.leader`, 5 min |
+`metrics.podMonitor` is one PodMonitor for the controllers and instances of
+every object (pods with the labels `app.kubernetes.io/managed-by:
+watari-operator`, `app.kubernetes.io/name` `watari` or `watari-controller`
+and a port named `metrics`; every namespace in `watch.mode: all`,
+otherwise the watched ones); the object name becomes the target label
+`app_kubernetes_io_instance`. `podAnnotations: false` keeps the pods from
+being scraped twice by an annotation job; admit Prometheus in
+`spec.metrics.from` if you set it. `metrics.serviceMonitor` scrapes the
+operator (`namespace`, `interval`, `scrapeTimeout`, `labels`,
+`relabelings`, `metricRelabelings`; who may connect:
+`networkPolicy.metricsFrom`).
 
-The first two need the controllers' metrics (`spec.metrics.enabled` in the
-object and a scrape of the pods); a controller that is not scraped at all
-gives no series and no alert, so also alert on
-`absent(watari_controller_verdict)` if every cluster is expected to have an
-object. The third needs the operator's metrics; without a leader nothing is
-reconciled, while the proxies keep working.
+**2. A plain Prometheus** with Kubernetes service discovery. It needs to
+list and watch pods (a ClusterRole with `get`, `list`, `watch` on `pods`
+for its ServiceAccount); the scrape configuration (the end-to-end run uses
+exactly this block):
+
+<!-- e2e: prometheus scrape config -->
+```yaml
+scrape_configs:
+  - job_name: watari                    # controllers and instances of the Egress objects (and the agents, through the controllers)
+    kubernetes_sd_configs: [{role: pod}]
+    relabel_configs:
+      - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: watari-operator}
+      - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+      - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+      - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance], target_label: app_kubernetes_io_instance}
+      - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], target_label: app_kubernetes_io_name}
+  - job_name: watari-operator           # the operator (port 9090 of its pods); keep the job name: the operator's name, which WatariOperatorNoLeader selects
+    kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
+    relabel_configs:
+      - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: watari-operator}
+      - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+      - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+```
+
+Then `spec.metrics.enabled: true` in the objects (as in step 1, with
+`podAnnotations: false` if the same Prometheus also has an annotation
+job). The alerts as a rules file (`rule_files:`), from the chart:
+
+```sh
+helm template watari oci://ghcr.io/ifzenelse-team/charts/watari -n watari-system \
+  --set metrics.prometheusRule.enabled=true --show-only templates/prometheusrule.yaml | yq '.spec' > watari-rules.yaml
+```
+
+The dashboard: import `charts/watari/dashboards/watari.json` into Grafana
+(Dashboards → New → Import) and pick the Prometheus data source.
+
+**3. Annotation discovery** (`metrics.podAnnotations`, on by default):
+`prometheus.io/scrape: "true"`, `prometheus.io/port: "9091"`,
+`prometheus.io/path: /metrics` on the instance and controller pods, for a
+Prometheus that scrapes pods by these annotations (the `kubernetes-pods` job
+of the prometheus community chart, which maps the pod labels with
+`labelmap`, so the targets get `app_kubernetes_io_instance` as above). A key
+that is also set in `copies.podAnnotations` keeps the value from there:
+remove an old `prometheus.io/port: "9090"` from it. The operator is scraped
+by a job of its own (path 2).
+
+**Labels.** The dashboard and the alerts rely on these target labels:
+`namespace`, `pod` and `app_kubernetes_io_instance` (the Egress object;
+`app_kubernetes_io_name` tells the controller from the instances). The
+metrics add their own: `upstream` (a server of `spec.servers`; on the agents'
+metrics too), `watari_instance` (an instance, on the controller's
+per-instance series), and small fixed sets (`state`, `kind`, `result`,
+`cause`, `reason`, `direction`, `proxy`, `op`, `phase`, `scope`). The
+controller's per-instance series also have the label `instance` (since 1.0);
+a scrape gives every target an `instance` label of its own, so without
+`honor_labels` that one arrives as `exported_instance`: use
+`watari_instance` (1.10.0), which has the same value whatever the scrape
+configuration.
+
+**Cardinality.** Bounded by the configuration, never by the traffic: no
+label carries a client, a destination or a connection. Per object: about
+40 controller series, plus about 25 per server, plus 15 per instance and
+server pair (with the connection histograms, 12 buckets each), plus up to
+200 agent series per server (the controller passes at most that many and
+only the names it knows); per instance pod: about 30 per server. The only
+labels with values from outside are `exit_ip` and `country`
+(`watari_upstream_exit_info`, `watari_controller_upstream_exit_info`: one
+series per exit address in use, a new one when a server's exit changes) and
+`node` (`watari_controller_instance_node_info`).
+
+**Stability.** From 1.10.0 the names, types, units and label names of the
+metrics listed in `docs/reference.md` (the instance's under "Service
+port", the controller's under its `GET /metrics`, the connection manager's
+and the agents' under "Connections in the contract"), the operator's
+(`watari_operator_reconciles_total{result}`, `watari_operator_egresses`,
+`watari_operator_leader`, `watari_operator_build_info{version}`) and the
+agent's own (`bannin/README.md`, "Metrics") are stable, including the
+`bannin_*` series served by the controller: within 1.x they are only
+added to (new metrics, new label values such as a new `result` or `kind`,
+new labels on a series only when its old labels keep their meaning). A
+metric to be renamed or removed is kept for at least one minor version,
+marked deprecated in that list and in the CHANGELOG first. Not covered:
+`help` texts, the Go and process metrics (`go_*`, `process_*`), and the
+values of `exit_ip`, `country`, `node`, `version`. Counters are reset by a
+restart of the process that holds them (the controller's per-server
+connection counters by a controller restart, the agent's by an agent
+restart); `rate()` and `increase()` handle that.
+
+**Dashboard.** `charts/watari/dashboards/watari.json` (generated from
+`internal/dashboard`, `go generate ./internal/dashboard`; a test checks
+that every expression names a metric the code registers, and the
+end-to-end run that each returns data): an overview (verdict, instances,
+servers by state, issues, traffic, requests, errors), rows per object, per
+server and per instance, the rollout and scaling timeline, the agents
+(answers, refusals, slots and limits, leases, operations, versions,
+certificates) and the operator. Variables: data source, namespace, Egress,
+server, instance; several objects in one cluster are summed or shown side
+by side. `metrics.grafanaDashboard.enabled: true` ships it as a ConfigMap
+for the Grafana dashboard sidecar (label `grafana_dashboard: "1"`, set by
+`label` and `labelValue`; `namespace`, `labels`, `annotations`, for
+example `grafana_folder`).
+
+### Alerts
+
+`metrics.prometheusRule.enabled: true` creates a PrometheusRule (a plain
+Prometheus loads the same groups as a rules file, path 2 above). The
+labels are those of the paths above. Each alert can be left out
+(`disabled: [<name>]`); `for.*`, `severity.*` and `thresholds.*` set when
+it fires and how loud; `runbook_url` points to the paragraphs below
+(`runbookURL`). All but the last need the controllers' metrics
+(`spec.metrics.enabled`): a controller that is not scraped at all gives no
+series and no alert, so also alert on `absent(watari_controller_verdict)`
+if every cluster is expected to have an object.
+
+| Alert | Fires when | For (default) | Severity |
+|---|---|---|---|
+| `WatariEgressVerdict` | the verdict is critical or unknown | `for.verdict`, 5m | critical |
+| `WatariEgressDegraded` | the verdict is degraded | `for.degraded`, 30m | warning |
+| `WatariRolloutWaitingPromotion` | a verified canary waits for promotion | `for.promotion`, 1h | warning |
+| `WatariServerStandsOut` | a server stands out among the object's servers | `for.standsOut`, 30m | warning |
+| `WatariAgentSlotsNearLimit` | slots at an agent reach `thresholds.slotsRatio` (0.9) of a limit | `for.slots`, 15m | warning |
+| `WatariAgentRefusesCluster` | an agent answers but refuses the controller | `for.agentRefused`, 15m | warning |
+| `WatariAgentUnreachable` | an agent does not answer | `for.agentDown`, 15m | warning |
+| `WatariClientCertificateExpiry` | the controller's client certificate expires within `thresholds.certificateDays` (14) | `for.certificate`, 10m | warning |
+| `WatariOperatorNoLeader` | no operator replica leads | `for.leader`, 5m | critical |
+
+#### WatariEgressVerdict
+
+The object's controller says critical (no instance can serve: no healthy
+tunnel anywhere, or no instance ready) or unknown (it has had no fresh poll
+cycle). Clients of the proxy are failing. `kubectl -n <ns> describe egress
+<name>` and `kubectl -n <ns> get egress <name> -o jsonpath='{.status.issues}'`
+name the cause; the web UI and the dashboard's Servers row show which
+servers are down. Typical causes: the VPN servers are down or unreachable
+from the cluster (check the server, its firewall, the cluster's egress),
+the instances crash (`kubectl get pods -l app.kubernetes.io/instance=<name>`),
+or the controller cannot reach them (NetworkPolicies, DNS). Unknown with
+running instances: the controller itself is stuck or restarting.
+
+#### WatariEgressDegraded
+
+The proxy works, with less redundancy: some servers or instances are
+down, a discrepancy named in `spec.controller.degradeOn` is present, or a
+rollout or scaling step is stuck. `status.issues` lists each cause with
+what to do. Nothing is urgent until it turns critical; fix it before the
+next server failure.
+
+#### WatariRolloutWaitingPromotion
+
+A new version (an operator upgrade or a change of the image) has been
+verified on the canary instance and waits for promotion, so the other
+instances still run the previous one. If the canary looks good, run the
+command in `status.rollout.hint` (`kubectl annotate ... promote=<version>`,
+or `spec.rollout.promote` in GitOps); otherwise roll the change back.
+
+#### WatariServerStandsOut
+
+Over the last hour the server's connections end abnormally more often
+(`kind="abnormal"`: resets, timeouts, no data) or wait longer for the first
+byte (`kind="slow"`) than those of the object's other servers. It does not
+change the verdict. Compare the server's row on the dashboard (abnormal
+share, p95 of the first byte, probe latency) with the others; look at the
+VPN server's load, its network and its provider. Take it out of
+`spec.servers` (or out of service) if it stays bad.
+
+#### WatariAgentSlotsNearLimit
+
+The slots at an agent use most of a limit: `scope="client"` is this
+cluster's `clients[].max_slots` at the agent, `scope="server"` the server's
+`peers.max_slots` (all clients). The next instance (a rollout's surge, a
+scale-up, a new node in daemonset mode) will be refused its slot. Raise the
+limit on the VPN server (`bannin client add -update ... -max-slots N` for
+the client, `peers.max_slots` in the agent config for the server), or
+remove orphan slots (`status.upstreams[].agent.orphan_slots`).
+
+#### WatariAgentRefusesCluster
+
+The agent answers but does not let the controller in: `reason="source"`
+(the address the cluster connects from is not in the client's
+`allowed_sources`) or `reason="key"` (the controller's key or identity is
+not registered, or was removed). Right after creating an object this is
+the expected wait for its registration. The object's
+`status.peers.refused` and its events carry the exact `bannin client add`
+command for the server; `bannin rejected` on the server shows the refused
+addresses. The tunnels keep working until the slots' leases expire.
+
+#### WatariAgentUnreachable
+
+The controller has not reached the agent (a timeout, a refused
+connection, a TLS failure) for longer than the threshold. The tunnels keep
+working, but no slot is registered, renewed or released there, and the
+slots expire when their lease runs out
+(`status.upstreams[].agent.slots_expire_at`). Check the agent service on
+the VPN server (`systemctl status bannin`), its port (7443) from the
+cluster, and the agent's certificate against the object's pins or CA.
+
+#### WatariClientCertificateExpiry
+
+The client certificate the controller presents to the agents
+(`spec.peers.clientSecretName`, or the pair the operator generated) expires
+within `thresholds.certificateDays`. In CA mode the issuer must renew it
+(cert-manager: check the Certificate resource and its issuer); the
+controller picks a renewed file up by itself. An expired certificate is
+refused by the agents (WatariAgentRefusesCluster follows), and the
+leases run out. A self-signed certificate made by the operator is long-lived
+and does not fire this alert in practice.
+
+#### WatariOperatorNoLeader
+
+No operator replica holds the lease: the Egress objects are not reconciled
+(no new objects, no changes, no promotions, no slot release on deletion),
+while the running proxies and controllers keep working. Check the operator
+pods in its namespace (`kubectl -n watari-system get pods,lease`), their
+logs, and their access to the API server. The alert selects the operator's
+metrics by `namespace` and `job` (the operator's name): with path 2 keep
+the job name `watari-operator` (the release `watari`), or change the job
+name to your operator's name.
 
 ## Upgrades and version skew
 
@@ -2345,6 +2548,7 @@ namespaces and checks:
 | `firststart` | an ordinary first start: an Egress `fs` in `e2e-a` with 2 instances whose controller key is not registered at the agent when it is created; after `E2E_FIRSTSTART_WAIT` (60 s) the printed `registerCommand` is run; from the creation to ok 2/2, polled every second: never `critical`, no Warning event of the object, no `outage` in the controller's log, and the second slot within 15 s of the first; then the object is deleted and applied again at once (its pods still terminating): the same checks by the new object's UID, never `ok` before its own registration, never the previous object's key |
 | `addserver` | a second VPN server (a second container) added to a healthy Egress `add`: while its agent awaits the registration the verdict stays ok and the server is `introducing`; registered, it comes up; one `ServerAdded` and one `ServerIntroduced` event and no Warning event. Then it is removed from the object: its slots at the second agent are gone within 4 minutes, `SlotsReleasing` and `SlotsReleased` name it, no Warning event, verdict ok throughout |
 | `multi` | a second Egress with the same name in `e2e-b` (daemonset mode) and a second one in `e2e-a`: all work at once, `kubectl get egress -A`, per-object ServiceAccounts and RoleBindings, the node-reader binding lists every controller |
+| `metrics` | the chart's ServiceMonitor, PodMonitor, PrometheusRule and dashboard ConfigMap render with the values on (the ConfigMap passes a server-side dry run); two Egress objects in `e2e-m` with `spec.metrics.enabled`; a plain Prometheus (`E2E_PROM_IMAGE`, `mirror.gcr.io/prom/prometheus:v3.17.0`; no Prometheus Operator) with the scrape configuration of [Metrics](#metrics) taken verbatim from this file and the chart's alerts as a rules file; traffic through both proxies; then every query of the dashboard that must have data has some (the operator, controller and instance targets up, the agents' `bannin_*` series through the controllers among them), the others (data only after an event or in a failure) and every alert expression run without error, and every rule is loaded and healthy (`hack/e2e/promcheck`); then the objects, Prometheus and its ClusterRole are removed |
 | `rollout` | changing `spec.image.tag`: exactly one (canary) instance updated, `waiting_promotion`, the hint carries `-n e2e-a`; the promote annotation updates the rest; the rollout phase, recorded every second and as the controllers log it, is never `blocked` (#71), and the controllers log no warning "instance poll failed" for the instances it replaces (#72: that is info with the reason) |
 | `daemonset` | fixed → daemonset: a DaemonSet owned by the Egress, an instance on every node, StatefulSet at 0; two daemonset objects at once keep their slots (`<cluster>/<node>`, different clusters); a rollout of the daemonset object with two clients that keep their tunnels (curl, HTTP/2 and HTTP/1.1 keep-alive inside TLS, a request a second), checked as in `rollout`, and in addition: no request fails, and no replaced instance cuts tunnels at the shutdown deadline (#58, #66); back to fixed |
 | `conflict` | an Egress in `e2e-c` with the peers cluster of `e2e-a/e2e` at the same agent (and the agent even allows its client for that cluster): `PeersClusterConflict`, nothing of it created, the first object keeps its slots and verdict; after another cluster is set it works; its deletion releases only its own slots |

@@ -398,8 +398,7 @@ func New(o Options) (*Controller, error) {
 	c.scale = newScaler(c)
 	c.replicas = newReplicaSync(c)
 	c.metrics = newMetrics(c)
-	c.acc.registerMetrics(c.metrics.reg)
-	c.scale.registerMetrics(c.metrics.reg)
+	c.metrics.register(c, c.metrics.reg)
 	if o.ConfigMap != "" {
 		src, err := newConfigSource(c, o.ConfigMap, filepath.Base(o.ConfigPath), cfg)
 		if err != nil {

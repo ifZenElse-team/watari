@@ -1013,6 +1013,7 @@ description: [`api/openapi.yaml`](api/openapi.yaml) (linted in CI).
 | `POST /v1/peers/{…}/renew` | confirm one slot (404 if absent) |
 | `DELETE /v1/peers/{…}` | delete an own slot, idempotent: `deleted` / `absent` |
 | `POST /v1/join` | register the key of this connection as a client with a one-time join token: `{"token": "bnj_…", "cluster": "…"?}` → `{"name", "clusters", "max_slots"}`. The only call open to a key the agent does not know, and only while a token for the caller's address is active ("Registering a cluster with a join token"); `cluster`, when sent, must be one of the token's clusters |
+| `GET /v1/metrics` | (1.10.0) metrics for the calling client in the Prometheus text format: the agent's health (`bannin_build_info`, `bannin_read_only`, `bannin_slots`, `bannin_slots_limit`, `bannin_reconcile_total`, `bannin_reconcile_last_success_timestamp_seconds`, `bannin_drift`, `bannin_tls_certificate_not_after_timestamp_seconds`) and the caller's own figures (`bannin_client_slots`, `bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`, `bannin_client_rejected_total{reason}`); nothing about other clients, no client names. The watari controller reads it once a minute and serves it on its own metrics port, so the agent's metrics reach Prometheus with no new port on the server |
 
 Design decisions:
 
@@ -1130,7 +1131,8 @@ left out. The metric counts every connection and refusal.
 `bannin_tls_certificate_not_after_timestamp_seconds` (year 9999 in pinned
 mode), `bannin_tls_reloads_total`, `bannin_tls_mode{mode}`,
 `bannin_config_reloads_total{result}` (ok, unchanged, error),
-`bannin_build_info{version}`.
+`bannin_build_info{version}`. The client-scoped series of `GET /v1/metrics`
+(`bannin_client_*`) are only there, on the API port.
 
 ### Client package for controllers
 

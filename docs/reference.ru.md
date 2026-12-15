@@ -1229,7 +1229,8 @@ SOCKS5), `response_header_ms` (обычный HTTP) и `end` (причина, т
 `watari_controller_tunnel_connect_duration_seconds{instance,upstream}`,
 `watari_controller_tunnel_first_byte_seconds{instance,upstream}`,
 `watari_controller_tunnel_response_header_seconds{instance,upstream}`
-(гистограммы), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
+(гистограммы; у каждой есть и `watari_instance`, см. `GET /metrics`
+контроллера), `watari_controller_upstream_stands_out{upstream,kind}` (1/0).
 
 **Заметка `server_stands_out`** (важность `note`: вердикт, тревогу и
 выкатку она не меняет никогда). За последний час сервер выделяется
@@ -2367,8 +2368,33 @@ sha256:…» / «по центру», мест, лишних, аренда до,
 `watari_controller_accounts_lease_remaining_seconds{upstream}`,
 `watari_controller_accounts_last_renew_timestamp_seconds{upstream}`,
 `watari_controller_accounts_tunnels{state}`,
-`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join,result=ok|error}`
-(`get` — чтение одного места ведомой копией).
+`watari_controller_accounts_operations_total{upstream,op=list|server|register|deliver|renew|delete|get|join|metrics,result=ok|error}`
+(`get` — чтение одного места ведомой копией; `metrics` — чтение метрик
+агента, ниже); с 1.10.0 ещё
+`watari_controller_accounts_agent_refused{upstream,reason=source|key}` (1 —
+текущий отказ, см. `refused` выше),
+`watari_controller_accounts_slot_refusals{upstream,kind}` (экземпляры, чьи
+места агент отклоняет, по виду проблемы из `slot_refusals`),
+`watari_controller_accounts_agent_slots{upstream,scope=client|server}` и
+`watari_controller_accounts_agent_slots_limit{upstream,scope=client|server}`
+(из `limits`: этого кластера и всего сервера; нет лимита — нет ряда) и
+`watari_controller_accounts_client_certificate_not_after_timestamp_seconds`
+(клиентский сертификат контроллера, `client_cert_not_after`).
+
+**Метрики агентов.** Копия, ведущая управляющий подключениями, читает у
+каждого агента `GET /v1/metrics` (bannin 1.10.0 и новее: состояние агента и
+цифры самого этого кластера, по тому же mTLS API) не чаще раза в минуту,
+после успешного списка, и отдаёт ответ на своём `/metrics` с меткой
+`upstream`: `bannin_build_info{version}`, `bannin_read_only`,
+`bannin_slots`, `bannin_slots_limit`, `bannin_reconcile_total{result}`,
+`bannin_reconcile_last_success_timestamp_seconds`, `bannin_drift{kind}`,
+`bannin_tls_certificate_not_after_timestamp_seconds`, `bannin_client_slots`,
+`bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`,
+`bannin_client_rejected_total{reason}`. Проходят только эти имена ровно с
+этими метками, не больше 200 рядов на агента; ответ старше пяти минут
+больше не отдаётся, ведомая копия не отдаёт ничего. Агент без этой ручки
+(1.8.0–1.9.x) отвечает 404: метрик агента нет, ошибкой это не считается, и
+спрашивают его снова только при смене версии (или через час).
 
 #### Ячейка `matrix[экземпляр][выход]`
 
@@ -2541,6 +2567,8 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
   `watari_controller_verdict` (0 ok, 1 degraded, 2 critical,
   3 unknown — тревога по `>= 2`), `watari_controller_issues{severity}`,
   `watari_controller_instances{kind=expected|visible|reachable|ready|missing}`,
+  `watari_controller_instances_expected_pending` (1.10.0; 1, пока
+  `summary.instances_expected_pending`: `kind="expected"` тогда ненадёжен),
   `watari_controller_upstream_healthy{instance,upstream}`,
   `watari_controller_upstream_healthy_instances{upstream}`,
   `watari_controller_upstream_state{upstream,state}`,
@@ -2554,13 +2582,19 @@ curl -fsS "$C/check?rollout=done&release=v1.5.0&level=ok&wait=10m"
   `watari_controller_upstream_exit_info{upstream,exit_ip,country}` (значение — у скольких экземпляров),
   `watari_controller_instance_node_info{instance,node}`, статистика соединений
   `watari_controller_tunnel_*{instance,upstream}` и `watari_controller_upstream_stands_out{upstream,kind}`
-  (см. «Статистика соединений по серверам»). Метка `instance` —
-  имя пода с первого цикла (SRV).
+  (см. «Статистика соединений по серверам»), ряды масштабирования и выпуска
+  `watari_controller_scaling_*`, `watari_controller_rollout_phase{phase}`,
+  `watari_controller_rollout_copies{kind}`,
+  `watari_controller_planned_changes{overdue}`, ряды оповещений
+  `watari_controller_alert_*` и ряды управляющего подключениями и агентов
+  (ниже). Метка `instance` — имя пода с первого цикла (SRV); у каждого ряда
+  с ней есть и `watari_instance` с тем же значением (с 1.10.0): опрос даёт
+  каждой цели свою метку `instance` и переименовывает эту в
+  `exported_instance`, если не задан `honor_labels`, а `watari_instance`
+  сохраняет имя.
 
-  **Метрики есть, собирать их в кластере пока нечем**: Prometheus в кластере
-  нет, алертов нет. Когда сбор появится, один алерт на всё —
-  `watari_controller_verdict >= 2` плюс `absent(watari_controller_verdict)`
-  (контроллер недоступен = неизвестно). Задержки, счётчики трафика и
+  Сбор, дашборд и правила оповещений — `docs/operator.ru.md`, «Метрики» и
+  «Правила оповещений». Задержки, счётчики трафика и
   соединений по туннелям контроллер в метрики не дублирует: они есть у
   каждого экземпляра (`watari_upstream_*`); контроллер добавляет только то,
   чего у отдельного экземпляра нет: сводное состояние, сравнение

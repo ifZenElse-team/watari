@@ -106,6 +106,8 @@ type accountsManager struct {
 	// afterTick — set by tests only (before run starts): called after
 	// every turn of the loop.
 	afterTick func()
+	// agentMet — the agents' metrics the leader re-exposes (agentmetrics.go).
+	agentMet agentMetricsStore
 }
 
 // infoRefresh — the server information (GET /v1/server: agent version, lease
@@ -312,7 +314,7 @@ func newAccountsManager(c *Controller) *accountsManager {
 		trust: map[string]*agentTrust{},
 		m: accMetrics{ops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "watari_controller_accounts_operations_total",
-			Help: "Calls made by the connection manager: op=list|server|register|deliver|renew|delete|get|join, result=ok|error.",
+			Help: "Calls made by the connection manager: op=list|server|register|deliver|renew|delete|get|join|metrics, result=ok|error.",
 		}, []string{"upstream", "op", "result"})},
 	}
 }
@@ -326,7 +328,9 @@ func fromSafe(s string) bool {
 	return fromRe.MatchString(s)
 }
 
-func (m *accountsManager) registerMetrics(reg *prometheus.Registry) { reg.MustRegister(m.m.ops) }
+func (m *accountsManager) registerMetrics(reg prometheus.Registerer) {
+	reg.MustRegister(m.m.ops, &agentCollector{m: m})
+}
 
 func (m *accountsManager) op(upstream, op string, err error) {
 	r := "ok"
@@ -1118,6 +1122,9 @@ func (m *accountsManager) syncServer(ctx context.Context, cfg *Config, acc *Acco
 		}
 		st.info, st.infoAt, st.infoHS = info, m.c.now(), tr.view().handshakes
 		m.mu.Unlock()
+	}
+	if leader && !leaving {
+		m.fetchAgentMetrics(ctx, srv.Upstream, cl, call)
 	}
 	now := m.c.now()
 	places := map[string]client.Peer{}

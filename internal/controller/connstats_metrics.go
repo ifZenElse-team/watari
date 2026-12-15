@@ -11,19 +11,21 @@ import (
 // between polls since the controller first saw the pair: they only grow,
 // whatever the instances' restarts (a pair not seen for an hour is
 // forgotten and its series disappear). Labels: instance, upstream, cause,
-// le; the instance and upstream sets are those of the cluster.
+// le, and watari_instance (= instance, which a scrape renames to
+// exported_instance); the instance and upstream sets are those of the
+// cluster.
 
 var (
 	descConnEstablished = prometheus.NewDesc("watari_controller_tunnel_connections_established_total",
-		"Connections established through the tunnel (instance×upstream), counted by the controller from the instances' conn_stats since it first saw the pair.", []string{"instance", "upstream"}, nil)
+		"Connections established through the tunnel (instance×upstream), counted by the controller from the instances' conn_stats since it first saw the pair.", []string{"instance", "upstream", "watari_instance"}, nil)
 	descConnAbnormal = prometheus.NewDesc("watari_controller_tunnel_connections_abnormal_total",
-		"Established connections that ended abnormally, by cause: reset, timeout, no_data, idle_timeout (instance×upstream).", []string{"instance", "upstream", "cause"}, nil)
+		"Established connections that ended abnormally, by cause: reset, timeout, no_data, idle_timeout (instance×upstream).", []string{"instance", "upstream", "cause", "watari_instance"}, nil)
 	descConnConnect = prometheus.NewDesc("watari_controller_tunnel_connect_duration_seconds",
-		"Time to establish a connection through the tunnel (instance×upstream).", []string{"instance", "upstream"}, nil)
+		"Time to establish a connection through the tunnel (instance×upstream).", []string{"instance", "upstream", "watari_instance"}, nil)
 	descConnFirstByte = prometheus.NewDesc("watari_controller_tunnel_first_byte_seconds",
-		"Time to the first byte from the destination (instance×upstream).", []string{"instance", "upstream"}, nil)
+		"Time to the first byte from the destination (instance×upstream).", []string{"instance", "upstream", "watari_instance"}, nil)
 	descConnRespHdr = prometheus.NewDesc("watari_controller_tunnel_response_header_seconds",
-		"Plain HTTP requests: time to the first byte of the response (instance×upstream).", []string{"instance", "upstream"}, nil)
+		"Plain HTTP requests: time to the first byte of the response (instance×upstream).", []string{"instance", "upstream", "watari_instance"}, nil)
 	descConnStandsOut = prometheus.NewDesc("watari_controller_upstream_stands_out",
 		"The server stands out over the last hour (1/0; a note, never a verdict change): kind=abnormal (share of abnormal ends), slow (p95 of the time to the first byte).", []string{"upstream", "kind"}, nil)
 )
@@ -51,13 +53,13 @@ func (cc *connCollector) Collect(ch chan<- prometheus.Metric) {
 	view := cc.c.conns.view(cc.c.now())
 	for k, p := range view.pairs {
 		v := p.total
-		ch <- prometheus.MustNewConstMetric(descConnEstablished, prometheus.CounterValue, float64(v.Established()), k.instance, k.upstream)
+		ch <- prometheus.MustNewConstMetric(descConnEstablished, prometheus.CounterValue, float64(v.Established()), k.instance, k.upstream, k.instance)
 		for i, cause := range connstats.Causes {
-			ch <- prometheus.MustNewConstMetric(descConnAbnormal, prometheus.CounterValue, float64(v.Abnormal(i)), k.instance, k.upstream, cause)
+			ch <- prometheus.MustNewConstMetric(descConnAbnormal, prometheus.CounterValue, float64(v.Abnormal(i)), k.instance, k.upstream, cause, k.instance)
 		}
-		ch <- connHist(descConnConnect, &v, connstats.HistConnect, k.instance, k.upstream)
-		ch <- connHist(descConnFirstByte, &v, connstats.HistFirstByte, k.instance, k.upstream)
-		ch <- connHist(descConnRespHdr, &v, connstats.HistResponseHeader, k.instance, k.upstream)
+		ch <- connHist(descConnConnect, &v, connstats.HistConnect, k.instance, k.upstream, k.instance)
+		ch <- connHist(descConnFirstByte, &v, connstats.HistFirstByte, k.instance, k.upstream, k.instance)
+		ch <- connHist(descConnRespHdr, &v, connstats.HistResponseHeader, k.instance, k.upstream, k.instance)
 	}
 }
 

@@ -1894,7 +1894,7 @@ spec:
     - port: metrics
       interval: 30s
 ---
-# Source: watari/templates/monitoring.yaml
+# Source: watari/templates/prometheusrule.yaml
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -1922,6 +1922,16 @@ spec:
           annotations:
             summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the verdict is critical or unknown"
             description: "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than 5m: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariegressverdict"
+        - alert: WatariEgressDegraded
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: degraded"
+            description: "The verdict has been degraded for more than 30m (the proxy works, with less redundancy): status.issues of the object says why"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariegressdegraded"
         - alert: WatariRolloutWaitingPromotion
           expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1
           for: 2h
@@ -1930,6 +1940,44 @@ spec:
           annotations:
             summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the rollout waits for promotion"
             description: "The canary instance has been verified and the rollout has waited for promotion for more than 2h; the command is in status.rollout.hint of the object"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watarirolloutwaitingpromotion"
+        - alert: WatariServerStandsOut
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, kind) (watari_controller_upstream_stands_out) == 1
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: server {{ $labels.upstream }} stands out ({{ $labels.kind }})"
+            description: "Over the last hour the server's connections end abnormally more often (abnormal) or wait longer for the first byte (slow) than those of the object's other servers, for more than 30m: status.upstreams[].conn_stats"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariserverstandsout"
+        # scope client: clients[].max_slots of this cluster; server: peers.max_slots.
+        - alert: WatariAgentSlotsNearLimit
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, scope) (watari_controller_accounts_agent_slots / watari_controller_accounts_agent_slots_limit) >= 0.8
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: slots at the agent of {{ $labels.upstream }} close to the {{ $labels.scope }} limit"
+            description: "{{ $value | humanizePercentage }} of the {{ $labels.scope }} slot limit at the agent has been used for more than 15m: a new instance (a rollout, a scale-up, a new node) will be refused a slot"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariagentslotsnearlimit"
+        - alert: WatariAgentRefusesCluster
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, reason) (watari_controller_accounts_agent_refused) == 1
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the agent of {{ $labels.upstream }} refuses the cluster ({{ $labels.reason }})"
+            description: "The bannin agent answers but has not let the controller in for more than 15m (source: its address is not admitted; key: it is not registered); status.peers.refused has the command for the server"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariagentrefusescluster"
+        - alert: WatariClientCertificateExpiry
+          expr: min by (namespace, app_kubernetes_io_instance) (watari_controller_accounts_client_certificate_not_after_timestamp_seconds) - time() < 30 * 86400
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Egress {{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}: the controller's client certificate expires soon"
+            description: "The client certificate the controller presents to the agents expires in {{ $value | humanizeDuration }} (threshold 30 days): renew it (CA mode: your issuer, for example cert-manager), or the agents will refuse the cluster"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watariclientcertificateexpiry"
         # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
         - alert: WatariOperatorNoLeader
           expr: (sum(watari_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1
@@ -1939,6 +1987,7 @@ spec:
           annotations:
             summary: "watari operator watari-system/watari-operator has no leader"
             description: "No operator replica has been the leader for more than 5m: Egress objects are not reconciled (the proxies keep working)"
+            runbook_url: "https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md#watarioperatornoleader"
 ---
 # Source: watari/templates/monitoring.yaml
 # The operator's own metrics (watari_operator_*).

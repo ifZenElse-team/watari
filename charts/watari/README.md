@@ -213,10 +213,16 @@ finalizer:
 | `metrics.serviceMonitor.namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | release namespace, `30s` | |
 | `metrics.podMonitor.enabled` | `false` | one PodMonitor for the controllers and instances of the objects with `spec.metrics.enabled` |
 | `metrics.podMonitor.namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | release namespace, `30s` | |
-| `metrics.prometheusRule.enabled` | `false` | alerts `WatariEgressVerdict`, `WatariRolloutWaitingPromotion`, `WatariOperatorNoLeader` |
+| `metrics.prometheusRule.enabled` | `false` | the alerts (`docs/operator.md`, "Alerts", has a runbook for each): `WatariEgressVerdict`, `WatariEgressDegraded`, `WatariRolloutWaitingPromotion`, `WatariServerStandsOut`, `WatariAgentSlotsNearLimit`, `WatariAgentRefusesCluster`, `WatariAgentUnreachable`, `WatariClientCertificateExpiry`, `WatariOperatorNoLeader` |
 | `metrics.prometheusRule.namespace`, `labels` | release namespace | |
-| `metrics.prometheusRule.for.verdict`, `promotion`, `leader` | `5m`, `1h`, `5m` | how long before each alert fires |
-| `metrics.prometheusRule.severity.verdict`, `promotion`, `leader` | `critical`, `warning`, `critical` | the `severity` label |
+| `metrics.prometheusRule.disabled` | `[]` | alerts left out, by name |
+| `metrics.prometheusRule.runbookURL` | the project's `docs/operator.md` | the `runbook_url` of each alert is this address with the alert's anchor; empty: none |
+| `metrics.prometheusRule.for.*` | `verdict` `5m`, `degraded` `30m`, `promotion` `1h`, `leader` `5m`, `standsOut` `30m`, `slots` `15m`, `agentRefused` `15m`, `agentDown` `15m`, `certificate` `10m` | how long before each alert fires |
+| `metrics.prometheusRule.severity.*` | `critical` for `verdict` and `leader`, `warning` for the rest | the `severity` label |
+| `metrics.prometheusRule.thresholds.slotsRatio`, `certificateDays` | `0.9`, `14` | the share of a slot limit at an agent, the days before the client certificate expires |
+| `metrics.grafanaDashboard.enabled` | `false` | the Grafana dashboard (`dashboards/watari.json`) as a ConfigMap for the Grafana dashboard sidecar |
+| `metrics.grafanaDashboard.label`, `labelValue` | `grafana_dashboard`, `"1"` | the label the sidecar looks for |
+| `metrics.grafanaDashboard.namespace`, `labels`, `annotations` | release namespace, `{}`, `{}` | for example `grafana_folder: watari` in `annotations` |
 | `networkPolicy.enabled` | `true` | NetworkPolicy of the operator pods: ingress only to the service port (metrics, probes); egress is not restricted. No effect without a CNI that enforces NetworkPolicy |
 | `networkPolicy.metricsFrom` | `[]` | who may read the operator metrics (NetworkPolicyPeer) |
 | `admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies for the controllers and the operator (cluster-wide objects: `false` for an install with namespace rights only, or where another policy engine does the same) |

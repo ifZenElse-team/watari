@@ -22,7 +22,7 @@ service: {annotations: {example.com/scrape: "true"}}
 metrics:
   serviceMonitor: {enabled: true, namespace: monitoring, scrapeTimeout: 10s, labels: {release: prometheus}, relabelings: [{action: labeldrop, regex: endpoint}]}
   podMonitor: {enabled: true, labels: {release: prometheus}}
-  prometheusRule: {enabled: true, labels: {release: prometheus}, for: {promotion: 2h}}
+  prometheusRule: {enabled: true, labels: {release: prometheus}, for: {promotion: 2h}, disabled: [WatariAgentUnreachable], thresholds: {slotsRatio: 0.8, certificateDays: 30}}
 networkPolicy: {enabled: true, metricsFrom: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]}
 admissionPolicy: {enabled: true, namespaceLabel: watari.example.com/allowed=true}
 uiIngress: {enabled: true, egressName: egress, egressNamespace: team-a, className: nginx, host: watari.example.com, tls: [{secretName: watari-ui-tls, hosts: [watari.example.com]}]}

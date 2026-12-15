@@ -309,7 +309,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// addresses of every client, so the key of one client would otherwise be
 	// accepted from the addresses of another.
 	if !cfg.ClientSourceAllowed(cl, ap.Addr()) {
-		srv.m.Rejected("client_source")
+		srv.m.RejectedClient(actor, "client_source")
 		if ok, skipped := srv.repeats.Allow("client_source|" + actor + "|" + ap.Addr().String()); ok {
 			args := []any{"actor", actor, "remote", ap.Addr().String()}
 			if skipped > 0 {
@@ -325,7 +325,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	info := &reqInfo{client: cl, actor: agent.Actor{Identity: actor, Remote: ap.Addr().String(),
 		Clusters: cl.Clusters, MaxSlots: cl.MaxSlots}, id: newID(), lang: lang}
 	if !srv.lim.Load().allow(cl.Identity()) {
-		srv.m.Rejected("rate_limit")
+		srv.m.RejectedClient(actor, "rate_limit")
 		w.Header().Set("Retry-After", "10")
 		writeErr(w, lang, http.StatusTooManyRequests, client.CodeRateLimited, i18n.M("api.rate_limited"))
 		return
@@ -355,6 +355,8 @@ func (srv *Server) route(w http.ResponseWriter, r *http.Request, info *reqInfo) 
 		srv.only(w, r, http.MethodGet, srv.getServer)
 	case len(parts) == 2 && parts[1] == "peers":
 		srv.only(w, r, http.MethodGet, srv.listPeers)
+	case len(parts) == 2 && parts[1] == "metrics":
+		srv.only(w, r, http.MethodGet, srv.clientMetrics)
 	case len(parts) == 2 && parts[1] == "renew":
 		srv.only(w, r, http.MethodPost, srv.renewMany)
 	case len(parts) == 2 && parts[1] == "join":
@@ -407,7 +409,7 @@ func (srv *Server) slotFrom(w http.ResponseWriter, cluster, instance string, inf
 		return client.Slot{}, false
 	}
 	if !slices.Contains(info.client.Clusters, slot.Cluster) {
-		srv.m.Rejected("cluster")
+		srv.m.RejectedClient(info.actor.Identity, "cluster")
 		if ok, skipped := srv.repeats.Allow("cluster|" + info.actor.Identity + "|" + slot.Cluster); ok {
 			args := []any{"op", "access", "actor", info.actor.Identity, "remote", info.actor.Remote,
 				"slot", slot.String(), "result", "error", "code", client.CodeForbiddenCluster}
@@ -476,6 +478,22 @@ func (srv *Server) listPeers(w http.ResponseWriter, r *http.Request) {
 	lim.Keys = slices.Clone(info.client.PublicKeySHA256)
 	l.Limits = lim
 	writeJSON(w, http.StatusOK, l)
+}
+
+// clientMetrics serves GET /v1/metrics: the metrics this client may read
+// (metrics.WriteClient) in the Prometheus text format. The watari
+// controller re-exposes them, so the agent's metrics leave the server over
+// the API it already uses, with no listener or firewall rule of their own.
+func (srv *Server) clientMetrics(w http.ResponseWriter, r *http.Request) {
+	info := r.Context().Value(keyActor).(*reqInfo)
+	lim, err := srv.ag.Limits(info.client.Clusters, info.actor.MaxSlots)
+	if err != nil {
+		srv.agentErr(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = srv.m.WriteClient(w, metrics.ClientView{Identity: info.actor.Identity, Slots: lim.Slots, MaxSlots: lim.MaxSlots})
 }
 
 func (srv *Server) getPeer(w http.ResponseWriter, r *http.Request, slot client.Slot) {
