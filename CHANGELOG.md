@@ -20,6 +20,11 @@ canary and the gate (as with any operator update with a new image). The
 end-to-end upgrade step takes `E2E_FROM_VERSION=1.9.1` as well as 1.9.0
 and 1.8.0.
 
+**Known issue.** When an instance is replaced, a client that keeps its
+tunnel and speaks HTTP/2 inside it (curl, most HTTP libraries over TLS)
+still has the tunnel cut at `shutdown.timeout` rather than between two
+requests, so a request in flight at that moment can fail (#66).
+
 ### Added
 
 - **`/status` `scaling.config_mounts`**: the ConfigMaps that the instance
@@ -59,18 +64,6 @@ and 1.8.0.
   it as the target version when the image has a digest and the tag says
   otherwise; the promotion hint names that version and promoting it
   passes the gate.
-- **A pooled HTTP/2 client's tunnel was still cut at the shutdown
-  deadline** when an instance was replaced (the #58 fix of 1.9.1 did not
-  apply to it). A client speaking HTTP/2 inside TLS answers every response
-  at once with a few bytes of its own (flow control), so the last bytes of
-  its tunnel were always the client's and the tunnel was never taken for
-  idle; it ran until `shutdown.timeout` and a request in flight then failed.
-  Bytes from the client within 50 ms of the last bytes to it now count as
-  its answer to that response. The e2e daemonset step fails when a replaced
-  instance keeps the client's tunnel until its deadline; its client caps
-  every request and no longer loses its lines in curl's output buffer
-  (which made a short rollout look like a client stopped after its first
-  request).
 
 ## v1.9.1 — 2026-12-15
 
