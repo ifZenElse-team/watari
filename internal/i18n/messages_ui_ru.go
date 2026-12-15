@@ -452,6 +452,7 @@ func init() {
 		"ui.rollout.phase.promoting":   "продвижение: остальные копии по одной",
 		"ui.rollout.phase.stopped":     "остановлен: новая версия не стала исправной",
 		"ui.rollout.phase.blocked":     "ждёт (переключение режима)",
+		"ui.rollout.phase.pending":     "начинается: набор копий приводится к новому шаблону",
 		"ui.rollout.phase.unknown":     "пока неизвестно (контроллер только что запущен)",
 		"ui.rollout.phase.off":         "контроллер выпуск не ведёт",
 

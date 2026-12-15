@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A starting controller's verdict said "3 of 0 instances ready"** (#70).
+  The ready instances are counted from their answers, the expected number
+  from the Kubernetes lists; in daemonset mode a controller that had read
+  the StatefulSet (`spec.replicas: 0`) but not yet evaluated the DaemonSet
+  expected none. While the lists are not read or evaluated, the summary
+  says `instances_expected_pending: true` (a new field), the `ok` reason
+  says "3 instances ready (how many are expected is not known yet: the
+  controller is reading the Kubernetes lists), …", no "more instances than
+  expected" note is made, and the operator keeps the object's last known
+  number (`READY 3/3`, not `3/0`) and does not compute the PodDisruptionBudget
+  from the guess.
+- **Every rollout of a daemonset object began with the phase `blocked`**
+  (#71; seen for about 4 s on an update). Until the leader has updated the
+  DaemonSet to the new StatefulSet template, the rollout waits for nothing
+  but that step, which takes seconds when the same update replaces the
+  controllers (the new leader acts once it has read its lists); a fixed
+  object whose StatefulSet controller has not processed the new template
+  yet was in the same state. Nothing blocks the rollout then, so the phase
+  is now `pending` (a new value of `rollout.phase` and
+  `status.rollout.phase`; `blocked_by: converging` as before): the
+  `Progressing` condition says a rollout is in progress and the web UI
+  shows it as starting. The operator shows `blocked` of a 1.8.0 or 1.9.x
+  controller with `blocked_by: converging` as `pending` too; an older
+  operator shows `pending` as it is and treats it as no rollout for a few
+  seconds. `blocked` stays for a real block (a mode switch, an update
+  strategy other than `OnDelete`). Every controller replica now logs a
+  change of the phase at info level (`rollout phase changed`). The
+  end-to-end upgrade, rollout and daemonset steps record the phases every
+  second and from the controllers' logs and fail on `blocked`.
+- **"instance poll failed" was a warning for an instance the rollout itself
+  was stopping** (#72), one line from each controller replica for every
+  replaced instance. When the fresh pod list shows that the instance's pod
+  is terminating, is being evicted by the rollout or is gone, or the
+  instance said it was stopping, the line is at info level with
+  `stopping` saying why; an instance whose pod runs is still a warning.
+  The end-to-end upgrade, rollout and daemonset steps fail on a warning
+  "instance poll failed" from the controllers during the rollout.
+
 ## v1.9.3 — 2026-12-15
 
 **Upgrading.** In place from 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade`

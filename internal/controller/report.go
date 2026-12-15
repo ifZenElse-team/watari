@@ -246,6 +246,13 @@ type Summary struct {
 	// instances[], but not counted in the upstream and tunnel summary while
 	// the transition is within its deadline.
 	InstancesChanging int `json:"instances_changing"`
+	// InstancesExpectedPending: the expected number is not known yet (since
+	// 1.10.0): the controller has just started and has not read its lists
+	// from the Kubernetes API, or not evaluated them yet (the DaemonSet and
+	// the nodes in daemonset mode, the StatefulSet), so instances_expected
+	// is a guess (#70). The reason says so; the operator keeps the last
+	// known number meanwhile.
+	InstancesExpectedPending bool `json:"instances_expected_pending"`
 }
 
 // VersionGroup lists the instances of one version.
@@ -1014,6 +1021,7 @@ func build(in buildInput) Report {
 	// Instances, the matrix and tunnels.
 	s := &rep.Summary
 	s.InstancesExpected = cfg.ExpectedInstances
+	s.InstancesExpectedPending = cfg.Scaling != nil && in.scale.expPending
 	versions := map[string][]string{}
 	type upAgg struct {
 		healthy, unhealthy []string
@@ -1318,7 +1326,7 @@ func build(in buildInput) Report {
 		slices.Sort(insts)
 		rep.addM(SeverityNote, IssueRolloutInProgress, i18n.M("report.issue.rolling_update", "versions", strings.Join(parts, "; ")), insts, nil)
 	}
-	if s.InstancesVisible > s.InstancesExpected {
+	if s.InstancesVisible > s.InstancesExpected && !s.InstancesExpectedPending {
 		rep.addM(SeverityNote, IssueInstancesExtra, i18n.M("report.issue.instances_extra", "visible", s.InstancesVisible, "expected", s.InstancesExpected), nil, nil)
 	}
 	if in.disc.err != "" {
@@ -1461,6 +1469,13 @@ func build(in buildInput) Report {
 	if rep.Verdict == VerdictOK {
 		rep.Reason = i18n.T(l, "report.reason.ok", "ready", s.InstancesReady, "expected", s.InstancesExpected,
 			"healthy", s.UpstreamsHealthy, "total", s.UpstreamsTotal)
+		if s.InstancesExpectedPending {
+			// The ready instances are counted from their answers, the
+			// expected number from the lists, which are not read yet: no
+			// "3 of 0" (#70).
+			rep.Reason = i18n.T(l, "report.reason.ok_expected_pending", "ready", s.InstancesReady,
+				"healthy", s.UpstreamsHealthy, "total", s.UpstreamsTotal)
+		}
 		if rep.Changing {
 			rep.Reason = i18n.T(l, "report.reason.changing", "reason", rep.Reason)
 		}

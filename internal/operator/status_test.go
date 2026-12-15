@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 )
 
@@ -147,5 +148,77 @@ func TestStatusKeepsRolloutPhaseWhileControllerStarts(t *testing.T) {
 	}
 	if atTarget(first) {
 		t.Error("an unknown phase is not at target: the object is followed until the controller tells it")
+	}
+}
+
+// #70: a controller that has just started and has not read its lists says
+// that the expected number of instances is not known yet: the object keeps
+// the last known one (READY 3/3, not 3/0), and the budget is not computed
+// from the guess. A number without the flag (a controller older than
+// 1.10.0) is taken as it is.
+func TestStatusKeepsExpectedWhileControllerReadsLists(t *testing.T) {
+	report := func(expected int, pending bool) *engineReport {
+		return engineFrom(t, map[string]any{"verdict": "ok", "reason": "", "issues": []any{},
+			"scaling": map[string]any{"mode": "daemonset"},
+			"summary": map[string]any{"instances_expected": expected, "instances_visible": 3, "instances_ready": 3,
+				"instances_expected_pending": pending}})
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	prev := buildStatus(statusInput{eg: sampleEgress(), rep: report(3, false), ctlReady: 2, applyReason: ReasonReconciled, now: now, lang: i18n.EN})
+	if prev.Ready != "3/3" {
+		t.Fatalf("before: %q", prev.Ready)
+	}
+	st := buildStatus(statusInput{eg: sampleEgress(), rep: report(0, true), ctlReady: 2, applyReason: ReasonReconciled,
+		now: now.Add(4 * time.Second), lang: i18n.EN, prev: prev})
+	if st.Ready != "3/3" || st.Copies.Desired != 3 || st.Copies.Ready != 3 {
+		t.Fatalf("while the lists are read: ready %q, copies %+v", st.Ready, st.Copies)
+	}
+	if st = buildStatus(statusInput{eg: sampleEgress(), rep: report(0, false), ctlReady: 2, applyReason: ReasonReconciled,
+		now: now.Add(8 * time.Second), lang: i18n.EN, prev: prev}); st.Copies.Desired != 0 {
+		t.Fatalf("a known number is taken as it is: %+v", st.Copies)
+	}
+
+	// The budget: the last number the controller knew, not the guess.
+	o := &Operator{state: map[string]*egState{}}
+	n := names{ns: "ns", egress: "eg"}
+	eg := sampleEgress()
+	if got := o.expectedCopies(eg, n, report(3, false)); got != 3 {
+		t.Fatalf("known: %d", got)
+	}
+	if got := o.expectedCopies(eg, n, report(1, true)); got != 3 {
+		t.Fatalf("pending: %d, want the last known 3", got)
+	}
+}
+
+// #71: the start of a rollout, while the set is still being brought to the
+// new template, is pending: a 1.10.0 controller says so, and "blocked" of an
+// older controller with blocked_by converging is shown as pending too. It
+// is a rollout in progress (Progressing, followed closely). A real block
+// (a mode switch, the update strategy) stays blocked.
+func TestStatusRolloutPendingNotBlocked(t *testing.T) {
+	report := func(phase, blockedBy string) *engineReport {
+		return engineFrom(t, map[string]any{"verdict": "ok", "reason": "", "issues": []any{},
+			"scaling": map[string]any{"mode": "daemonset"},
+			"summary": map[string]any{"instances_expected": 3, "instances_visible": 3, "instances_ready": 3},
+			"rollout": map[string]any{"phase": phase, "blocked_by": blockedBy, "phase_text": "the DaemonSet is being updated to the StatefulSet template",
+				"target": map[string]any{"version": "v1.10.0", "template_hash": "abc"}}})
+	}
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct{ name, phase, blockedBy, want string }{
+		{"1.10.0 controller", controller.RolloutPending, controller.BlockConverging, controller.RolloutPending},
+		{"1.9.x controller", controller.RolloutBlocked, controller.BlockConverging, controller.RolloutPending},
+		{"mode switch", controller.RolloutBlocked, controller.BlockModeSwitch, controller.RolloutBlocked},
+		{"update strategy", controller.RolloutBlocked, controller.BlockUpdateStrategy, controller.RolloutBlocked},
+	} {
+		st := buildStatus(statusInput{eg: sampleEgress(), rep: report(tt.phase, tt.blockedBy), ctlReady: 2, applyReason: ReasonReconciled, now: now, lang: i18n.EN})
+		if st.Rollout.Phase != tt.want || st.Rollout.Target != "v1.10.0" {
+			t.Errorf("%s: rollout %+v, want phase %s", tt.name, st.Rollout, tt.want)
+		}
+		if c := condition(st, "Progressing"); c == nil || c.Reason != ReasonRolloutInProgress {
+			t.Errorf("%s: Progressing %+v", tt.name, c)
+		}
+		if atTarget(st) {
+			t.Errorf("%s: at target during a rollout", tt.name)
+		}
 	}
 }

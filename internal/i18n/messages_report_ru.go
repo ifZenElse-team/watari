@@ -48,9 +48,10 @@ func init() {
 		"report.issue.instances_missing":       "не хватает экземпляров: видно {visible} из {expected}",
 
 		// The verdict's reason.
-		"report.reason.ok":       "экземпляров готово {ready} из {expected}, выходов исправно у всех {healthy} из {total}",
-		"report.reason.changing": "{reason}; идёт плановое изменение",
-		"report.reason.more":     "{reasons} (и ещё {n})",
+		"report.reason.ok":                  "экземпляров готово {ready} из {expected}, выходов исправно у всех {healthy} из {total}",
+		"report.reason.ok_expected_pending": "экземпляров готово {ready} (сколько их должно быть, ещё не известно: контроллер читает списки Kubernetes), выходов исправно у всех {healthy} из {total}",
+		"report.reason.changing":            "{reason}; идёт плановое изменение",
+		"report.reason.more":                "{reasons} (и ещё {n})",
 
 		// instances[].status_text and planned_text.
 		"report.instance.planned_now":   "плановое изменение — {planned}; сейчас: {status}",

@@ -1020,6 +1020,7 @@ func (s *scaler) step(ctx context.Context) {
 	if lead.leader != s.lead.leader || s.leadAt.IsZero() {
 		s.c.log.Info("scaling: controller replica role", "leader", lead.leader, "note", scaleLeaderNote(lead).String())
 	}
+	prevPhase := s.plan.RO.Phase
 	s.lead, s.leadAt, s.plan, s.evalAt = lead, now, plan, now
 	// The causes of planned changes come from the leader's actions (a
 	// follower takes them from the leader).
@@ -1052,6 +1053,12 @@ func (s *scaler) step(ctx context.Context) {
 		s.lastLogged = ""
 	}
 	s.mu.Unlock()
+	if ro := plan.RO; ro.Phase != prevPhase {
+		// Every replica evaluates the rollout: a phase that lasts less
+		// than a poll of the operator is in the log as well.
+		s.c.log.Info("rollout phase changed", "from", prevPhase, "to", ro.Phase, "target", ro.Version,
+			"blocked_by", ro.Blocked, "text", ro.PhaseText.String())
+	}
 	if stopped {
 		s.c.acc.poke() // an instance stopped gracefully: remove its slots now, not after accounts.interval
 	}

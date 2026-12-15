@@ -306,7 +306,7 @@ func (o *Operator) expectedCopies(eg *v1.Egress, n names, rep *engineReport) int
 	s := o.st(n)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if _, starting := rep.starting(); rep != nil && !starting && rep.Summary.InstancesExpected > 0 {
+	if _, starting := rep.starting(); rep != nil && !starting && !rep.Summary.InstancesExpectedPending && rep.Summary.InstancesExpected > 0 {
 		s.expected = rep.Summary.InstancesExpected
 		return s.expected
 	}

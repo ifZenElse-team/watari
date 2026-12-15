@@ -457,6 +457,7 @@ func init() {
 		"ui.rollout.phase.promoting":   "promotion: the other instances one at a time",
 		"ui.rollout.phase.stopped":     "stopped: the new version did not become healthy",
 		"ui.rollout.phase.blocked":     "waiting (mode switch)",
+		"ui.rollout.phase.pending":     "starting: the instances' set is being brought to the new template",
 		"ui.rollout.phase.unknown":     "not known yet (the controller has just started)",
 		"ui.rollout.phase.off":         "the controller does not run rollouts",
 

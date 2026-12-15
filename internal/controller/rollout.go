@@ -47,6 +47,12 @@ const (
 	RolloutPromoting = "promoting"         // the other instances one by one
 	RolloutStopped   = "stopped"           // an updated instance did not become healthy in time
 	RolloutBlocked   = "blocked"           // a rollout is needed but is not running now (mode switch, update strategy)
+	// RolloutPending: a rollout is about to start: the instances' set is
+	// still being brought to the new template (the StatefulSet controller
+	// has not processed it, the DaemonSet is not updated yet). Nothing
+	// blocks it; it was "blocked" before 1.10.0 (#71), and the operator
+	// shows "blocked" of an older controller with these reasons as pending.
+	RolloutPending = "pending"
 )
 
 // Rollout codes of issues[].
@@ -143,7 +149,7 @@ func (p *rolloutPlan) reason(m i18n.Message) { p.Reason = m }
 
 func (p rolloutPlan) active() bool {
 	switch p.Phase {
-	case RolloutCanary, RolloutVerify, RolloutWaiting, RolloutPromoting, RolloutStopped, RolloutBlocked:
+	case RolloutCanary, RolloutVerify, RolloutWaiting, RolloutPromoting, RolloutStopped, RolloutBlocked, RolloutPending:
 		return true
 	}
 	return false
@@ -225,7 +231,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	switch set {
 	case SetStatefulSet:
 		if sts.Metadata.Generation != 0 && sts.Status.ObservedGeneration < sts.Metadata.Generation {
-			r.Phase, r.PhaseText = RolloutBlocked, i18n.M("rollout.phase.sts_converging")
+			r.Phase, r.PhaseText = RolloutPending, i18n.M("rollout.phase.sts_converging")
 			r.block(BlockConverging, r.PhaseText)
 			return r
 		}
@@ -250,7 +256,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		}
 	case SetDaemonSet:
 		if !v.Synced {
-			r.Phase, r.PhaseText = RolloutBlocked, i18n.M("rollout.phase.ds_converging")
+			r.Phase, r.PhaseText = RolloutPending, i18n.M("rollout.phase.ds_converging")
 			r.block(BlockConverging, r.PhaseText)
 			return r
 		}
@@ -715,7 +721,7 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 	if r.Mode != "controller" {
 		return
 	}
-	busy := r.active() && r.Phase != RolloutBlocked
+	busy := r.active() && r.Phase != RolloutBlocked && r.Phase != RolloutPending
 	if busy && m.key != r.Key {
 		if m.key != "" && !m.finished {
 			res, text := "superseded", i18n.M("rollout.history.superseded", "version", versionMsg(r.Version))
@@ -795,7 +801,7 @@ type RolloutInfo struct {
 	ModeText       string         `json:"mode_text"`
 	ModeTextCode   string         `json:"mode_text_code,omitempty"`
 	ModeTextParams map[string]any `json:"mode_text_params,omitempty"`
-	Phase          string         `json:"phase"` // off | unknown | idle | canary | verify | waiting_promotion | promoting | done | stopped | blocked
+	Phase          string         `json:"phase"` // off | unknown | idle | pending | canary | verify | waiting_promotion | promoting | done | stopped | blocked
 	PhaseText      string         `json:"phase_text"`
 	PhaseTextCode  string         `json:"phase_text_code,omitempty"`
 	// PhaseTextParams: parameters of PhaseTextCode.

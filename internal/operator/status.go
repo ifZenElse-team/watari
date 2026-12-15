@@ -34,6 +34,10 @@ type engineReport struct {
 		InstancesExpected int `json:"instances_expected"`
 		InstancesVisible  int `json:"instances_visible"`
 		InstancesReady    int `json:"instances_ready"`
+		// InstancesExpectedPending: the controller has not read the lists
+		// the expected number comes from yet (a 1.10.0 controller; false
+		// from an older one).
+		InstancesExpectedPending bool `json:"instances_expected_pending"`
 	} `json:"summary"`
 	Upstreams []struct {
 		Name             string `json:"name"`
@@ -134,8 +138,11 @@ type engineReport struct {
 		} `json:"waiting"`
 	} `json:"planned"`
 	Rollout struct {
-		Phase       string `json:"phase"`
-		PhaseText   string `json:"phase_text"`
+		Phase     string `json:"phase"`
+		PhaseText string `json:"phase_text"`
+		// BlockedBy: why the rollout waits (a code; "converging": the set
+		// is still being brought to the new template).
+		BlockedBy   string `json:"blocked_by"`
 		Canary      string `json:"canary"`
 		Updated     int    `json:"updated"`
 		Total       int    `json:"total"`
@@ -148,6 +155,19 @@ type engineReport struct {
 	Versions []struct {
 		Version string `json:"version"`
 	} `json:"versions"`
+}
+
+// rolloutPhase is the object's rollout phase for the controller's phase and
+// its blocked_by code. A controller before 1.10.0 says "blocked" while the
+// set is still being brought to the new template at the start of every
+// rollout (blocked_by converging: the DaemonSet not updated yet, the
+// StatefulSet controller not caught up); nothing blocks the rollout then,
+// and a 1.10.0 controller says "pending" (#71).
+func rolloutPhase(phase, blockedBy string) string {
+	if phase == controller.RolloutBlocked && blockedBy == controller.BlockConverging {
+		return controller.RolloutPending
+	}
+	return phase
 }
 
 // issueScalingCapacity is the controller issue kind "more instances requested
@@ -316,6 +336,12 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	// requested number when that is more than the controller keeps. While
 	// the number goes down the denominator stays the current one ("4/4",
 	// then "3/3", never "4/3").
+	if r.Summary.InstancesExpectedPending && in.prev != nil && in.prev.Copies.Desired > 0 {
+		// A controller that has just started and has not read its lists
+		// does not know how many instances there should be yet (#70): the
+		// last known number stays until it does.
+		st.Copies.Desired, st.Copies.Requested = in.prev.Copies.Desired, in.prev.Copies.Requested
+	}
 	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, max(st.Copies.Desired, st.Copies.Requested))
 	st.Copies.Pending = pendingOf(r)
 	if r.Rollout.Target != nil {
@@ -324,7 +350,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	if st.Version == "" && len(r.Versions) == 1 {
 		st.Version = r.Versions[0].Version
 	}
-	st.Rollout = v1.RolloutStatus{Phase: r.Rollout.Phase, Canary: r.Rollout.Canary, Updated: int32(r.Rollout.Updated),
+	st.Rollout = v1.RolloutStatus{Phase: rolloutPhase(r.Rollout.Phase, r.Rollout.BlockedBy), Canary: r.Rollout.Canary, Updated: int32(r.Rollout.Updated),
 		Total: int32(r.Rollout.Total), Hint: r.Rollout.PromoteHint, Message: r.Rollout.PhaseText}
 	if r.Rollout.Target != nil {
 		st.Rollout.Target = r.Rollout.Target.Version
@@ -456,7 +482,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	switch ph := st.Rollout.Phase; {
 	case ph == "waiting_promotion":
 		set(v1.CondProgressing, "True", ReasonRolloutWaiting, i18n.M("op.rollout_waiting", "version", st.Rollout.Target, "canary", st.Rollout.Canary, "hint", st.Rollout.Hint))
-	case ph == "canary" || ph == "verify" || ph == "promoting" || ph == "blocked":
+	case ph == "canary" || ph == "verify" || ph == "promoting" || ph == "blocked" || ph == controller.RolloutPending:
 		set(v1.CondProgressing, "True", ReasonRolloutInProgress, i18n.M("op.rollout_in_progress", "version", st.Rollout.Target, "phase", st.Rollout.Message))
 	case r.Changing:
 		t := ""
@@ -635,7 +661,7 @@ func atTarget(st *v1.EgressStatus) bool {
 	c := st.Copies
 	want := max(c.Desired, c.Requested)
 	switch st.Rollout.Phase {
-	case "canary", "verify", "promoting", "blocked", controller.RolloutUnknown:
+	case "canary", "verify", "promoting", "blocked", controller.RolloutPending, controller.RolloutUnknown:
 		return false
 	}
 	if p := condition(st, v1.CondProgressing); p != nil && p.Status == "Unknown" {

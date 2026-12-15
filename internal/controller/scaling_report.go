@@ -471,8 +471,11 @@ type scalingView struct {
 	kcErr   error
 	expN    int
 	expSrc  string
-	stsN    int                  // expected number of StatefulSet instances (without the DaemonSet)
-	created map[string]time.Time // instance -> creation of its current pod
+	// expPending: expN is not known yet: the lists it comes from have not
+	// been started, read or evaluated (expectedPendingLocked).
+	expPending bool
+	stsN       int                  // expected number of StatefulSet instances (without the DaemonSet)
+	created    map[string]time.Time // instance -> creation of its current pod
 	// gaps: instances of a controller-run rollout whose pod is being
 	// replaced by the fresh pod list (rolloutGapsLocked).
 	gaps    map[string]transitRec
@@ -543,6 +546,7 @@ func (s *scaler) view(cfg *Config) scalingView {
 	// show): pending as well.
 	pending, failed := s.listsPendingLocked(cfg.Scaling)
 	v.listsPending = s.kc != nil && !failed && (pending || !v.planned.ok)
+	v.expPending = cfg.Scaling != nil && (v.listsPending || s.kc == nil && s.kcErr == nil)
 	return v
 }
 
