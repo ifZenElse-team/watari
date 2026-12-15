@@ -120,6 +120,9 @@ type Agent struct {
 	// refuseSource — close every new connection right after accepting it,
 	// before TLS: what an agent does to an address it does not admit.
 	refuseSource atomic.Bool
+	// metrics — the answer of GET /v1/metrics (agents of 1.10.0 and newer);
+	// "" — an older agent without the endpoint (404).
+	metrics string
 }
 
 // New starts a fake agent. The controller's certificate files are in
@@ -510,6 +513,15 @@ func (a *Agent) RequireJoin(token, code string) {
 	a.unknown, a.unknownCode, a.joinToken = true, code, token
 }
 
+// SetMetrics — the answer of GET /v1/metrics in the Prometheus text format,
+// as an agent of 1.10.0 or newer gives it; "" (the default) — an older agent
+// without the endpoint (404 not_found).
+func (a *Agent) SetMetrics(text string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.metrics = text
+}
+
 // SetNoJoin — an older agent: no POST /v1/join (404).
 func (a *Agent) SetNoJoin(v bool) {
 	a.mu.Lock()
@@ -564,7 +576,7 @@ func (a *Agent) SetHandshake(slot string, at *time.Time) {
 }
 
 // Calls — how many calls there were: "GET /v1/peers", "PUT", "DELETE",
-// "RENEW", "GET /v1/server"; "LIVE" — reads of slots with live data (awg show
+// "RENEW", "GET /v1/server", "GET /v1/metrics"; "LIVE" — reads of slots with live data (awg show
 // at the agent).
 func (a *Agent) Calls(op string) int {
 	a.mu.Lock()
@@ -649,6 +661,14 @@ func (a *Agent) serve(w http.ResponseWriter, r *http.Request) {
 		a.calls["LIVE"]++
 	}
 	switch {
+	case r.Method == http.MethodGet && path == "/v1/metrics":
+		a.calls["GET /v1/metrics"]++
+		if a.metrics == "" {
+			writeErr(w, http.StatusNotFound, client.CodeNotFound, "no such path")
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_, _ = io.WriteString(w, a.metrics)
 	case r.Method == http.MethodGet && path == "/v1/server":
 		a.calls["GET /v1/server"]++
 		writeJSON(w, http.StatusOK, a.serverInfoLocked())

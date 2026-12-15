@@ -383,13 +383,13 @@ func (a *Agent) del(ctx context.Context, slot client.Slot, reason string) (*Dele
 func (a *Agent) Renew(ctx context.Context, actor Actor, slots []client.Slot, allowed func(client.Slot) bool) (*client.RenewResponse, error) {
 	unlock, err := a.lock(ctx)
 	if err != nil {
-		a.m.Op("renew", client.CodeBusy)
+		a.m.OpBy(actor.Identity, "renew", client.CodeBusy)
 		return nil, err
 	}
 	defer unlock()
 	st, err := a.load()
 	if err != nil {
-		a.m.Op("renew", CodeOf(err))
+		a.m.OpBy(actor.Identity, "renew", CodeOf(err))
 		return nil, err
 	}
 	now := a.Now().UTC()
@@ -414,14 +414,14 @@ func (a *Agent) Renew(ctx context.Context, actor Actor, slots []client.Slot, all
 	}
 	if changed > 0 {
 		if err := a.save(st); err != nil {
-			a.m.Op("renew", CodeOf(err))
+			a.m.OpBy(actor.Identity, "renew", CodeOf(err))
 			return nil, err
 		}
 	}
 	if c := a.server.Load(); c != nil {
 		out.ServerFingerprint = c.info.Fingerprint
 	}
-	a.m.Op("renew", "ok")
+	a.m.OpBy(actor.Identity, "renew", "ok")
 	a.log.Info("audit", "op", "renew", "actor", actor.Identity, "remote", actor.Remote, "slots", len(slots), "renewed", changed, "result", "ok")
 	return out, nil
 }
@@ -714,7 +714,7 @@ func (a *Agent) audit(op string, actor Actor, slot client.Slot, res any, err err
 	if err != nil {
 		code = CodeOf(err)
 	}
-	a.m.Op(op, code)
+	a.m.OpBy(actor.Identity, op, code)
 	attrs := []any{"op", op, "actor", actor.Identity, "remote", actor.Remote, "slot", slot.String()}
 	switch r := res.(type) {
 	case *PutResult:

@@ -22,6 +22,7 @@ import (
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/kube"
+	"github.com/ifZenElse-team/watari/internal/metricnames"
 )
 
 // Options are the operator parameters (flags of `watari operator`).
@@ -174,6 +175,7 @@ type metrics struct {
 	reconciles *prometheus.CounterVec
 	objects    prometheus.Gauge
 	leader     prometheus.Gauge
+	build      *prometheus.GaugeVec
 }
 
 // New returns an operator.
@@ -201,18 +203,38 @@ func New(kc *kube.Client, opt Options) *Operator {
 			"image", opt.Image, "as", img, "version", opt.Version)
 		opt.Image = img
 	}
-	m := &metrics{reg: prometheus.NewRegistry(),
-		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "watari_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
-		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_egresses", Help: "Egress objects under management."}),
-		leader:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_leader", Help: "1 if this operator replica is the leader."}),
-	}
-	m.reg.MustRegister(m.reconciles, m.objects, m.leader, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	m := newMetrics(opt.Version)
+	m.register(m.reg)
 	return &Operator{opt: opt, kc: kc, log: opt.Log, now: opt.Now,
 		http:  &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second},
 		state: map[string]*egState{}, cache: map[string]*v1.Egress{}, synced: map[string]bool{},
 		queue: make(chan string, 1024), pending: map[string]bool{}, running: map[string]bool{},
 		metrics: m, ready: make(chan struct{}),
 		listed: map[string]bool{}, listErr: map[string]error{}, wait: sleep}
+}
+
+func newMetrics(version string) *metrics {
+	m := &metrics{reg: prometheus.NewRegistry(),
+		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "watari_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
+		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_egresses", Help: "Egress objects under management."}),
+		leader:     prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_leader", Help: "1 if this operator replica is the leader."}),
+		build: prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "watari_operator_build_info",
+			Help: "The operator's build version (the value is always 1)."}, []string{"version"}),
+	}
+	m.build.WithLabelValues(version).Set(1)
+	return m
+}
+
+func (m *metrics) register(reg prometheus.Registerer) {
+	reg.MustRegister(m.reconciles, m.objects, m.leader, m.build, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+}
+
+// MetricNames returns the names of the metrics the operator registers (for
+// the dashboard and alert tests), from the constructor New uses.
+func MetricNames() []string {
+	var r metricnames.Recorder
+	newMetrics("").register(&r)
+	return r.Names()
 }
 
 func key(ns, name string) string { return ns + "/" + name }

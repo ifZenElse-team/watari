@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: bannin — slot agent of watari for an AmneziaWG server
-  version: "1.3"
+  version: "1.4"
   description: |
     An agent on an AmneziaWG VPN server that creates, replaces and deletes
     **only its own** connections ("slots") on request of the watari
@@ -57,6 +57,8 @@ tags:
     description: Agent-owned slots
   - name: join
     description: Registration of a client with a one-time join token
+  - name: metrics
+    description: The agent's metrics as one client may read them
 paths:
   /v1/server:
     get:
@@ -173,6 +175,29 @@ paths:
         "4XX": {$ref: "#/components/responses/Error"}
         "500": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v1/metrics:
+    get:
+      tags: [metrics]
+      operationId: getMetrics
+      summary: The agent's metrics for this client (since 1.10.0)
+      description: |
+        Prometheus text format (version 0.0.4). The agent's health — version,
+        read-only mode, reconciliations, unfixed drift, server certificate
+        expiry, all own slots and `peers.max_slots` (which `GET /v1/peers`
+        shows anyway) — and the caller's own figures: the slots of its
+        clusters, its `max_slots`, its operations by result and its refused
+        requests by reason. Nothing about other clients. The watari controller
+        reads it and re-exposes it with the label `upstream`, so the agent's
+        metrics leave the server over this API, with no port or firewall rule
+        of their own. An agent older than 1.10.0 answers `404 not_found`.
+        Metric names: the project README, "Metrics".
+      responses:
+        "200":
+          description: Metrics
+          content:
+            text/plain:
+              schema: {type: string}
+        "4XX": {$ref: "#/components/responses/Error"}
   /v1/peers/{cluster}/{instance}:
     parameters:
       - $ref: "#/components/parameters/cluster"
