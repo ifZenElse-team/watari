@@ -135,7 +135,7 @@ func Panels() []Panel {
 			Queries:     []Query{ev(`max by (`+by+`, upstream, kind) (watari_controller_upstream_discrepancy{`+srv+`}) > 0`, legObj+" {{upstream}} {{kind}}")}},
 		{Type: "timeseries", Title: "Status polls of the instances", W: 8, H: 7, Unit: "ops",
 			Description: "The controller's polls of the instances' /status by result. Brief rises of errors during a rollout are expected: the instances being stopped stop answering (no alert uses this rate).",
-			Queries: []Query{q(`sum by (`+by+`, result) (rate(watari_controller_polls_total{`+selObj+`}`+rate+`))`, legObj+" {{result}}")}},
+			Queries:     []Query{q(`sum by (`+by+`, result) (rate(watari_controller_polls_total{`+selObj+`}`+rate+`))`, legObj+" {{result}}")}},
 		{Type: "timeseries", Title: "Configuration reload failing", W: 8, H: 7, Min: f(0), Max: f(1),
 			Description: "1: the instance's last reload of its configuration or key files failed (it runs on the previous ones).",
 			Queries:     []Query{q(`max by (`+by+`, pod) (1 - watari_config_last_reload_success{`+selObj+`})`, legObj+" {{pod}}")}},
