@@ -52,6 +52,11 @@ const (
 	// AnnSpecHash is the hash of the whole derived spec (template,
 	// exclusions): if it matches, there is nothing to update.
 	AnnSpecHash = apigroup.Group + "/spec-hash"
+	// AnnVersion, on the StatefulSet pod template, is the build version of
+	// the image the instances run (the operator writes it when they run its
+	// own image, since 1.9.2): the version for people when the tag of the
+	// image reference names another one (targetVersion).
+	AnnVersion = apigroup.Group + "/version"
 	// AnnExcluded lists the excluded nodes, comma-separated (the state of
 	// shrinking the set lives in the object itself: it survives a restart and
 	// a change of leader).
@@ -225,6 +230,28 @@ func versionLabel(image, hash string) string {
 	}
 	return ""
 }
+
+// targetVersion is the version of a StatefulSet pod template for people
+// (the target of a rollout): versionLabel, except where the template names
+// the build of its image (AnnVersion) and the image reference has a digest
+// while its tag names another version. The digest is what runs; the tag is
+// only a name then. Such a reference comes from a tag and a digest changed
+// separately: with GitOps the new image digest may be applied for a moment
+// with the previous chart's tag (Flux applies the new values before it has
+// fetched the new chart), and the rollout of the new build showed the
+// previous version as its target. Only a release build (vX.Y.Z, with or
+// without a pre-release suffix) under a release tag or none is taken: a CI
+// build reports its commit, and its tag (a branch) stays the name.
+func targetVersion(image, hash, build string) string {
+	if tag, dg := imageParts(image); dg != "" && tag != build && releaseVersionRe.MatchString(build) &&
+		(tag == "" || releaseVersionRe.MatchString(tag)) {
+		return build
+	}
+	return versionLabel(image, hash)
+}
+
+// releaseVersionRe is the version of a release build: vX.Y.Z[-suffix].
+var releaseVersionRe = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
 
 // promoteMatches: the rollout.promote value confirms this version: the image
 // tag, the whole reference, the digest (or its first 12+ characters) or the

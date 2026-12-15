@@ -458,6 +458,7 @@ type scalePlan struct {
 	TargetVersion string // version of the StatefulSet template (image tag)
 	TargetImage   string
 	TargetHash    string
+	TargetBuild   string // the build of the template's image (AnnVersion; "" not known)
 	RO            rolloutPlan
 }
 
@@ -558,7 +559,8 @@ func decide(in scaleInput) (p scalePlan) {
 		if c, ok := mainContainer(sts.Spec.Template.Spec.Containers); ok {
 			p.TargetImage = c.Image
 		}
-		p.TargetVersion = versionLabel(p.TargetImage, p.TargetHash)
+		p.TargetBuild = sts.Spec.Template.Metadata.Annotations[AnnVersion]
+		p.TargetVersion = targetVersion(p.TargetImage, p.TargetHash, p.TargetBuild)
 	}
 
 	// Desired.

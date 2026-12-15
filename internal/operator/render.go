@@ -41,6 +41,9 @@ type renderInput struct {
 	copiesImage, controllerImage string
 	copiesSelector               map[string]string // StatefulSet selector (an existing one is immutable)
 	controllerSelector           map[string]string
+	// copiesBuild is the build version of the instances' image when it is
+	// the operator's own (the operator knows it); "" otherwise.
+	copiesBuild string
 	// expectedCopies is how many instances there should be according to the
 	// controller (0: unknown).
 	expectedCopies int
@@ -671,6 +674,12 @@ func statefulSet(in *renderInput) desired {
 	// The values of spec.copies.podAnnotations win over the scrape annotations.
 	ann := scrapeAnnotations(s)
 	maps.Copy(ann, s.Copies.PodAnnotations)
+	if in.copiesBuild != "" {
+		// The build the image runs: the controller shows it as the version
+		// being rolled out when the tag of the image reference names another
+		// one (controller.AnnVersion).
+		ann[controller.AnnVersion] = in.copiesBuild
+	}
 	if len(ann) > 0 {
 		tmplMeta["annotations"] = ann
 	}

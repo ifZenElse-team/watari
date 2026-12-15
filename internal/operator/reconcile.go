@@ -176,6 +176,9 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		copiesImage: copiesImage(eg.Spec.Image, o.opt.Image), controllerImage: o.opt.Image,
 		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp),
 		serviceAccount: n.controllerSA(), configGen: configGeneration(o.opt.Image, o.opt.Version)}
+	if in.copiesImage == o.opt.Image {
+		in.copiesBuild = o.opt.Version
+	}
 	if err := validateSpec(&eg.Spec); err != nil {
 		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
 	}
