@@ -376,7 +376,76 @@ func TestControlSizes(t *testing.T) {
 			t.Errorf("serverControl(%d) = %v", n, !want)
 		}
 	}
-	if !serverControl(72*13, maxServerWindows+windowsPerRecord*4) || serverControl(73*13, maxServerWindows+windowsPerRecord*4) {
+	if !serverControl(72*13, maxServerWindows+windowsPerChunk*4) || serverControl(73*13, maxServerWindows+windowsPerChunk*4) {
 		t.Error("serverControl: the windows allowed by the body records")
+	}
+	for n, want := range map[int]int{13: 1, 9: 0, 17: 0, 26: 2, 30: 1, 90*13 + 17: 90, 16384: 1259} {
+		if w, ok := serverWindows(n); !ok || w != want {
+			t.Errorf("serverWindows(%d) = %d, %v; want %d", n, w, ok, want)
+		}
+	}
+}
+
+// #80: a server record taken for control frames does not use up what the
+// client's earlier body records allow. A loaded server acknowledges part of
+// a body, and the rest of its WINDOW_UPDATE frames piles up into one later
+// record; that record is not a response, whatever came in between.
+func TestTunnelWindowsOfEarlierBodyRecords(t *testing.T) {
+	post := steps(handshake13(), cycles(3), []step{{800 * ms, true, app(40)}}) // HEADERS
+	for _, c := range []struct {
+		name  string
+		steps []step
+		idle  bool
+	}{
+		{"one window, then 72 (measured in #80)", steps(post, body(64), []step{
+			{1 * ms, false, app(13)}, {5 * ms, false, app(72 * 13)},
+		}), false},
+		{"78 and 90 windows after a few small records", steps(post, body(64), []step{
+			{1 * ms, false, app(26)}, {0, false, app(13)}, {2 * ms, false, app(78 * 13)}, {2 * ms, false, app(13)},
+		}), false},
+		{"90 windows, with a PING acknowledgement", steps(post, body(64), []step{
+			{1 * ms, false, app(2 * 13)}, {3 * ms, false, app(90*13 + 17)},
+		}), false},
+		{"windows interleaved with the body", steps(post, body(20), []step{{1 * ms, false, app(13)}}, body(20),
+			[]step{{1 * ms, false, app(26)}}, body(24), []step{{1 * ms, false, app(13)}, {2 * ms, false, app(100 * 13)}}), false},
+		{"the server's SETTINGS in the middle of the body", steps(post, body(10), []step{
+			{1 * ms, false, app(45)}, {0, false, app(13)}, {0, false, app(9)}, {0, false, app(130)},
+		}, body(10), []step{{1 * ms, false, app(13)}, {10 * ms, false, app(180 * 13)}}), false},
+		{"a fresh tunnel: the server's SETTINGS after ten body records (measured)", []step{
+			{0, true, rec(recHandshake, 300)},
+			{1 * ms, false, serverHello(0x1301, 0x0304, false)},
+			{0, false, rec(recChangeCipher, 1)}, {0, false, app(19)}, {0, false, app(353)}, {0, false, app(79)}, {0, false, app(36)},
+			{1 * ms, true, rec(recChangeCipher, 1)}, {0, true, app(36)}, {0, true, app(70)}, {0, true, app(69)},
+			{0, true, app(3558)}, {0, true, app(4744)}, {0, true, app(5930)}, {0, true, app(2161)}, {0, true, app(8302)},
+			{0, true, app(8091)}, {0, true, app(10674)}, {0, true, app(5719)}, {0, true, app(13046)}, {0, true, app(3346)},
+			{1 * ms, false, app(45)}, // SETTINGS, taken for a response
+			{1 * ms, true, app(10)},
+			{0, true, app(16384)}, {0, true, app(16384)}, {0, true, app(16384)}, {0, true, app(16384)}, {0, true, app(16384)},
+			{1 * ms, false, app(13)}, {10 * ms, false, app(130 * 13)},
+		}, false},
+		{"263 windows for a 1 MiB body in all (measured), more than two a record", steps(post, body(64), []step{
+			{1 * ms, false, app(26)}, {0, false, app(26)}, {0, false, app(26)}, {0, false, app(26)},
+			{0, false, app(26)}, {0, false, app(26)}, {0, false, app(26)}, {0, false, app(26)},
+			{1 * ms, false, app(80 * 13)}, {1 * ms, false, app(94 * 13)}, {5 * ms, false, app(73 * 13)},
+		}), false},
+		{"more windows than the body allows: a response", steps(post, body(64), []step{
+			{1 * ms, false, app(60 * 13)}, {5 * ms, false, app(520 * 13)},
+		}), true},
+		{"the POST answered, then a GET", steps(post, body(64), []step{
+			{1 * ms, false, app(13)}, {5 * ms, false, app(72 * 13)}, {1500 * ms, false, app(60)}, {200 * time.Microsecond, true, app(17)},
+		}, cycles(1)), true},
+		{"the POST answered: its response is the last", steps(post, body(64), []step{
+			{1 * ms, false, app(13)}, {5 * ms, false, app(72 * 13)}, {1500 * ms, false, app(60)}, {200 * time.Microsecond, true, app(17)},
+		}), true},
+		{"a response clears the allowance: a GET's response of 100 windows' size", steps(post, body(64), []step{
+			{1 * ms, false, app(60)}, {200 * time.Microsecond, true, app(17)},
+			{800 * ms, true, app(29)}, {200 * ms, false, app(100 * 13)},
+		}), true},
+	} {
+		tn := &tunnel{}
+		end := run(tn, t0, c.steps)
+		if got := tn.idleAfterResponse(end.Add(2*time.Second), drainQuiet); got != c.idle {
+			t.Errorf("%s: idle %v, want %v", c.name, got, c.idle)
+		}
 	}
 }

@@ -39,9 +39,12 @@ import (
 // is its content plus 17 bytes):
 //
 //   - a server record is a response unless its content may be control
-//     frames only (serverControl: WINDOW_UPDATE frames, with a PING or a
-//     SETTINGS acknowledgement at most); a tiny response taken for control
-//     frames only defers the close to the next response or the deadline;
+//     frames only (serverWindows: WINDOW_UPDATE frames, with a PING or a
+//     SETTINGS acknowledgement at most), as many WINDOW_UPDATE frames as
+//     the client's body records not yet acknowledged allow (windowCredit,
+//     see windowsPerChunk);
+//     a tiny response taken for control frames only defers the close to
+//     the next response or the deadline;
 //   - a client record is a request, except an acknowledgement: a record
 //     that comes, with only such records before it, within ackWindow of the
 //     server's last bytes, whose content is the size of 1–4 control frames
@@ -77,9 +80,13 @@ import (
 // multiplexed, and the end of one response looks like the end of all (the
 // direction rule had that for every multiplexing client); a first request of
 // a size the tunnel has only seen as an acknowledgement, sent within
-// ackWindow of a response, is taken for one. Anything else the rules cannot
-// read — TLS 1.2, a TLS 1.3 cipher with a short tag, a protocol other than
-// TLS — keeps the direction rule.
+// ackWindow of a response, is taken for one; when a server answers before
+// it has read a request body (a streaming upload) and the client pauses its
+// body for more than requestBurst after that, the acknowledgements of the
+// records before the pause, more than maxServerWindows beyond what the later
+// records allow in one server record, have that record taken for a
+// response. Anything else the rules cannot read — TLS 1.2, a TLS 1.3 cipher
+// with a short tag, a protocol other than TLS — keeps the direction rule.
 
 // drainQuiet is how long a tunnel must have been quiet after a response to
 // be taken for idle between requests: longer than the usual pauses within
@@ -126,13 +133,30 @@ const (
 	framePing        = 17
 	maxControl       = 4 * framePing
 	maxServerWindows = 64
-	// A server acknowledges each DATA frame with at most two WINDOW_UPDATE
-	// frames (the connection's and the stream's). When its writes are
-	// delayed (a loaded machine) they pile up into one record: measured 65
-	// and 72 after a 1 MiB body, beyond maxServerWindows. So every client
-	// record larger than control frames (a DATA record of a body) since the
-	// server's last record allows two more.
-	windowsPerRecord = 2
+	// A server acknowledges the body it has read with two WINDOW_UPDATE
+	// frames (the connection's and the stream's) at a time, Go's for every
+	// 4 KiB at least (inflowMinRefresh; less only when the window runs
+	// low), others for more. When its writes are delayed (a loaded machine)
+	// they pile up into one record: measured 65 to 94 after a 1 MiB body,
+	// beyond maxServerWindows, also after earlier records that acknowledged
+	// a part of the body; and up to 263 for that body in all, more than two
+	// for every record of it (#80). So every client record larger than
+	// control frames adds two for every 4 KiB of it begun to the tunnel's
+	// windowCredit (a smaller one — a request's HEADERS, the header of a
+	// DATA frame sent apart — earns none: maxServerWindows covers those), and every server record taken for control frames uses
+	// up as many as it holds; what is left still allows that many more in a
+	// later record. Only the client's next request after a response clears
+	// it (a client record that is not an acknowledgement, more than
+	// requestBurst after its previous one): a server writes the
+	// acknowledgements of the body it has read before its answer, and an
+	// allowance that grew with every upload would take any response record
+	// for control frames in the end (a full record, 16 384 bytes, is 1259 of
+	// them and a PING acknowledgement). Not the response itself: what looks
+	// like one may come in the middle of a body — the server's HTTP/2
+	// SETTINGS, which a client does not wait for before sending its first
+	// request, measured after ten body records (#80).
+	windowsPerChunk = 2
+	windowChunk     = 4 << 10
 )
 
 // controlSize[n]: n bytes are 1 to 4 control frames.
@@ -155,19 +179,30 @@ var controlSize = func() (t [maxControl + 1]bool) {
 
 func isControl(n int) bool { return n >= 0 && n <= maxControl && controlSize[n] }
 
-// serverControl reports whether n bytes from the server may be control
-// frames only: up to windows WINDOW_UPDATE frames (a server acknowledges a
-// request body with them, many to a record: measured up to 33 on an idle
-// machine) and one SETTINGS acknowledgement or PING at most. A response of
-// such a size is not taken for one: the tunnel waits for the next response
-// or the deadline.
-func serverControl(n, windows int) bool {
+// serverWindows reports whether n bytes from the server may be control
+// frames only — WINDOW_UPDATE frames (a server acknowledges a request body
+// with them, many to a record: measured up to 33 on an idle machine) and one
+// SETTINGS acknowledgement or PING at most — and how many WINDOW_UPDATE
+// frames that is (one number: 9 and 17 are not multiples of 13, nor is
+// their difference). A response of such a size is not taken for one: the
+// tunnel waits for the next response or the deadline.
+func serverWindows(n int) (windows int, ok bool) {
+	if n <= 0 {
+		return 0, false
+	}
 	for _, x := range []int{0, frameSettingsAck, framePing} {
-		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= windows && n > 0 {
-			return true
+		if m := n - x; m >= 0 && m%frameWindow == 0 {
+			return m / frameWindow, true
 		}
 	}
-	return false
+	return 0, false
+}
+
+// serverControl reports whether n bytes from the server may be control
+// frames only with at most windows WINDOW_UPDATE frames.
+func serverControl(n, windows int) bool {
+	w, ok := serverWindows(n)
+	return ok && w <= windows
 }
 
 // framing is what the proxy knows of a tunnel's byte stream.
@@ -215,7 +250,8 @@ type tunnel struct {
 	firm              uint64    // seq of the last client record that cannot be an acknowledgement
 	firmAt            time.Time // when it came
 	answered          uint64    // seq of the last response or server handshake record
-	bodyRecords       int       // client records larger than maxControl since the last server record
+	windowCredit      int       // WINDOW_UPDATE frames the client's body records allow beyond maxServerWindows (windowsPerChunk)
+	creditAnswered    bool      // a response since the client's last request record: its next request clears windowCredit
 	concurrent        bool      // the client has sent a request while another one waited
 	pend              struct {  // the client records since the last server record, if they may be acknowledgements
 		sizes [2]uint64 // content sizes, a bit each
@@ -379,17 +415,22 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	if !up {
 		t.settle(settledRequest) // the server answered what the client sent last
 		t.chain = true
-		windows := maxServerWindows + windowsPerRecord*t.bodyRecords
-		t.bodyRecords = 0
-		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size, windows) {
-			t.lastResp, t.answered = t.seq, t.seq
-		} else if typ == recHandshake {
+		switch {
+		case typ == recHandshake:
 			t.answered = t.seq // the ClientHello's answer
+		case typ != recApplicationData || size < frameSettingsAck:
+			// not a frame
+		default:
+			if w, ok := serverWindows(size); ok && w <= maxServerWindows+t.windowCredit {
+				// Control frames: they acknowledge w of the body's windows,
+				// the rest may still come (#80).
+				t.windowCredit = max(t.windowCredit-w, 0)
+				return
+			}
+			t.lastResp, t.answered = t.seq, t.seq
+			t.creditAnswered = true
 		}
 		return
-	}
-	if typ == recApplicationData && size > maxControl {
-		t.bodyRecords++
 	}
 	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
 		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
@@ -410,6 +451,15 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	}
 	t.chain = false
 	t.lastReq = t.seq
+	if t.creditAnswered {
+		if now.Sub(t.firmAt) > requestBurst {
+			t.windowCredit = 0 // a new request: the last one's body has been answered
+		}
+		t.creditAnswered = false
+	}
+	if typ == recApplicationData && size > maxControl { // a DATA record of a body, or a large HEADERS
+		t.windowCredit += windowsPerChunk * ((size + windowChunk - 1) / windowChunk)
+	}
 	// A request while an earlier one has had no response: HTTP/2
 	// multiplexing (the records of one request come together).
 	if t.firm > t.answered && now.Sub(t.firmAt) > requestBurst {
