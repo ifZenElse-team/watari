@@ -1,0 +1,154 @@
+{{- /*
+The alerts of watari (docs/operator.md, "Alerts": one runbook paragraph per
+alert). The labels namespace and app_kubernetes_io_instance (the Egress
+object) are those of the PodMonitor, the plain scrape configuration of the
+docs and annotation discovery with labelmap. A plain Prometheus loads the
+groups of spec as a rules file:
+  helm template watari charts/watari -n watari-system --set metrics.prometheusRule.enabled=true \
+    --show-only templates/prometheusrule.yaml | yq '.spec' > watari-rules.yaml
+internal/dashboard checks that every expression names a registered metric;
+the end-to-end run evaluates them.
+*/ -}}
+{{- $op := include "watari.operator" . -}}
+{{- with .Values.metrics.prometheusRule }}
+{{- if .enabled }}
+{{- $off := .disabled | default list }}
+{{- $rb := .runbookURL }}
+{{- $obj := "{{ $labels.namespace }}/{{ $labels.app_kubernetes_io_instance }}" }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $op }}
+  namespace: {{ .namespace | default $.Release.Namespace }}
+  labels:
+    {{- include "watari.labels" $ | nindent 4 }}
+    {{- with .labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: watari
+      rules:
+        {{- if not (has "WatariEgressVerdict" $off) }}
+        # watari_controller_verdict: 0 ok, 1 degraded, 2 critical, 3 unknown.
+        - alert: WatariEgressVerdict
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2
+          for: {{ .for.verdict }}
+          labels:
+            severity: {{ .severity.verdict }}
+          annotations:
+            summary: {{ printf "Egress %s: the verdict is critical or unknown" $obj | quote }}
+            description: {{ printf "The controller reports verdict {{ $value }} (2 critical, 3 unknown) for more than %s: kubectl -n {{ $labels.namespace }} describe egress {{ $labels.app_kubernetes_io_instance }}" .for.verdict | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariegressverdict" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariEgressDegraded" $off) }}
+        - alert: WatariEgressDegraded
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) == 1
+          for: {{ .for.degraded }}
+          labels:
+            severity: {{ .severity.degraded }}
+          annotations:
+            summary: {{ printf "Egress %s: degraded" $obj | quote }}
+            description: {{ printf "The verdict has been degraded for more than %s (the proxy works, with less redundancy): status.issues of the object says why" .for.degraded | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariegressdegraded" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariRolloutWaitingPromotion" $off) }}
+        - alert: WatariRolloutWaitingPromotion
+          expr: max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1
+          for: {{ .for.promotion }}
+          labels:
+            severity: {{ .severity.promotion }}
+          annotations:
+            summary: {{ printf "Egress %s: the rollout waits for promotion" $obj | quote }}
+            description: {{ printf "The canary instance has been verified and the rollout has waited for promotion for more than %s; the command is in status.rollout.hint of the object" .for.promotion | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watarirolloutwaitingpromotion" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariServerStandsOut" $off) }}
+        - alert: WatariServerStandsOut
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, kind) (watari_controller_upstream_stands_out) == 1
+          for: {{ .for.standsOut }}
+          labels:
+            severity: {{ .severity.standsOut }}
+          annotations:
+            summary: {{ printf "Egress %s: server {{ $labels.upstream }} stands out ({{ $labels.kind }})" $obj | quote }}
+            description: {{ printf "Over the last hour the server's connections end abnormally more often (abnormal) or wait longer for the first byte (slow) than those of the object's other servers, for more than %s: status.upstreams[].conn_stats" .for.standsOut | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariserverstandsout" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariAgentSlotsNearLimit" $off) }}
+        # scope client: clients[].max_slots of this cluster; server: peers.max_slots.
+        - alert: WatariAgentSlotsNearLimit
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, scope) (watari_controller_accounts_agent_slots / watari_controller_accounts_agent_slots_limit) >= {{ .thresholds.slotsRatio }}
+          for: {{ .for.slots }}
+          labels:
+            severity: {{ .severity.slots }}
+          annotations:
+            summary: {{ printf "Egress %s: slots at the agent of {{ $labels.upstream }} close to the {{ $labels.scope }} limit" $obj | quote }}
+            description: {{ printf "{{ $value | humanizePercentage }} of the %s slot limit at the agent has been used for more than %s: a new instance (a rollout, a scale-up, a new node) will be refused a slot" "{{ $labels.scope }}" .for.slots | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariagentslotsnearlimit" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariAgentRefusesCluster" $off) }}
+        - alert: WatariAgentRefusesCluster
+          expr: max by (namespace, app_kubernetes_io_instance, upstream, reason) (watari_controller_accounts_agent_refused) == 1
+          for: {{ .for.agentRefused }}
+          labels:
+            severity: {{ .severity.agentRefused }}
+          annotations:
+            summary: {{ printf "Egress %s: the agent of {{ $labels.upstream }} refuses the cluster ({{ $labels.reason }})" $obj | quote }}
+            description: {{ printf "The bannin agent answers but has not let the controller in for more than %s (source: its address is not admitted; key: it is not registered); status.peers.refused has the command for the server" .for.agentRefused | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariagentrefusescluster" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariAgentUnreachable" $off) }}
+        - alert: WatariAgentUnreachable
+          expr: max by (namespace, app_kubernetes_io_instance, upstream) (watari_controller_accounts_agent_up) == 0 unless on (namespace, app_kubernetes_io_instance, upstream) max by (namespace, app_kubernetes_io_instance, upstream) (watari_controller_accounts_agent_refused) == 1
+          for: {{ .for.agentDown }}
+          labels:
+            severity: {{ .severity.agentDown }}
+          annotations:
+            summary: {{ printf "Egress %s: the agent of {{ $labels.upstream }} does not answer" $obj | quote }}
+            description: {{ printf "The controller has not reached the bannin agent for more than %s: the tunnels keep working, but no slot is registered, renewed or released there; the leases expire (status.upstreams[].agent.slots_expire_at)" .for.agentDown | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariagentunreachable" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariClientCertificateExpiry" $off) }}
+        - alert: WatariClientCertificateExpiry
+          expr: min by (namespace, app_kubernetes_io_instance) (watari_controller_accounts_client_certificate_not_after_timestamp_seconds) - time() < {{ .thresholds.certificateDays }} * 86400
+          for: {{ .for.certificate }}
+          labels:
+            severity: {{ .severity.certificate }}
+          annotations:
+            summary: {{ printf "Egress %s: the controller's client certificate expires soon" $obj | quote }}
+            description: {{ printf "The client certificate the controller presents to the agents expires in {{ $value | humanizeDuration }} (threshold %v days): renew it (CA mode: your issuer, for example cert-manager), or the agents will refuse the cluster" .thresholds.certificateDays | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watariclientcertificateexpiry" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if not (has "WatariOperatorNoLeader" $off) }}
+        # "or vector(0)": no series at all (no operator pod is scraped) is no leader as well.
+        - alert: WatariOperatorNoLeader
+          expr: (sum(watari_operator_leader{namespace={{ $.Release.Namespace | quote }}, job={{ $op | quote }}}) or vector(0)) < 1
+          for: {{ .for.leader }}
+          labels:
+            severity: {{ .severity.leader }}
+          annotations:
+            summary: {{ printf "watari operator %s/%s has no leader" $.Release.Namespace $op | quote }}
+            description: {{ printf "No operator replica has been the leader for more than %s: Egress objects are not reconciled (the proxies keep working)" .for.leader | quote }}
+            {{- with $rb }}
+            runbook_url: {{ printf "%s#watarioperatornoleader" . | quote }}
+            {{- end }}
+        {{- end }}
+---
+{{- end }}
+{{- end }}

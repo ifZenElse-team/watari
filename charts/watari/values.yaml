@@ -193,25 +193,70 @@ metrics:
     labels: {}
     relabelings: []
     metricRelabelings: []
-  # A minimal alert set (requires the PrometheusRule CRD): the verdict of an
-  # Egress is critical or unknown (needs podMonitor or another scrape of the
-  # controllers); a rollout waits for promotion; the operator has no leader
-  # (needs serviceMonitor).
+  # The alerts (requires the PrometheusRule CRD; docs/operator.md, "Alerts",
+  # has a runbook paragraph for each, and how a plain Prometheus loads them):
+  # WatariEgressVerdict (critical or unknown), WatariEgressDegraded,
+  # WatariRolloutWaitingPromotion, WatariServerStandsOut,
+  # WatariAgentSlotsNearLimit, WatariAgentRefusesCluster,
+  # WatariAgentUnreachable, WatariClientCertificateExpiry (these need the
+  # controllers' metrics: podMonitor or another scrape) and
+  # WatariOperatorNoLeader (needs serviceMonitor or a scrape of the operator
+  # with job=<the operator's name>).
   prometheusRule:
     enabled: false
     # Empty: the release namespace.
     namespace: ""
     labels: {}
+    # Alerts left out, by name.
+    disabled: []
+    # Each alert's runbook_url is this address with the alert's anchor; empty:
+    # no runbook_url.
+    runbookURL: https://github.com/ifZenElse-team/watari/blob/main/docs/operator.md
     # How long each condition holds before the alert fires.
     for:
       verdict: 5m
+      degraded: 30m
       promotion: 1h
       leader: 5m
+      standsOut: 30m
+      slots: 15m
+      agentRefused: 15m
+      agentDown: 15m
+      certificate: 10m
     # Value of the "severity" label of the alerts.
     severity:
       verdict: critical
+      degraded: warning
       promotion: warning
       leader: critical
+      standsOut: warning
+      slots: warning
+      agentRefused: warning
+      agentDown: warning
+      certificate: warning
+    thresholds:
+      # WatariAgentSlotsNearLimit: the share of a slot limit at an agent in
+      # use (this cluster's clients[].max_slots or the server's
+      # peers.max_slots).
+      slotsRatio: 0.9
+      # WatariClientCertificateExpiry: days before the controller's client
+      # certificate expires.
+      certificateDays: 14
+  # The Grafana dashboard (internal/dashboard; the same file is
+  # charts/watari/dashboards/watari.json for an import by hand) as a
+  # ConfigMap for the Grafana dashboard sidecar (the grafana chart,
+  # kube-prometheus-stack): it loads ConfigMaps that carry the label below.
+  grafanaDashboard:
+    enabled: false
+    # Empty: the release namespace (the sidecar must search it).
+    namespace: ""
+    # The label the sidecar looks for (sidecar.dashboards.label and
+    # labelValue of the grafana chart).
+    label: grafana_dashboard
+    labelValue: "1"
+    labels: {}
+    # For example grafana_folder: watari (sidecar.dashboards.folderAnnotation).
+    annotations: {}
 
 # NetworkPolicy of the operator pods: ingress only to the service port
 # (metrics, probes); egress is not restricted (the API server address a

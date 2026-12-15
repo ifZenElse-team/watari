@@ -10,6 +10,8 @@
 #     location; KUBECONFORM is the path to the binary; without it the step is
 #     skipped with a warning, CI has it). The Egress CRD and the examples are
 #     checked by the Go tests (hack/gen, internal/operator);
+#   - the Grafana dashboard ConfigMap (its data is the generated file) and
+#     the alerts of the PrometheusRule;
 #   - values that must be rejected (messages of the templates and the schema);
 #   - the chart as a subchart (global values), NOTES.txt, the package contents.
 #
@@ -27,7 +29,7 @@ trap 'rm -rf "$tmp"' EXIT
 package_contents() {
   local list
   list=$(tar -tzf "$1")
-  for want in watari/Chart.yaml watari/values.yaml watari/values.schema.json watari/README.md watari/templates/crd.yaml; do
+  for want in watari/Chart.yaml watari/values.yaml watari/values.schema.json watari/README.md watari/templates/crd.yaml watari/dashboards/watari.json; do
     grep -qxF "$want" <<<"$list" || { echo "package: no $want"; fail=1; }
   done
   if grep -qE '^watari/(ci|tests)/' <<<"$list"; then
@@ -121,6 +123,31 @@ done
 got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" { print $2; exit }')
 [ "$got" = prod-proxy-operator ] || { echo "nameOverride=proxy: the operator is named $got, not prod-proxy-operator"; fail=1; }
 
+# The Grafana dashboard ConfigMap: the sidecar label (configurable), and the
+# data is exactly the generated file (internal/dashboard).
+dash=$(helm template watari "$CH" -n watari-system --set metrics.grafanaDashboard.enabled=true \
+  --set metrics.grafanaDashboard.annotations.grafana_folder=watari --show-only templates/dashboard.yaml)
+grep -qxF '    grafana_dashboard: "1"' <<<"$dash" || { echo "dashboard: no sidecar label grafana_dashboard: \"1\""; fail=1; }
+grep -qxF '    grafana_folder: watari' <<<"$dash" || { echo "dashboard: no annotation"; fail=1; }
+if ! diff -u "$CH/dashboards/watari.json" <(awk 'f { sub(/^    /, ""); print } /^  watari\.json: \|-$/ { f = 1 }' <<<"$dash") >/dev/null; then
+  echo "dashboard: the ConfigMap data differs from $CH/dashboards/watari.json"; fail=1
+fi
+got=$(helm template watari "$CH" -n watari-system --set metrics.grafanaDashboard.enabled=true --set metrics.grafanaDashboard.label=dashboards \
+  --set metrics.grafanaDashboard.labelValue=watari --show-only templates/dashboard.yaml)
+grep -qxF '    dashboards: "watari"' <<<"$got" || { echo "dashboard: metrics.grafanaDashboard.label is not used"; fail=1; }
+if [ -n "$kc" ]; then conform "$dash" || { echo "kubeconform dashboard: failed"; fail=1; }; fi
+# The alerts: every one by default, minus metrics.prometheusRule.disabled.
+rules=$(helm template watari "$CH" -n watari-system --set metrics.prometheusRule.enabled=true --show-only templates/prometheusrule.yaml)
+for a in WatariEgressVerdict WatariEgressDegraded WatariRolloutWaitingPromotion WatariServerStandsOut WatariAgentSlotsNearLimit \
+  WatariAgentRefusesCluster WatariAgentUnreachable WatariClientCertificateExpiry WatariOperatorNoLeader; do
+  grep -qxF "        - alert: $a" <<<"$rules" || { echo "prometheusRule: no alert $a"; fail=1; }
+done
+got=$(helm template watari "$CH" -n watari-system --set metrics.prometheusRule.enabled=true \
+  --set 'metrics.prometheusRule.disabled={WatariEgressDegraded}' --set metrics.prometheusRule.runbookURL= --show-only templates/prometheusrule.yaml)
+if grep -qF WatariEgressDegraded <<<"$got" || grep -qF runbook_url <<<"$got"; then
+  echo "prometheusRule: disabled or runbookURL is not used"; fail=1
+fi
+
 # Values that must be rejected with a message (not rendered).
 reject() {
   local want=$1; shift
@@ -160,6 +187,9 @@ reject "podselector" --set 'networkPolicy.metricsFrom[0].podselector.matchLabels
 reject "anotations" --set serviceAccount.anotations.a=b
 reject "enable" --set pdb.enable=false
 reject "validationActions" --set 'admissionPolicy.validationActions={Block}'
+reject "disabled" --set 'metrics.prometheusRule.disabled={WatariNoSuchAlert}'
+reject "slotsRatio" --set metrics.prometheusRule.thresholds.slotsRatio=2
+reject "lable" --set metrics.grafanaDashboard.lable=x
 
 # As a subchart: the root schema accepts the values a parent shares, and
 # global.imageRegistry and global.imagePullSecrets reach the operator pods.
