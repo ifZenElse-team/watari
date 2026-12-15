@@ -196,6 +196,11 @@ func New(kc *kube.Client, opt Options) *Operator {
 	if opt.ControllerRoleKind == "" {
 		opt.ControllerRoleKind = "ClusterRole"
 	}
+	if img := canonicalImage(opt.Image, opt.Version); img != opt.Image {
+		opt.Log.Info("the image tag is not the build version; the build version is used as the tag (the digest decides what runs)",
+			"image", opt.Image, "as", img, "version", opt.Version)
+		opt.Image = img
+	}
 	m := &metrics{reg: prometheus.NewRegistry(),
 		reconciles: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "watari_operator_reconciles_total", Help: "Reconciliations of Egress objects by result."}, []string{"result"}),
 		objects:    prometheus.NewGauge(prometheus.GaugeOpts{Name: "watari_operator_egresses", Help: "Egress objects under management."}),

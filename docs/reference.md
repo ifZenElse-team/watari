@@ -1755,6 +1755,20 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   `/check` treats `unknown` as "no" at any level; scaling, rollouts and mode
   switches do nothing while the verdict is `unknown`. There is no setting
   for the window.
+
+  The same holds for the lists from the Kubernetes API (with the `scaling`
+  block, since 1.9.3): until the controller has read them (usually well
+  under a second) and evaluated with them, it does not know whether an
+  instance that is stopping, missing or not ready belongs to a planned
+  change (a rollout replaces instances one by one), and the StatefulSet's
+  data is not stale but not there yet. Within `poll.stale_after` of the
+  start of the lists, while none has failed, that is the note
+  `scaling_lists_pending` (`scaling.api.pending: true`), not
+  `scaling_api_error` ("Kubernetes API unavailable"), and such an instance's
+  problem is a note too, with the verdict `unknown` (`lists_pending`)
+  instead of `degraded`. A list that fails is reported at once, lists not
+  read within the window as before. The first verdict a controller logs is
+  at info level when it is `unknown`.
 - From an instance's answer the controller takes: name, version, node,
   readiness, start time, reload, notifications, open connections and, per
   upstream, state, probes, errors, counters, server, exit and server
@@ -1785,6 +1799,7 @@ Checked top to bottom; the verdict follows the most important entry of
 | no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0) | `unknown` | `tunnels_starting` |
 | discovery has no address or no instance has fresh data, at a new object (its StatefulSet was created at most 3 min before the controller started: a new object, or one created again under the same name while the previous one's pods terminate), under the same conditions (since 1.9.0) | `unknown` | `tunnels_starting` |
 | the first start is not complete: the verdict has not been `ok` since the controller started, no instance says it had a healthy tunnel before that, less than 3 min since the later of the controller's start and an agent's admission, nothing is critical, and every problem is one of a start — `instances_missing`, `instance_never_answered`, `instance_not_ready`, `account_pending`, `upstream_partial` / `upstream_down` — which are notes then (since 1.9.0) | `unknown` | `tunnels_starting` |
+| the controller started its lists from the Kubernetes API no more than `poll.stale_after` ago, has not read them yet (or not evaluated with them), none has failed, and an instance is missing, stopping, not ready, not answering or unreachable — which the lists may show to be part of a planned change; those entries are notes then (since 1.9.3) | `unknown` | `lists_pending` |
 | no instance is ready **or** there are 0 healthy tunnels | `critical` | `no_healthy_tunnels` |
 | fewer than `expected_instances` are visible | `degraded` | `instances_missing` |
 | an instance without fresh data (longer than `stale_after`) | `degraded` | `instance_unreachable` |
@@ -2127,6 +2142,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `no_poll_yet` | unknown | no poll cycle has completed |
 | `poll_stalled` | unknown | the poll cycle has not completed for longer than `poll.unknown_after` |
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
+| `lists_pending` | unknown | (since 1.9.3) the controller has just started its lists from the Kubernetes API (no more than `poll.stale_after` ago) and has not read them yet, and an instance has a problem the lists may explain (`instances_missing`, `instance_stopping`, `instance_not_ready`, `instance_never_answered`, `instance_unreachable`, `instance_gone`, `upstream_partial`, `account_pending`, `instance_unschedulable`): a replaced instance of a rollout or a scale-down looks like that until the controller sees the plan. Those entries are notes meanwhile; once the lists are read, the usual rules apply. A list that fails, or lists not read within the window, are reported as before (`scaling_api_error`, the problems degraded). The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
 | `tunnels_starting` | unknown | (since 1.9.0) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. Also: no instance there or answering yet at a new object (its StatefulSet created at most 3 min before the controller started), and the rest of a first start — some instances up, others missing, not answering, not ready or waiting for their slot ("the egress is starting: 1 of 2 instances are ready…"; those entries are notes meanwhile) — while the verdict has not been `ok` since the controller started and no instance says it was healthy before that. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`, `no_instances`, or the problems themselves (degraded). An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
@@ -2175,7 +2191,8 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `agent_join_failed` | degraded | the agent refused the join token of the server (`accounts.servers[].join_token_file`): wrong, expired, used, issued for another address or cluster, or the agent has no join tokens, or the token file exists but cannot be read (`join_token_unreadable`: permissions, not a token); the same value is not presented again — put a new token into the file (the Secret). Gone once the agent knows the controller |
 | `account_error` | note | the last slot registration or delivery of parameters to the instance failed (retries with a backoff); an answer of the agent to a slot request is one of the `agent_*` causes above instead |
 | `account_orphan` | note | the slot is unused and will be deleted after `orphan_after` (or the deletion is blocked — a fresh handshake, a discovery error); the slot of a normally stopped instance goes not here but to `account_cleanup` |
-| `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change |
+| `scaling_api_error` | degraded with `scaling.manage: true`, otherwise note | the Kubernetes API is unreachable or the StatefulSet data is stale — the number of instances does not change. Not while the controller has just started its lists and none has failed (since 1.9.3: `scaling_lists_pending`), at most `poll.stale_after` |
+| `scaling_lists_pending` | note | (since 1.9.3) the controller has just started (or restarted, after a change of the access settings) its lists from the Kubernetes API and has not read them yet; nothing failed: the state is not known yet, the API is not unavailable (`scaling.api.pending`). Lists not read within `poll.stale_after` are `scaling_api_error` |
 | `scaling_forbidden` | degraded with `scaling.manage: true`, otherwise note | no permissions in the Kubernetes API (401/403) — the number of instances does not change |
 | `instance_stuck` | degraded | the instance is terminating on an unreachable node, and the StatefulSet will not recreate it until the node comes back or the pod is force-deleted |
 | `scaling_pending` | note | the number of instances differs from the desired one, the change is postponed (the text says why: dry run, rolling update, interval, instances not ready…) |
@@ -3829,7 +3846,7 @@ the request language; the example is in English:
 | `rollout` | object | `in_progress`, `text`: the controller's rollout is in progress (criterion above) |
 | `plan` | object | what it would do now: `action` (`none`, `scale_up`, `scale_down`), `from`, `to`, `reason`, `replacement`, `blocked`, `blocked_by`, `blocked_text`, `next_allowed_at` (`change_interval`; `null` when it does not apply), `last_change_at`, `manual` (the count was edited after the previous change: no `change_interval`), `waiting` (why the change waits, for people: one sentence per `blocked_by` code, the setting named as the person knows it), `not_before` (the earliest time it can be made, when known in advance: `interval`; `null` otherwise) |
 | `last_action`, `actions[]` | object / null, [object] | changes made by this controller replica (newest first, up to 20): `at`, `action`, `from`, `to`, `reason`, `replacement`, `by` (controller pod), `result` (`ok`/`error`), `error` |
-| `api` | object | `ok`, `error`, `forbidden`; per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
+| `api` | object | `ok`, `error`, `forbidden`, `pending` (since 1.9.3: the lists were just started and are not read yet, none has failed — not an error, see `scaling_lists_pending`); per list `statefulset`, `pods`, `nodes`: `used`, `synced`, `fresh`, `watching`, `last_ok_at`, `error`, `error_at`, `relists` (lists after 410), `forbidden` |
 | `evaluated_at` | time / null | the last computation |
 | `pods[].set`, `pods[].instance`, `pods[].version`, `pods[].on_target` | string, string, string, bool | the set (`statefulset` / `daemonset`); the instance name (for a StatefulSet, the pod name; for a DaemonSet, the node; `name` of a DaemonSet instance is the pod name, `""` while there is no pod); the version (image tag, if on the version from git) and whether it is on it. DaemonSet instances are in the same list, `ordinal: -1` |
 | `daemonset` | object / null | the instances' DaemonSet (`null` = the DaemonSet list is not read): `name`, `known`, `exists`, `managed`, `foreign`, `expected_nodes` (where an instance must be), `excluded`, `bad_names`, `desired_scheduled`, `current_scheduled`, `ready`, `available`, `updated_scheduled`, `misscheduled`, `maintenance` (expected nodes under maintenance), `update_strategy`, `template_hash` (which template it was derived from), `target_hash` (the template in git), `synced`, `created_at`, `error`, `plan` (`action`: `""`/`create`/`update`/`exclude`/`delete`, `node`, `reason`, `blocked`, `blocked_by`, `blocked_text`) |

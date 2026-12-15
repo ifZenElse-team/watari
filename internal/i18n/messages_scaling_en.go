@@ -156,10 +156,11 @@ func init() {
 		"scaling.config_wait.expired": "the other controller replica ({peer}) did not get the new configuration within {wait}: the number of instances follows the leader's configuration",
 
 		// issues[] of the scaling area.
-		"scaling.issue.forbidden": "scaling: no permission in the Kubernetes API, the number of instances does not change: {error}",
-		"scaling.issue.sts_stale": "StatefulSet data is stale",
-		"scaling.issue.api":       "scaling: Kubernetes API unavailable, the number of instances does not change: {error}",
-		"scaling.issue.pending":   "scaling: {reason}; not done: {why}",
+		"scaling.issue.forbidden":     "scaling: no permission in the Kubernetes API, the number of instances does not change: {error}",
+		"scaling.issue.sts_stale":     "StatefulSet data is stale",
+		"scaling.issue.api":           "scaling: Kubernetes API unavailable, the number of instances does not change: {error}",
+		"scaling.issue.lists_pending": "scaling: the controller has just started and is reading the Kubernetes lists ({age}; an API that does not answer within {limit} is reported as unavailable)",
+		"scaling.issue.pending":       "scaling: {reason}; not done: {why}",
 		// Why a change of the number of instances waits, for people
 		// (scaling.plan.waiting): one sentence per blocked_by code.
 		"scaling.waiting.interval":              "at least {interval} between changes ({setting})",

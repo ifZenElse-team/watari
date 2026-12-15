@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -217,6 +218,20 @@ func (f *fakeAPI) get(path string) map[string]any {
 		return clone(o)
 	}
 	return nil
+}
+
+// names are the paths of the objects under prefix, sorted.
+func (f *fakeAPI) names(prefix string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for p := range f.objs {
+		if strings.HasPrefix(p, prefix) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (f *fakeAPI) setEgress(t *testing.T, eg *v1.Egress) {

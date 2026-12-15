@@ -161,6 +161,9 @@ const issueScalingCapacity = "scaling_capacity"
 const (
 	issueNoPollYet   = "no_poll_yet"
 	issueNoAnswerYet = "no_answer_yet"
+	// issueListsPending: the controller has just started and reads its
+	// lists (since 1.9.3): it does not know the state yet either.
+	issueListsPending = "lists_pending"
 )
 
 // controllerQuietHold is how long the object keeps its last known state
@@ -181,7 +184,7 @@ func (r *engineReport) starting() (string, bool) {
 		if is.Severity != "unknown" {
 			continue
 		}
-		return is.Text, is.Kind == issueNoPollYet || is.Kind == issueNoAnswerYet
+		return is.Text, is.Kind == issueNoPollYet || is.Kind == issueNoAnswerYet || is.Kind == issueListsPending
 	}
 	return "", false
 }

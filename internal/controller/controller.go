@@ -844,7 +844,9 @@ func (c *Controller) cycle(ctx context.Context) {
 	c.mu.Unlock()
 	if prev != rep.Verdict {
 		lvl := slog.LevelInfo
-		if rep.Verdict != VerdictOK {
+		if rep.Verdict != VerdictOK && (prev != "" || rep.Verdict != VerdictUnknown) {
+			// The first verdict of a controller that does not know the
+			// state yet is no warning.
 			lvl = slog.LevelWarn
 		}
 		reason := rep.Reason

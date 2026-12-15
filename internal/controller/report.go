@@ -51,6 +51,11 @@ const (
 	// slots are being issued and the tunnels are coming up (at most
 	// tunnelsStartWindow); not an outage yet.
 	IssueTunnelsStarting = "tunnels_starting"
+	// IssueListsPending: the controller has just started and has not read
+	// its lists from the Kubernetes API yet, and an instance has a problem
+	// that the lists may show to be part of a planned change (stopping,
+	// not ready, missing…): not known yet (listsStarting, applyListsStarting).
+	IssueListsPending = "lists_pending"
 	// critical
 	IssueNoInstances          = "no_instances"           // discovery has no address at all
 	IssueNoInstancesReachable = "no_instances_reachable" // no instance has fresh data
@@ -1447,6 +1452,7 @@ func build(in buildInput) Report {
 	applyLeaving(&rep, in)
 	rep.Changing = rep.Planned.Changing
 	if in.cycles > 0 {
+		applyListsStarting(&rep, in)
 		applyStartPhase(&rep, in)
 	}
 	finishIssues(&rep)
@@ -1585,6 +1591,52 @@ func stsPending(in buildInput) bool {
 		return false
 	}
 	return in.scale.kcErr == nil && in.scale.stsSt.err == nil
+}
+
+// listsKinds are the problems of an instance that the controller's lists
+// may show to be part of a planned change (an instance stopping or starting
+// in a rollout, a scale-down, a mode switch): applyPlanned suppresses them
+// within their time limit, which it can only do once it has the lists.
+var listsKinds = map[string]bool{IssueInstancesMissing: true}
+
+func init() {
+	for _, k := range suppressible {
+		listsKinds[k] = true
+	}
+}
+
+// applyListsStarting: a controller that has just started and has not read
+// its lists yet (listsStarting) does not know whether a stopping, missing or
+// not-ready instance is part of a planned change (#68: every start during a
+// rollout logged "degraded: <instance> is shutting down"). Those problems
+// are notes then, and the verdict is unknown with the kind lists_pending
+// until the lists are read (within the startup window; a list that fails
+// or takes longer is reported as before, and so are the problems). Without
+// such a problem nothing changes.
+func applyListsStarting(rep *Report, in buildInput) {
+	age, ok := listsStarting(in)
+	if !ok {
+		return
+	}
+	var first string
+	for i := range rep.Issues {
+		if is := &rep.Issues[i]; is.Severity == SeverityDegraded && listsKinds[is.Kind] {
+			if first == "" {
+				first = is.Text
+			}
+			is.Severity = SeverityNote
+		}
+	}
+	if first == "" {
+		return
+	}
+	for _, is := range rep.Issues {
+		if is.Severity == SeverityUnknown || is.Severity == SeverityCritical {
+			return // the verdict is said by that already
+		}
+	}
+	rep.addM(SeverityUnknown, IssueListsPending, i18n.M("report.issue.lists_pending", "age", i18n.Age(age),
+		"limit", i18n.Age(startupGrace(in.cfg)), "problem", first), nil, nil)
 }
 
 // applyStartPhase: the first start of the egress is not complete yet — the

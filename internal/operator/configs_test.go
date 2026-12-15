@@ -26,8 +26,14 @@ const newImage = "example.com/watari:v1.7.0"
 
 func operatorOf(t *testing.T, api *fakeAPI, eng *fakeEngine, image string) *Operator {
 	t.Helper()
+	return operatorBuild(t, api, eng, image, "")
+}
+
+// operatorBuild is operatorOf for a build version (New sees it, as at start).
+func operatorBuild(t *testing.T, api *fakeAPI, eng *fakeEngine, image, version string) *Operator {
+	t.Helper()
 	clk := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	op := New(api.client(t), Options{OperatorNamespace: "watari-system", Image: image,
+	op := New(api.client(t), Options{OperatorNamespace: "watari-system", Image: image, Version: version,
 		ControllerRole: "watari-operator-controller", Identity: "op-0",
 		Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
@@ -674,6 +680,78 @@ func TestInstancesTemplateNamesBuild(t *testing.T) {
 			ann, _ := tmpl["metadata"].(map[string]any)["annotations"].(map[string]any)
 			if got, _ := ann[controller.AnnVersion].(string); got != c.want {
 				t.Fatalf("%s: %q, want %q", controller.AnnVersion, got, c.want)
+			}
+		})
+	}
+}
+
+// #67: the image tag of a reference with a digest is the build version.
+func TestCanonicalImage(t *testing.T) {
+	const dg = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct{ image, version, want string }{
+		// Flux applied the new digest with the previous chart's tag.
+		{"example.com/watari:v1.9.2@" + dg, "v1.9.3", "example.com/watari:v1.9.3@" + dg},
+		{"example.com/watari:v1.9.3@" + dg, "v1.9.3", "example.com/watari:v1.9.3@" + dg},
+		{"example.com/watari@" + dg, "v1.9.3", "example.com/watari:v1.9.3@" + dg},
+		{"registry.example.com:5000/team/watari:latest@" + dg, "v1.9.3", "registry.example.com:5000/team/watari:v1.9.3@" + dg},
+		{"example.com/watari:v1.9.2@" + dg, "e2e-0123abc", "example.com/watari:e2e-0123abc@" + dg},
+		// Without a digest the tag is what runs.
+		{"example.com/watari:v1.9.2", "v1.9.3", "example.com/watari:v1.9.2"},
+		{"registry.example.com:5000/watari", "v1.9.3", "registry.example.com:5000/watari"},
+		// A build without a version, or with one that is no tag.
+		{"example.com/watari:v1.9.2@" + dg, "dev", "example.com/watari:v1.9.2@" + dg},
+		{"example.com/watari:v1.9.2@" + dg, "", "example.com/watari:v1.9.2@" + dg},
+		{"example.com/watari:v1.9.2@" + dg, "v1.9.3+build", "example.com/watari:v1.9.2@" + dg},
+	} {
+		if got := canonicalImage(c.image, c.version); got != c.want {
+			t.Errorf("canonicalImage(%q, %q) = %q, want %q", c.image, c.version, got, c.want)
+		}
+	}
+}
+
+// #67: a GitOps update applies the new image digest with the previous
+// chart's tag first and the new chart seconds later, so the same build
+// starts twice under two image references. Both render the same: the
+// second start changes no ConfigMap name and no pod template (no second
+// rollout of the controller Deployment or of the instances), and leaves no
+// intermediate generation behind.
+func TestSameBuildUnderAnotherTagRendersTheSame(t *testing.T) {
+	const dg = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		name string
+		img  v1.ImageSpec
+	}{
+		{"own image", v1.ImageSpec{}},
+		{"spec.image.tag pinned to the new version", v1.ImageSpec{Tag: "v1.9.3"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api, eng := newFakeAPI(t), newFakeEngine(t)
+			eg := sampleEgress()
+			eg.Spec.Image = c.img
+			api.setEgress(t, eg)
+			eng.set(engineOK)
+			mustReconcile(t, operatorBuild(t, api, eng, "example.com/watari:v1.9.2@sha256:"+strings.Repeat("e", 64), "v1.9.2"))
+			template := func(group, res, name string) string {
+				b, _ := json.Marshal(api.get(path(group, res, name))["spec"].(map[string]any)["template"])
+				return string(b)
+			}
+			// The values first: the new build under the previous tag.
+			mustReconcile(t, operatorBuild(t, api, eng, "example.com/watari:v1.9.2@"+dg, "v1.9.3"))
+			sts, dep := template("apps", "statefulsets", "egress"), template("apps", "deployments", "egress-controller")
+			cms := api.names(path("", "configmaps", ""))
+			if !strings.Contains(sts, `"example.com/watari:v1.9.3@`+dg+`"`) {
+				t.Fatalf("instances' image: %s", sts)
+			}
+			// Then the new chart: the same build under its own tag.
+			mustReconcile(t, operatorBuild(t, api, eng, "example.com/watari:v1.9.3@"+dg, "v1.9.3"))
+			if got := template("apps", "statefulsets", "egress"); got != sts {
+				t.Errorf("the instances' template changed again:\n%s\n%s", sts, got)
+			}
+			if got := template("apps", "deployments", "egress-controller"); got != dep {
+				t.Errorf("the controller's template changed again:\n%s\n%s", dep, got)
+			}
+			if got := api.names(path("", "configmaps", "")); !slices.Equal(got, cms) {
+				t.Errorf("ConfigMaps %v, then %v", cms, got)
 			}
 		})
 	}
