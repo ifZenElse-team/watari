@@ -99,6 +99,7 @@ type rolloutPlan struct {
 	Version   string
 	Image     string
 	Hash      string
+	Build     string // the build of the image (AnnVersion; "" not known)
 	From      string // the version the rollout started from (leader's memory or the instances' build)
 	// fromEgress: the settings come from an Egress object; the texts do not
 	// speak of git or of the configuration file.
@@ -175,7 +176,8 @@ func (c *rolloutCopy) restarting() {
 func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	rc := in.ro
 	sts := p.StatefulSet
-	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash, fromEgress: in.sc.fromEgress()}
+	r := rolloutPlan{Phase: RolloutOff, Mode: "off", Version: p.TargetVersion, Image: p.TargetImage, Hash: p.TargetHash, Build: p.TargetBuild,
+		fromEgress: in.sc.fromEgress()}
 	if sts == nil {
 		if !in.stsSt.synced || in.kcErr != nil {
 			// A controller that has just started (or cannot reach the API)
@@ -326,7 +328,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	}
 	rollback := in.roMem.lastDone[set] != "" && in.roMem.lastDone[set] == r.Hash
 	switch {
-	case rc.Promote == PromoteAuto, promoteMatches(rc.Promote, r.Image, r.Hash):
+	case rc.Promote == PromoteAuto, promoteMatches(rc.Promote, r.Image, r.Hash), r.Build != "" && r.Version == r.Build && strings.TrimSpace(rc.Promote) == r.Build:
 		r.PromoteOK, r.PromotedBy = true, rc.promotedBy()
 	case rollback && r.fromEgress:
 		r.PromoteOK, r.PromotedBy = true, i18n.M("rollout.promoted_by.revert_egress")
@@ -465,7 +467,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 			if vd.ok {
 				r.HealthyFor = in.now.Sub(vd.since)
 			}
-			r.PhaseText = rc.waitingText(versionMsg(r.Version), r.Canary, r.HealthyFor, cmp.Or(tagOf(r.Image), r.Version))
+			r.PhaseText = rc.waitingText(versionMsg(r.Version), r.Canary, r.HealthyFor, r.promoteName())
 			return r
 		}
 	}
@@ -544,6 +546,17 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// promoteName is the version a person promotes the rollout with (the
+// promotion hint): the image tag, or the build where the target is the
+// build (targetVersion: the tag names another version), else the version
+// label.
+func (p *rolloutPlan) promoteName() string {
+	if p.Build != "" && p.Version == p.Build {
+		return p.Build
+	}
+	return cmp.Or(tagOf(p.Image), p.Version)
 }
 
 func tagOf(image string) string {
@@ -969,7 +982,7 @@ func rolloutInfo(cfg *Config, r rolloutPlan, m rolloutMemory, hs healthSnap, now
 		}
 	}
 	if r.Phase == RolloutWaiting {
-		ver := cmp.Or(tagOf(r.Image), r.Version)
+		ver := r.promoteName()
 		ri.msg.promoteHint = i18n.M("rollout.promote_hint", "canary", r.Canary, "version", versionMsg(ver))
 		if rc.fromEgress() {
 			ri.msg.promoteHint = i18n.M("rollout.promote_hint_egress", "canary", r.Canary, "version", versionMsg(ver), "annotation", PromoteAnnotation)

@@ -2,6 +2,69 @@
 
 ## Unreleased
 
+## v1.9.2 — 2026-12-15
+
+**Upgrading.** In place from 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
+1.9.2 chart with `--reset-then-reuse-values` (or your values file again),
+then promote the canary of every object with the command in
+`status.rollout.hint` (from 1.8.0 or 1.9.0 the notes of the versions in
+between apply as well). No RBAC, CRD or admission policy changes; the
+`/status` contracts only gain fields; agents of 1.8.0 to 1.9.2 work with
+this controller and operator (bannin has no changes). While a controller
+older than 1.9.2 is still running, it logs once that its configuration has
+a key it does not know (`scaling.controller_selector`) and ignores it; the
+previous ConfigMaps of the upgrade are deleted once the new controller
+reports that no pod mounts them. The instances' pod template gains the
+annotation `<group>/version`, so the instances are rolled out with a
+canary and the gate (as with any operator update with a new image). The
+end-to-end upgrade step takes `E2E_FROM_VERSION=1.9.1` as well as 1.9.0
+and 1.8.0.
+
+**Known issue.** When an instance is replaced, a client that keeps its
+tunnel and speaks HTTP/2 inside it (curl, most HTTP libraries over TLS)
+still has the tunnel cut at `shutdown.timeout` rather than between two
+requests, so a request in flight at that moment can fail (#66).
+
+### Added
+
+- **`/status` `scaling.config_mounts`**: the ConfigMaps that the instance
+  and controller pods mount, by the controller's pod lists (any phase,
+  terminating pods included), with `instances_known` / `controllers_known`
+  (#63). The controller lists its own pods with the new configuration key
+  `scaling.controller_selector`, which the operator sets (a controller older
+  than 1.9.2 skips the key with its unknown-keys warning). No new RBAC: the
+  controller's Role already lists the pods of its namespace.
+- **The annotation `<group>/version` on the instances' pod template**: the
+  build of the operator, written when the instances run the operator's own
+  image (not with `spec.image`); the rollout target reads it (#64).
+
+### Fixed
+
+- **A previous configuration's ConfigMap was deleted while old pods still
+  mounted it** (#63; `FailedMount` Warning events on old instance pods
+  during a rollout). The operator judged by the workloads' status and the
+  controller's rollout report, and both could say "done" too early: a
+  controller just restarted by the upgrade has not read its pod lists yet
+  and reported every instance on the current template (in daemonset mode
+  the StatefulSet with 0 replicas was trivially settled too), and a
+  Deployment's status does not count terminating pods. A previous
+  ConfigMap is now deleted only when, in addition, the controller reports
+  from its pod lists that no instance or controller pod — any phase,
+  terminating included — mounts it; until it reports the lists (just
+  started, or older than 1.9.2) the ConfigMaps stay. The e2e rollout,
+  daemonset and upgrade steps fail on any new `FailedMount` event in the
+  object's namespace.
+- **At the start of a rollout the status showed the previous version as
+  the target** (#64; for a few seconds after an operator update through
+  Flux). With the chart from an OCI repository and `image.digest` in the
+  values, the new digest was applied with the previous chart's image tag
+  before the new chart arrived (`…:v1.9.0@sha256:<1.9.1>`), and the target
+  version is read from the tag. The operator now writes its build into the
+  instances' template (`<group>/version`, above), and the controller takes
+  it as the target version when the image has a digest and the tag says
+  otherwise; the promotion hint names that version and promoting it
+  passes the gate.
+
 ## v1.9.1 — 2026-12-15
 
 **Upgrading.** In place from 1.9.0 or from 1.8.0: `helm upgrade` to the

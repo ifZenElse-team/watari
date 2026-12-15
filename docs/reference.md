@@ -3363,6 +3363,7 @@ scaling:
   recent_keep: 15m     # how long finished planned changes are shown (1m … 24h)
   config_wait: 2m      # wait for the other controller replica to get the new config (10s … 30m)
   setting_names: config # how texts for people name these settings: config = by the keys of this file (scaling.count); egress = by the fields of the Egress object (spec.copies.count), set by the operator
+  controller_selector: {} # labels of the controller's own pods; non-empty = the controller lists them too and reports the ConfigMaps they mount (config_mounts), set by the operator
   kubernetes:
     server: ""         # "" = from inside the cluster ($KUBERNETES_SERVICE_HOST/PORT)
     namespace: ""      # "" = the ServiceAccount's namespace (otherwise watari)
@@ -3835,6 +3836,7 @@ the request language; the example is in English:
 | `switch` | object | mode switch: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
 | `deprecated` | string | **deprecated**, always `""`: it named the deprecated `per-node` mode, removed in 1.9.0 (kept because fields are only added) |
 | `api.daemonset` | object | the DaemonSet list, like `api.statefulset` |
+| `config_mounts` | object | the ConfigMaps that pods mount, by the pod lists (any phase, terminating pods included): `instances_known`, `instances` (StatefulSet and DaemonSet instances), `controllers_known`, `controllers` (pods matching `controller_selector`). `*_known: false` while the list is not read or is stale (a controller that has just started, no right to list pods, no `controller_selector`); the operator deletes a previous configuration only when it is known not to be mounted |
 
 `plan.blocked_by` codes: `dry_run` (manage: false), `follower` (follower),
 `leader_unknown` (DNS error for the controller replicas),
@@ -4409,7 +4411,7 @@ version is running.
 | `enabled`, `mode`, `mode_text` | bool, string, string | the rollout is run by the controller (`controller`), not at all (`off`: no scaling block, no StatefulSet) or not known yet (`unknown`: the controller has just started and has not read the StatefulSet from the API, or the API is unavailable). A follower shows its leader's block as received: a leader of 1.8.0 may still say `partition` there |
 | `phase`, `phase_text` | string | `off`, `unknown` (as in `mode`: not known yet; never shown as `off`), `idle` (no rollout), `canary` (the canary is being recreated), `verify` (the updated one is being verified), `waiting_promotion`, `promoting` (the rest one at a time), `done`, `stopped`, `blocked` (waiting for a mode switch, or the StatefulSet's update strategy is not `OnDelete`: `blocked_by: update_strategy`); in words |
 | `set` | string | `statefulset` / `daemonset` |
-| `target` | object | the version from git: `version` (image tag or the start of the digest), `image`, `template_hash`, `revision` |
+| `target` | object | the version from git: `version` (image tag or the start of the digest; under the operator, when the image has a digest and the pod template carries the annotation `<group>/version` with another release version (`vX.Y.Z`; the tag is a release version too or absent), that version: the operator writes the build it runs into the template when the instances run its own image, so a tag of the previous chart next to the new digest is not shown as the target), `image`, `template_hash`, `revision` |
 | `from` | string | the version it started from (from the leader's memory or the instances' build) |
 | `updated`, `total`, `step` | number | instances updated out of how many (progressing i of N) |
 | `canary`, `canary_rule`, `next`, `focus` | string | the canary (in advance: which one it will be) and the rule; the next one; what is being verified now |

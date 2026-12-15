@@ -228,6 +228,9 @@ diag() {
     docker exec e2e-awg2 cat /var/log/peers.log > "$d/bannin-agent-2.log" 2>&1
     docker exec e2e-awg2 awg show > "$d/awg-show-2.txt" 2>&1
   fi
+  # The daemonset step's client that keeps its tunnel, and the instances'
+  # logs of its rollout.
+  cp "$WORK/ds-pool.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
   # The upgrade step: its samples, probe results and policy checks.
   if [ -d "$WORK/up" ]; then
     cp -R "$WORK/up" "$d/upgrade" 2>/dev/null
@@ -703,6 +706,23 @@ up_warnings() {
     K -n "$ns" get events --field-selector type=Warning -o jsonpath='{range .items[*]}{.metadata.uid}|{.count}|{.lastTimestamp}{.eventTime}|{.metadata.namespace}|{.reason}|{.involvedObject.kind}/{.involvedObject.name}|{.message}{"\n"}{end}' 2>/dev/null || true
   done | grep -E '^[0-9a-f]{8}-[0-9a-f-]{27}\|' || true
 }
+# failed_mounts <ns>: the FailedMount Warning events of a namespace, one line
+# per event and count (uid|count|pod|message): a pod could not mount a
+# volume, as when the previous configuration's ConfigMap was deleted while
+# old pods still mounted it (#63).
+failed_mounts() {
+  K -n "$1" get events --field-selector type=Warning,reason=FailedMount \
+    -o jsonpath='{range .items[*]}{.metadata.uid}|{.count}|{.involvedObject.name}|{.message}{"\n"}{end}' 2>/dev/null |
+    grep -E '^[0-9a-f]{8}-' || true
+}
+# no_new_failed_mounts <ns> <file of failed_mounts before> <step>: none since then.
+no_new_failed_mounts() {
+  local new
+  new=$(failed_mounts "$1" | grep -vxF -f "$2" || true)
+  [ -z "$new" ] || fail "$3: FailedMount Warning events in $1 (a ConfigMap deleted while a pod still mounts it, #63):
+$new"
+  echo "  $3: no FailedMount event in $1"
+}
 # up_warning_allowed <reason> <message>: the allow-list.
 #   - Unhealthy, readiness or startup probe: a pod that starts (startupProbe
 #     every second until /healthz answers, readiness until /readyz does: it
@@ -878,6 +898,7 @@ if has upgrade; then
     for ns in "${UP_NS[@]}"; do wait_for 120 "$ns: the probe gets its first answer" up_probe_ready "$ns"; done
     up_sampler & UP_SAMPLER=$!
     up_warnings > "$WORK/up/warnings-before.txt"
+    for ns in "${UP_NS[@]}"; do failed_mounts "$ns" > "$WORK/up/failedmount-$ns.txt"; done
     up_vap_decisions > "$WORK/up/vap-before.txt"
 
     # A slow VPN server from here to the end of the rollout: a new slot's
@@ -950,6 +971,7 @@ if has upgrade; then
       # shellcheck disable=SC2046 # the names are one per line, without spaces
       wait_for 300 "$ns/up: the ConfigMaps of v$FROM_VERSION retired" up_old_cms_gone "$ns" $(up_get "$ns" cms)
       echo "  $ns/up: cluster, client key and slots unchanged; ConfigMaps now $(up_cms "$ns" | xargs)"
+      no_new_failed_mounts "$ns" "$WORK/up/failedmount-$ns.txt" "upgrade"
     done
     [ "$(up_agent_clients)" = "$UP_CLIENTS" ] || fail "the agent's client configuration changed during the upgrade"
     echo "  the agent's clients unchanged: no new registration"
@@ -1430,6 +1452,7 @@ rollout_done() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = 
 
 if has rollout; then
   log "rollout: spec.image.tag ${TAG1}-b; canary, promotion gate"
+  failed_mounts $NS > "$WORK/failedmount-rollout.txt"
   K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"image\":{\"tag\":\"${TAG1}-b\"}}}"
   wait_for 300 "canary verified, rollout awaiting promotion" phase_is waiting_promotion
   n_new=$(copies_images | grep -c -- "${TAG1}-b" || true)
@@ -1443,6 +1466,7 @@ if has rollout; then
   wait_for 20 "promotion acted on within 20 s (phase no longer waiting_promotion)" phase_not waiting_promotion
   wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
   copies_images
+  no_new_failed_mounts $NS "$WORK/failedmount-rollout.txt" rollout
 fi
 
 ds_ready() { [ "$(K -n $NS get ds e2e-node -o jsonpath='{.status.numberReady}' 2>/dev/null)" = "$NODES" ] && [ "$(K -n $NS get sts e2e -o jsonpath='{.spec.replicas}')" = 0 ] && verdict_is $NS e2e "$NODES/$NODES"; }
@@ -1451,6 +1475,7 @@ slots_are() { [ "$(slots "$1")" = "$2" ]; }
 
 if has daemonset; then
   log "daemonset mode: one instance per node (the controller runs the DaemonSet), then back to fixed"
+  failed_mounts $NS > "$WORK/failedmount-daemonset.txt"
   CA=$(pc $NS e2e)
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"daemonset"}}}'
   wait_for 600 "DaemonSet e2e-node: $NODES instances, StatefulSet 0, verdict ok" ds_ready
@@ -1471,7 +1496,21 @@ if has daemonset; then
   if [ "$cur" = "${TAG1}-b" ]; then ds_to=$TAG1; else ds_to=${TAG1}-b; fi
   log "daemonset rollout to $ds_to with a client that keeps its tunnel (#58)"
   client $NS
-  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s -o /dev/null -w "%{http_code} %{num_connects}\n" \
+  # Every request is capped (--max-time): a request that hangs is a failure
+  # line (000 … Operation timed out), not a silent stop of the client. Each
+  # line: code, new connections, time, the request number (about the second
+  # since the start), the error. The lines go to stderr (%{stderr}), which is
+  # not buffered: curl's stdout into a pipe is (1 KiB in the curl image), and
+  # the lines still in the buffer were lost when the client was stopped at
+  # the end, so a short rollout looked like a client that had stopped after
+  # its first request. The instances' logs of the whole rollout
+  # (the replaced pods' logs are gone with them) and the client's lines are
+  # kept for diag (ds-pool.txt, ds-instances.log).
+  K -n $NS logs -f -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e --prefix --timestamps \
+    --max-log-requests 20 > "$WORK/ds-instances.log" 2>&1 &
+  ds_logs_pid=$!
+  K -n $NS exec e2e-client -- sh -c 'curl -sS -x "$1" --rate 1/s --max-time 20 -o /dev/null \
+    -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" \
     "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > /tmp/pool.pid; wait' pool "http://e2e.$NS.svc:8888" \
     > "$WORK/ds-pool.txt" 2>&1 &
   pool_pid=$!
@@ -1483,6 +1522,8 @@ if has daemonset; then
   wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
   K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)"' >/dev/null 2>&1 || true
   wait "$pool_pid" 2>/dev/null || true
+  kill "$ds_logs_pid" 2>/dev/null || true
+  wait "$ds_logs_pid" 2>/dev/null || true
   n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/ds-pool.txt" || true)
   conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/ds-pool.txt")
   bad=$(grep -v '^204 ' "$WORK/ds-pool.txt" | head -20 || true)
@@ -1490,9 +1531,19 @@ if has daemonset; then
   [ -z "$bad" ] || fail "requests of a client keeping its tunnel failed during the daemonset rollout:
 $bad"
   [ "$n" -ge 30 ] || fail "only $n requests of the pooled client: it did not run through the rollout"
+  # How the replaced instances let the client's tunnel go: between two
+  # requests (idle after a response), or cut at the shutdown deadline. The
+  # second is what a client speaking HTTP/2 inside TLS (this curl) gets
+  # today, a request in flight then failing (#66); it is a note, not a
+  # failure: a lost or failed request fails the step above.
+  idle=$(grep -c 'tunnels idle after a response closed' "$WORK/ds-instances.log" || true)
+  cut=$(grep -c 'shutdown deadline expired' "$WORK/ds-instances.log" || true)
+  echo "  replaced instances: $idle closed the client's tunnel between two requests"
+  [ "$cut" = 0 ] || echo "  note: $cut instance(s) cut tunnels at the shutdown deadline (HTTP/2 client, #66)"
 
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
   wait_for 600 "back to fixed: StatefulSet 2, DaemonSet deleted, verdict ok" fixed_again
+  no_new_failed_mounts $NS "$WORK/failedmount-daemonset.txt" daemonset
 fi
 
 if has conflict; then

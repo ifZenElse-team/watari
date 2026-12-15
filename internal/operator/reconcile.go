@@ -176,6 +176,9 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 		copiesImage: copiesImage(eg.Spec.Image, o.opt.Image), controllerImage: o.opt.Image,
 		copiesSelector: n.selector(copiesApp), controllerSelector: n.selector(controllerApp),
 		serviceAccount: n.controllerSA(), configGen: configGeneration(o.opt.Image, o.opt.Version)}
+	if in.copiesImage == o.opt.Image {
+		in.copiesBuild = o.opt.Version
+	}
 	if err := validateSpec(&eg.Spec); err != nil {
 		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
 	}
@@ -258,23 +261,39 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	if decommission {
 		return in, "", i18n.Message{}
 	}
-	// The previous configurations are deleted once no pod can read them;
-	// until then spec changes do not reach the pods that do (applyAll says so).
+	// The previous configurations are deleted once no pod can read them:
+	// the workload is on its current template and no pod, by the
+	// controller's pod lists, mounts them any more (configs.go); until then
+	// spec changes do not reach the pods that do (applyAll says so).
 	if len(in.prevControllerConfigs) > 0 {
-		if workloadSettled(&dep, in.controllerCM()) {
-			in.prevControllerConfigs = o.retireConfigs(ctx, eg, in, in.prevControllerConfigs)
-		} else {
-			in.oldControllers = true
-		}
+		in.prevControllerConfigs, in.oldControllers = o.retireUnmounted(ctx, eg, in, rep, true,
+			workloadSettled(&dep, in.controllerCM()), in.prevControllerConfigs)
 	}
 	if len(in.prevCopiesConfigs) > 0 {
-		if workloadSettled(&sts, in.copiesCM()) && instancesSettled(&sts, rep) {
-			in.prevCopiesConfigs = o.retireConfigs(ctx, eg, in, in.prevCopiesConfigs)
-		} else {
-			in.oldCopies = true
-		}
+		in.prevCopiesConfigs, in.oldCopies = o.retireUnmounted(ctx, eg, in, rep, false,
+			workloadSettled(&sts, in.copiesCM()) && instancesSettled(&sts, rep), in.prevCopiesConfigs)
 	}
 	return in, "", i18n.Message{}
+}
+
+// retireUnmounted deletes the previous ConfigMaps of the instances or of the
+// controller (controllers) that no pod mounts any more, when the workload
+// is settled on its current template, and returns those that stay; old
+// tells that pods of a previous generation are still there (the workload is
+// not settled, or a listed pod still mounts one of them).
+func (o *Operator) retireUnmounted(ctx context.Context, eg *v1.Egress, in *renderInput, rep *engineReport, controllers, settled bool,
+	list []string) (left []string, old bool) {
+	if !settled {
+		return list, true
+	}
+	free, mounted, known := unmounted(rep, controllers, list)
+	if !known {
+		// The pods are not known: nothing is deleted, nothing is claimed.
+		return list, false
+	}
+	left = append(mounted, o.retireConfigs(ctx, eg, in, free)...)
+	slices.Sort(left)
+	return left, len(mounted) > 0
 }
 
 // expectedCopies is the number of instances the PodDisruptionBudget of the

@@ -144,6 +144,9 @@ func confirmLists(s *scaler) {
 	if r := s.ds; r != nil {
 		touch(&r.mu, &r.st, r.now)
 	}
+	if r := s.ctlPods; r != nil {
+		touch(&r.mu, &r.st, r.now)
+	}
 }
 
 // step: poll the instances (verdict), catch up with the API, one scaling evaluation.

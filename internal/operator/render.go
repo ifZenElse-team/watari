@@ -41,6 +41,9 @@ type renderInput struct {
 	copiesImage, controllerImage string
 	copiesSelector               map[string]string // StatefulSet selector (an existing one is immutable)
 	controllerSelector           map[string]string
+	// copiesBuild is the build version of the instances' image when it is
+	// the operator's own (the operator knows it); "" otherwise.
+	copiesBuild string
 	// expectedCopies is how many instances there should be according to the
 	// controller (0: unknown).
 	expectedCopies int
@@ -477,7 +480,11 @@ func controllerConfig(in *renderInput) (string, error) {
 		"kubernetes": obj{"namespace": n.ns},
 		// Texts for people name the fields of the Egress object
 		// (spec.copies.count), not the keys of this generated file.
-		"setting_names": "egress"}
+		"setting_names": "egress",
+		// The controller lists its own pods by it and reports the ConfigMaps
+		// they mount: a previous configuration is deleted only when no pod
+		// mounts it (configs.go).
+		"controller_selector": in.controllerSelector}
 	if c.Mode == "fixed" {
 		sc["count"] = c.Count
 		sc["respect_capacity"] = c.RespectCapacity == nil || *c.RespectCapacity
@@ -671,6 +678,12 @@ func statefulSet(in *renderInput) desired {
 	// The values of spec.copies.podAnnotations win over the scrape annotations.
 	ann := scrapeAnnotations(s)
 	maps.Copy(ann, s.Copies.PodAnnotations)
+	if in.copiesBuild != "" {
+		// The build the image runs: the controller shows it as the version
+		// being rolled out when the tag of the image reference names another
+		// one (controller.AnnVersion).
+		ann[controller.AnnVersion] = in.copiesBuild
+	}
 	if len(ann) > 0 {
 		tmplMeta["annotations"] = ann
 	}

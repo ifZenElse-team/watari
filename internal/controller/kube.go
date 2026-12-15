@@ -363,6 +363,8 @@ type kPod struct {
 		// only here (matchFields metadata.name In [node], set by the
 		// DaemonSet controller).
 		Affinity *kAffinity `json:"affinity,omitempty"`
+		// Volumes: only the ConfigMaps they name (configMounts).
+		Volumes []kVolume `json:"volumes,omitempty"`
 	} `json:"spec"`
 	Status struct {
 		Phase             string             `json:"phase,omitempty"`
@@ -370,6 +372,44 @@ type kPod struct {
 		Conditions        []kCondition       `json:"conditions,omitempty"`
 		ContainerStatuses []kContainerStatus `json:"containerStatuses,omitempty"`
 	} `json:"status"`
+}
+
+// kVolume is a pod volume, as far as the ConfigMaps it mounts go.
+type kVolume struct {
+	Name      string     `json:"name"`
+	ConfigMap *kNameRef  `json:"configMap,omitempty"`
+	Projected *kProjects `json:"projected,omitempty"`
+}
+
+type kNameRef struct {
+	Name string `json:"name"`
+}
+
+type kProjects struct {
+	Sources []struct {
+		ConfigMap *kNameRef `json:"configMap,omitempty"`
+	} `json:"sources"`
+}
+
+// configMaps returns the ConfigMaps the pod's volumes mount (configMap and
+// projected volumes), sorted, without repeats.
+func (p *kPod) configMaps() []string {
+	var out []string
+	add := func(r *kNameRef) {
+		if r != nil && r.Name != "" && !slices.Contains(out, r.Name) {
+			out = append(out, r.Name)
+		}
+	}
+	for _, v := range p.Spec.Volumes {
+		add(v.ConfigMap)
+		if v.Projected != nil {
+			for _, s := range v.Projected.Sources {
+				add(s.ConfigMap)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // kContainerStatus tells why an instance does not start (the image is not

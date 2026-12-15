@@ -3172,6 +3172,7 @@ scaling:
   recent_keep: 15m     # сколько показывать завершённые плановые изменения (1m … 24h)
   config_wait: 2m      # ждать вторую копию контроллера с новой конфигурацией (10s … 30m)
   setting_names: config # как тексты для людей называют эти настройки: config — ключами этого файла (scaling.count); egress — полями объекта Egress (spec.copies.count), ставит оператор
+  controller_selector: {} # метки собственных подов контроллера; непустое — контроллер читает и их список и сообщает, какие ConfigMap они монтируют (config_mounts), ставит оператор
   kubernetes:
     server: ""         # "" — изнутри кластера ($KUBERNETES_SERVICE_HOST/PORT)
     namespace: ""      # "" — namespace ServiceAccount (иначе watari)
@@ -3616,6 +3617,7 @@ node-b, node-c, нода control plane cp-1 с taint); из `pods` и `nodes`
 | `switch` | объект | переключение режима: `in_progress`, `from`, `to` (`statefulset`/`daemonset`), `text`, `new_ready`, `new_total`, `old_left`, `not_ready`, `since`, `deadline`, `overdue` |
 | `deprecated` | строка | **устарело**, всегда `""`: называло устаревший режим `per-node`, удалённый в 1.9.0 (оставлено, потому что поля только добавляются) |
 | `api.daemonset` | объект | список DaemonSet — как `api.statefulset` |
+| `config_mounts` | объект | какие ConfigMap монтируют поды, по спискам подов (любая фаза, в том числе завершающиеся): `instances_known`, `instances` (копии StatefulSet и DaemonSet), `controllers_known`, `controllers` (поды по `controller_selector`). `*_known: false`, пока список не прочитан или устарел (только что запущенный контроллер, нет права читать поды, нет `controller_selector`); оператор удаляет прежнюю конфигурацию, только когда точно известно, что её никто не монтирует |
 
 Коды `plan.blocked_by`: `dry_run` (manage: false), `follower` (ведомая),
 `leader_unknown` (ошибка DNS копий контроллера), `api_unavailable`,
@@ -4121,7 +4123,7 @@ Flux/CI, как раньше, — задание `promote` записывает 
 | `enabled`, `mode`, `mode_text` | bool, строка, строка | выпуск ведёт контроллер (`controller`), не ведётся (`off`: нет блока scaling, нет StatefulSet) или пока неизвестно (`unknown`: контроллер только что запущен и ещё не прочитал StatefulSet из API или API недоступен). Ведомая показывает блок ведущей как получила: ведущая 1.8.0 может ещё прислать там `partition` |
 | `phase`, `phase_text` | строка | `off`, `unknown` (как в `mode`: пока неизвестно; не показывается как `off`), `idle` (выпуска нет), `canary` (пробная пересоздаётся), `verify` (обновлённая проверяется), `waiting_promotion`, `promoting` (остальные по одной), `done`, `stopped`, `blocked` (ждёт переключения режима или стратегия обновления StatefulSet не `OnDelete`: `blocked_by: update_strategy`); словами |
 | `set` | строка | `statefulset` / `daemonset` |
-| `target` | объект | версия из git: `version` (тег образа или начало digest), `image`, `template_hash`, `revision` |
+| `target` | объект | версия из git: `version` (тег образа или начало digest; под оператором, если у образа есть digest, а шаблон пода несёт аннотацию `<group>/version` с другой выпускной версией (`vX.Y.Z`; тег — тоже выпускная версия или его нет), — эта версия: оператор пишет в шаблон свою сборку, когда копии работают на его образе, так что тег прежнего чарта рядом с новым digest не показывается целью), `image`, `template_hash`, `revision` |
 | `from` | строка | с какой версии (по памяти ведущей или сборка копий) |
 | `updated`, `total`, `step` | число | обновлено копий из скольких (продвижение i из N) |
 | `canary`, `canary_rule`, `next`, `focus` | строка | пробная копия (заранее — какая будет) и правило; следующая; что проверяется сейчас |

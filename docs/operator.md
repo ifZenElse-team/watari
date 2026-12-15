@@ -2037,8 +2037,16 @@ controller, when the Deployment reports every replica on its current
 template; for the instances, when the StatefulSet does and the controller,
 asked in the same reconciliation, reports every instance (StatefulSet and
 DaemonSet pods alike) on the current pod template with no rollout or
-planned change in progress. Without that evidence they stay. A ConfigMap
-that does not belong to the Egress is never deleted.
+planned change in progress. In both cases the controller must also report,
+from its own pod lists, that no pod of the object still mounts the
+ConfigMap — controller and instance pods in any phase, a terminating one
+included (`scaling.config_mounts` of its `/status`): a Deployment's status
+does not count terminating pods, and a controller that has just started
+has not read its pod lists yet (until then it reports every instance on
+the current template). Without that evidence they stay; while a listed pod
+still mounts one, the `Reconciled` condition says that pods of the
+previous generation are still running. A ConfigMap that
+does not belong to the Egress is never deleted.
 
 **2. A binary does not die of a key it does not know.** The running
 instance and controller skip configuration keys their version does
@@ -2074,8 +2082,11 @@ upgraded by hand.
    `promote: manual` — waits. All the other instances run the old image
    with the old ConfigMap.
 5. After the promotion the rest are replaced one by one.
-6. When the controller reports the rollout done, the operator deletes the
-   previous ConfigMaps and clears the annotation.
+6. When the controller reports the rollout done and its pod lists show no
+   pod (old controller replicas and instances, terminating ones included)
+   that still mounts a previous ConfigMap, the operator deletes the
+   previous ConfigMaps and clears the annotation. A ConfigMap is never
+   deleted under a running pod, so no `FailedMount` event appears.
 
 **Changing `spec` while old pods are still running.** The change is applied
 to the objects and to the current ConfigMaps at once, so the canary and
