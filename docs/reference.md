@@ -1159,13 +1159,38 @@ were removed, see [Controller configuration](#controller-configuration)).
 - Shutdown (SIGTERM): `/readyz` — 503, the listeners are closed, current
   connections and requests run until `shutdown.timeout`, the rest are closed
   forcibly. A CONNECT or SOCKS5 tunnel that waits for its client's next
-  request — its last bytes went to the client and it has been quiet for
-  0.3 s — is closed at once rather than at the deadline (since 1.9.1): a
-  client that keeps its tunnel (an HTTP connection pool) drops the closed
-  connection and sends its next request through another instance, instead
-  of losing a request cut in the middle at the deadline. A tunnel whose
-  last bytes came from the client (a request waiting for its response), or
-  that has carried nothing yet, runs on. The service waits for **all** handlers — those still connecting to
+  request is closed at once rather than at the deadline (since 1.9.1;
+  HTTP/2 inside TLS since 1.10.0): a client that keeps its tunnel (an HTTP
+  connection pool) drops the closed connection and sends its next request
+  through another instance, instead of losing a request cut in the middle
+  at the deadline. A tunnel with a request waiting for its response — a
+  long poll too — or that has carried nothing yet runs on. The instance
+  cannot read inside TLS; it tells the two apart this way:
+  - **TLS 1.3** (since 1.10.0), by the encrypted records, whose sizes stay
+    visible. A record from the server is a response unless it can be
+    HTTP/2 flow-control frames only. A record from the client is a
+    request, unless it is an acknowledgement this very connection has
+    shown: a small record (an HTTP/2 PING or WINDOW_UPDATE
+    acknowledgement) sent right after the server's bytes, that the server
+    did not answer and the client did not follow at once — seen twice and
+    never otherwise. The tunnel waits for the next request when its last
+    response came after its last request, no record is half-way and it has
+    been quiet for 0.3 s. A client that has sent a request while another
+    one on the same connection waited (HTTP/2 multiplexing) keeps its
+    tunnel until the deadline.
+  - **Anything else** (TLS 1.2, a protocol other than TLS): its last bytes
+    went to the client and it has been quiet for 0.3 s.
+
+  Once the instance has decided to close such a tunnel it relays nothing
+  more on it: a request the client sends from then on never reaches the
+  destination, and fails on the client's side before any response byte
+  (clients should retry it; see "What a restart of an instance does to
+  connections" in `docs/operator.md`). A request already in flight can
+  still be cut early in two HTTP/2 cases the records cannot show: requests
+  multiplexed on one connection that were sent together, or while another
+  response was arriving, when one response ends while another request
+  waits; and a request as small as an acknowledgement the connection has
+  sent, sent within 50 ms of a response. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices

@@ -1,48 +1,450 @@
 package proxy
 
 import (
+	"encoding/binary"
+	mathbits "math/bits"
 	"net"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// Draining of the CONNECT and SOCKS5 tunnels on shutdown (#58).
+// Draining of the CONNECT and SOCKS5 tunnels on shutdown (#58, #66).
 //
 // A client keeps a tunnel open and sends request after request through it
 // (an HTTP client's connection pool: one TLS session per tunnel). On
 // shutdown the proxy waits for the open connections up to the deadline and
 // then closes the rest — a request that is in flight at that moment fails
-// (the client sees an EOF in the middle of TLS). The proxy cannot see the
-// requests inside TLS, but it sees the direction of the bytes: a tunnel
-// whose last bytes went to the client, quiet since for drainQuiet, has
-// delivered a response and waits for the client's next request. Such a
-// tunnel is closed at once while draining: an idle pooled connection that
-// the server closed is dropped by the client before reuse, and its next
-// request opens a new tunnel through another instance. A tunnel whose last
-// bytes came from the client (a request waiting for its response — a long
-// poll too), or that has carried nothing yet, is left to finish.
+// (the client sees an EOF in the middle of TLS). So while draining, a tunnel
+// that waits for its client's next request is closed at once: an idle
+// pooled connection that the server closed is dropped by the client before
+// reuse (or the request that finds it closed is retried, see the docs), and
+// its next request opens a new tunnel through another instance. A tunnel
+// with a request waiting for its response — a long poll too — is left to
+// finish. The proxy cannot read the requests inside TLS; two rules tell
+// "between requests" from "waiting for a response".
+//
+// The direction rule (#58), for any tunnel: the last bytes went to the
+// client (a response delivered) and the tunnel has been quiet since for
+// drainQuiet. It fails for HTTP/2 (#66): the client answers a response with
+// a few bytes of its own (a PING acknowledgement, WINDOW_UPDATE), so its
+// tunnel never qualifies and is cut at the deadline. And it can be wrong
+// for HTTP/2 the other way: after a request with a body, the last bytes are
+// the server's WINDOW_UPDATE while the response is still to come.
+//
+// The record rule, for TLS 1.3 tunnels (the ServerHello, the last record
+// sent in the clear, tells the version and the cipher; the framing of the
+// encrypted records stays visible, and with the AEADs of TLS 1.3 a record
+// is its content plus 17 bytes):
+//
+//   - a server record is a response unless its content may be control
+//     frames only (serverControl: WINDOW_UPDATE frames, with a PING or a
+//     SETTINGS acknowledgement at most); a tiny response taken for control
+//     frames only defers the close to the next response or the deadline;
+//   - a client record is a request, except an acknowledgement: a record
+//     that comes, with only such records before it, within ackWindow of the
+//     server's last bytes, whose content is the size of 1–4 control frames
+//     (SETTINGS acknowledgement, WINDOW_UPDATE or RST_STREAM, PING: 9, 13,
+//     17 bytes), and that THIS tunnel has seen as an acknowledgement at
+//     least ackConfirmations times and never as a request. Seen as an
+//     acknowledgement: nothing came from the server after it, and the
+//     client's next record came after drainQuiet of silence. Seen as a
+//     request: the server answered it, or the client went on within
+//     requestBurst (the HEADERS of a POST before its DATA) — the size is a
+//     request size on this tunnel for good;
+//   - a client that sends a request while an earlier one has had no
+//     response (more than requestBurst later) multiplexes requests (HTTP/2):
+//     the end of one response no longer says the others have ended, and the
+//     tunnel is left to the deadline for good;
+//   - the tunnel is between requests when its last response came after its
+//     last request, no record is half-way, and it has been quiet for
+//     drainQuiet.
+//
+// Sizes alone do not tell an acknowledgement from a request: a request's
+// HEADERS on a reused HTTP/2 connection is compressed down to a few bytes
+// (measured: 15–20 bytes of content for a repeated GET of Go, 17 — exactly
+// a PING acknowledgement — for a repeated POST; an empty DATA frame that
+// ends a request body is 9, a SETTINGS acknowledgement). What the record
+// rule takes for an acknowledgement is what the client has been seen to
+// send, unanswered, right after responses on this very connection. A fresh
+// tunnel has seen nothing: its client bytes are requests, and it is left to
+// the deadline as before until the client has shown its acknowledgements
+// (twice; a pooled connection does that within its first requests).
+//
+// What remains: requests sent at the same moment on one HTTP/2 connection,
+// or one sent after another's response has begun, are not seen as
+// multiplexed, and the end of one response looks like the end of all (the
+// direction rule had that for every multiplexing client); a first request of
+// a size the tunnel has only seen as an acknowledgement, sent within
+// ackWindow of a response, is taken for one. Anything else the rules cannot
+// read — TLS 1.2, a TLS 1.3 cipher with a short tag, a protocol other than
+// TLS — keeps the direction rule.
 
-// drainQuiet is how long a tunnel must have been quiet after bytes to the
-// client to be taken for idle between requests: longer than the usual
-// pauses within one response, and well below the gap between the requests
-// of a client that asks once a second (the case of #58: its tunnel was
-// never quiet for long, and was cut at the deadline). A response that
-// pauses for longer while the instance stops is cut earlier than at the
-// deadline — it would most likely be cut there anyway.
+// drainQuiet is how long a tunnel must have been quiet after a response to
+// be taken for idle between requests: longer than the usual pauses within
+// one response, and well below the gap between the requests of a client
+// that asks once a second (the case of #58: its tunnel was never quiet for
+// long, and was cut at the deadline). A response that pauses for longer
+// while the instance stops is cut earlier than at the deadline — it would
+// most likely be cut there anyway.
 const drainQuiet = 300 * time.Millisecond
 
-// tunnel is the direction and time of the last bytes of one relay.
-type tunnel struct {
-	lastUp, lastDown atomic.Int64 // unix nanoseconds; 0 — none yet
-	close            func()
+// ackWindow is how soon after the server's bytes the client's record must
+// come to be an acknowledgement: an HTTP/2 stack sends one as it reads the
+// frame (measured: 0.1–0.3 ms), and a client the proxy reaches through the
+// cluster network adds well under a millisecond. A slower acknowledgement
+// counts as a request; that only defers the close to after the next
+// response.
+const ackWindow = 50 * time.Millisecond
+
+// requestBurst: the records of one request (HEADERS, then DATA) come within
+// it of each other. A client record that comes later, with no response
+// since, is another request while the first one waits.
+const requestBurst = 50 * time.Millisecond
+
+// ackConfirmations is how many times a size must have been seen as an
+// acknowledgement on a tunnel before a record of that size is taken for one.
+const ackConfirmations = 2
+
+// drainTick is how often the drain looks for tunnels that became idle: the
+// close should reach the client's pool before its next request.
+const drainTick = 25 * time.Millisecond
+
+// TLS records.
+const (
+	recHeader          = 5
+	recMax             = 1<<14 + 2048 // the TLS 1.2 limit of a record's content, above that of 1.3
+	recChangeCipher    = 20
+	recHandshake       = 22
+	recApplicationData = 23
+	tls13Overhead      = 16 + 1 // the AEAD tag and the inner content type
+	// The sizes of the HTTP/2 control frames a client answers a response
+	// with: SETTINGS with ACK, WINDOW_UPDATE (RST_STREAM is as long), PING.
+	frameSettingsAck = 9
+	frameWindow      = 13
+	framePing        = 17
+	maxControl       = 4 * framePing
+	maxServerWindows = 64
+)
+
+// controlSize[n]: n bytes are 1 to 4 control frames.
+var controlSize = func() (t [maxControl + 1]bool) {
+	var add func(sum, k int)
+	add = func(sum, k int) {
+		if sum > maxControl || k > 4 {
+			return
+		}
+		if k > 0 {
+			t[sum] = true
+		}
+		for _, f := range []int{frameSettingsAck, frameWindow, framePing} {
+			add(sum+f, k+1)
+		}
+	}
+	add(0, 0)
+	return t
+}()
+
+func isControl(n int) bool { return n >= 0 && n <= maxControl && controlSize[n] }
+
+// serverControl reports whether n bytes from the server may be control
+// frames only: up to maxServerWindows WINDOW_UPDATE frames (a server
+// acknowledges a request body with them, many to a record: measured up to
+// 33) and one SETTINGS acknowledgement or PING at most. A response of such a
+// size is not taken for one: the tunnel waits for the next response or the
+// deadline.
+func serverControl(n int) bool {
+	for _, x := range []int{0, frameSettingsAck, framePing} {
+		if m := n - x; m >= 0 && m%frameWindow == 0 && m/frameWindow <= maxServerWindows && n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
-// idleAfterResponse reports whether the tunnel has carried a response to the
-// client, nothing from it since, and has been quiet for at least quiet.
+// framing is what the proxy knows of a tunnel's byte stream.
+type framing uint8
+
+const (
+	framingUnknown framing = iota // no ServerHello yet: the direction rule
+	framingTLS13                  // the record rule
+	framingOther                  // not TLS, TLS 1.2 or another cipher: the direction rule
+)
+
+// records follows the record boundaries of one direction.
+type records struct {
+	hdr  [recHeader]byte
+	nh   int // header bytes of the next record collected
+	left int // content bytes of the current record still to come
+	seen bool
+}
+
+// halfway: a record has started and not ended.
+func (r *records) halfway() bool { return r.nh > 0 || r.left > 0 }
+
+// tunnel is what the drain knows of one relay.
+type tunnel struct {
+	close func()
+
+	mu               sync.Mutex
+	closing          bool      // taken for idle by the drain: nothing more is relayed
+	passing          int       // writes under way (observe, then passed)
+	lastUp, lastDown time.Time // the last bytes from and to the client
+	framing          framing
+	up, down         records
+	hello            []byte // the server's bytes until its first record is whole (framingUnknown)
+
+	seq               uint64    // records so far, both directions
+	lastReq, lastResp uint64    // seq of the last request and response records
+	chain             bool      // only possible acknowledgements from the client since the last server record
+	firm              uint64    // seq of the last client record that cannot be an acknowledgement
+	firmAt            time.Time // when it came
+	answered          uint64    // seq of the last response or server handshake record
+	concurrent        bool      // the client has sent a request while another one waited
+	pend              struct {  // the client records since the last server record, if they may be acknowledgements
+		sizes [2]uint64 // content sizes, a bit each
+		at    time.Time // the last one
+	}
+	acks    [maxControl + 1]uint8 // by content size: seen as an acknowledgement
+	refuted [maxControl + 1]bool  // by content size: seen as (part of) a request
+}
+
+// observe accounts for p, just read from the client (up) or the server;
+// false: the drain has taken the tunnel for idle, and p must not be passed
+// on — whatever the client sends after that decision never reaches the
+// destination, so a request that fails on the closed connection is safe to
+// retry.
+func (t *tunnel) observe(up bool, p []byte, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closing {
+		return false
+	}
+	if up {
+		t.lastUp = now
+	} else {
+		t.lastDown = now
+	}
+	if t.framing != framingOther {
+		t.frame(up, p, now)
+	}
+	t.passing++
+	return true
+}
+
+// passed: the bytes of the last observe have been written to the other side
+// (or failed to be). A slow reader holds a write for long; until it is done
+// the tunnel is busy, and its quiet starts when the write ends.
+func (t *tunnel) passed(up bool, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.passing--
+	if up {
+		t.lastUp = now
+	} else {
+		t.lastDown = now
+	}
+}
+
+// frame follows the TLS records in p.
+func (t *tunnel) frame(up bool, p []byte, now time.Time) {
+	if !up && t.framing == framingUnknown {
+		t.collectHello(p)
+	}
+	r := &t.down
+	if up {
+		r = &t.up
+	}
+	for len(p) > 0 && t.framing != framingOther {
+		if r.left > 0 {
+			k := min(r.left, len(p))
+			r.left -= k
+			p = p[k:]
+			continue
+		}
+		k := copy(r.hdr[r.nh:], p)
+		r.nh += k
+		p = p[k:]
+		if r.nh < recHeader {
+			return
+		}
+		typ, n := r.hdr[0], int(binary.BigEndian.Uint16(r.hdr[3:5]))
+		r.nh, r.left = 0, n
+		if typ < recChangeCipher || typ > recApplicationData || r.hdr[1] != 3 || n > recMax ||
+			(!r.seen && typ != recHandshake) {
+			t.other() // not TLS records
+			return
+		}
+		r.seen = true
+		t.record(up, typ, n, now)
+	}
+}
+
+// collectHello keeps the server's bytes until its first record is whole,
+// then reads the ServerHello in it.
+func (t *tunnel) collectHello(p []byte) {
+	t.hello = append(t.hello, p...)
+	if len(t.hello) < recHeader {
+		return
+	}
+	n := int(binary.BigEndian.Uint16(t.hello[3:5]))
+	if n > recMax {
+		t.other()
+		return
+	}
+	if len(t.hello) < recHeader+n {
+		return
+	}
+	if t.hello[0] == recHandshake && serverHelloTLS13(t.hello[recHeader:recHeader+n]) {
+		t.framing, t.hello = framingTLS13, nil
+		return
+	}
+	t.other()
+}
+
+// other gives up on the records: the direction rule from now on.
+func (t *tunnel) other() { t.framing, t.hello = framingOther, nil }
+
+// helloRetry is the random of a HelloRetryRequest (RFC 8446 4.1.3).
+var helloRetry = [32]byte{
+	0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+	0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+}
+
+// serverHelloTLS13 reports whether b starts with a ServerHello that chose
+// TLS 1.3 and a cipher with a 16-byte tag. A HelloRetryRequest, another
+// version or cipher, or anything unexpected is false.
+func serverHelloTLS13(b []byte) bool {
+	// handshake: type(1) length(3); ServerHello: legacy_version(2) random(32)
+	// session_id<1> cipher(2) compression(1) extensions<2>.
+	if len(b) < 4+2+32+1 || b[0] != 2 {
+		return false
+	}
+	b = b[4:]
+	if [32]byte(b[2:34]) == helloRetry {
+		return false
+	}
+	b = b[34:]
+	sid := int(b[0])
+	if len(b) < 1+sid+2+1+2 {
+		return false
+	}
+	b = b[1+sid:]
+	switch binary.BigEndian.Uint16(b) {
+	case 0x1301, 0x1302, 0x1303, 0x1304: // AES-GCM, ChaCha20-Poly1305, AES-CCM: 16-byte tags
+	default:
+		return false
+	}
+	b = b[3:]
+	el := int(binary.BigEndian.Uint16(b))
+	b = b[2:]
+	if el > len(b) {
+		return false
+	}
+	b = b[:el]
+	for len(b) >= 4 {
+		typ, l := binary.BigEndian.Uint16(b), int(binary.BigEndian.Uint16(b[2:]))
+		if 4+l > len(b) {
+			return false
+		}
+		if typ == 43 { // supported_versions: the chosen one
+			return l == 2 && binary.BigEndian.Uint16(b[4:]) == 0x0304
+		}
+		b = b[4+l:]
+	}
+	return false
+}
+
+// record accounts for the header of a record of n content bytes.
+func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
+	t.seq++
+	size := n - tls13Overhead
+	if !up {
+		t.settle(settledRequest) // the server answered what the client sent last
+		t.chain = true
+		if typ == recApplicationData && size >= frameSettingsAck && !serverControl(size) {
+			t.lastResp, t.answered = t.seq, t.seq
+		} else if typ == recHandshake {
+			t.answered = t.seq // the ClientHello's answer
+		}
+		return
+	}
+	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
+		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
+		t.pend.sizes[size/64] |= 1 << (size % 64)
+		t.pend.at = now
+		if t.acks[size] < ackConfirmations || t.refuted[size] {
+			t.lastReq = t.seq // not known as an acknowledgement on this tunnel: a request
+		}
+		return
+	}
+	switch gap := now.Sub(t.pend.at); {
+	case gap >= drainQuiet:
+		t.settle(settledAck)
+	case gap <= requestBurst:
+		t.settle(settledRequest) // more of the same request: HEADERS, then DATA
+	default:
+		t.settle(settledUnknown)
+	}
+	t.chain = false
+	t.lastReq = t.seq
+	// A request while an earlier one has had no response: HTTP/2
+	// multiplexing (the records of one request come together).
+	if t.firm > t.answered && now.Sub(t.firmAt) > requestBurst {
+		t.concurrent = true
+	}
+	t.firm, t.firmAt = t.seq, now
+}
+
+// How the acknowledgement candidates turned out.
+type settled uint8
+
+const (
+	settledAck     settled = iota // the tunnel went quiet after them
+	settledRequest                // the server answered, or the client went on at once
+	settledUnknown                // the client's next record came soon, not at once
+)
+
+// settle records how the pending acknowledgement candidates turned out.
+func (t *tunnel) settle(how settled) {
+	for i, bits := range t.pend.sizes {
+		for ; bits != 0; bits &= bits - 1 {
+			switch s := i*64 + mathbits.TrailingZeros64(bits); how {
+			case settledRequest:
+				t.refuted[s] = true
+			case settledAck:
+				t.acks[s] = min(t.acks[s]+1, ackConfirmations)
+			case settledUnknown:
+			}
+		}
+	}
+	t.pend.sizes = [2]uint64{}
+}
+
+// idleAfterResponse reports whether the tunnel waits for its client's next
+// request and has been quiet for at least quiet.
 func (t *tunnel) idleAfterResponse(now time.Time, quiet time.Duration) bool {
-	down, up := t.lastDown.Load(), t.lastUp.Load()
-	return down != 0 && down >= up && now.Sub(time.Unix(0, down)) >= quiet
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.idle(now, quiet)
+}
+
+// claimIdle is idleAfterResponse that, when true, also stops the relay of
+// anything more: the caller closes the tunnel.
+func (t *tunnel) claimIdle(now time.Time, quiet time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closing = t.closing || t.idle(now, quiet)
+	return t.closing
+}
+
+func (t *tunnel) idle(now time.Time, quiet time.Duration) bool {
+	if t.passing > 0 || t.lastDown.IsZero() || now.Sub(t.lastDown) < quiet || now.Sub(t.lastUp) < quiet {
+		return false
+	}
+	if t.framing != framingTLS13 {
+		return !t.lastDown.Before(t.lastUp) // the direction rule
+	}
+	return !t.concurrent && t.lastResp > t.lastReq && !t.up.halfway() && !t.down.halfway()
 }
 
 // tunnels is the set of open relays of a server.
@@ -66,12 +468,18 @@ func (ts *tunnels) remove(t *tunnel) {
 	delete(ts.set, t)
 }
 
+func (ts *tunnels) count() int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	return len(ts.set)
+}
+
 // closeIdle closes the tunnels idle after a response; it returns how many.
 func (ts *tunnels) closeIdle(now time.Time, quiet time.Duration) int {
 	ts.mu.Lock()
 	var idle []*tunnel
 	for t := range ts.set {
-		if t.idleAfterResponse(now, quiet) {
+		if t.claimIdle(now, quiet) {
 			idle = append(idle, t)
 		}
 	}
