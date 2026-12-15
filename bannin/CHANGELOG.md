@@ -9,6 +9,22 @@ version.
 
 ## [Unreleased]
 
+### Added
+
+- **`GET /v1/metrics`** on the API port (mTLS, any registered client):
+  the agent's health and the calling client's own figures in the
+  Prometheus text format (`bannin_client_slots`,
+  `bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`,
+  `bannin_client_rejected_total{reason}` next to the agent-wide
+  `bannin_build_info`, `bannin_read_only`, `bannin_slots`,
+  `bannin_slots_limit`, `bannin_reconcile_total`,
+  `bannin_reconcile_last_success_timestamp_seconds`, `bannin_drift`,
+  `bannin_tls_certificate_not_after_timestamp_seconds`); nothing about
+  other clients. The watari controller of 1.10.0 serves it on its metrics
+  port, so the agent's metrics reach Prometheus without a new port or
+  firewall rule on the server. The API protocol is 1.4 (`api/openapi.yaml`,
+  only an added path); the local `/metrics` is unchanged.
+
 ## [1.9.3] — 2026-12-15
 
 No change in the agent; released together with watari 1.9.3. Updated in

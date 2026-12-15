@@ -5,7 +5,7 @@
 ```sh
 go build ./cmd/watari
 go test -race -count=3 ./...        # unit tests; no VPN network needed
-go generate ./...                   # CRD and chart templates from api/v1alpha1 (a test compares them)
+go generate ./...                   # CRD and chart templates from api/v1alpha1, the Grafana dashboard from internal/dashboard (tests compare them)
 hack/chart-test.sh                  # helm lint, helm template (golden), kubeconform, rejected values, package
 hack/third-party-licenses.sh        # THIRD_PARTY_LICENSES/ from the build modules
 hack/e2e-k3d.sh                     # end-to-end run on a clean k3d cluster (docs/operator.md)
@@ -23,6 +23,13 @@ in `bannin/` (same module): `go build ./bannin/cmd/bannin`; its own notes are in
 - The `/status` contract of the controller and the instances: fields are
   only added.
 - The API type is changed in `api/v1alpha1`, followed by `go generate ./...`.
+- Metrics follow the stability promise of `docs/operator.md` ("Metrics"):
+  names, types, units and labels are only added to; no label for a client,
+  a destination or a connection. The dashboard is changed in
+  `internal/dashboard` (then `go generate ./internal/dashboard`), never in
+  the JSON; its test fails on a query that names an unregistered metric,
+  and the alerts in `charts/watari/templates/prometheusrule.yaml` are
+  checked the same way.
 - No names, addresses or secrets of specific installations in code, tests or
   documentation: addresses from RFC 5737 / RFC 3849, names under
   `example.com`.

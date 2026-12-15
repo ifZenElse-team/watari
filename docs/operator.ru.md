@@ -955,7 +955,8 @@ NetworkPolicy оператора, ValidatingAdmissionPolicy, Ingress/HTTPRoute
 | `service.annotations` | `{}` | Service метрик |
 | `metrics.serviceMonitor.enabled`, `namespace`, `interval`, `scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings` | `false`, namespace релиза, `30s` | метрики оператора; нужны CRD Prometheus Operator ([Метрики](#метрики)) |
 | `metrics.podMonitor.*` (те же ключи) | `false` | один PodMonitor для контроллеров и копий объектов с `spec.metrics.enabled` |
-| `metrics.prometheusRule.enabled`, `namespace`, `labels`, `for.*`, `severity.*` | `false`; `5m`/`1h`/`5m`; `critical`/`warning`/`critical` | три правила: вердикт, выпуск ждёт подтверждения, оператор без ведущей копии |
+| `metrics.prometheusRule.enabled`, `namespace`, `labels`, `disabled`, `runbookURL`, `for.*`, `severity.*`, `thresholds.*` | `false` | правила оповещений ([Правила оповещений](#правила-оповещений)) |
+| `metrics.grafanaDashboard.enabled`, `namespace`, `label`, `labelValue`, `labels`, `annotations` | `false`, namespace релиза, `grafana_dashboard`, `"1"` | дашборд Grafana в ConfigMap для sidecar дашбордов Grafana ([Метрики](#метрики)) |
 | `networkPolicy.enabled`, `metricsFrom` | `true`, `[]` | NetworkPolicy подов оператора: только входящие на служебный порт 9090 (метрики, пробы), от `metricsFrom` (пусто — от всех); исходящие не ограничены ([NetworkPolicy оператора](#networkpolicy-оператора)) |
 | `admissionPolicy.enabled`, `validationActions`, `deniedNamespaces`, `namespaceLabel` | `true`, `[Warn, Audit]`, `kube-system`/`kube-public`/`kube-node-lease`, `""` | ValidatingAdmissionPolicy для контроллеров копий и оператора; `validationActions: [Deny]` включает запрет ([Политики допуска](#политики-допуска)) |
 | `uiIngress.enabled`, `egressName`, `egressNamespace`, `host`, `tls`, `className`, `annotations` | выключен | Ingress веб-интерфейса одного объекта, создаётся рядом с ним. `egressName`, `egressNamespace`, `host` и `tls` обязательны: интерфейс слушает обычный HTTP, и Ingress без TLS чарт не отдаёт. Другие объекты — Ingress руками на каждый ([Несколько точек выхода](#несколько-точек-выхода)) |
@@ -1960,69 +1961,266 @@ spec:
 поэтому Deployment контроллера выкатывается заново, а копии проходят обычный
 выпуск версии (пробная копия, ворота).
 
-Как Prometheus находит поды:
+Что где собирается:
 
-- аннотации (`metrics.podAnnotations`, по умолчанию включено):
-  `prometheus.io/scrape: "true"`, `prometheus.io/port: "9091"`,
-  `prometheus.io/path: /metrics` на подах копий и контроллера — для
-  Prometheus, который ищет поды по аннотациям. Ключ, заданный и в
-  `copies.podAnnotations`, берёт значение оттуда: старую
-  `prometheus.io/port: "9090"` оттуда нужно убрать;
-- Prometheus Operator: значение чарта `metrics.podMonitor.enabled: true`
-  создаёт один PodMonitor для контроллеров и копий всех объектов (поды с
-  метками `app.kubernetes.io/managed-by: watari-operator`,
-  `app.kubernetes.io/name` `watari` или `watari-controller` и портом с именем
-  `metrics`; все namespace при `watch.mode: all`, иначе наблюдаемые). Имя
-  объекта становится меткой цели `app_kubernetes_io_instance`. Задайте тогда
-  в объектах `podAnnotations: false`, чтобы поды не опрашивались дважды, и
-  пустите Prometheus в `spec.metrics.from`. Свой PodMonitor работает так
-  же: выбирайте поды по `app.kubernetes.io/instance: X` с
-  `podMetricsEndpoints: [{port: metrics}]`;
-- обычный Prometheus, без оператора и без аннотаций:
+- **копии** (`watari_upstream_*`, `watari_proxy_*`, `watari_config_*`,
+  `watari_notify_*`, `watari_build_info`): их туннели, соединения и трафик;
+- **контроллер** каждого объекта (`watari_controller_*`): вердикт, копии,
+  серверы, статистика соединений по серверам, выпуск версий и
+  масштабирование, менеджер подключений;
+- **агенты bannin** (`bannin_*`) — через контроллер: агент на VPN-сервере
+  отдаёт свои метрики по тому API, которым контроллер и так пользуется
+  (`GET /v1/metrics`, mTLS, агенты 1.10.0 и новее), а контроллер, ведущий
+  менеджер подключений, читает их раз в минуту и отдаёт на своём порту
+  метрик с меткой `upstream`. Для этого на VPN-сервере ничего не слушает и
+  правила экрана не меняются; кластеру агент отдаёт только своё состояние
+  (версия, режим только для чтения, сверка, расхождения, срок сертификата,
+  все слоты и свой лимит слотов) и цифры самого этого кластера (его слоты и
+  лимит, его операции и отказанные запросы) и ничего о других кластерах.
+  У агента 1.8.0–1.9.x этой ручки нет: он просто не даёт рядов `bannin_*`
+  (без ошибок и предупреждений);
+- **оператор** (`watari_operator_*`) — на порту 9090 своих подов.
 
-  ```yaml
-  scrape_configs:
-    - job_name: watari                    # контроллеры и копии объектов Egress
-      kubernetes_sd_configs: [{role: pod}]
-      relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: watari-operator}
-        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
-        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
-        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
-        - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance], target_label: app_kubernetes_io_instance}
-    - job_name: watari-operator           # метрики самого оператора (порт 9090 его подов)
-      kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
-      relabel_configs:
-        - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: watari-operator}
-        - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
-        - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
-        - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
-  ```
+Каждый путь ниже работает буквально как написан: выберите один.
 
-Имена метрик — `docs/reference.ru.md` («Служебный порт», «Прочее»).
-Метрики самого оператора (`watari_operator_reconciles_total{result}`,
-`watari_operator_egresses`, `watari_operator_leader`) — другая ручка, порт
-9090 подов оператора; её настраивает чарт: `metrics.serviceMonitor`
-(ServiceMonitor; `namespace`, `interval`, `scrapeTimeout`, `labels`,
-`relabelings`, `metricRelabelings`) и `networkPolicy.metricsFrom`.
+**1. Prometheus Operator** (kube-prometheus-stack и подобные):
 
-**Правила Prometheus.** `metrics.prometheusRule.enabled: true` создаёт
-PrometheusRule с минимальным набором правил (те же выражения годятся для обычного
-файла правил; метки — те, что дают PodMonitor, ServiceMonitor и
-конфигурация опроса выше):
+```sh
+helm upgrade watari oci://ghcr.io/ifzenelse-team/charts/watari -n watari-system --reuse-values \
+  --set metrics.serviceMonitor.enabled=true --set metrics.podMonitor.enabled=true \
+  --set metrics.prometheusRule.enabled=true --set metrics.grafanaDashboard.enabled=true
+# ваш Prometheus выбирает мониторы и правила по метке, часто release: <его релиз>:
+#   --set metrics.serviceMonitor.labels.release=prometheus (так же для podMonitor, prometheusRule)
+kubectl patch egresses.watari.ifzenelse.space watari -n watari --type merge \
+  -p '{"spec":{"metrics":{"enabled":true,"podAnnotations":false}}}'
+```
 
-| Правило | Выражение | Срабатывает через |
-|---|---|---|
-| `WatariEgressVerdict` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_verdict) >= 2` (2 — critical, 3 — unknown) | `for.verdict`, 5 минут |
-| `WatariRolloutWaitingPromotion` | `max by (namespace, app_kubernetes_io_instance) (watari_controller_rollout_phase{phase="waiting_promotion"}) == 1` | `for.promotion`, 1 час |
-| `WatariOperatorNoLeader` | `(sum(watari_operator_leader{namespace="watari-system", job="watari-operator"}) or vector(0)) < 1` | `for.leader`, 5 минут |
+`metrics.podMonitor` — один PodMonitor для контроллеров и копий всех
+объектов (поды с метками `app.kubernetes.io/managed-by: watari-operator`,
+`app.kubernetes.io/name` `watari` или `watari-controller` и портом с
+именем `metrics`; все namespace при `watch.mode: all`, иначе наблюдаемые);
+имя объекта становится меткой цели `app_kubernetes_io_instance`.
+`podAnnotations: false` не даёт задаче по аннотациям опрашивать поды второй
+раз; если задан `spec.metrics.from`, пустите в него Prometheus.
+`metrics.serviceMonitor` опрашивает оператора (`namespace`, `interval`,
+`scrapeTimeout`, `labels`, `relabelings`, `metricRelabelings`; кто может
+подключаться — `networkPolicy.metricsFrom`).
 
-Первым двум нужны метрики контроллеров копий (`spec.metrics.enabled` в
-объекте и опрос подов); контроллер, который не опрашивается вовсе, не даёт
-ни рядов, ни срабатывания, поэтому добавьте и
-`absent(watari_controller_verdict)`, если объект должен быть в каждом
-кластере. Третьему нужны метрики оператора; без ведущей копии никто не
-приводит объекты к `spec`, а прокси при этом работают.
+**2. Обычный Prometheus** с поиском целей в Kubernetes. Ему нужно читать и
+отслеживать поды (ClusterRole с `get`, `list`, `watch` на `pods` для его
+ServiceAccount); конфигурация опроса (сквозной прогон берёт ровно этот
+блок из английской версии документа):
+
+```yaml
+scrape_configs:
+  - job_name: watari                    # контроллеры и копии объектов Egress (и агенты — через контроллеры)
+    kubernetes_sd_configs: [{role: pod}]
+    relabel_configs:
+      - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_managed_by], regex: watari-operator}
+      - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+      - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+      - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_instance], target_label: app_kubernetes_io_instance}
+      - {source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], target_label: app_kubernetes_io_name}
+  - job_name: watari-operator           # оператор (порт 9090 его подов); имя задачи оставьте: это имя оператора, по нему выбирает WatariOperatorNoLeader
+    kubernetes_sd_configs: [{role: pod, namespaces: {names: [watari-system]}}]
+    relabel_configs:
+      - {action: keep, source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name], regex: watari-operator}
+      - {action: keep, source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics}
+      - {source_labels: [__meta_kubernetes_namespace], target_label: namespace}
+      - {source_labels: [__meta_kubernetes_pod_name], target_label: pod}
+```
+
+Затем `spec.metrics.enabled: true` в объектах (как в пути 1, с
+`podAnnotations: false`, если у того же Prometheus есть и задача по
+аннотациям). Правила — файлом правил (`rule_files:`) из чарта:
+
+```sh
+helm template watari oci://ghcr.io/ifzenelse-team/charts/watari -n watari-system \
+  --set metrics.prometheusRule.enabled=true --show-only templates/prometheusrule.yaml | yq '.spec' > watari-rules.yaml
+```
+
+Дашборд: импортируйте `charts/watari/dashboards/watari.json` в Grafana
+(Dashboards → New → Import) и выберите источник данных Prometheus.
+
+**3. Поиск по аннотациям** (`metrics.podAnnotations`, по умолчанию
+включено): `prometheus.io/scrape: "true"`, `prometheus.io/port: "9091"`,
+`prometheus.io/path: /metrics` на подах копий и контроллера — для
+Prometheus, который опрашивает поды по этим аннотациям (задача
+`kubernetes-pods` чарта prometheus-community, она переносит метки подов
+через `labelmap`, так что у целей есть `app_kubernetes_io_instance`, как
+выше). Ключ, заданный и в `copies.podAnnotations`, берёт значение оттуда:
+старую `prometheus.io/port: "9090"` оттуда нужно убрать. Оператора
+опрашивает отдельная задача (путь 2).
+
+**Метки.** Дашборд и правила опираются на метки целей `namespace`, `pod` и
+`app_kubernetes_io_instance` (объект Egress; `app_kubernetes_io_name`
+отличает контроллер от копий). Свои метки у метрик: `upstream` (сервер из
+`spec.servers`; и у метрик агентов), `watari_instance` (копия, у рядов
+контроллера по копиям) и небольшие постоянные наборы (`state`, `kind`,
+`result`, `cause`, `reason`, `direction`, `proxy`, `op`, `phase`,
+`scope`). У рядов контроллера по копиям есть и метка `instance` (с 1.0);
+опрос даёт каждой цели свою метку `instance`, поэтому без `honor_labels`
+та приходит как `exported_instance`: пользуйтесь `watari_instance` (1.10.0),
+у неё то же значение при любой конфигурации опроса.
+
+**Число рядов** ограничено конфигурацией, а не трафиком: ни одна метка не
+несёт клиента, адрес назначения или соединение. На объект: около 40 рядов
+контроллера, плюс около 25 на сервер, плюс 15 на пару копия × сервер (с
+гистограммами соединений, по 12 корзин), плюс до 200 рядов агента на
+сервер (контроллер пропускает не больше и только известные ему имена); на
+под копии — около 30 на сервер. Значения извне несут только метки `exit_ip`
+и `country` (`watari_upstream_exit_info`,
+`watari_controller_upstream_exit_info`: по ряду на используемый адрес
+выхода, новый — когда выход сервера меняется) и `node`
+(`watari_controller_instance_node_info`).
+
+**Стабильность.** С 1.10.0 имена, типы, единицы и имена меток метрик,
+перечисленных в `docs/reference.ru.md` (копии — «Служебный порт»,
+контроллер — его `GET /metrics`, менеджер подключений и агенты —
+«Подключения в контракте»), метрик оператора
+(`watari_operator_reconciles_total{result}`, `watari_operator_egresses`,
+`watari_operator_leader`, `watari_operator_build_info{version}`) и самого
+агента (`bannin/README.ru.md`, «Метрики») стабильны, включая ряды
+`bannin_*`, которые отдаёт контроллер: в пределах 1.x к ним только
+добавляют (новые метрики, новые значения меток вроде нового `result` или
+`kind`, новые метки у ряда — только если старые сохраняют смысл). Метрика,
+которую переименуют или уберут, остаётся ещё хотя бы на одну минорную
+версию и сначала помечается устаревшей в этом списке и в CHANGELOG. Не
+входят: тексты `help`, метрики Go и процесса (`go_*`, `process_*`) и
+значения `exit_ip`, `country`, `node`, `version`. Счётчики обнуляются при
+перезапуске процесса, который их держит (счётчики соединений по серверам у
+контроллера — при его перезапуске, счётчики агента — при перезапуске
+агента); `rate()` и `increase()` это учитывают.
+
+**Дашборд.** `charts/watari/dashboards/watari.json` (собирается из
+`internal/dashboard`, `go generate ./internal/dashboard`; тест проверяет,
+что каждое выражение называет метрику, которую код регистрирует, а
+сквозной прогон — что каждое возвращает данные): обзор (вердикт, копии,
+серверы по состоянию, проблемы, трафик, запросы, ошибки), строки по
+объектам, по серверам и по копиям, хронология выпуска версий и
+масштабирования, агенты (ответы, отказы, слоты и лимиты, аренды, операции,
+версии, сертификаты) и оператор. Переменные: источник данных, namespace,
+Egress, сервер, копия; несколько объектов в одном кластере суммируются или
+показываются рядом. `metrics.grafanaDashboard.enabled: true` кладёт его в
+ConfigMap для sidecar дашбордов Grafana (метка `grafana_dashboard: "1"`,
+задаётся `label` и `labelValue`; `namespace`, `labels`, `annotations`,
+например `grafana_folder`).
+
+### Правила оповещений
+
+`metrics.prometheusRule.enabled: true` создаёт PrometheusRule (обычный
+Prometheus берёт те же группы файлом правил, путь 2 выше). Метки — те, что
+дают пути выше. Каждое правило можно выключить (`disabled: [<имя>]`);
+`for.*`, `severity.*` и `thresholds.*` задают, когда оно срабатывает и
+насколько громко; `runbook_url` ведёт к абзацам ниже (`runbookURL`). Всем,
+кроме последнего, нужны метрики контроллеров (`spec.metrics.enabled`):
+контроллер, который не опрашивается вовсе, не даёт ни рядов, ни
+срабатывания, поэтому добавьте и `absent(watari_controller_verdict)`, если
+объект должен быть в каждом кластере.
+
+| Правило | Срабатывает, когда | Через (по умолчанию) | Важность |
+|---|---|---|---|
+| `WatariEgressVerdict` | вердикт critical или unknown | `for.verdict`, 5m | critical |
+| `WatariEgressDegraded` | вердикт degraded | `for.degraded`, 30m | warning |
+| `WatariRolloutWaitingPromotion` | проверенная пробная копия ждёт подтверждения | `for.promotion`, 1h | warning |
+| `WatariServerStandsOut` | сервер выделяется среди серверов объекта | `for.standsOut`, 30m | warning |
+| `WatariAgentSlotsNearLimit` | слоты у агента дошли до `thresholds.slotsRatio` (0.9) лимита | `for.slots`, 15m | warning |
+| `WatariAgentRefusesCluster` | агент отвечает, но не пускает контроллер | `for.agentRefused`, 15m | warning |
+| `WatariAgentUnreachable` | агент не отвечает | `for.agentDown`, 15m | warning |
+| `WatariClientCertificateExpiry` | клиентский сертификат контроллера истекает в пределах `thresholds.certificateDays` (14) дней | `for.certificate`, 10m | warning |
+| `WatariOperatorNoLeader` | нет ведущей копии оператора | `for.leader`, 5m | critical |
+
+#### WatariEgressVerdict
+
+Контроллер объекта говорит critical (ни одна копия не может обслуживать:
+нигде нет здорового туннеля или нет готовой копии) или unknown (свежего
+цикла опроса не было). Клиенты прокси получают ошибки.
+`kubectl -n <ns> describe egress <имя>` и
+`kubectl -n <ns> get egress <имя> -o jsonpath='{.status.issues}'` называют
+причину; веб-интерфейс и строка «Servers» дашборда показывают, какие
+серверы лежат. Обычные причины: VPN-серверы не работают или недоступны из
+кластера (проверьте сервер, его экран, выход кластера), копии падают
+(`kubectl get pods -l app.kubernetes.io/instance=<имя>`) или контроллер до
+них не достаёт (NetworkPolicy, DNS). Unknown при работающих копиях — завис
+или перезапускается сам контроллер.
+
+#### WatariEgressDegraded
+
+Прокси работает, но с меньшим запасом: часть серверов или копий не
+работает, есть расхождение из `spec.controller.degradeOn`, или застрял шаг
+выпуска версии или масштабирования. `status.issues` перечисляет каждую
+причину и что делать. Срочного ничего, пока не стало critical; исправьте до
+следующего отказа сервера.
+
+#### WatariRolloutWaitingPromotion
+
+Новая версия (обновление оператора или смена образа) проверена на пробной
+копии и ждёт подтверждения, а остальные копии ещё на прежней. Если пробная
+копия в порядке, выполните команду из `status.rollout.hint`
+(`kubectl annotate ... promote=<версия>` или `spec.rollout.promote` в
+GitOps); иначе откатите изменение.
+
+#### WatariServerStandsOut
+
+За последний час соединения через сервер чаще обрываются (`kind="abnormal"`:
+сбросы, тайм-ауты, нет данных) или дольше ждут первого байта
+(`kind="slow"`), чем через другие серверы объекта. На вердикт не влияет.
+Сравните строку сервера на дашборде (доля обрывов, p95 первого байта,
+задержка проверок) с остальными; посмотрите нагрузку VPN-сервера, его сеть
+и провайдера. Если не проходит — уберите его из `spec.servers` (или выведите
+из работы).
+
+#### WatariAgentSlotsNearLimit
+
+Слоты у агента занимают почти весь лимит: `scope="client"` — лимит этого
+кластера у агента (`clients[].max_slots`), `scope="server"` — лимит сервера
+(`peers.max_slots`, все клиенты). Следующей копии (запас при выпуске
+версии, рост числа копий, новая нода в режиме daemonset) слот не дадут.
+Поднимите лимит на VPN-сервере (`bannin client add -update ... -max-slots N`
+для клиента, `peers.max_slots` в конфигурации агента для сервера) или
+удалите слоты-сироты (`status.upstreams[].agent.orphan_slots`).
+
+#### WatariAgentRefusesCluster
+
+Агент отвечает, но не пускает контроллер: `reason="source"` (адреса, с
+которого подключается кластер, нет в `allowed_sources` клиента) или
+`reason="key"` (ключ или имя контроллера не зарегистрированы или удалены).
+Сразу после создания объекта это ожидаемое ожидание регистрации.
+`status.peers.refused` объекта и его события содержат точную команду
+`bannin client add` для сервера; `bannin rejected` на сервере показывает
+отклонённые адреса. Туннели работают, пока не истекут аренды слотов.
+
+#### WatariAgentUnreachable
+
+Контроллер дольше порога не достаёт до агента (тайм-аут, отказ в
+соединении, ошибка TLS). Туннели работают, но слоты там не регистрируются,
+не продлеваются и не освобождаются, и истекают вместе с арендой
+(`status.upstreams[].agent.slots_expire_at`). Проверьте службу агента на
+VPN-сервере (`systemctl status bannin`), его порт (7443) из кластера и
+сертификат агента против отпечатков или CA объекта.
+
+#### WatariClientCertificateExpiry
+
+Клиентский сертификат, который контроллер предъявляет агентам
+(`spec.peers.clientSecretName` или пара, созданная оператором), истекает
+в пределах `thresholds.certificateDays`. В режиме CA его должен обновить
+выпускающий (cert-manager: проверьте ресурс Certificate и его issuer);
+обновлённый файл контроллер подхватывает сам. Истёкший сертификат агенты
+отвергают (следом сработает WatariAgentRefusesCluster), и аренды
+кончаются. Самоподписанный сертификат, созданный оператором, живёт долго, и
+на практике это правило по нему не срабатывает.
+
+#### WatariOperatorNoLeader
+
+Ни одна копия оператора не держит аренду: объекты Egress не приводятся к
+`spec` (нет новых объектов, изменений, подтверждений выпуска, освобождения
+слотов при удалении), а работающие прокси и контроллеры продолжают
+работать. Проверьте поды оператора в его namespace
+(`kubectl -n watari-system get pods,lease`), их журналы и доступ к API.
+Правило выбирает метрики оператора по `namespace` и `job` (имя оператора):
+на пути 2 оставьте имя задачи `watari-operator` (релиз `watari`) или
+замените его на имя своего оператора.
 
 ## Обновления и расхождение версий
 
@@ -2310,6 +2508,7 @@ generate ./...`, `examples/` (строка `apiVersion`) и эталоны ча�
 | `firststart` | обычный первый запуск: Egress `fs` в `e2e-a` с 2 экземплярами, ключ контроллера которого при создании у агента не зарегистрирован; через `E2E_FIRSTSTART_WAIT` (60 с) выполняется выведенная `registerCommand`; от создания до ok 2/2, с опросом каждую секунду: ни разу не `critical`, ни одного события Warning объекта, ни одного `outage` в журнале контроллера, и второе место не позже чем через 15 с после первого; затем объект удаляется и сразу применяется снова (его поды ещё завершаются): те же проверки по UID нового объекта, ни разу не `ok` до его собственной регистрации, ни разу не ключ прежнего объекта |
 | `addserver` | второй VPN-сервер (второй контейнер) добавлен в здоровый Egress `add`: пока его агент ждёт регистрации, вердикт остаётся ok, сервер `introducing`; после регистрации он поднимается; одно событие `ServerAdded` и одно `ServerIntroduced`, ни одного Warning. Затем его убирают из объекта: его места у второго агента исчезают за 4 минуты, `SlotsReleasing` и `SlotsReleased` называют его, ни одного Warning, вердикт всё время ok |
 | `multi` | второй Egress с тем же именем в `e2e-b` (режим daemonset) и второй в `e2e-a`: все работают одновременно, `kubectl get egress -A`, ServiceAccount и RoleBinding на объект, в привязке чтения нод — все контроллеры |
+| `metrics` | ServiceMonitor, PodMonitor, PrometheusRule и ConfigMap дашборда из чарта отрисовываются с включёнными значениями (ConfigMap проходит проверку сервером, dry run); два объекта Egress в `e2e-m` с `spec.metrics.enabled`; обычный Prometheus (`E2E_PROM_IMAGE`, `mirror.gcr.io/prom/prometheus:v3.17.0`; без Prometheus Operator) с конфигурацией опроса из [Метрики](#метрики), взятой дословно из английской версии, и правилами чарта файлом правил; трафик через оба прокси; затем у каждого запроса дашборда, которому положены данные, они есть (цели оператора, контроллеров и копий подняты, среди них ряды агентов `bannin_*` через контроллеры), остальные (данные только после события или при сбое) и все выражения правил выполняются без ошибки, все правила загружены и здоровы (`hack/e2e/promcheck`); затем объекты, Prometheus и его ClusterRole удаляются |
 | `rollout` | смена `spec.image.tag`: обновлена ровно одна (пробная) копия, `waiting_promotion`, в подсказке `-n e2e-a`; аннотация promote — остальные; фаза выпуска, записанная каждую секунду и по журналу контроллеров, ни разу не `blocked` (#71), и предупреждения «instance poll failed» о заменяемых копиях контроллеры не пишут (#72: это info с причиной) |
 | `daemonset` | fixed → daemonset: DaemonSet с владельцем Egress, копия на каждой ноде, StatefulSet 0; два объекта в режиме daemonset одновременно сохраняют свои места (`<кластер>/<нода>`, кластеры разные); выпуск объекта в daemonset с двумя клиентами, которые держат туннели (curl, HTTP/2 и HTTP/1.1 keep-alive внутри TLS, запрос в секунду), с проверками как в `rollout`: кроме того, ни один запрос не обрывается, и ни одна заменённая копия не обрывает туннели в срок завершения (#58, #66); обратно fixed |
 | `conflict` | Egress в `e2e-c` с кластером мест `e2e-a/e2e` у того же агента (и агент даже разрешает его клиенту этот кластер): `PeersClusterConflict`, из него ничего не создано, первый сохраняет места и вердикт; с другим кластером работает; его удаление снимает только его места |
