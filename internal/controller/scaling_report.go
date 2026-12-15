@@ -95,6 +95,42 @@ type ScalingInfo struct {
 	// Deprecated: deprecated field, always "" (it named the deprecated mode
 	// per-node, removed in 1.9.0); kept because /status fields are only added.
 	Deprecated string `json:"deprecated"`
+	// ConfigMounts: the ConfigMaps the pods of the object mount, by this
+	// replica's own pod lists (since 1.9.2; without a scaling block nothing
+	// is known).
+	ConfigMounts *ScalingConfigMounts `json:"config_mounts"`
+}
+
+// ScalingConfigMounts is which ConfigMaps the pods of the object mount
+// (configMap and projected volumes): every pod in the list, whatever its
+// phase, a terminating one included (a pod leaves the list only once the
+// kubelet has stopped it and unmounted its volumes). The operator deletes the
+// configuration of an earlier generation only when no pod mounts it.
+type ScalingConfigMounts struct {
+	// InstancesKnown: the instances' pod list (the StatefulSet's selector:
+	// StatefulSet and DaemonSet pods) is read and fresh; Instances are the
+	// ConfigMaps its pods mount.
+	InstancesKnown bool     `json:"instances_known"`
+	Instances      []string `json:"instances"`
+	// ControllersKnown: the list of the controller's own pods
+	// (scaling.controller_selector) is read and fresh; Controllers are the
+	// ConfigMaps they mount. Never known without the selector.
+	ControllersKnown bool     `json:"controllers_known"`
+	Controllers      []string `json:"controllers"`
+}
+
+// configMounts is the ConfigMaps the pods of a list mount (sorted, no repeats).
+func configMounts(pods []kPod) []string {
+	out := []string{}
+	for i := range pods {
+		for _, cm := range pods[i].configMaps() {
+			if !slices.Contains(out, cm) {
+				out = append(out, cm)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // ScalingDaemonSet is the instances' DaemonSet by the API data and what the
@@ -440,6 +476,10 @@ type scalingView struct {
 	ro      rolloutMemory
 	health  healthSnap
 	swSince time.Time
+	// The ConfigMaps the pods mount and the state of the lists they come
+	// from (nil: the list is not running).
+	instMounts, ctlMounts []string
+	instSt, ctlSt         *refState
 }
 
 func (s *scaler) view(cfg *Config) scalingView {
@@ -476,7 +516,14 @@ func (s *scaler) view(cfg *Config) scalingView {
 		_, v.stsSt = s.sts.snapshot()
 	}
 	if s.pods != nil {
-		_, v.podsSt = s.pods.snapshot()
+		var pods []kPod
+		pods, v.podsSt = s.pods.snapshot()
+		st := v.podsSt
+		v.instMounts, v.instSt = configMounts(pods), &st
+	}
+	if s.ctlPods != nil {
+		pods, st := s.ctlPods.snapshot()
+		v.ctlMounts, v.ctlSt = configMounts(pods), &st
 	}
 	if s.nodes != nil {
 		_, st := s.nodes.snapshot()
@@ -528,6 +575,7 @@ func applyScaling(rep *Report, in buildInput) {
 	info.Pods, info.Nodes, info.Actions, info.EligibleNodes = []ScalingPod{}, []ScalingNode{}, []ScalingAction{}, []string{}
 	info.CapacityNodes, info.MaintenanceNodes = []string{}, []string{}
 	info.Plan.Action = ScaleNone
+	info.ConfigMounts = &ScalingConfigMounts{Instances: []string{}, Controllers: []string{}}
 	if sc == nil {
 		return
 	}
@@ -651,6 +699,12 @@ func applyScaling(rep *Report, in buildInput) {
 	}
 	info.API.OK = info.API.Error == "" && info.API.StatefulSet.Fresh &&
 		(sc.Mode != ScaleDaemonSet || info.API.DaemonSet.Fresh && info.API.Nodes.Fresh)
+	if v.instSt != nil && v.instSt.fresh(now, stale) {
+		info.ConfigMounts.InstancesKnown, info.ConfigMounts.Instances = true, v.instMounts
+	}
+	if v.ctlSt != nil && v.ctlSt.fresh(now, stale) {
+		info.ConfigMounts.ControllersKnown, info.ConfigMounts.Controllers = true, v.ctlMounts
+	}
 	applyFleet(rep, in)
 
 	if v.evalAt.IsZero() {

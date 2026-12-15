@@ -137,6 +137,9 @@ type scaler struct {
 	dsName    string
 	tracks    map[string]*nodeTrack
 	tracked   bool // node grace tracking has started (the first list is taken without grace)
+	// ctlPods: the controller's own pods (scaling.controller_selector), for
+	// the ConfigMaps they mount (configMounts).
+	ctlPods *reflector[kPod]
 
 	lead       leadership
 	leadAt     time.Time
@@ -242,7 +245,7 @@ func namespaceOf(k KubeAPI) string {
 func accessKey(sc *Scaling) string {
 	k := sc.Kubernetes
 	return strings.Join([]string{k.Server, namespaceOf(k), k.tokenFile(), k.caFile(), k.RequestTimeout.D().String(), sc.StatefulSet, sc.DaemonSet,
-		watchLife(k.StaleAfter.D()).String()}, "|")
+		watchLife(k.StaleAfter.D()).String(), selectorString(kLabelSelector{MatchLabels: sc.ControllerSelector})}, "|")
 }
 
 // ensure makes sure the lists run for the current settings (under s.mu).
@@ -291,6 +294,14 @@ func (s *scaler) ensure(sc *Scaling) {
 		s.ds.watchFor = life
 		hookOf(s, s.ds)
 		go s.ds.run(ctx)
+		// The controller's own pods: which ConfigMaps they mount.
+		if sel := selectorString(kLabelSelector{MatchLabels: sc.ControllerSelector}); sel != "" {
+			s.ctlPods = newReflector[kPod]("controller-pods", "/api/v1/namespaces/"+s.ns+"/pods", url.Values{"labelSelector": {sel}}, kc, s.c.now,
+				func(o *kPod) string { return o.Metadata.Name }, func(o *kPod) string { return o.Metadata.ResourceVersion })
+			s.ctlPods.watchFor = life
+			hookOf(s, s.ctlPods)
+			go s.ctlPods.run(ctx)
+		}
 	}
 	if s.kc == nil {
 		return
@@ -353,7 +364,7 @@ func (s *scaler) stopListsLocked() {
 		}
 	}
 	s.listStop, s.podsStop, s.nodeStop = nil, nil, nil
-	s.sts, s.pods, s.nodes, s.ds, s.kc, s.kcErr, s.key, s.podsSel = nil, nil, nil, nil, nil, nil, "", ""
+	s.sts, s.pods, s.ctlPods, s.nodes, s.ds, s.kc, s.kcErr, s.key, s.podsSel = nil, nil, nil, nil, nil, nil, nil, "", ""
 	s.tracks, s.tracked = map[string]*nodeTrack{}, false
 }
 

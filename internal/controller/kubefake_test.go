@@ -70,6 +70,9 @@ type fakeKube struct {
 	podHook func(p *kPod)
 	// The controller's own ConfigMaps (configsource_test.go), by name.
 	cms map[string]*kConfigMap
+	// selectPods: a pod list or watch gets only the pods its labelSelector
+	// (k=v,...) selects; otherwise every pod (the tests that predate it).
+	selectPods bool
 }
 
 type fakeEvent struct {
@@ -553,7 +556,7 @@ func (k *fakeKube) serve(w http.ResponseWriter, r *http.Request) {
 	case watch:
 		k.serveWatch(w, r, kind)
 	default:
-		k.serveList(w, kind)
+		k.serveList(w, kind, q.Get("labelSelector"))
 	}
 }
 
@@ -584,13 +587,47 @@ func (k *fakeKube) itemsLocked(kind string) []any {
 	return out
 }
 
-func (k *fakeKube) serveList(w http.ResponseWriter, kind string) {
+func (k *fakeKube) serveList(w http.ResponseWriter, kind, sel string) {
 	k.mu.Lock()
+	items := k.itemsLocked(kind)
+	if kind == "pods" {
+		items = slices.DeleteFunc(items, func(o any) bool { return !k.podSelectedLocked(sel, o.(*kPod).Metadata.Labels) })
+	}
 	body, _ := json.Marshal(map[string]any{"metadata": map[string]string{"resourceVersion": strconv.FormatInt(k.rv, 10)},
-		"items": nonNilAny(k.itemsLocked(kind))})
+		"items": nonNilAny(items)})
 	k.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(body)
+}
+
+// podSelectedLocked: the pod with these labels is selected by the
+// labelSelector sel (equality terms only), or selectPods is off.
+func (k *fakeKube) podSelectedLocked(sel string, labels map[string]string) bool {
+	if !k.selectPods || sel == "" {
+		return true
+	}
+	for part := range strings.SplitSeq(sel, ",") {
+		key, val, ok := strings.Cut(part, "=")
+		if !ok || labels[key] != val {
+			return false
+		}
+	}
+	return true
+}
+
+func (k *fakeKube) podEventSelectedLocked(sel string, obj []byte) bool {
+	var p kPod
+	_ = json.Unmarshal(obj, &p)
+	return k.podSelectedLocked(sel, p.Metadata.Labels)
+}
+
+// addPod adds a pod (ADDED event).
+func (k *fakeKube) addPod(p *kPod) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	p.Metadata.ResourceVersion = k.nextRV()
+	k.pods[p.Metadata.Name] = p
+	k.emitLocked("pods", "ADDED", p)
 }
 
 func nonNilAny(a []any) []any {
@@ -623,7 +660,7 @@ func (k *fakeKube) serveWatch(w http.ResponseWriter, r *http.Request, kind strin
 		k.mu.Lock()
 		var send []fakeEvent
 		for _, e := range k.events {
-			if e.rv > from && e.kind == kind {
+			if e.rv > from && e.kind == kind && (kind != "pods" || k.podEventSelectedLocked(r.URL.Query().Get("labelSelector"), e.obj)) {
 				send = append(send, e)
 			}
 		}

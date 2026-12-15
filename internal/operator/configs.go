@@ -35,10 +35,18 @@ import (
 //
 // A superseded ConfigMap is remembered in an annotation of the workload
 // (AnnPreviousConfigs) and deleted when no pod can read it any more
-// (previousConfigs, retireConfigs). The operator cannot read pods; it judges
-// by the status of the Deployment and the StatefulSet and, for the instances
-// (which may be DaemonSet pods, managed by the controller), by the
-// controller's rollout report.
+// (previousConfigs, retireConfigs). The operator cannot read pods (its RBAC
+// has no pods); it judges by the status of the Deployment and the
+// StatefulSet, for the instances (which may be DaemonSet pods, managed by the
+// controller) by the controller's rollout report, and in every case by the
+// pods themselves as the controller lists them (it may list the pods of its
+// namespace): the ConfigMaps that the instance and controller pods mount,
+// any phase, terminating pods included (unmounted). A ConfigMap a listed pod
+// still mounts stays, and so does every one while the controller does not
+// report the lists (it has just started and has not read them yet, or it is
+// older than 1.9.2): the rollout report of a controller that has not read the
+// pods yet counts every instance as being on the current template, and a
+// Deployment does not count its terminating pods.
 
 // configGeneration identifies the build of the operator that renders the
 // configurations: 10 hex characters of the hash of its image and version.
@@ -121,6 +129,33 @@ func instancesSettled(sts *existing, rep *engineReport) bool {
 	return (ro.Phase == controller.RolloutIdle || ro.Phase == controller.RolloutDone) &&
 		ro.Updated == ro.Total &&
 		ro.Target.Hash != "" && ro.Target.Hash == controller.TemplateHash(sts.Spec.Template)
+}
+
+// unmounted splits the previous ConfigMaps of the instances (controllers:
+// false) or of the controller into those that no pod mounts by the
+// controller's pod lists (free) and those that a pod still mounts (mounted).
+// known is false while the lists are not reported (an older controller, one
+// that has just started, a list that is stale): then nothing is free.
+func unmounted(rep *engineReport, controllers bool, list []string) (free, mounted []string, known bool) {
+	if rep == nil || rep.Scaling.ConfigMounts == nil {
+		return nil, nil, false
+	}
+	cm := rep.Scaling.ConfigMounts
+	known, in := cm.InstancesKnown, cm.Instances
+	if controllers {
+		known, in = cm.ControllersKnown, cm.Controllers
+	}
+	if !known {
+		return nil, nil, false
+	}
+	for _, name := range list {
+		if slices.Contains(in, name) {
+			mounted = append(mounted, name)
+		} else {
+			free = append(free, name)
+		}
+	}
+	return free, mounted, true
 }
 
 // retireConfigs deletes the superseded ConfigMaps of an Egress and returns

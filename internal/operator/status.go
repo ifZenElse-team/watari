@@ -114,6 +114,9 @@ type engineReport struct {
 	Scaling struct {
 		Mode      string `json:"mode"`
 		Requested *int   `json:"requested"` // fixed: the count asked for; null in the other modes
+		// ConfigMounts: the ConfigMaps the pods of the object mount (a
+		// controller of 1.9.2 and later; null from an older one).
+		ConfigMounts *controller.ScalingConfigMounts `json:"config_mounts"`
 	} `json:"scaling"`
 	Planned struct {
 		Changes []struct {

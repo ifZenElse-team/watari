@@ -95,8 +95,16 @@ type Scaling struct {
 	// by the fields of the Egress object (spec.copies.count). The operator
 	// sets egress: there the person edits the object, and this file is
 	// generated from it.
-	SettingNames string  `yaml:"setting_names"`
-	Kubernetes   KubeAPI `yaml:"kubernetes"`
+	SettingNames string `yaml:"setting_names"`
+	// ControllerSelector: the labels of the controller's own pods (its
+	// Deployment's selector; the operator writes it). The controller then
+	// lists those pods too and reports, with the instances' pods, which
+	// ConfigMaps the pods of the object mount (scaling.config_mounts in
+	// /status): the operator deletes the configuration of an earlier
+	// generation only when no pod mounts it any more. Empty: the controller
+	// pods are not listed.
+	ControllerSelector map[string]string `yaml:"controller_selector"`
+	Kubernetes         KubeAPI           `yaml:"kubernetes"`
 }
 
 // Values of scaling.setting_names.
@@ -241,6 +249,11 @@ func (s *Scaling) validate(expected int, expectedSet bool, acc *Accounts) []erro
 	for _, k := range slices.Sorted(maps.Keys(s.NodeSelector)) {
 		if !labelKeyRe.MatchString(k) || !labelValRe.MatchString(s.NodeSelector[k]) {
 			errs = append(errs, i18n.Errorf("scaling.config.node_selector_label", "key", strconv.Quote(k), "value", strconv.Quote(s.NodeSelector[k])))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(s.ControllerSelector)) {
+		if !labelKeyRe.MatchString(k) || !labelValRe.MatchString(s.ControllerSelector[k]) {
+			errs = append(errs, i18n.Errorf("scaling.config.controller_selector_label", "key", strconv.Quote(k), "value", strconv.Quote(s.ControllerSelector[k])))
 		}
 	}
 	if !nameRe.MatchString(s.StatefulSet) {

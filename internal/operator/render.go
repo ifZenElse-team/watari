@@ -480,7 +480,11 @@ func controllerConfig(in *renderInput) (string, error) {
 		"kubernetes": obj{"namespace": n.ns},
 		// Texts for people name the fields of the Egress object
 		// (spec.copies.count), not the keys of this generated file.
-		"setting_names": "egress"}
+		"setting_names": "egress",
+		// The controller lists its own pods by it and reports the ConfigMaps
+		// they mount: a previous configuration is deleted only when no pod
+		// mounts it (configs.go).
+		"controller_selector": in.controllerSelector}
 	if c.Mode == "fixed" {
 		sc["count"] = c.Count
 		sc["respect_capacity"] = c.RespectCapacity == nil || *c.RespectCapacity

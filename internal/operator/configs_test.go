@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -68,7 +69,10 @@ func annotation(api *fakeAPI, group, res, name, key string) string {
 
 // settle makes the fake cluster look like after a finished rollout: the
 // Deployment and the StatefulSet have every pod on their live template, and
-// the controller reports every instance on that template.
+// the controller reports every instance on that template (instances) and the
+// pods it lists: the controller pods mount only the live controller
+// configuration, the instances the live one (instances) or, besides, the
+// previous ones (not replaced yet).
 func settle(t *testing.T, api *fakeAPI, eng *fakeEngine, instances bool) {
 	t.Helper()
 	api.mu.Lock()
@@ -78,10 +82,26 @@ func settle(t *testing.T, api *fakeAPI, eng *fakeEngine, instances bool) {
 	}
 	tmpl, _ := json.Marshal(api.objs[path("apps", "statefulsets", "egress")]["spec"].(map[string]any)["template"])
 	api.mu.Unlock()
-	if instances {
-		eng.set(fmt.Sprintf(`{"verdict":"ok","summary":{"instances_expected":2,"instances_visible":2,"instances_ready":2},
-			"rollout":{"phase":"idle","updated":2,"total":2,"target":{"version":"v1.7.0","template_hash":%q}}}`, controller.TemplateHash(tmpl)))
+	ctl := []string{mounted(t, api, "apps", "deployments", "egress-controller")}
+	inst := []string{mounted(t, api, "apps", "statefulsets", "egress")}
+	if !instances {
+		if prev := annotation(api, "apps", "statefulsets", "egress", AnnPreviousConfigs); prev != "" {
+			inst = append(inst, strings.Split(prev, ",")...)
+		}
+		eng.set(`{"verdict":"ok","summary":{"instances_expected":2,"instances_visible":2,"instances_ready":2},` + mountsJSON(inst, ctl) + `}`)
+		return
 	}
+	eng.set(fmt.Sprintf(`{"verdict":"ok","summary":{"instances_expected":2,"instances_visible":2,"instances_ready":2},%s,
+		"rollout":{"phase":"idle","updated":2,"total":2,"target":{"version":"v1.7.0","template_hash":%q}}}`, mountsJSON(inst, ctl), controller.TemplateHash(tmpl)))
+}
+
+// mountsJSON is the scaling block of a controller report that lists the
+// ConfigMaps the instance and controller pods mount (nil: that list is not
+// known).
+func mountsJSON(inst, ctl []string) string {
+	m := controller.ScalingConfigMounts{InstancesKnown: inst != nil, Instances: inst, ControllersKnown: ctl != nil, Controllers: ctl}
+	b, _ := json.Marshal(map[string]any{"config_mounts": m})
+	return `"scaling":` + string(b)
 }
 
 func reconciledMessage(t *testing.T, api *fakeAPI) string {
@@ -471,5 +491,190 @@ func TestFinalizeWritesToMountedConfig(t *testing.T) {
 	}
 	if api.get(path("", "configmaps", genName("egress-controller-config", newImage))) != nil {
 		t.Fatal("decommission written to a ConfigMap nobody mounts")
+	}
+}
+
+// #63: the previous configuration of the instances was deleted while old
+// instance pods still mounted it (FailedMount events, 1.9.0 → 1.9.1,
+// daemonset). The controller restarted by the upgrade had not read the pods
+// yet, so its rollout report counted every instance as being on the live
+// template (no pod: "it will be created from the current one"), and in
+// daemonset mode the StatefulSet has no pods to say otherwise. A previous
+// ConfigMap is now deleted only when the controller's pod lists, read and
+// fresh, show no pod mounting it: instance pods (StatefulSet and DaemonSet)
+// and controller pods, a terminating one included.
+func TestPreviousConfigDeletedOnlyAfterLastPod(t *testing.T) {
+	for _, mode := range []string{"fixed", "daemonset"} {
+		t.Run(mode, func(t *testing.T) {
+			api, eng := newFakeAPI(t), newFakeEngine(t)
+			eg := sampleEgress()
+			if mode == "daemonset" {
+				eg.Spec.Copies.Mode, eg.Spec.Copies.Count = "daemonset", 0
+			}
+			api.setEgress(t, eg)
+			eng.set(engineOK)
+			mustReconcile(t, operatorOf(t, api, eng, testImage))
+			next := operatorOf(t, api, eng, newImage)
+			mustReconcile(t, next)
+			oldCM, oldCtlCM := genName("egress-config", testImage), genName("egress-controller-config", testImage)
+			newCM, newCtlCM := genName("egress-config", newImage), genName("egress-controller-config", newImage)
+
+			// Both workloads on their live templates by their status (in
+			// daemonset mode the StatefulSet has no pods at all).
+			settle(t, api, eng, true)
+			if mode == "daemonset" {
+				api.mu.Lock()
+				sts := api.objs[path("apps", "statefulsets", "egress")]
+				sts["status"] = map[string]any{"observedGeneration": sts["metadata"].(map[string]any)["generation"], "replicas": 0, "updatedReplicas": 0}
+				api.mu.Unlock()
+			}
+			hash := func() string {
+				b, _ := json.Marshal(api.get(path("apps", "statefulsets", "egress"))["spec"].(map[string]any)["template"])
+				return controller.TemplateHash(b)
+			}
+			report := func(mounts string) {
+				r := fmt.Sprintf(`{"verdict":"ok","summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3},
+					"rollout":{"phase":"idle","updated":3,"total":3,"target":{"version":"v1.7.0","template_hash":%q}}`, hash())
+				if mounts != "" {
+					r += "," + mounts
+				}
+				eng.set(r + "}")
+			}
+			kept := func(step string, names ...string) {
+				t.Helper()
+				for _, n := range names {
+					if api.get(path("", "configmaps", n)) == nil {
+						t.Fatalf("%s: %s was deleted", step, n)
+					}
+				}
+			}
+			gone := func(step string, names ...string) {
+				t.Helper()
+				for _, n := range names {
+					if api.get(path("", "configmaps", n)) != nil {
+						t.Fatalf("%s: %s is still there", step, n)
+					}
+				}
+			}
+
+			// 1. The controller has just been replaced: its report says every
+			// instance is on the live template (it has not read the pods),
+			// and it reports the pod lists as not known, or not at all (a
+			// controller older than 1.9.2).
+			for _, mounts := range []string{"", mountsJSON(nil, nil)} {
+				report(mounts)
+				mustReconcile(t, next)
+				mustReconcile(t, next)
+				kept("pods not read yet", oldCM, oldCtlCM)
+				if got := annotation(api, "apps", "statefulsets", "egress", AnnPreviousConfigs); got != oldCM {
+					t.Fatalf("pods not read yet: StatefulSet annotation %q", got)
+				}
+			}
+
+			// 2. The lists are read: an old instance pod and an old controller
+			// pod are still there (terminating, or waiting for their turn).
+			report(mountsJSON([]string{newCM, oldCM}, []string{newCtlCM, oldCtlCM}))
+			mustReconcile(t, next)
+			kept("old pods listed", oldCM, oldCtlCM)
+			if msg := reconciledMessage(t, api); !strings.Contains(msg, "instances that are not on the target version yet keep the configuration") {
+				t.Fatalf("old pods listed: message %q", msg)
+			}
+
+			// 3. The old controller pod is gone: only its configuration goes.
+			report(mountsJSON([]string{newCM, oldCM}, []string{newCtlCM}))
+			mustReconcile(t, next)
+			gone("old controller pod gone", oldCtlCM)
+			kept("old controller pod gone", oldCM, newCM, newCtlCM)
+
+			// 4. The last old instance pod is gone.
+			report(mountsJSON([]string{newCM}, []string{newCtlCM}))
+			mustReconcile(t, next)
+			gone("last old pod gone", oldCM)
+			kept("last old pod gone", newCM, newCtlCM)
+			mustReconcile(t, next)
+			if msg := reconciledMessage(t, api); strings.Contains(msg, "keep the configuration") {
+				t.Fatalf("nothing is pending: %q", msg)
+			}
+		})
+	}
+}
+
+// A previous controller configuration stays while the Deployment says it
+// is done but a terminating controller pod still mounts it (the Deployment
+// status does not count terminating pods).
+func TestPreviousControllerConfigKeptForTerminatingPod(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setEgress(t, sampleEgress())
+	eng.set(engineOK)
+	mustReconcile(t, operatorOf(t, api, eng, testImage))
+	next := operatorOf(t, api, eng, newImage)
+	mustReconcile(t, next)
+	oldCM, oldCtlCM := genName("egress-config", testImage), genName("egress-controller-config", testImage)
+	newCtlCM := genName("egress-controller-config", newImage)
+	settle(t, api, eng, false) // the Deployment is done, the instances are not
+	eng.set(`{"verdict":"ok",` + mountsJSON([]string{oldCM}, []string{newCtlCM, oldCtlCM}) + `}`)
+	mustReconcile(t, next)
+	if api.get(path("", "configmaps", oldCtlCM)) == nil {
+		t.Fatal("deleted while a terminating controller pod mounts it")
+	}
+	if msg := reconciledMessage(t, api); !strings.Contains(msg, "keep the configuration") {
+		t.Fatalf("message %q", msg)
+	}
+	eng.set(`{"verdict":"ok",` + mountsJSON([]string{oldCM}, []string{newCtlCM}) + `}`)
+	mustReconcile(t, next)
+	if api.get(path("", "configmaps", oldCtlCM)) != nil {
+		t.Fatal("kept after the last controller pod that mounts it is gone")
+	}
+	if api.get(path("", "configmaps", oldCM)) == nil {
+		t.Fatal("the instance configuration was deleted while the instances mount it")
+	}
+}
+
+// The controller is told the selector of its own pods (the Deployment's),
+// so that it can list them; its own parser accepts the key.
+func TestControllerConfigNamesControllerSelector(t *testing.T) {
+	in := sampleInput(sampleEgress())
+	text, err := controllerConfig(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := controller.ParseConfig([]byte(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Scaling == nil || len(in.controllerSelector) == 0 || !maps.Equal(cfg.Scaling.ControllerSelector, in.controllerSelector) {
+		t.Fatalf("controller_selector %v, Deployment selector %v", cfg.Scaling, in.controllerSelector)
+	}
+}
+
+// #64: the instances' pod template names the build of their image when it
+// is the operator's own (the controller shows it as the target when the
+// image tag names another version); not for an image of spec.image, whose
+// build the operator does not know.
+func TestInstancesTemplateNamesBuild(t *testing.T) {
+	const image = "example.com/watari:v1.9.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, c := range []struct {
+		name string
+		img  v1.ImageSpec
+		want string
+	}{
+		{"own image", v1.ImageSpec{}, "v1.9.1"},
+		{"spec.image", v1.ImageSpec{Tag: "v1.8.0"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			api, eng := newFakeAPI(t), newFakeEngine(t)
+			eg := sampleEgress()
+			eg.Spec.Image = c.img
+			api.setEgress(t, eg)
+			eng.set(engineOK)
+			op := operatorOf(t, api, eng, image)
+			op.opt.Version = "v1.9.1"
+			mustReconcile(t, op)
+			tmpl := api.get(path("apps", "statefulsets", "egress"))["spec"].(map[string]any)["template"].(map[string]any)
+			ann, _ := tmpl["metadata"].(map[string]any)["annotations"].(map[string]any)
+			if got, _ := ann[controller.AnnVersion].(string); got != c.want {
+				t.Fatalf("%s: %q, want %q", controller.AnnVersion, got, c.want)
+			}
+		})
 	}
 }
