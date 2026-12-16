@@ -38,7 +38,9 @@
 #               controllers' first verdict not degraded and no
 #               "Kubernetes API unavailable" in their logs (#68),
 #               the rollout phases recorded every second and logged by the
-#               new controllers never blocked (#71), no WARN "instance poll
+#               new controllers never blocked (#71), status.rollout.phase of
+#               every object seen pending before its rollout went on (#85),
+#               no WARN "instance poll
 #               failed" from them (#72), VERDICT/READY sane at every sample, the admission policies
 #               of the tree's defaults never refuse or warn, the registration
 #               by -uri survives (registerCommand now prints -uri). Then the
@@ -500,11 +502,19 @@ phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
 # order, repeats folded; the step fails on a sample with the phase blocked
 # (#71: a rollout that is about to start, or a set still being updated to
 # the new template, is pending, not blocked). A step that provokes a block
-# on purpose does not record its phases here.
+# on purpose does not record its phases here. With PHASES_PENDING=1 every
+# object must have been seen pending before its rollout went on (canary,
+# verify, waiting_promotion, promoting): the samples are what a user reads,
+# status.rollout.phase of the Egress object, every second (#85).
 phases_check() {
-  local f=$1 step=$2 o
+  local f=$1 step=$2 o seq
   for o in $(awk '{print $2}' "$f" | sort -u); do
-    echo "  $step: $o rollout phases: $(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")"
+    seq=$(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")
+    echo "  $step: $o rollout phases: $seq"
+    if [ "${PHASES_PENDING:-}" = 1 ] && ! awk '{for (i = 1; i <= NF; i++) {if ($i == "pending") exit 0; if ($i ~ /^(canary|verify|waiting_promotion|promoting)$/) exit 1}; exit 1}' <<<"$seq"; then
+      grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2]; if (k != last) print; last = k}' | head -6 | sed 's/^/    /'
+      fail "$step: $o was never seen with status.rollout.phase pending before its rollout went on (#85; $f)"
+    fi
   done
   awk '{split($3, a, "|"); if (a[1] == "blocked") print}' "$f" > "$f.blocked"
   if [ -s "$f.blocked" ]; then
@@ -1174,7 +1184,7 @@ if has upgrade; then
     wait "$UP_SAMPLER" "$UP_GEN_SAMPLER" 2>/dev/null || true
     phase_stop "$WORK/up/phases.txt" "$UP_PHASE_SAMPLER"
     for ns in "${UP_NS[@]}"; do up_generations "$ns"; done
-    phases_check "$WORK/up/phases.txt" upgrade
+    PHASES_PENDING=1 phases_check "$WORK/up/phases.txt" upgrade
     for ns in "${UP_NS[@]}"; do ctl_rollout_logs "$ns" up "${UP_T0%Z}" upgrade; done
     [ -s "$WORK/up/intermediate.txt" ] || echo "  no intermediate configuration generation"
     for ns in "${UP_NS[@]}"; do
