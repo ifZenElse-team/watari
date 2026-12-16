@@ -208,3 +208,45 @@ func TestMetricNames(t *testing.T) {
 		t.Error("an unknown function passed")
 	}
 }
+
+// #86: the agents' bannin_* series are served only by the controller that
+// leads the connection manager; a leader change moves them to another pod.
+// Every expression that reads them (dashboard and alerts) aggregates them
+// into the object (by namespace and app_kubernetes_io_instance, never by
+// pod or instance), and a counter is merged across the pods before rate
+// (rate((max by (...) (c))[...])), so a leader change neither doubles nor
+// halves it, and cannot fire or resolve an alert by itself.
+func TestAgentSeriesSurviveALeaderChange(t *testing.T) {
+	exprs := AlertExprs(repoFile(t, "charts/watari/templates/prometheusrule.yaml"))
+	for _, q := range Queries() {
+		exprs = append(exprs, Selector(q.Expr, "5m"))
+	}
+	reBy := regexp.MustCompile(`\b(by|without)\s*\(([^()]*)\)`)
+	reCounter := regexp.MustCompile(`bannin_[a-z_]*_total\b`)
+	n := 0
+	for _, e := range exprs {
+		if !strings.Contains(e, "bannin_") {
+			continue
+		}
+		n++
+		if !strings.Contains(e, "max by (namespace, app_kubernetes_io_instance") && !strings.Contains(e, "min by (namespace, app_kubernetes_io_instance") {
+			t.Errorf("not aggregated into the object: %s", e)
+		}
+		for _, m := range reBy.FindAllStringSubmatch(e, -1) {
+			for l := range strings.SplitSeq(m[2], ",") {
+				if l = strings.TrimSpace(l); m[1] == "by" && (l == "pod" || l == "instance") {
+					t.Errorf("by %s: the series move between pods on a leader change: %s", l, e)
+				}
+			}
+			if m[1] == "without" {
+				t.Errorf("without keeps pod: %s", e)
+			}
+		}
+		if reCounter.MatchString(e) && !strings.HasPrefix(e, "rate((max by (") {
+			t.Errorf("a counter of the leader not merged across pods before rate: %s", e)
+		}
+	}
+	if n < 8 {
+		t.Errorf("only %d expressions read bannin_*: the check is broken", n)
+	}
+}

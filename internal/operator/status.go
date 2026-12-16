@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -197,6 +198,28 @@ const (
 // shown as before (Ready Unknown, ControllerUnreachable and the like).
 const controllerQuietHold = time.Minute
 
+// templatePending reports whether the instances' pod template (as the API
+// holds it) is not the target the controller reports while the controller
+// says its rollout is at rest (idle or done): the operator has written a
+// new template that the controller has not taken yet (it evaluates on its
+// next step, or it is being replaced itself). That is the start of a
+// rollout, and its target version. A controller that does not report the
+// template hash (before 1.9), or a template that cannot be read, is not
+// judged.
+func templatePending(r *engineReport, template json.RawMessage) (string, bool) {
+	if r == nil || r.Rollout.Target == nil || r.Rollout.Target.Hash == "" {
+		return "", false
+	}
+	if ph := r.Rollout.Phase; ph != controller.RolloutIdle && ph != controller.RolloutDone {
+		return "", false
+	}
+	version, hash := controller.TemplateTarget(template)
+	if hash == "" || hash == r.Rollout.Target.Hash {
+		return "", false
+	}
+	return version, true
+}
+
 // starting reports whether the controller says "unknown, I have just
 // started", and its text for that.
 func (r *engineReport) starting() (string, bool) {
@@ -255,6 +278,9 @@ type statusInput struct {
 	// msgs, when not nil, receives the message of every condition set (by
 	// condition type), for callers that need it in another language.
 	msgs map[string]i18n.Message
+	// template is the instances' pod template as the API holds it (nil:
+	// not known); see templatePending.
+	template json.RawMessage
 }
 
 // buildStatus builds the object status from the controller state and the
@@ -368,6 +394,15 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		if st.Version == "" {
 			st.Version = in.prev.Version
 		}
+	}
+	if version, ok := templatePending(r, in.template); ok {
+		// The instances' template has just changed (this reconciliation
+		// applied it, or the controller has not evaluated it yet): the
+		// controller still reports the previous target at rest. The rollout
+		// of the new one is pending until the controller takes it (#85).
+		st.Rollout = v1.RolloutStatus{Phase: controller.RolloutPending, Target: version,
+			Message: i18n.M("op.rollout_template_pending").In(in.lang)}
+		st.Version = version
 	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),

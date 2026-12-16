@@ -1467,7 +1467,10 @@ docker. Комментарий в юните показывает, как доб
   `bannin_reconcile_last_success_timestamp_seconds` старше 5 мин, `bannin_drift`
   > 0 дольше 10 мин, `bannin_lease_expired_total` вырос,
   `bannin_tls_certificate_not_after_timestamp_seconds` ближе суток, рост
-  `bannin_rejected_total`.
+  `bannin_rejected_total`. Если брать их через контроллер watari (ряды
+  `bannin_*`, которые он отдаёт), ряды приходят только с ведущего
+  контроллера и при смене ведущего переезжают на другой под: сводите их по
+  объекту, никогда по `pod` (docs/operator.ru.md, «Метрики»).
 
 ### Удаление агента
 

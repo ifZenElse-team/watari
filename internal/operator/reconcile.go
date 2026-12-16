@@ -219,6 +219,7 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	// Pods started from earlier templates read the configuration of their
 	// own generation (configs.go).
 	in.controllerLiveConfig = configVolume(dep.Spec.Template)
+	in.copiesTemplate = sts.Spec.Template
 	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
 	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
 	// The controller's RBAC before the generated Secrets: a RoleBinding of
@@ -429,8 +430,16 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 			return err
 		}
 	}
-	if err := o.kc.Apply(ctx, path, d.body, nil); err != nil {
+	var out any // the answer is read only for the StatefulSet (its template)
+	var sts existing
+	if d.kind() == "StatefulSet" {
+		out = &sts
+	}
+	if err := o.kc.Apply(ctx, path, d.body, out); err != nil {
 		return err
+	}
+	if len(sts.Spec.Template) > 0 {
+		in.copiesTemplate = sts.Spec.Template
 	}
 	if d.kind() == "Deployment" && err == nil {
 		o.setCtlReady(in.n, ex.Status.ReadyReplicas)
@@ -695,7 +704,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
 		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
-		hold: o.holdState(in.n, rep)})
+		hold: o.holdState(in.n, rep), template: in.copiesTemplate})
 	changed := eg.Status == nil || !sameStatus(eg.Status, st)
 	follow := o.followAfter(in.n, st, changed)
 	if !changed {

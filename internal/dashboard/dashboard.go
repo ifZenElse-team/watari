@@ -75,6 +75,14 @@ const (
 	pod    = selObj + `, pod=~"$instance"`
 	legObj = "{{namespace}}/{{app_kubernetes_io_instance}}"
 	rate   = "[$__rate_interval]"
+	// leaderRate is the range of a counter that only the leading
+	// controller serves (the agents' bannin_*): the series are merged
+	// across the controller pods (max by, without pod) before rate, so a
+	// leader change, which moves them to another pod, neither doubles nor
+	// halves the rate. A fixed window: the controller reads the agents
+	// once a minute, so the counters step once a minute, and a window of
+	// $__rate_interval (four scrape intervals) can hold a single step.
+	leaderRate = "[5m:30s]"
 )
 
 // Variables of the dashboard (besides the data source).
@@ -228,10 +236,10 @@ func Panels() []Panel {
 		{Type: "timeseries", Title: "Calls to the agents", W: 8, H: 7, Unit: "ops",
 			Queries: []Query{q(`sum by (`+by+`, upstream, op, result) (rate(watari_controller_accounts_operations_total{`+srv+`}`+rate+`))`, legObj+" {{upstream}} {{op}} {{result}}")}},
 		{Type: "timeseries", Title: "Agent: this cluster's operations", W: 8, H: 7, Unit: "ops",
-			Description: "As the agent counts them (agents of 1.10.0 and newer, through the controller).",
-			Queries:     []Query{q(`sum by (`+by+`, upstream, op, result) (rate(bannin_client_operations_total{`+srv+`}`+rate+`))`, legObj+" {{upstream}} {{op}} {{result}}")}},
+			Description: "As the agent counts them (agents of 1.10.0 and newer, through the leading controller: the series move to another pod when the leader changes, so they are merged across pods before rate).",
+			Queries:     []Query{q(`rate((max by (`+by+`, upstream, op, result) (bannin_client_operations_total{`+srv+`}))`+leaderRate+`)`, legObj+" {{upstream}} {{op}} {{result}}")}},
 		{Type: "timeseries", Title: "Agent: this cluster's refused requests", W: 8, H: 7, Unit: "reqps",
-			Queries: []Query{ev(`sum by (`+by+`, upstream, reason) (rate(bannin_client_rejected_total{`+srv+`}`+rate+`))`, legObj+" {{upstream}} {{reason}}")}},
+			Queries: []Query{ev(`rate((max by (`+by+`, upstream, reason) (bannin_client_rejected_total{`+srv+`}))`+leaderRate+`)`, legObj+" {{upstream}} {{reason}}")}},
 		{Type: "timeseries", Title: "Agent: slots of this cluster and its limit", W: 8, H: 7,
 			Queries: []Query{
 				q(`max by (`+by+`, upstream) (bannin_client_slots{`+srv+`})`, legObj+" {{upstream}} slots"),

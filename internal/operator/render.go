@@ -72,6 +72,11 @@ type renderInput struct {
 	// oldControllers: pods that read them may still run.
 	prevCopiesConfigs, prevControllerConfigs []string
 	oldCopies, oldControllers                bool
+	// copiesTemplate is the instances' pod template as the API holds it:
+	// the StatefulSet's as read, then as this reconciliation applied it
+	// (the status tells a rollout of a new template as pending until the
+	// controller reports it, #85).
+	copiesTemplate json.RawMessage
 }
 
 // withPrevious records the superseded ConfigMaps on a workload.

@@ -953,7 +953,10 @@ up_generations() {
 # critical verdict as their first one, and nothing about an unavailable
 # Kubernetes API (it answers here): a controller that has not read its
 # lists yet does not know the state, it has not lost the API (#68). With
-# CTL_START_STRICT=1 no degraded or critical verdict at all.
+# CTL_START_STRICT=1 no degraded or critical verdict at all. With
+# CTL_START_ROLLOUT=1 (a controller that starts during a planned rollout) no
+# "verdict changed" at WARN at all: ok → unknown while the lists are read is
+# a start, not a problem (#84).
 ctl_start_quiet() {
   local ns=$1 p logs first; shift
   for p in "$@"; do
@@ -967,6 +970,9 @@ ctl_start_quiet() {
     fi
     if [ "${CTL_START_STRICT:-}" = 1 ] && grep '"msg":"verdict changed"' <<<"$logs" | grep -E '"to":"(degraded|critical)"' | head -3 | grep .; then
       fail "$ns/$p: the controller logged a degraded or critical verdict after its start (#68)"
+    fi
+    if [ "${CTL_START_ROLLOUT:-}" = 1 ] && grep '"msg":"verdict changed"' <<<"$logs" | grep '"level":"WARN"' | head -3 | grep .; then
+      fail "$ns/$p: the controller logged a verdict change at WARN while it started during a planned rollout (#84)"
     fi
     echo "  $ns/$p: start without a degraded verdict or an unavailable API; verdicts: $(grep '"msg":"verdict changed"' <<<"$logs" | sed -E 's/.*"from":"([a-z]*)".*"to":"([a-z]*)".*/\1>\2/' | xargs)"
   done
@@ -1173,7 +1179,7 @@ if has upgrade; then
     [ -s "$WORK/up/intermediate.txt" ] || echo "  no intermediate configuration generation"
     for ns in "${UP_NS[@]}"; do
       # shellcheck disable=SC2046 # pod names, one per line
-      ctl_start_quiet "$ns" $(K -n "$ns" get pods -l app.kubernetes.io/name=watari-controller,app.kubernetes.io/instance=up -o name)
+      CTL_START_ROLLOUT=1 ctl_start_quiet "$ns" $(K -n "$ns" get pods -l app.kubernetes.io/name=watari-controller,app.kubernetes.io/instance=up -o name)
     done
     for ns in "${UP_NS[@]}"; do
       K -n "$ns" logs up-probe > "$WORK/up/probe-$ns.txt"

@@ -162,3 +162,35 @@ func TestListsStartingWindow(t *testing.T) {
 		t.Error("without a scaling block")
 	}
 }
+
+// #84: a controller that has started during a rollout says ok (three
+// instances ready) before its lists are read; then an instance of the
+// rollout begins to stop. ok → unknown (lists_pending) is the start, not a
+// problem: logged at info. Once the lists are read, a stopping instance that
+// is no part of a planned change is a problem, logged at warn as before.
+func TestListsStartingOkThenStoppingLoggedAtInfo(t *testing.T) {
+	e, logs, release := listsHeldEnv(t)
+	if r := e.tc.cycleNow(t); r.Verdict != VerdictOK {
+		t.Fatalf("lists held, all ready: %s %v", r.Verdict, issuesView(r))
+	}
+	e.inst[2].set(func(r *app.StatusReport) { r.Stopping, r.Ready = true, false })
+	e.tc.clk.Add(time.Second)
+	if r := e.tc.cycleNow(t); r.Verdict != VerdictUnknown || hasIssue(r, IssueListsPending) == nil {
+		t.Fatalf("lists held, an instance stopping: %s %v", r.Verdict, issuesView(r))
+	}
+	lines := logLines(t, logs, "verdict changed")
+	if len(lines) != 2 || lines[1]["from"] != VerdictOK || lines[1]["to"] != VerdictUnknown || lines[1]["level"] != "INFO" {
+		t.Fatalf("verdicts logged: %v", lines)
+	}
+
+	release()
+	e.step(t)
+	r := e.tc.cycleNow(t)
+	if r.Verdict != VerdictDegraded || hasIssue(r, IssueListsPending) != nil {
+		t.Fatalf("lists read, the stopping instance is no planned change: %s %v", r.Verdict, issuesView(r))
+	}
+	lines = logLines(t, logs, "verdict changed")
+	if last := lines[len(lines)-1]; last["to"] != VerdictDegraded || last["level"] != "WARN" {
+		t.Fatalf("verdicts logged: %v", lines)
+	}
+}

@@ -1844,7 +1844,14 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   problem is a note too, with the verdict `unknown` (`lists_pending`)
   instead of `degraded`. A list that fails is reported at once, lists not
   read within the window as before. The first verdict a controller logs is
-  at info level when it is `unknown`.
+  at info level when it is `unknown`. So is a change into `unknown` whose
+  every reason is one of the start (`no_poll_yet`, `no_answer_yet`,
+  `lists_pending`, `discovery_pending`; since 1.10.0-rc.5): a controller
+  that started during a rollout says `ok` ("how many are expected is not
+  known yet") and then, when an instance of the rollout begins to stop
+  before the lists are read, `unknown` — before, that second change was a
+  warning. A problem found once the lists are read is logged as a warning,
+  as before.
 - From an instance's answer the controller takes: name, version, node,
   readiness, start time, reload, notifications, open connections and, per
   upstream, state, probes, errors, counters, server, exit and server
@@ -2554,7 +2561,10 @@ answer on its `/metrics` with the label `upstream`: `bannin_build_info{version}`
 `bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`,
 `bannin_client_rejected_total{reason}`. Only these names with exactly
 these labels pass, at most 200 series per agent; an answer older than five
-minutes is no longer served, and a follower serves none. An agent without
+minutes is no longer served, and a follower serves none: the series
+carry the leader's `pod` and move to another pod when the leader changes
+(query them by the object, never by `pod`; counters merged across the
+pods before `rate`, see docs/operator.md, "Metrics"). An agent without
 the endpoint (1.8.0 to 1.9.x) answers 404: it gives no agent metrics, is
 not counted as an error, and is asked again only when its version changes
 (or after an hour).
@@ -4504,7 +4514,12 @@ not restart pods by itself. The number of instances is not needed in CI.
   rollout (`rollout.phase: blocked`, `blocked_by: mode_switch`). In
   daemonset mode the DaemonSet is first updated to the StatefulSet
   template, then the pods; until the DaemonSet is updated the phase is
-  `pending` (`blocked_by: converging`).
+  `pending` (`blocked_by: converging`). The leader updates the DaemonSet
+  in the evaluation that sees the new template, so the controller's
+  `pending` lasts until its next evaluation, about a second; under the
+  operator `status.rollout.phase` is `pending` from the moment the operator
+  writes the template until the controller reports the new target (since
+  1.10.0-rc.5; see docs/operator.md, "status").
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including
