@@ -187,7 +187,8 @@ proxy:
 reload:
   interval: 5s          # polling of the config file and the key files
 shutdown:
-  timeout: 25s          # how long to wait for current connections on SIGTERM
+  timeout: 25s          # how long to wait for current connections on SIGTERM (a long poll in flight
+                        # finishes only if it is held shorter; see "Shutdown" below)
 
 notify:
   telegram:
@@ -1164,15 +1165,34 @@ were removed, see [Controller configuration](#controller-configuration)).
   connection pool) drops the closed connection and sends its next request
   through another instance, instead of losing a request cut in the middle
   at the deadline. A tunnel with a request waiting for its response — a
-  long poll too — or that has carried nothing yet runs on. The instance
-  cannot read inside TLS; it tells the two apart this way:
+  long poll too — or that has carried nothing yet runs on. A client that
+  always has a request in flight (its answers are slower than the pace of
+  its requests, or it polls one long poll after another) never leaves its
+  tunnel waiting; on such a tunnel the instance holds the client's next
+  request once a whole response has come (since 1.10.0-rc.9, TLS 1.3): it
+  closes the tunnel instead of passing the request on, as soon as the
+  server has been quiet for 0.3 s, and the client sends the request again
+  on a new connection (see below). It does so only on a connection that has
+  shown at least three requests answered after their requests, the last
+  one 0.3 s or more after its request (a whole answer, not an interim
+  `100 Continue`; measured from the request's first record, not from the
+  acknowledgements the client sends while it waits), with no request
+  multiplexed; a request held while the server still sends a response (the
+  answer was not whole) is passed on — not for records that can be control
+  frames only, such as the PING of a server that pings a quiet connection
+  (long-poll servers do, and Go's HTTP/2 server with `SendPingTimeout`). The
+  instance cannot read inside TLS; it tells the two apart this way:
   - **TLS 1.3** (since 1.10.0), by the encrypted records, whose sizes stay
     visible. A record from the server is a response unless it can be
     HTTP/2 flow-control frames only: WINDOW_UPDATE frames (and a PING or
-    SETTINGS acknowledgement), at most 64 and two for every 4 KiB of the
-    client's request body records the server's earlier records have not
-    yet acknowledged (counted from the client's first request after a
-    response). A record from the client is a
+    SETTINGS acknowledgement), two for every 4 KiB of the client's request
+    body records the server's earlier records have not yet acknowledged,
+    and 64 more when the client has sent a record larger than control
+    frames since the server's last response — only within 1 s of the
+    client's last such record (since 1.10.0-rc.9: a server sends no
+    WINDOW_UPDATE for a request without a body, and an answer of a few
+    bytes to a GET or a POST was taken for control frames before). A record
+    from the client is a
     request, unless it is an acknowledgement this very connection has
     shown: a small record (an HTTP/2 PING or WINDOW_UPDATE
     acknowledgement) sent right after the server's bytes, that the server
@@ -1185,8 +1205,13 @@ were removed, see [Controller configuration](#controller-configuration)).
     tunnel waits for the next request when its last
     response came after its last request, no record is half-way and it has
     been quiet for 0.3 s. A client that has sent a request while another
-    one on the same connection waited (HTTP/2 multiplexing) keeps its
-    tunnel until the deadline.
+    one on the same connection had no answer at all (HTTP/2 multiplexing)
+    keeps its tunnel until the deadline. A pause within a request body
+    that the server's flow control or a slow path made (the client's record
+    comes after the server's bytes, or right after the instance finished
+    passing the previous ones on) is not a new request (since
+    1.10.0-rc.9: a POST of 256 KiB through a slow path was taken for
+    multiplexing, and the tunnel was left to the deadline).
   - **Anything else** (TLS 1.2, a protocol other than TLS): its last bytes
     went to the client and it has been quiet for 0.3 s.
 
@@ -1199,7 +1224,21 @@ were removed, see [Controller configuration](#controller-configuration)).
   multiplexed on one connection that were sent together, or while another
   response was arriving, when one response ends while another request
   waits; and a request as small as an acknowledgement the connection has
-  sent, sent within 50 ms of a response. The service waits for **all** handlers — those still connecting to
+  sent, sent within 50 ms of a response. The shutdown log line `shutdown:
+  tunnels idle after a response closed` counts the tunnels closed this way
+  (`tunnels`), of them at a held request (`at_next_request`).
+
+  **Long polling.** A long poll in flight when the instance gets SIGTERM
+  finishes if the server answers it before `shutdown.timeout`, and is cut
+  at the deadline otherwise (the client sees the connection reset and
+  polls again on a new connection). The next poll the client sends on that
+  tunnel is held and the tunnel closed (above): the poll never reaches the
+  server, and the client sends it again on a new connection — curl, Go
+  `net/http` (a GET), browsers and urllib3 do it themselves, others report
+  an error before any response byte. Size `shutdown.timeout` (through the
+  pod's `terminationGracePeriodSeconds`, `docs/operator.md`) above the
+  longest time the server holds a poll, with a few seconds to spare; HTTP/1.1
+  and HTTP/2 alike. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices
