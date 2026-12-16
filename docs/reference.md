@@ -1735,6 +1735,11 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   warning only once SRV has been failing for `poll.stale_after`; after a
   warning, "instance names from SRV again" (info) says it answers again
   (since 1.10.0; the note and `srv_error` show every failure, as before).
+  The address lookup itself is logged the same way (since 1.10.0-rc.4):
+  "instance discovery failed" is at info level the first time, a warning
+  once discovery has been failing for `poll.stale_after` (and for a new
+  error after that), and "instance discovery answers again" (info) ends it;
+  `last_error` and the note `discovery_error` show every failure, as before.
   The poll port is `discovery.port`. If an instance calls
   itself differently than DNS does, the name is taken from the answer, note
   `instance_name_mismatch`. Changes in the set are picked up by themselves:
@@ -1792,6 +1797,41 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   switches do nothing while the verdict is `unknown`. There is no setting
   for the window.
 
+  The same holds for discovery (since 1.10.0-rc.4): in the first second of
+  a new pod its DNS may not be reachable yet (the CNI is still programming
+  the pod's network) and the lookup times out. While discovery has **not
+  found a single address since the start** — it fails or returns none — and
+  no more than `poll.stale_after` has passed since the start, the verdict is
+  `unknown` with the issue `discovery_pending` ("the controller has just
+  started … has not found any instance yet: instance discovery failed
+  (…)"), not `critical` `no_instances`; after the window it is `no_instances`
+  as before. A controller that has found instances once keeps the usual
+  rules: a discovery error keeps the previous list, "no such name" is
+  `critical` at once. (Before, such a pod logged "verdict changed from ""
+  to critical" with a warning "instance discovery failed" and was ok a few
+  seconds later.) A new object whose instances are not there yet is
+  `tunnels_starting`, as before.
+
+  A controller that starts while a rollout stops an instance has never had
+  an answer from it. SRV gives a DaemonSet pod no name (its target is the
+  address with dashes), so the name (the node) comes from the pod list —
+  since 1.10.0-rc.4 also for a pod that is terminating. Before, such an
+  instance was known only by its address, its "not answering" matched no
+  planned change, and the new controller went `degraded` ("10.42.…:9090 is
+  not answering") on a planned rollout, a few seconds before `ok` "… a
+  planned change is in progress". Now it is part of the rollout, as for a
+  controller that had polled it: suppressed within its time limit. An
+  instance whose pod runs and that does not answer is `degraded` as before.
+
+  `/readyz` answers 503 until the first poll cycle has completed. With DNS
+  or the Kubernetes API not answering yet, the first cycle takes up to
+  `poll.timeout` for discovery, up to 3 s waiting for the lists and up to
+  `poll.timeout` for the poll, so one or two readiness probes of a new
+  controller pod may fail (`Unhealthy` events on the pod): expected — the
+  pod gets no traffic from the Service (and the operator does not read its
+  `/status`) until it has a verdict, and the probe never fails because of
+  the verdict.
+
   The same holds for the lists from the Kubernetes API (with the `scaling`
   block, since 1.9.3): until the controller has read them (usually well
   under a second) and evaluated with them, it does not know whether an
@@ -1830,6 +1870,7 @@ Checked top to bottom; the verdict follows the most important entry of
 | no poll cycle has completed yet (seconds after start) | `unknown` | `no_poll_yet` |
 | the poll cycle has not completed for longer than `poll.unknown_after` | `unknown` | `poll_stalled` |
 | the controller started no more than `poll.stale_after` ago and no instance has answered it yet | `unknown` | `no_answer_yet` |
+| discovery by DNS has not found a single address since the controller started (it fails or returns none), no more than `poll.stale_after` ago, and the conditions of `tunnels_starting` for a new object do not hold (since 1.10.0-rc.4) | `unknown` | `discovery_pending` |
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
 | no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0) | `unknown` | `tunnels_starting` |
@@ -2179,6 +2220,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `poll_stalled` | unknown | the poll cycle has not completed for longer than `poll.unknown_after` |
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `lists_pending` | unknown | (since 1.9.3) the controller has just started its lists from the Kubernetes API (no more than `poll.stale_after` ago) and has not read them yet, and an instance has a problem the lists may explain (`instances_missing`, `instance_stopping`, `instance_not_ready`, `instance_never_answered`, `instance_unreachable`, `instance_gone`, `upstream_partial`, `account_pending`, `instance_unschedulable`): a replaced instance of a rollout or a scale-down looks like that until the controller sees the plan. Those entries are notes meanwhile; once the lists are read, the usual rules apply. A list that fails, or lists not read within the window, are reported as before (`scaling_api_error`, the problems degraded). The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
+| `discovery_pending` | unknown | (since 1.10.0-rc.4) the controller has just started (no more than `poll.stale_after` ago) and discovery by DNS has not found a single address since: the lookup fails (the DNS of a new pod may not be reachable in its first second) or returns none. The text carries the error. After the window — `no_instances`; a controller that has found instances once reports `no_instances` at once. The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
 | `tunnels_starting` | unknown | (since 1.9.0) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. Also: no instance there or answering yet at a new object (its StatefulSet created at most 3 min before the controller started), and the rest of a first start — some instances up, others missing, not answering, not ready or waiting for their slot ("the egress is starting: 1 of 2 instances are ready…"; those entries are notes meanwhile) — while the verdict has not been `ok` since the controller started and no instance says it was healthy before that. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`, `no_instances`, or the problems themselves (degraded). An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |

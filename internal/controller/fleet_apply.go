@@ -360,7 +360,12 @@ func (s *scaler) startingGapsLocked(cfg *Config, now time.Time, pods []kPod, out
 // pod name, for the DaemonSet the node) by the last pod list. SRV discovery
 // gives names only to StatefulSet pods; otherwise a DaemonSet instance would
 // be seen under its address until its first response and would not get into
-// a planned transition.
+// a planned transition. A terminating pod keeps its name (#82): a
+// controller started while a rollout stops an instance has never had an
+// answer from it, and under its address the instance's "not answering"
+// matched no transition (degraded on a planned rollout), while a controller
+// that had polled it knew the name and suppressed it. A running pod with
+// the same address wins.
 func (s *scaler) ipNames(cfg *Config) map[string]string {
 	if cfg.Scaling == nil {
 		return nil
@@ -372,9 +377,11 @@ func (s *scaler) ipNames(cfg *Config) map[string]string {
 	}
 	pods, _ := s.pods.snapshot()
 	out := map[string]string{}
+	live := map[string]bool{}
 	for i := range pods {
 		p := &pods[i]
-		if p.Status.PodIP == "" || p.Metadata.DeletionTimestamp != nil {
+		ip := p.Status.PodIP
+		if ip == "" || live[ip] {
 			continue
 		}
 		name := p.Metadata.Name
@@ -384,9 +391,15 @@ func (s *scaler) ipNames(cfg *Config) map[string]string {
 			}
 			name = podNodeIntent(p)
 		}
-		if name != "" {
-			out[p.Status.PodIP] = name
+		if name == "" {
+			continue
 		}
+		if p.Metadata.DeletionTimestamp == nil {
+			live[ip] = true
+		} else if _, ok := out[ip]; ok {
+			continue
+		}
+		out[ip] = name
 	}
 	return out
 }

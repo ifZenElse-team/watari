@@ -56,6 +56,13 @@ const (
 	// that the lists may show to be part of a planned change (stopping,
 	// not ready, missing…): not known yet (listsStarting, applyListsStarting).
 	IssueListsPending = "lists_pending"
+	// IssueDiscoveryPending: the controller has just started and its
+	// discovery has not found a single instance yet — DNS failed (its
+	// network may not be ready in the first seconds of the pod) or returned
+	// no address (#82); at most poll.stale_after from the start, then
+	// no_instances. A controller that has found instances once reports
+	// no_instances at once, as before.
+	IssueDiscoveryPending = "discovery_pending"
 	// critical
 	IssueNoInstances          = "no_instances"           // discovery has no address at all
 	IssueNoInstancesReachable = "no_instances_reachable" // no instance has fresh data
@@ -1424,6 +1431,19 @@ func build(in buildInput) Report {
 				critKind = ""
 			}
 		}
+		if critKind == IssueNoInstances && discoveryPending(in) {
+			// Just started, and discovery has found nothing yet: not a
+			// fact about the instances yet (#82). Unknown until it finds
+			// one or the startup window is over.
+			m := i18n.M("report.issue.discovery_pending",
+				"age", i18n.Age(in.now.Sub(in.started)), "limit", i18n.Age(startupGrace(cfg)))
+			if in.disc.err != "" {
+				m = i18n.M("report.issue.discovery_pending_error", "error", oneline.SummaryIn(l, in.disc.err),
+					"age", i18n.Age(in.now.Sub(in.started)), "limit", i18n.Age(startupGrace(cfg)))
+			}
+			rep.addM(SeverityUnknown, IssueDiscoveryPending, m, nil, nil)
+			critKind = ""
+		}
 		if critKind != "" {
 			rep.addM(SeverityCritical, critKind, critText, nil, nil)
 		}
@@ -1527,6 +1547,17 @@ func tunnelsStarting(in buildInput, issues []Issue) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return since, true
+}
+
+// discoveryPending reports whether "no instance found" is a controller
+// that has just started and whose discovery has not found a single address
+// yet (#82): discovery by DNS, nothing found since the start, and within
+// the startup window (startupGrace). A controller that has found instances
+// once is not starting any more: an empty or failing discovery is reported
+// as before.
+func discoveryPending(in buildInput) bool {
+	return in.cfg != nil && in.cfg.Discovery.DNS != "" && !in.disc.found && !in.started.IsZero() &&
+		in.now.Sub(in.started) <= startupGrace(in.cfg)
 }
 
 // startKinds are the problems of an egress whose first start is not

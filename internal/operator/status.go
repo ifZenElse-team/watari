@@ -177,13 +177,16 @@ const issueScalingCapacity = "scaling_capacity"
 // The controller issue kinds of a controller that has just started and does
 // not know the state yet: no poll cycle has completed, or no instance has
 // answered it yet (controller.IssueNoPollYet, controller.IssueNoAnswerYet; a
-// test keeps them equal).
+// test keeps them equal), or has found no instance yet.
 const (
 	issueNoPollYet   = "no_poll_yet"
 	issueNoAnswerYet = "no_answer_yet"
 	// issueListsPending: the controller has just started and reads its
 	// lists (since 1.9.3): it does not know the state yet either.
 	issueListsPending = "lists_pending"
+	// issueDiscoveryPending: the controller has just started and its
+	// discovery has not found an instance yet (since 1.10.0-rc.4, #82).
+	issueDiscoveryPending = "discovery_pending"
 )
 
 // controllerQuietHold is how long the object keeps its last known state
@@ -204,7 +207,8 @@ func (r *engineReport) starting() (string, bool) {
 		if is.Severity != "unknown" {
 			continue
 		}
-		return is.Text, is.Kind == issueNoPollYet || is.Kind == issueNoAnswerYet || is.Kind == issueListsPending
+		return is.Text, is.Kind == issueNoPollYet || is.Kind == issueNoAnswerYet || is.Kind == issueListsPending ||
+			is.Kind == issueDiscoveryPending
 	}
 	return "", false
 }

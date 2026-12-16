@@ -218,10 +218,19 @@ func TestNewObjectWithoutInstancesStarting(t *testing.T) {
 }
 
 // TestOldStatefulSetNoInstancesCritical — a controller restarted in an
-// egress whose StatefulSet is old and whose instances are all gone: critical
-// at once, as before (not "starting").
+// egress whose StatefulSet is old and whose instances are all gone: not
+// "starting" (tunnels_starting); unknown discovery_pending while the
+// controller has found nothing since its start, within its startup window
+// (#82: its DNS may not be ready yet), then critical.
 func TestOldStatefulSetNoInstancesCritical(t *testing.T) {
-	tc, _ := noInstancesCtl(t, func(now time.Time) time.Time { return now.Add(-24 * time.Hour) })
+	tc, e := noInstancesCtl(t, func(now time.Time) time.Time { return now.Add(-24 * time.Hour) })
+	rep := tc.cycleNow(t)
+	if rep.Verdict != VerdictUnknown || hasIssue(rep, IssueDiscoveryPending) == nil || hasIssue(rep, IssueTunnelsStarting) != nil {
+		t.Fatalf("%s %v", rep.Verdict, issuesView(rep))
+	}
+	tc.clk.Add(startupGrace(tc.cfg.Load()) + time.Second)
+	e.waitSynced(t)
+	tc.scale.step(t.Context())
 	if rep := tc.cycleNow(t); rep.Verdict != VerdictCritical || hasIssue(rep, IssueNoInstances) == nil {
 		t.Fatalf("%s %v", rep.Verdict, issuesView(rep))
 	}
