@@ -1180,7 +1180,9 @@ were removed, see [Controller configuration](#controller-configuration)).
     since the client last followed one of that size at once (the HEADERS
     of a POST before its DATA, or an acknowledgement right before the next
     request: the record after it is a request then), and never answered by
-    the server. The tunnel waits for the next request when its last
+    the server (an answer to an acknowledgement sent together with a
+    request the instance took for one counts against the request). The
+    tunnel waits for the next request when its last
     response came after its last request, no record is half-way and it has
     been quiet for 0.3 s. A client that has sent a request while another
     one on the same connection waited (HTTP/2 multiplexing) keeps its

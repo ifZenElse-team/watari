@@ -291,6 +291,22 @@ func TestTunnelIdleRecordRule(t *testing.T) {
 			{800 * ms, true, app(29)}, {1500 * ms, false, app(55)}, {500 * time.Microsecond, true, app(17)},
 			{700 * time.Microsecond, true, app(29)}, {330 * ms, false, app(55)}, {400 * time.Microsecond, true, app(17)},
 		}, cycles(2)), 400 * ms, true},
+		// The same with a request of a control frames' size (30 bytes: 13 +
+		// 17; curl's HEADERS grew with the query): the acknowledgement and
+		// the request both wait for the answer, which refutes the request's
+		// size only (measured, curl 8.11 and a CDN, 58 s into the tunnel).
+		{"a slow response: the acknowledgement and a request of a control size", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {1400 * ms, false, app(55)}, {700 * time.Microsecond, true, app(17)},
+			{200 * time.Microsecond, true, app(30)}, {590 * ms, false, app(55)}, {600 * time.Microsecond, true, app(17)},
+		}, cycles(2)), 400 * ms, true},
+		{"the acknowledgement and a request of a control size, one cycle after", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {1400 * ms, false, app(55)}, {700 * time.Microsecond, true, app(17)},
+			{200 * time.Microsecond, true, app(30)}, {590 * ms, false, app(55)}, {600 * time.Microsecond, true, app(17)},
+		}, cycles(1)), 400 * ms, false},
+		{"the request's size stays a request size", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {1400 * ms, false, app(55)}, {700 * time.Microsecond, true, app(17)},
+			{200 * time.Microsecond, true, app(30)}, {590 * ms, false, app(55)}, {600 * time.Microsecond, true, app(17)},
+		}, cycles(2), []step{{800 * ms, true, app(29)}, {200 * ms, false, app(55)}, {200 * time.Microsecond, true, app(30)}}), 400 * ms, false},
 		{"a slow response, one cycle after", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(29)}, {1500 * ms, false, app(55)}, {500 * time.Microsecond, true, app(17)},
 			{700 * time.Microsecond, true, app(29)}, {330 * ms, false, app(55)}, {400 * time.Microsecond, true, app(17)},

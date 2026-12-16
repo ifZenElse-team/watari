@@ -54,7 +54,11 @@ import (
 //     and never as a request. Seen as an acknowledgement: nothing came from
 //     the server after it, and the client's next record came after
 //     drainQuiet of silence. Seen as a request: the server answered it —
-//     the size is a request size on this tunnel for good. Followed at once:
+//     the size is a request size on this tunnel for good; when the records
+//     it answered include some taken for requests, only those (an
+//     acknowledgement and then a request of a control frames' size, sent
+//     together after a slow response), and the rest start over as below.
+//     Followed at once:
 //     the client went on within requestBurst; that is the HEADERS of a POST
 //     before its DATA, or an acknowledgement right before the client's next
 //     request (a client whose next request is due when a response ends: a
@@ -264,6 +268,7 @@ type tunnel struct {
 	concurrent        bool      // the client has sent a request while another one waited
 	pend              struct {  // the client records since the last server record, if they may be acknowledgements
 		sizes [2]uint64 // content sizes, a bit each
+		reqs  [2]uint64 // those of them taken for requests (not known as acknowledgements)
 		at    time.Time // the last one
 	}
 	acks    [maxControl + 1]uint8 // by content size: seen as an acknowledgement
@@ -447,6 +452,7 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 		t.pend.at = now
 		if t.acks[size] < ackConfirmations || t.refuted[size] {
 			t.lastReq = t.seq // not known as an acknowledgement on this tunnel: a request
+			t.pend.reqs[size/64] |= 1 << (size % 64)
 		}
 		return
 	}
@@ -488,21 +494,30 @@ const (
 )
 
 // settle records how the pending acknowledgement candidates turned out.
+// When the server answers candidates some of which were taken for requests,
+// those explain the answer: they are refuted, and the others — known
+// acknowledgements that came along, an acknowledgement and then a request
+// of a control frames' size, as curl sends after a slow response — start
+// their confirmations over, as when followed at once. Only an answer to
+// candidates all taken for acknowledgements refutes them all.
 func (t *tunnel) settle(how settled) {
+	reqs := t.pend.reqs != [2]uint64{}
 	for i, bits := range t.pend.sizes {
 		for ; bits != 0; bits &= bits - 1 {
-			switch s := i*64 + mathbits.TrailingZeros64(bits); how {
-			case settledRequest:
-				t.refuted[s] = true
-			case settledFollowed:
+			s := i*64 + mathbits.TrailingZeros64(bits)
+			switch {
+			case how == settledRequest && reqs && t.pend.reqs[i]&(1<<(s%64)) == 0:
 				t.acks[s] = 0
-			case settledAck:
+			case how == settledRequest:
+				t.refuted[s] = true
+			case how == settledFollowed:
+				t.acks[s] = 0
+			case how == settledAck:
 				t.acks[s] = min(t.acks[s]+1, ackConfirmations)
-			case settledUnknown:
 			}
 		}
 	}
-	t.pend.sizes = [2]uint64{}
+	t.pend.sizes, t.pend.reqs = [2]uint64{}, [2]uint64{}
 }
 
 // idleAfterResponse reports whether the tunnel waits for its client's next

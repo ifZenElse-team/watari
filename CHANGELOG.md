@@ -18,8 +18,11 @@
   before its DATA, or an acknowledgement before the next request) is no
   longer refuted for good: the record after it marks the request, and the
   size needs two fresh confirmations before it is taken for an
-  acknowledgement again. A size the server has answered stays a request
-  size. `docs/reference.md` (`shutdown.timeout`) says so.
+  acknowledgement again. The same when the next request is itself of a
+  control frames' size (curl's HEADERS of 30 bytes, 13 + 17): the server's
+  answer refutes the size of the record taken for the request, not that of
+  the acknowledgement before it. A size the server has answered as the
+  only candidate stays a request size. `docs/reference.md` (`shutdown.timeout`) says so.
 - **`ServerIntroduced` was not written when the other servers went down
   while a server was being introduced.** The introduction ended in the
   cycle where no tunnel was healthy (`status.servers[].introducing` went
