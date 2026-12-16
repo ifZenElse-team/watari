@@ -2,258 +2,58 @@
 
 ## Unreleased
 
-## v1.10.0-rc.6 — 2026-12-16
+## v1.10.0 — 2026-12-16
 
-**Upgrading.** In place from 1.10.0-rc.5, rc.4, rc.3, rc.2 or rc.1, or
-from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
-1.10.0-rc.6 chart with `--reset-then-reuse-values` (or your values file
-again), then promote the canary of every object with the command in
-`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
-as well (and from 1.9.2 or older those of the versions in between). No
-RBAC, admission policy, CRD, chart value or configuration key changes; the
-`/status` contract and the object's status gain no field and lose none.
-
-### Fixed
-
-- **The rollout phase `pending` was still not seen in an operator
-  upgrade** (#85). Production, 1.10.0-rc.4 → rc.5 (daemonset mode, two
-  controller replicas, Flux with `image.digest`), read every 1–2 s: `done`
-  with the previous target for about 4 s while the new ConfigMaps existed,
-  then `canary`, nothing in the operator log. The reconciliation that
-  writes the new template also replaces the controller Deployment. When
-  its own status is not stored (the operator of Flux's values-first step
-  is replaced seconds after it took over, possibly before it wrote it; or
-  a write conflict), the next reconciliations read controllers that the
-  same upgrade is replacing: not reachable, just started, or started and
-  not evaluated yet (rollout phase `unknown`). Each of those kept the last
-  known rollout, `done` at the previous target, until the new leader
-  reported its canary; rc.5 judged the template only against a report at
-  rest. A kept rollout at rest (`idle`/`done`) now becomes `pending` with
-  the new target when the template is not the one the controller was last
-  at rest on: the operator compares the template hash of the last report
-  at rest; an operator replica that has just taken over compares the
-  template's version with the kept `target`. A controller that reports no
-  template hash (1.8.0) is judged by its target version too, so an upgrade
-  from 1.8.0 says `pending` as well. The end-to-end upgrade step now fails
-  when an object's `status.rollout.phase`, read every second as a user
-  reads it, was not `pending` before its rollout went on.
-  `docs/operator.md` ("status") and `docs/reference.md` ("Rollout") say so.
-
-## v1.10.0-rc.5 — 2026-12-16
-
-**Upgrading.** In place from 1.10.0-rc.4, rc.3, rc.2 or rc.1, or from
-1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.5
+**Upgrading.** In place from 1.10.0-rc.6, rc.5, rc.4, rc.3, rc.2 or rc.1,
+or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0
 chart with `--reset-then-reuse-values` (or your values file again), then
 promote the canary of every object with the command in
-`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
-as well (and from 1.9.2 or older those of the versions in between). No
-RBAC, admission policy, CRD, chart value or configuration key changes; the
-`/status` contract and the object's status gain no field and lose none.
-Log levels change: a controller's "verdict changed" into `unknown` because
-it has just started is at info level now (see below). The dashboard's two
-`bannin_*` counter panels have new expressions: re-import
-`charts/watari/dashboards/watari.json` if you imported it by hand.
-
-### Fixed
-
-- **A controller started during a rollout warned "verdict changed ok →
-  unknown"** (#84). Before its lists from the Kubernetes API are read it
-  says `ok` ("how many are expected is not known yet"); when an instance of
-  the rollout began to stop in that window the verdict became `unknown`
-  (`lists_pending`), logged as a warning, and `ok` again ("a planned change
-  is in progress") a few seconds later. A change into `unknown` whose every
-  reason is one of the controller's start (`no_poll_yet`, `no_answer_yet`,
-  `lists_pending`, `discovery_pending`) is now logged at info level, as the
-  first verdict already was; a problem found once the lists are read is a
-  warning as before. The end-to-end upgrade step fails on any warning
-  "verdict changed" of a controller started during the rollout.
-- **The rollout phase `pending` was hardly ever seen** (#85). The
-  controller says `pending` from the evaluation that sees the new template
-  to its next one (it updates the DaemonSet in the same step, about a
-  second); the operator had read the controller's report before it applied
-  the new template, wrote `done` with the previous target and, at target,
-  came back only on the resync, so the update rc.3 → rc.4 showed `done`
-  (previous target) → `canary` while the new ConfigMaps had existed for
-  15 s. The operator now writes `status.rollout.phase: pending` with the
-  new target from the moment it has written a new pod template of the
-  instances while the controller still reports the previous target at rest
-  (`idle` or `done`), and follows the object (every 5 s) until the
-  controller reports the rollout. `docs/operator.md` ("status") and
-  `docs/reference.md` ("Rollout") say when the phase appears and for how
-  long.
-- **The agents' `bannin_*` series and a leader change** (#86). Only the
-  controller replica that leads the connection manager serves them, so they
-  move to another pod when the leader changes. The dashboard's panels of
-  the agents' operations and refused requests summed per-pod rates (double
-  while two replicas served them for a moment); they now merge the series
-  across the pods before `rate`. Every `bannin_*` expression of the
-  dashboard aggregates by the object, never by `pod` (a test checks it), and
-  no alert of the chart reads them. `docs/operator.md` ("Metrics",
-  "Alerts"), `docs/reference.md` and the agent's suggested alerts say so
-  and how to query them.
-
-## v1.10.0-rc.4 — 2026-12-16
-
-**Upgrading.** In place from 1.10.0-rc.3, rc.2 or rc.1, or from 1.9.3,
-1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.4 chart with
-`--reset-then-reuse-values` (or your values file again), then promote the
-canary of every object with the command in `status.rollout.hint`. From
-1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
-older those of the versions in between). No RBAC, admission policy, CRD,
-chart value or configuration key changes. The `/status` contract only
-gains the issue kind `discovery_pending` (unknown); fields are unchanged.
-Log levels change: anything that alerts on the warning "instance discovery
-failed" now sees it only when discovery keeps failing for
-`poll.stale_after`.
-
-### Fixed
-
-- **A starting controller whose DNS was not reachable yet said critical**
-  (#82). In the first second of a new controller pod (the CNI still
-  programming its network) the discovery lookup timed out, and the
-  controller logged "verdict changed from "" to critical" ("no instance
-  found (lookup … i/o timeout)") with a warning "instance discovery
-  failed", and was ok a few seconds later. While discovery has not found a
-  single address since the start (it fails or returns none), the verdict
-  is now `unknown` with the new issue `discovery_pending` ("the controller
-  has just started … has not found any instance yet: instance discovery
-  failed (…)") for at most `poll.stale_after` from the start, then
-  `critical` `no_instances` as before. A controller that has found
-  instances once keeps the usual rules (a DNS error keeps the previous
-  list, "no such name" is critical at once), and a new object whose
-  instances are not there yet is `tunnels_starting` as before. The operator
-  takes `discovery_pending` as "the controller has just started": the
-  object keeps its last known state, without events.
-- **"instance discovery failed" was a warning on the first failure.** It
-  now follows the rule of the SRV line (#77): the first failure of a run is
-  at info level (with `warn_after`), a warning once discovery has been
-  failing for `poll.stale_after` (with `failing_for` and `failed_cycles`)
-  and again only for a new error text, and one info line "instance
-  discovery answers again" (`after`, `failed_cycles`) ends the run.
-  `discovery.last_error` and the note `discovery_error` still show every
-  failure. The readiness probe of the controller (`/readyz`, 503 until the
-  first poll cycle completes, never because of the verdict) and the alerts
-  (`WatariEgressVerdict` holds for `for.verdict`, 5 min; the controller's
-  own `alert.hold`) were checked and are unchanged: a new pod whose first
-  cycle waits for DNS and the Kubernetes lists may fail one or two
-  readiness probes, which keeps it out of the Service until it has a
-  verdict. `docs/reference.md`, "The start of the controller", says so.
-- **A controller started during a DaemonSet rollout said degraded for the
-  instance being stopped** (#82). It had never had an answer from that
-  instance, SRV gives a DaemonSet pod no name, and the pod list gave the
-  name (the node) only to pods that are not terminating, so the instance
-  was known by its address only: "10.42.…:9090 is not answering" matched
-  no planned change and the controller logged a warning "verdict changed
-  … to degraded" on a planned rollout, then ok "… a planned change is in
-  progress" a few seconds later. A terminating pod now keeps its name (a
-  running pod with the same address wins), so the instance is part of the
-  rollout, as for a controller that had polled it. An instance whose pod
-  runs and that does not answer is degraded as before, under its name.
-
-## v1.10.0-rc.3 — 2026-12-16
-
-**Upgrading.** In place from 1.10.0-rc.2 or 1.10.0-rc.1, or from 1.9.3,
-1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.3 chart with
-`--reset-then-reuse-values` (or your values file again), then promote the
-canary of every object with the command in `status.rollout.hint`. From
-1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
-older those of the versions in between). No RBAC, admission policy, CRD,
-chart value or configuration key changes; the `/status` contracts, the
-metrics, the CRD status and the log lines are unchanged since 1.10.0-rc.2.
-Only the shutdown drain of the instances changes (see Fixed).
-
-### Fixed
-
-- **The drain could cut an HTTP/2 request with a body whose
-  acknowledgements came in parts** (#80; since 1.10.0-rc.1, TLS 1.3
-  tunnels). A loaded server may acknowledge part of the body in one record
-  and pile the rest of its WINDOW_UPDATE frames into a later one (measured
-  72 to 94 after a 1 MiB body). The first record used up the allowance of
-  the body records sent before it, so the later one was taken for a
-  response, the tunnel for idle, and the request still waiting for its
-  answer was cut (`unexpected EOF` on the client; seen about once in 50
-  to 100 runs of `TestShutdownKeepsHTTP2RequestInFlight` under load). The
-  same happened when the server's HTTP/2 SETTINGS, which a client does not
-  wait for, came after the first records of the body: taken for a
-  response, it cleared what those records allowed. And two frames for
-  every body record were too few: a Go server acknowledges every 4 KiB it
-  reads (measured up to 263 frames for the 73 records of a 1 MiB body).
-  The allowance is now a running count: every body record of the client
-  adds two WINDOW_UPDATE frames for every 4 KiB of it, every server record
-  taken for flow-control frames uses up as many as it holds, and only the
-  client's next request after a response (more than 50 ms after its
-  previous record) clears it. TLS 1.2 and protocols other than TLS are not
-  affected. An HTTP/1.1 server inside TLS 1.3 sends no flow-control
-  frames, and its responses are taken as before, except that right after
-  a request with a body (or in requests less than 50 ms apart) a small
-  response somewhat larger than before may be taken for them: that defers
-  the close to the next response or the deadline and never cuts a request.
-  `docs/reference.md`, "Shutdown", gives the allowance.
-
-## v1.10.0-rc.2 — 2026-12-15
-
-**Upgrading.** In place from 1.10.0-rc.1, or from 1.9.3, 1.9.2, 1.9.1,
-1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.2 chart with
-`--reset-then-reuse-values` (or your values file again), then promote the
-canary of every object with the command in `status.rollout.hint`. From
-1.9.3 or older the notes of 1.10.0-rc.1 apply as well (and from 1.9.2 or
-older those of the versions in between). No RBAC, admission policy, CRD,
-chart value or configuration key changes; the `/status` contracts, the
-metrics and the CRD status are unchanged since 1.10.0-rc.1. Only log
-levels change: anything that alerts on the warning "no instance names from
-SRV, discovering by addresses" now sees it only when SRV keeps failing.
-
-### Fixed
-
-- **"no instance names from SRV, discovering by addresses" was a warning
-  on every rollout** (#77). The SRV record of the headless Service lags a
-  little behind its endpoints, so while an instance is replaced one lookup
-  fails and the next one answers. The first failure of a run is now at info
-  level (with `warn_after`); a warning only once SRV has been failing for
-  `poll.stale_after` (by default three poll intervals: the time after which
-  the controller also takes an instance's data for stale), with
-  `failing_for` and `failed_cycles`, and again only for a new error text.
-  After a warning, one info line "instance names from SRV again" (`after`,
-  `failed_cycles`) says it answers again. `discovery.srv_error` in
-  `/status` and the note `discovery_no_names` still show every failure from
-  the first failed cycle.
-
-## v1.10.0-rc.1 — 2026-12-15
-
-**Upgrading.** In place from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm
-upgrade` to the 1.10.0-rc.1 chart with `--reset-then-reuse-values` (or your
-values file again), then promote the canary of every object with the
-command in `status.rollout.hint` (from 1.9.2 or older the notes of the
-versions in between apply as well). The instances are rolled out with a
-canary and the gate, as with any operator update with a new image. No RBAC
-or admission policy changes; the CRD changes only in a description (the
-new phase `pending` of `status.rollout.phase`); no new configuration keys
-of the controller or the instances. New chart values for the monitoring,
-all off by default: `metrics.grafanaDashboard` (`enabled: false`,
-`namespace`, `label: grafana_dashboard`, `labelValue: "1"`, `labels`,
-`annotations`) and, in `metrics.prometheusRule` (itself still off),
-`disabled`, `runbookURL` (not set: the docs of the chart's own release
-tag), `for.degraded`, `for.standsOut`, `for.slots`,
-`for.agentRefused`, `for.agentDown`, `for.certificate`, the same keys under
-`severity`, `thresholds.slotsRatio` (0.9) and `thresholds.certificateDays`
-(14). A release that already has `metrics.prometheusRule.enabled: true`
-gets the six new alerts with the upgrade; list any it does not want in
-`metrics.prometheusRule.disabled`. The agent bannin gains `GET /v1/metrics`
-(API protocol 1.4, only an added path); the agents on the VPN servers are
-updated whenever it suits (`sh install.sh -S -v <version>`): an agent of
-1.8.0 to 1.9.3 works with this controller and operator, only without the
-agent metrics (it answers 404: no error, no warning). The `/status`
-contracts and the CRD status only gain a field
-(`summary.instances_expected_pending`) and a value: the phase `pending` of
-`rollout.phase` and `status.rollout.phase` is new, so anything that
+`status.rollout.hint` (from 1.9.2 or older the notes of the versions in
+between apply as well). The instances are rolled out with a canary and the
+gate, as with any operator update with a new image. From 1.10.0-rc.6
+nothing else changes. From an older candidate the chart values, the CRD,
+RBAC, the admission policies and the configuration keys are those of
+1.10.0-rc.1, and only these change: the `/status`
+contract gains the issue kind `discovery_pending` (from rc.3 or older),
+some log levels (#77 from rc.1; #82 from rc.3 or older; #84 from rc.4 or
+older), the dashboard's two `bannin_*` counter panels (#86 from rc.4 or
+older: re-import `charts/watari/dashboards/watari.json` if you imported it
+by hand), and the drain (#80 from rc.2 or older). From 1.9.3 or older: no
+RBAC or admission policy changes; the CRD changes only in a description
+(the new phase `pending` of `status.rollout.phase`); no new configuration
+keys of the controller or the instances. New chart values for the
+monitoring, all off by default: `metrics.grafanaDashboard` (`enabled:
+false`, `namespace`, `label: grafana_dashboard`, `labelValue: "1"`,
+`labels`, `annotations`) and, in `metrics.prometheusRule` (itself still
+off), `disabled`, `runbookURL` (not set: the docs of the chart's own
+release tag), `for.degraded`, `for.standsOut`, `for.slots`,
+`for.agentRefused`, `for.agentDown`, `for.certificate`, the same keys
+under `severity`, `thresholds.slotsRatio` (0.9) and
+`thresholds.certificateDays` (14). A release that already has
+`metrics.prometheusRule.enabled: true` gets the six new alerts with the
+upgrade; list any it does not want in `metrics.prometheusRule.disabled`.
+The agent bannin gains `GET /v1/metrics` (API protocol 1.4, only an added
+path); the agents on the VPN servers are updated whenever it suits
+(`sh install.sh -S -v 1.10.0`): an agent of 1.8.0 to 1.9.3 works with this
+controller and operator, only without the agent metrics (it answers 404:
+no error, no warning). The `/status` contracts and the CRD status only
+gain a field (`summary.instances_expected_pending`), an issue kind
+(`discovery_pending`, verdict `unknown`) and a value: the phase `pending`
+of `rollout.phase` and `status.rollout.phase` is new, so anything that
 matches the phase by value should know it; an operator of 1.10.0 shows
 the `blocked` of an older controller with `blocked_by: converging` as
 `pending`. The controller's series with the label `instance` gain the
 label `watari_instance`: Prometheus stores them as new series from the
 upgrade on (a one-time series churn). Queries by metric name and the
 existing labels keep working; recording rules and dashboards that match
-the full label set may need a look. The end-to-end upgrade step takes
-`E2E_FROM_VERSION=1.9.3` as well as 1.9.2, 1.9.1, 1.9.0 and 1.8.0.
+the full label set may need a look. Some log levels change: anything that
+alerts on the warnings "no instance names from SRV, discovering by
+addresses", "instance discovery failed" or "instance poll failed" now sees
+them only when SRV or discovery keeps failing for `poll.stale_after` or
+the instance's pod runs (#77, #82, #72), and a controller's "verdict
+changed" into `unknown` because it has just started is at info level
+(#84). The end-to-end upgrade step takes `E2E_FROM_VERSION=1.9.3` as well
+as 1.9.2, 1.9.1, 1.9.0 and 1.8.0.
 
 **What the drain still cannot do** (#66; `docs/reference.md`, "Shutdown").
 A kept HTTP/2 tunnel inside TLS 1.3 is now closed between two requests
@@ -262,15 +62,30 @@ measurements after its third request). TLS 1.2 and protocols other than
 TLS keep the rule of 1.9.1 (#58): an HTTP/2 client over TLS 1.2 may still
 have its tunnel cut at `shutdown.timeout`. A client that has sent a request
 while another one on the same connection waited keeps its tunnel until the
-deadline. A request in flight can still be cut early in two HTTP/2 cases
+deadline. A request in flight can still be cut early in three HTTP/2 cases
 the records cannot show: requests multiplexed on one connection that were
 sent together, or while another response was arriving, when one response
-ends while another request waits; and a request as small as an
-acknowledgement the connection has sent, sent within 50 ms of a response.
-A request the client sends after the drain has decided to close the tunnel
-never reaches the destination and fails before any response byte: clients
-should retry it (`docs/operator.md`, "What a restart of an instance does to
-connections").
+ends while another request waits; a request as small as an
+acknowledgement the connection has sent, sent within 50 ms of a response;
+and a streaming upload to a server that answers before it has read the
+body, when the client pauses its body for more than 50 ms after that
+answer (the acknowledgements of the body sent before the pause may then be
+taken for a response, and the tunnel closed before the deadline). A
+request the client sends after the drain has decided to close the tunnel
+never reaches the destination and fails before any response byte. So an
+HTTP/1.1 keep-alive client inside TLS that neither checks a pooled
+connection before reusing it nor retries (Python `http.client`, a
+connection reused by hand) sees about one failed request per replaced
+instance that carried its connection: the close crosses its next request
+on the wire. HTTP/2 clients and clients that check or retry (curl, Go
+`net/http`, urllib3, `requests` with a `Retry`) see none. Measured on a
+production update to 1.10.0-rc.6 that replaced three instances, a request
+a second per client: HTTP/2 GET, 1173 requests, POST with a 256 KiB body,
+293, and with a 1 KiB body, 597, no failure; `requests` with a `Retry`,
+1128, no failure; raw `http.client` keep-alive, 4 failures in 1180.
+Clients should retry a request that failed on a reused connection before
+any response byte, on a new connection; `docs/operator.md`, "Clients that
+keep their connections (keep-alive)", has the notes per HTTP stack.
 
 ### Changed
 
@@ -315,7 +130,13 @@ connections").
     with the label `upstream`: only known names and label sets, at most
     200 series per agent, only for the object's servers. No new port or
     firewall rule on the VPN server. An agent of 1.8.0 to 1.9.x answers
-    404: no agent metrics, no error, no warning.
+    404: no agent metrics, no error, no warning. Only the leading replica
+    serves them, so they move to another pod when the leader changes
+    (#86): every `bannin_*` expression of the dashboard merges the series
+    across the pods before `rate` and aggregates by the object, never by
+    `pod` (a test checks it), and no alert of the chart reads them.
+    `docs/operator.md` ("Metrics", "Alerts"), `docs/reference.md` and the
+    agent's suggested alerts say how to query them.
   - **New controller metrics** for the alerts:
     `watari_controller_accounts_agent_refused{upstream,reason}`,
     `watari_controller_accounts_slot_refusals{upstream,kind}`,
@@ -353,6 +174,46 @@ connections").
   expected" note is made, and the operator keeps the object's last known
   number (`READY 3/3`, not `3/0`) and does not compute the PodDisruptionBudget
   from the guess.
+- **A starting controller whose DNS was not reachable yet said critical**
+  (#82). In the first second of a new controller pod (the CNI still
+  programming its network) the discovery lookup timed out, and the
+  controller logged "verdict changed from "" to critical" ("no instance
+  found (lookup … i/o timeout)") with a warning "instance discovery
+  failed", and was ok a few seconds later. While discovery has not found a
+  single address since the start (it fails or returns none), the verdict
+  is now `unknown` with the new issue `discovery_pending` ("the controller
+  has just started … has not found any instance yet: instance discovery
+  failed (…)") for at most `poll.stale_after` from the start, then
+  `critical` `no_instances` as before. A controller that has found
+  instances once keeps the usual rules (a DNS error keeps the previous
+  list, "no such name" is critical at once), and a new object whose
+  instances are not there yet is `tunnels_starting` as before. The operator
+  takes `discovery_pending` as "the controller has just started": the
+  object keeps its last known state, without events. The readiness probe
+  of the controller (`/readyz`, 503 until the first poll cycle completes,
+  never because of the verdict) and the alerts are unchanged: a new pod
+  whose first cycle waits for DNS and the Kubernetes lists may fail one or
+  two readiness probes, which keeps it out of the Service until it has a
+  verdict. `docs/reference.md`, "The start of the controller", says so.
+- **A controller started during a rollout warned "verdict changed"** (#84,
+  #82). Before its lists from the Kubernetes API are read it says `ok`
+  ("how many are expected is not known yet"); when an instance of the
+  rollout began to stop in that window the verdict became `unknown`
+  (`lists_pending`), logged as a warning, and `ok` again ("a planned change
+  is in progress") a few seconds later. A change into `unknown` whose every
+  reason is one of the controller's start (`no_poll_yet`, `no_answer_yet`,
+  `lists_pending`, `discovery_pending`) is now logged at info level, as the
+  first verdict already was; a problem found once the lists are read is a
+  warning as before. In a DaemonSet rollout such a controller also said
+  degraded for the instance being stopped: it had never had an answer from
+  that instance, SRV gives a DaemonSet pod no name, and the pod list gave
+  the name (the node) only to pods that are not terminating, so "10.42.…:9090
+  is not answering" matched no planned change. A terminating pod now keeps
+  its name (a running pod with the same address wins), so the instance is
+  part of the rollout, as for a controller that had polled it; an instance
+  whose pod runs and that does not answer is degraded as before, under its
+  name. The end-to-end upgrade step fails on any warning "verdict changed"
+  of a controller started during the rollout.
 - **Every rollout of a daemonset object began with the phase `blocked`**
   (#71; seen for about 4 s on an update). Until the leader has updated the
   DaemonSet to the new StatefulSet template, the rollout waits for nothing
@@ -367,10 +228,23 @@ connections").
   controller with `blocked_by: converging` as `pending` too; an older
   operator shows `pending` as it is and treats it as no rollout for a few
   seconds. `blocked` stays for a real block (a mode switch, an update
-  strategy other than `OnDelete`). Every controller replica now logs a
-  change of the phase at info level (`rollout phase changed`). The
-  end-to-end upgrade, rollout and daemonset steps record the phases every
-  second and from the controllers' logs and fail on `blocked`.
+  strategy other than `OnDelete`). The operator writes
+  `status.rollout.phase: pending` with the new target itself (#85) from
+  the moment it has written a new pod template of the instances until the
+  controller reports the rollout, following the object every 5 s, also
+  while the same upgrade replaces the controllers (not reachable, just
+  started, not evaluated yet) or its own status write was lost: a kept
+  rollout at rest (`idle`/`done`) becomes `pending` when the template is
+  not the one the controller was last at rest on (by the template hash of
+  that report; an operator replica that has just taken over, or a 1.8.0
+  controller that reports no hash, by the template's version against the
+  kept `target`). Every controller replica now logs a change of the phase
+  at info level (`rollout phase changed`). The end-to-end upgrade,
+  rollout and daemonset steps record the phases every second, as a user
+  reads them, and from the controllers' logs, and fail on `blocked`; the
+  upgrade step also fails when an object was not `pending` before its
+  rollout went on. `docs/operator.md` ("status") and `docs/reference.md`
+  ("Rollout") say when the phase appears and for how long.
 - **"instance poll failed" was a warning for an instance the rollout itself
   was stopping** (#72), one line from each controller replica for every
   replaced instance. When the fresh pod list shows that the instance's pod
@@ -379,6 +253,26 @@ connections").
   `stopping` saying why; an instance whose pod runs is still a warning.
   The end-to-end upgrade, rollout and daemonset steps fail on a warning
   "instance poll failed" from the controllers during the rollout.
+- **"no instance names from SRV, discovering by addresses" was a warning
+  on every rollout** (#77). The SRV record of the headless Service lags a
+  little behind its endpoints, so while an instance is replaced one lookup
+  fails and the next one answers. The first failure of a run is now at info
+  level (with `warn_after`); a warning only once SRV has been failing for
+  `poll.stale_after` (by default three poll intervals: the time after which
+  the controller also takes an instance's data for stale), with
+  `failing_for` and `failed_cycles`, and again only for a new error text.
+  After a warning, one info line "instance names from SRV again" (`after`,
+  `failed_cycles`) says it answers again. `discovery.srv_error` in
+  `/status` and the note `discovery_no_names` still show every failure from
+  the first failed cycle.
+- **"instance discovery failed" was a warning on the first failure** (#82).
+  It now follows the rule of the SRV line (#77): the first failure of a run
+  is at info level (with `warn_after`), a warning once discovery has been
+  failing for `poll.stale_after` (with `failing_for` and `failed_cycles`)
+  and again only for a new error text, and one info line "instance
+  discovery answers again" (`after`, `failed_cycles`) ends the run.
+  `discovery.last_error` and the note `discovery_error` still show every
+  failure.
 - **A replaced instance cut the kept tunnel of an HTTP/2 client at the
   shutdown deadline** (#66), possibly in the middle of a request. Such a
   client answers every response with a few bytes of its own (a PING or
@@ -406,10 +300,20 @@ connections").
   1.9.3): after the body, the server's last bytes are its WINDOW_UPDATE
   frames while the response is still to come, and the rule of #58 took them
   for a response delivered. Over TLS 1.3 they no longer count as a
-  response, nor does a server's PING while a request waits, also when a
-  loaded server piles many of them into one record (two more allowed per
-  body record of the client since the server's last record; measured 72
-  after a 1 MiB body).
+  response, nor does a server's PING or SETTINGS while a request waits,
+  also when a loaded server acknowledges the body in parts and piles many
+  of them into one record (measured 72 to 94 after a 1 MiB body; a Go
+  server acknowledges every 4 KiB it reads, up to 263 frames for the 73
+  records of a 1 MiB body). The allowance is a running count (#80): every
+  body record of the client adds two WINDOW_UPDATE frames for every 4 KiB
+  of it, every server record taken for flow-control frames uses up as many
+  as it holds, and only the client's next request after a response (more
+  than 50 ms after its previous record) clears it. An HTTP/1.1 server
+  inside TLS 1.3 sends no flow-control frames: right after a request with a
+  body (or in requests less than 50 ms apart) a small response may be
+  taken for them, which defers the close to the next response or the
+  deadline and never cuts a request. `docs/reference.md`, "Shutdown",
+  gives the allowance.
 - **The drain could cut a request waiting on an HTTP/2 connection that
   multiplexes requests** (also in 1.9.1 to 1.9.3, with a client that sends
   nothing after a response) when the response to another request on it
