@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+## v1.10.0-rc.5 — 2026-12-16
+
+**Upgrading.** In place from 1.10.0-rc.4, rc.3, rc.2 or rc.1, or from
+1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the 1.10.0-rc.5
+chart with `--reset-then-reuse-values` (or your values file again), then
+promote the canary of every object with the command in
+`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
+as well (and from 1.9.2 or older those of the versions in between). No
+RBAC, admission policy, CRD, chart value or configuration key changes; the
+`/status` contract and the object's status gain no field and lose none.
+Log levels change: a controller's "verdict changed" into `unknown` because
+it has just started is at info level now (see below). The dashboard's two
+`bannin_*` counter panels have new expressions: re-import
+`charts/watari/dashboards/watari.json` if you imported it by hand.
+
+### Fixed
+
+- **A controller started during a rollout warned "verdict changed ok →
+  unknown"** (#84). Before its lists from the Kubernetes API are read it
+  says `ok` ("how many are expected is not known yet"); when an instance of
+  the rollout began to stop in that window the verdict became `unknown`
+  (`lists_pending`), logged as a warning, and `ok` again ("a planned change
+  is in progress") a few seconds later. A change into `unknown` whose every
+  reason is one of the controller's start (`no_poll_yet`, `no_answer_yet`,
+  `lists_pending`, `discovery_pending`) is now logged at info level, as the
+  first verdict already was; a problem found once the lists are read is a
+  warning as before. The end-to-end upgrade step fails on any warning
+  "verdict changed" of a controller started during the rollout.
+- **The rollout phase `pending` was hardly ever seen** (#85). The
+  controller says `pending` from the evaluation that sees the new template
+  to its next one (it updates the DaemonSet in the same step, about a
+  second); the operator had read the controller's report before it applied
+  the new template, wrote `done` with the previous target and, at target,
+  came back only on the resync, so the update rc.3 → rc.4 showed `done`
+  (previous target) → `canary` while the new ConfigMaps had existed for
+  15 s. The operator now writes `status.rollout.phase: pending` with the
+  new target from the moment it has written a new pod template of the
+  instances while the controller still reports the previous target at rest
+  (`idle` or `done`), and follows the object (every 5 s) until the
+  controller reports the rollout. `docs/operator.md` ("status") and
+  `docs/reference.md` ("Rollout") say when the phase appears and for how
+  long.
+- **The agents' `bannin_*` series and a leader change** (#86). Only the
+  controller replica that leads the connection manager serves them, so they
+  move to another pod when the leader changes. The dashboard's panels of
+  the agents' operations and refused requests summed per-pod rates (double
+  while two replicas served them for a moment); they now merge the series
+  across the pods before `rate`. Every `bannin_*` expression of the
+  dashboard aggregates by the object, never by `pod` (a test checks it), and
+  no alert of the chart reads them. `docs/operator.md` ("Metrics",
+  "Alerts"), `docs/reference.md` and the agent's suggested alerts say so
+  and how to query them.
+
 ## v1.10.0-rc.4 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.3, rc.2 or rc.1, or from 1.9.3,
