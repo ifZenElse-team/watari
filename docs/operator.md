@@ -1819,10 +1819,11 @@ failed on a reused connection before any response byte, on a new
 connection.** Outside the HTTP/2 cases named in the reference such a
 request has not reached the destination; still, retry a request that is
 not idempotent only where a duplicate is harmless (or send an idempotency
-key). Measured with a client that does not retry (Python `http.client`, a
-request a second over two kept connections): 3 failed requests of about
-1100 during an update that replaced three instances; on new connections,
-none. By stack:
+key). Measured on a production update that replaced three instances, a
+request a second: a client that does not retry (Python `http.client` on a
+kept connection), 4 failed requests of 1180; HTTP/2 (GET, and POST with a
+1 KiB and a 256 KiB body), `requests` with a `Retry`, and requests on new
+connections, none. By stack:
 
 - Go `net/http`: notices the close as it arrives and drops the
   connection; retries a request that failed on a reused connection before

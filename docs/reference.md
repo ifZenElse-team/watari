@@ -1190,11 +1190,14 @@ were removed, see [Controller configuration](#controller-configuration)).
   destination, and fails on the client's side before any response byte
   (clients should retry it; see "What a restart of an instance does to
   connections" in `docs/operator.md`). A request already in flight can
-  still be cut early in two HTTP/2 cases the records cannot show: requests
-  multiplexed on one connection that were sent together, or while another
-  response was arriving, when one response ends while another request
-  waits; and a request as small as an acknowledgement the connection has
-  sent, sent within 50 ms of a response. The service waits for **all** handlers — those still connecting to
+  still be cut early in three HTTP/2 cases the records cannot show:
+  requests multiplexed on one connection that were sent together, or while
+  another response was arriving, when one response ends while another
+  request waits; a request as small as an acknowledgement the connection
+  has sent, sent within 50 ms of a response; and a streaming upload to a
+  server that answers before it has read the body, when the client pauses
+  its body for more than 50 ms after that answer (the acknowledgements of
+  the body sent before the pause may then be taken for a response). The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices
