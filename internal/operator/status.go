@@ -279,6 +279,65 @@ func pendingRollout(version string, l i18n.Lang) v1.RolloutStatus {
 	return v1.RolloutStatus{Phase: controller.RolloutPending, Target: version, Message: i18n.M("op.rollout_template_pending").In(l)}
 }
 
+// pendingHold is how long a pending rollout the operator has stored is
+// shown at least before a later phase of the same rollout: a controller
+// takes a new template within a second, and a reader that looks every
+// second (kubectl get -w, a script) saw canary first (#95). The status is
+// followed every statusFollow while a rollout is under way.
+const pendingHold = 3 * time.Second
+
+// rolloutRank orders the phases of one rollout: pending, then canary, then
+// the rest (verify, waiting_promotion and promoting alternate; stopped);
+// 0: no rollout under way (idle, done, off) or a phase that says nothing of
+// its progress (unknown, blocked).
+func rolloutRank(phase string) int {
+	switch phase {
+	case controller.RolloutPending:
+		return 1
+	case controller.RolloutCanary:
+		return 2
+	case controller.RolloutVerify, controller.RolloutWaiting, controller.RolloutPromoting, controller.RolloutStopped:
+		return 3
+	}
+	return 0
+}
+
+// forwardRollout is the rollout status to show after prev, the stored one,
+// given next, the one of this report: during a rollout the phase only moves
+// forward (#95). Several writers take turns during an upgrade — the
+// operator's own pending of a template it has just written (#85), the
+// controller being replaced, each new controller with its own view — and
+// the phase went canary → pending → canary. So:
+//
+//   - a rollout of the same target never goes back to an earlier phase:
+//     the stored status stays (a pending from a report at rest of a
+//     controller that has not seen the new template, after the leader's
+//     canary);
+//   - a rollout that starts (nothing under way before, or another target)
+//     past pending shows pending first, in this write; the next one shows
+//     the controller's phase. A controller that takes a new template within
+//     a poll (or a write of the pending status that conflicted) left the
+//     rollout without the pending phase it begins with.
+//
+// The rollout's end (idle, done), phases that tell nothing (unknown,
+// blocked) and what follows a stopped rollout (the controller tries the
+// canary again) pass as they are. kept: the stored status stays.
+func forwardRollout(prev, next v1.RolloutStatus, l i18n.Lang) (st v1.RolloutStatus, kept bool) {
+	pr, nr := rolloutRank(prev.Phase), rolloutRank(next.Phase)
+	switch {
+	case nr == 0 || prev.Phase == controller.RolloutStopped && prev.Target == next.Target:
+		return next, false
+	case pr == 0 || prev.Target != next.Target:
+		if nr > 1 {
+			return pendingRollout(next.Target, l), false
+		}
+		return next, false
+	case nr < pr:
+		return prev, true
+	}
+	return next, false
+}
+
 // runningVersion is status.version for a report: the version the instances
 // run, not the target of a rollout (that is status.rollout.target). prev is
 // the version of the last status ("": none).
@@ -398,6 +457,11 @@ type statusInput struct {
 	// done) the operator received ("": none since it started, or the
 	// controller has been in a rollout since); see keptTemplatePending.
 	restHash string
+	// pendingSince: when this operator stored the pending rollout of prev
+	// (zero: prev is not pending, or another replica stored it); a later
+	// phase of the same target waits until pendingHold has passed since.
+	pendingSince time.Time
+	pendingHold  time.Duration
 }
 
 // buildStatus builds the object status from the controller state and the
@@ -523,6 +587,17 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		// controller still reports the previous target at rest. The rollout
 		// of the new one is pending until the controller takes it (#85).
 		st.Rollout = pendingRollout(version, in.lang)
+	}
+	if in.prev != nil {
+		var kept bool
+		if st.Rollout, kept = forwardRollout(in.prev.Rollout, st.Rollout, in.lang); kept {
+			st.Version = in.prev.Version // the report's view is behind the stored one
+		} else if p := in.prev.Rollout; p.Phase == controller.RolloutPending && rolloutRank(st.Rollout.Phase) > 1 &&
+			st.Rollout.Target == p.Target && !in.pendingSince.IsZero() && in.now.Sub(in.pendingSince) < in.pendingHold {
+			// Pending was stored a moment ago: it stays long enough to be
+			// seen (a reader that looks every second saw canary first, #95).
+			st.Rollout, st.Version = p, in.prev.Version
+		}
 	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),

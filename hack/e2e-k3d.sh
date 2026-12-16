@@ -41,7 +41,8 @@
 #               new controllers never blocked (#71), status.rollout.phase of
 #               every object seen pending before its rollout went on (#85),
 #               its status.version changed at most once, never back (#92),
-#               no WARN "instance poll
+#               the phase of a target only forward, never idle/done before
+#               the rollout goes on (#95), no WARN "instance poll
 #               failed" from them (#72), VERDICT/READY sane at every sample, the admission policies
 #               of the tree's defaults never refuse or warn, the registration
 #               by -uri survives (registerCommand now prints -uri). Then the
@@ -111,11 +112,15 @@
 #   rollout   - canary, awaiting promotion, promote annotation, the rest;
 #               the rollout phases (recorded every second and in the
 #               controllers' logs) never blocked (#71), status.version
-#               changed at most once, never back (#92), no WARN "instance
-#               poll failed" for the instances it replaces (#72);
+#               changed at most once, never back (#92), the phase seen
+#               pending first and only moving forward (#85, #95), no WARN
+#               "instance poll failed" for the instances it replaces (#72);
 #   daemonset - switch to daemonset and back (two daemonset objects at once:
 #               slot names differ only by the peers cluster); its rollout
-#               checked as in the rollout step;
+#               checked as in the rollout step, with clients keeping their
+#               tunnels (a public endpoint; hack/e2e/slowserver in e2e-awg:
+#               slow answers, long polls, POSTs): no request fails, no
+#               tunnel cut at the shutdown deadline (#58, #66, #90, #94);
 #   conflict  - an Egress whose peers cluster and agent clash with e2e-a/e2e
 #               (and whose client the agent even allows): not applied
 #               (PeersClusterConflict), the first one keeps its slots; fixed
@@ -271,7 +276,8 @@ diag() {
   fi
   # The daemonset step's clients that keep their tunnels, and the instances'
   # logs of its rollout.
-  cp "$WORK/ds-pool.txt" "$WORK/ds-pool-h1.txt" "$WORK/ds-instances.log" "$d/" 2>/dev/null
+  cp "$WORK"/ds-*.txt "$WORK/ds-instances.log" "$d/" 2>/dev/null
+  docker exec e2e-awg cat /var/log/slowserver.log > "$d/slowserver.log" 2>&1
   # The rollout phases of the rollout and daemonset steps (#71).
   cp "$WORK"/phases-*.txt "$d/" 2>/dev/null
   # The upgrade step: its samples, probe results and policy checks.
@@ -331,6 +337,9 @@ elif [ -z "$PEERS" ]; then
   PEERS=$WORK/bannin
   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$PEERS" ./bannin/cmd/bannin
 fi
+# The HTTPS destination of the daemonset step's clients that always have a
+# request in flight (#90, #94): it runs in the VPN server's container.
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORK/slowserver" ./hack/e2e/slowserver
 
 log "k3d cluster $CL"
 k3d cluster delete "$CL" >/dev/null 2>&1 || true
@@ -485,15 +494,16 @@ pc() {
   printf '%s' "$c"
 }
 # phase_sampler <file> <ns/name>...: every second, one line per object:
-# "<time> <ns/name> <phase>|<target>|<version>|<message>": phase, target and
-# message of status.rollout, status.version (the VERSION column). In the
-# background until <file>.stop exists or the script is gone (phase_stop).
+# "<time> <ns/name> <phase>|<target>|<version>|<updated>/<total>|<message>":
+# phase, target, instances updated of all and message of status.rollout,
+# status.version (the VERSION column). In the background until <file>.stop
+# exists or the script is gone (phase_stop).
 phase_sampler() {
   local f=$1 o s; shift
   rm -f "$f.stop"
   while [ ! -f "$f.stop" ] && kill -0 $$ 2>/dev/null; do
     for o in "$@"; do
-      s=$(K -n "${o%%/*}" get egress "${o#*/}" -o jsonpath='{.status.rollout.phase}|{.status.rollout.target}|{.status.version}|{.status.rollout.message}' 2>/dev/null) || s=read-error
+      s=$(K -n "${o%%/*}" get egress "${o#*/}" -o jsonpath='{.status.rollout.phase}|{.status.rollout.target}|{.status.version}|{.status.rollout.updated}/{.status.rollout.total}|{.status.rollout.message}' 2>/dev/null) || s=read-error
       echo "$(date -u +%H:%M:%S) $o $s"
     done >> "$f"
     sleep 1
@@ -512,12 +522,35 @@ phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
 # status.version samples of each object, repeats and empty ones folded,
 # change at most once and never go back to a version shown before (#92:
 # the version the instances run, not the target; it went new → previous →
-# new while the rollout was pending).
+# new while the rollout was pending). The phase of a rollout (one target)
+# only moves forward — pending, canary, then verify, waiting_promotion and
+# promoting (which alternate) — and the rollout does not look finished
+# (idle or done, "updated" every instance) before it goes on (#95: canary →
+# pending → canary → idle with every instance updated → canary, written in
+# turn by the operator and the old and new controllers); a sample unknown,
+# empty or unreadable says nothing and is skipped.
 phases_check() {
-  local f=$1 step=$2 o seq vseq
+  local f=$1 step=$2 o seq vseq back
   for o in $(awk '{print $2}' "$f" | sort -u); do
     seq=$(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")
     echo "  $step: $o rollout phases: $seq"
+    back=$(awk -v o="$o" '
+      function rank(p) { if (p == "pending") return 1; if (p == "canary") return 2; if (p ~ /^(verify|waiting_promotion|promoting|stopped)$/) return 3; return 0 }
+      $2 == o {
+        split($3, a, "|"); p = a[1]; tg = a[2]
+        if (p == "" || p == "unknown" || p == "read-error") next
+        if (tg != target) { target = tg; best = 0; ended = "" }
+        r = rank(p)
+        if (r > 0 && ended != "" && r > 1) { print $1 " " p " (" a[4] ") after " ended; exit }
+        if (r > 0 && ended != "") { best = 0; ended = "" } # pending: a new rollout of the same target
+        if (r > 0 && r < best) { print $1 " " p " after a later phase (" a[4] ")"; exit }
+        if (r > best) best = r
+        if (r == 0 && best > 0 && (p == "idle" || p == "done")) ended = $1 " " p " (" a[4] ")"
+      }' "$f")
+    if [ -n "$back" ]; then
+      grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2] "|" a[4]; if (k != last) print; last = k}' | head -20 | sed 's/^/    /'
+      fail "$step: $o rollout phase went back: $back (#95; $f)"
+    fi
     if [ "${PHASES_PENDING:-}" = 1 ] && ! awk '{for (i = 1; i <= NF; i++) {if ($i == "pending") exit 0; if ($i ~ /^(canary|verify|waiting_promotion|promoting)$/) exit 1}; exit 1}' <<<"$seq"; then
       grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2]; if (k != last) print; last = k}' | head -6 | sed 's/^/    /'
       fail "$step: $o was never seen with status.rollout.phase pending before its rollout went on (#85; $f)"
@@ -1856,7 +1889,7 @@ if has rollout; then
   wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
   phase_stop "$WORK/phases-rollout.txt" "$ro_phases"
   copies_images
-  phases_check "$WORK/phases-rollout.txt" rollout
+  PHASES_PENDING=1 phases_check "$WORK/phases-rollout.txt" rollout
   ctl_rollout_logs $NS e2e "$ro_since" rollout
   no_new_failed_mounts $NS "$WORK/failedmount-rollout.txt" rollout
 fi
@@ -1880,16 +1913,41 @@ if has daemonset; then
     verdict_is $NSB e2e "$NODES/$NODES" || fail "$NSB/e2e not ok"
   fi
 
-  # #58, #66: a rollout of the daemonset object loses no request of a client
-  # that keeps its tunnel (curl reuses one connection through the proxy for
-  # a request a second, as an HTTP client's pool does): a replaced instance
-  # closes such a tunnel between two requests, not in the middle of one.
-  # Two such clients: HTTP/2 inside TLS, which answers every response with
-  # a PING acknowledgement (#66), and HTTP/1.1 keep-alive.
+  # #58, #66, #90, #94: a rollout of the daemonset object loses no request
+  # of a client that keeps its tunnel (curl reuses one connection through
+  # the proxy, as an HTTP client's pool does), and no replaced instance cuts
+  # such a tunnel at the shutdown deadline: it closes it between two
+  # requests, or holds the client's next request after a whole response and
+  # closes the tunnel without passing it on (curl sends it again on a new
+  # connection). The clients:
+  #   - a request a second to a public endpoint that answers at once,
+  #     HTTP/2 inside TLS (answers every response with a PING
+  #     acknowledgement, #66) and HTTP/1.1 keep-alive (#58);
+  #   - a request a second to an endpoint that answers in 1.1–1.9 s, HTTP/2:
+  #     the next request is due when the answer comes, so a request is in
+  #     flight all the time (#90, as measured in production);
+  #   - long polls, one after another (held 5 s by the server, which pings
+  #     the HTTP/2 connection meanwhile), HTTP/1.1 and HTTP/2 (#94);
+  #   - POSTs of 256 KiB and 1 KiB in turn, a second apart, HTTP/2 (#90).
+  # The endpoints are hack/e2e/slowserver in the VPN server's container,
+  # reached through the tunnels at $AWG_IP:443 (spec.proxy.allowedDestinations).
   cur=$(jp $NS e2e '{.spec.image.tag}')
   if [ "$cur" = "${TAG1}-b" ]; then ds_to=$TAG1; else ds_to=${TAG1}-b; fi
-  log "daemonset rollout to $ds_to with clients that keep their tunnels (#58, #66)"
+  log "daemonset rollout to $ds_to with clients that keep their tunnels (#58, #66, #90, #94)"
   client $NS
+  docker cp "$WORK/slowserver" e2e-awg:/usr/local/bin/slowserver
+  docker exec e2e-awg sh -c 'pkill -x slowserver; true'
+  docker exec -d e2e-awg slowserver -addr :443 -log /var/log/slowserver.log
+  K -n $NS patch egress e2e --type merge -p "{\"spec\":{\"proxy\":{\"allowedDestinations\":[\"$AWG_IP/32\"]}}}"
+  # Through every instance (its pod address: through the Service a request
+  # may reach one that has not reloaded the destination yet, 403).
+  slow_reached() {
+    local ip
+    for ip in $(K -n $NS get pods -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e -o jsonpath='{.items[*].status.podIP}'); do
+      [ "$(K -n $NS exec e2e-client -- curl -sk -m 10 -o /dev/null -w '%{http_code}' -x "http://$ip:8888" "https://$AWG_IP/poll?hold=0.01" 2>/dev/null)" = 200 ] || return 1
+    done
+  }
+  wait_for 120 "the slow endpoint answers through every instance (they reloaded allowedDestinations)" slow_reached
   # Every request is capped (--max-time): a request that hangs is a failure
   # line (000 … Operation timed out), not a silent stop of the client. Each
   # line: code, new connections, time, the request number (about the second
@@ -1899,21 +1957,41 @@ if has daemonset; then
   # the end, so a short rollout looked like a client that had stopped after
   # its first request. The instances' logs of the whole rollout
   # (the replaced pods' logs are gone with them) and the clients' lines are
-  # kept for diag (ds-pool.txt, ds-pool-h1.txt, ds-instances.log).
+  # kept for diag (ds-*.txt, ds-instances.log).
   K -n $NS logs -f -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=e2e --prefix --timestamps \
     --max-log-requests 20 > "$WORK/ds-instances.log" 2>&1 &
   ds_logs_pid=$!
-  # pooled <curl option> <pid file>: a client keeping its tunnel in e2e-client.
+  # pooled <name> <curl options and URL>...: a client keeping its tunnel in
+  # e2e-client, its lines in $WORK/ds-<name>.txt, its pid in /tmp/<name>.pid.
+  DS_CLIENTS=()
+  DS_PIDS=()
   pooled() {
-    K -n $NS exec e2e-client -- sh -c 'curl -sS "$2" -x "$1" --rate 1/s --max-time 20 -o /dev/null \
-      -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" \
-      "https://www.gstatic.com/generate_204?n=[1-1800]" 2>&1 & echo $! > "$3"; wait' pool "http://e2e.$NS.svc:8888" "$1" "$2"
+    local name=$1; shift
+    K -n $NS exec e2e-client -- sh -c 'pid=$1 proxy=$2; shift 2; curl -sS -x "$proxy" --max-time 30 -o /dev/null \
+      -w "%{stderr}%{http_code} %{num_connects} %{time_total}s %{url.query} %{errormsg}\n" "$@" 2>&1 & echo $! > "$pid"; wait' \
+      pool "/tmp/$name.pid" "http://e2e.$NS.svc:8888" "$@" > "$WORK/ds-$name.txt" 2>&1 &
+    DS_CLIENTS+=("$name")
+    DS_PIDS+=($!)
   }
-  pooled --http2 /tmp/pool.pid > "$WORK/ds-pool.txt" 2>&1 &
-  pool_pid=$!
-  pooled --http1.1 /tmp/pool1.pid > "$WORK/ds-pool-h1.txt" 2>&1 &
-  pool1_pid=$!
-  pooled_answered() { grep -q '^204 ' "$WORK/ds-pool.txt" && grep -q '^204 ' "$WORK/ds-pool-h1.txt"; }
+  # The POSTs: a curl config of 256 KiB and 1 KiB bodies in turn (one
+  # connection, a second apart).
+  K -n $NS exec e2e-client -- sh -c 'head -c 262144 /dev/zero > /tmp/big; head -c 1024 /dev/zero > /tmp/small; : > /tmp/upload.cfg
+    i=1; while [ $i -le 600 ]; do
+      [ $i -gt 1 ] && echo next >> /tmp/upload.cfg
+      f=big; [ $((i % 2)) = 0 ] && f=small
+      printf "url = \"https://%s/upload?n=%d\"\ndata-binary = \"@/tmp/%s\"\nhttp2\ninsecure\nproxy = \"%s\"\nmax-time = 30\noutput = /dev/null\nwrite-out = \"%%{stderr}%%{http_code} %%{num_connects} %%{time_total}s %%{url.query} %%{errormsg}\\\\n\"\n" "$1" $i $f "$2" >> /tmp/upload.cfg
+      i=$((i + 1))
+    done' cfg "$AWG_IP" "http://e2e.$NS.svc:8888"
+  pooled pool --http2 --rate 1/s "https://www.gstatic.com/generate_204?n=[1-1800]"
+  pooled pool-h1 --http1.1 --rate 1/s "https://www.gstatic.com/generate_204?n=[1-1800]"
+  pooled slow --http2 -k --rate 1/s "https://$AWG_IP/slow?n=[1-1800]"
+  pooled poll-h1 --http1.1 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
+  pooled poll-h2 --http2 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
+  pooled upload --rate 1/s -K /tmp/upload.cfg
+  pooled_answered() {
+    local c
+    for c in "${DS_CLIENTS[@]}"; do grep -q '^20[04] ' "$WORK/ds-$c.txt" || return 1; done
+  }
   wait_for 60 "the pooled clients answered" pooled_answered
   ds_rolled() { [ "$(jp $NS e2e '{.status.rollout.phase}{.status.verdict}')" = doneok ] && ! copies_images | grep -qvx -- "$IMG:$1" && ds_ready; }
   ds_since=$(date -u +%Y-%m-%dT%H:%M:%S)
@@ -1923,32 +2001,36 @@ if has daemonset; then
   K -n $NS annotate egress e2e "$GROUP/promote=$ds_to" --overwrite
   wait_for 900 "daemonset rollout done, every instance on $ds_to" ds_rolled "$ds_to"
   phase_stop "$WORK/phases-daemonset.txt" "$ds_phases"
-  K -n $NS exec e2e-client -- sh -c 'kill "$(cat /tmp/pool.pid)" "$(cat /tmp/pool1.pid)"' >/dev/null 2>&1 || true
-  wait "$pool_pid" "$pool1_pid" 2>/dev/null || true
+  K -n $NS exec e2e-client -- sh -c 'for c in "$@"; do kill "$(cat /tmp/$c.pid)"; done' kill "${DS_CLIENTS[@]}" >/dev/null 2>&1 || true
+  wait "${DS_PIDS[@]}" 2>/dev/null || true
   kill "$ds_logs_pid" 2>/dev/null || true
   wait "$ds_logs_pid" 2>/dev/null || true
-  # Every request of both clients must succeed. curl, like most HTTP stacks,
-  # retries a request that finds its reused connection closed before any
+  # Every request of every client must succeed. curl, like most HTTP stacks,
+  # sends again a request that finds its reused connection closed before any
   # response byte; a client without that retry gets an error there (docs).
-  for f in ds-pool.txt:HTTP/2 ds-pool-h1.txt:HTTP/1.1; do
-    n=$(grep -c '^[0-9][0-9][0-9] ' "$WORK/${f%%:*}" || true)
-    conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$WORK/${f%%:*}")
-    bad=$(grep -v '^204 ' "$WORK/${f%%:*}" | head -20 || true)
-    echo "  pooled ${f#*:} client: $n requests over $conns connections during the rollout"
-    [ -z "$bad" ] || fail "requests of the ${f#*:} client keeping its tunnel failed during the daemonset rollout:
+  for c in "${DS_CLIENTS[@]}"; do
+    f=$WORK/ds-$c.txt
+    n=$(grep -c '^[0-9][0-9][0-9] ' "$f" || true)
+    conns=$(awk '$1 ~ /^[0-9][0-9][0-9]$/ {c += $2} END {print c + 0}' "$f")
+    bad=$(grep -v '^20[04] ' "$f" | head -20 || true)
+    echo "  pooled client $c: $n requests over $conns connections during the rollout"
+    [ -z "$bad" ] || fail "requests of the client $c keeping its tunnel failed during the daemonset rollout:
 $bad"
-    [ "$n" -ge 30 ] || fail "only $n requests of the pooled ${f#*:} client: it did not run through the rollout"
+    [ "$n" -ge 20 ] || fail "only $n requests of the pooled client $c: it did not run through the rollout"
   done
   # How the replaced instances let the clients' tunnels go: between two
-  # requests (idle after a response), or cut at the shutdown deadline,
-  # possibly in the middle of a request. Before #66 the HTTP/2 client's
-  # tunnel was always cut there; now no tunnel of these clients may be.
-  idle=$(grep -c 'tunnels idle after a response closed' "$WORK/ds-instances.log" || true)
+  # requests (idle after a response, or at the client's next request), or
+  # cut at the shutdown deadline, possibly in the middle of a request.
+  # Before #66 the HTTP/2 client's tunnel was always cut there, before #90 and
+  # #94 the tunnels of the clients that always have a request in flight; now
+  # no tunnel of these clients may be.
+  idle=$(grep 'tunnels idle after a response closed' "$WORK/ds-instances.log" | sed -nE 's/.*"tunnels":([0-9]+).*/\1/p' | awk '{s += $1} END {print s + 0}')
+  atnext=$(grep 'tunnels idle after a response closed' "$WORK/ds-instances.log" | sed -nE 's/.*"at_next_request":([0-9]+).*/\1/p' | awk '{s += $1} END {print s + 0}')
   cut=$(grep 'shutdown deadline expired' "$WORK/ds-instances.log" || true)
-  echo "  replaced instances: $idle closed clients' tunnels between two requests"
-  [ -z "$cut" ] || fail "replaced instances cut tunnels at the shutdown deadline (#66):
+  echo "  replaced instances: $idle clients' tunnels closed between two requests, $atnext of them at the client's next request"
+  [ -z "$cut" ] || fail "replaced instances cut tunnels at the shutdown deadline (#66, #90, #94):
 $cut"
-  phases_check "$WORK/phases-daemonset.txt" "daemonset rollout"
+  PHASES_PENDING=1 phases_check "$WORK/phases-daemonset.txt" "daemonset rollout"
   ctl_rollout_logs $NS e2e "$ds_since" "daemonset rollout"
 
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'

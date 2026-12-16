@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+## v1.10.0-rc.9 — 2026-12-17
+
+**Upgrading.** In place from 1.10.0-rc.8, rc.7, rc.6, rc.5, rc.4, rc.3,
+rc.2 or rc.1, or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade`
+to the 1.10.0-rc.9 chart with `--reset-then-reuse-values` (or your values
+file again), then promote the canary of every object with the command in
+`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
+as well (and from 1.9.2 or older those of the versions in between). No
+RBAC, admission policy, CRD, chart value or configuration key changes; the
+`/status` contract and the object's status gain no field and lose none. The
+instance's shutdown log line `shutdown: tunnels idle after a response
+closed` gains the attribute `at_next_request`.
+
+### Fixed
+
+- **Pooled tunnels of clients that always have a request in flight were
+  still cut at the shutdown deadline** (#90, reopened; seen in production
+  with `curl --http2 --rate 1/s` to an endpoint answering in 1.1–1.9 s and
+  an HTTP/2 POST loop of 256 KiB and 1 KiB bodies, the WARN `shutdown
+  deadline expired, closing connections forcibly`). Three causes:
+  - a client whose answers are slower than its pace sends the next request
+    1–2 ms after each response: its tunnel is never quiet between two
+    requests, so it was never closed. The instance now holds such a
+    client's next request after a whole response (TLS 1.3; a connection
+    that has shown at least three answered requests, the last answer 0.3 s
+    or more after its request, none multiplexed), closes the tunnel once the
+    server has been quiet for 0.3 s, and the client sends the request again
+    on a new connection; a held request is passed on if the server still
+    sends a response, not for a PING of a server that pings a quiet
+    connection (a long-poll server, Go's HTTP/2 server with
+    `SendPingTimeout`: its PING came 13 ms into the hold);
+  - the gaps flow control and a slow path make within a request body (90–230
+    ms within a 256 KiB POST) were taken for HTTP/2 multiplexing, for the
+    rest of the connection: a client record that comes after the server's
+    bytes, or right after the instance finished passing the previous ones,
+    no longer counts as a second request;
+  - a short answer (a GET's 48 or 69 bytes from a Go HTTP/2 server, a POST's
+    30) was taken for WINDOW_UPDATE frames, because the allowance of 64 of
+    them applied to every request: it now applies only after the client has
+    sent a body, and for 1 s after the body's last record.
+
+  The shutdown log line `shutdown: tunnels idle after a response closed`
+  gains the attribute `at_next_request` (of `tunnels`, those closed at a
+  held request). The end-to-end daemonset step now reproduces these
+  clients against a local HTTPS server (`hack/e2e/slowserver`: answers in
+  1.1–1.9 s, long polls of 5 s over HTTP/1.1 and HTTP/2, POSTs of 256 KiB
+  and 1 KiB) and fails on any failed request or tunnel cut at the deadline.
+- **The rollout phase went back and forth** (#95; seen as canary → pending
+  → canary → idle with every instance updated → canary in one update). A
+  controller that had just started, with the StatefulSet read but the pods
+  not listed yet, counted every instance as updated and reported the
+  rollout `done`/`idle`: it now reports `unknown` until it has listed the
+  pods. The operator kept whatever the last report said: the phase of a
+  target now only moves forward (pending, canary, then verify,
+  waiting_promotion, promoting), a report of an earlier phase keeps the
+  phase, counters and `status.version` already shown, and `pending` is shown
+  for at least 3 s before a later phase of the same target. The
+  end-to-end steps record the counters with the phase and fail on a phase
+  going back or a rollout that looks finished before it goes on.
+
+### Changed
+
+- **Long polling through an instance that is replaced** (#94):
+  `docs/operator.md` ("Clients that keep their connections") and
+  `docs/reference.md` ("Shutdown", `shutdown.timeout`) say what a long poll
+  in flight and the next one see, and how to size
+  `terminationGracePeriodSeconds` (the longest hold plus 15 s) so that no
+  poll is cut.
+
 ## v1.10.0-rc.8 — 2026-12-17
 
 **Upgrading.** In place from 1.10.0-rc.7, rc.6, rc.5, rc.4, rc.3, rc.2 or

@@ -367,6 +367,7 @@ func remoteAddr(c net.Conn) netip.Addr {
 // ctx deadline and closes the rest forcibly.
 func (s *Server) Shutdown(ctx context.Context) {
 	s.closing.Store(true)
+	s.tunnels.draining.Store(true)
 	s.mu.Lock()
 	ls, srvs := s.listeners, s.httpSrvs
 	s.mu.Unlock()
@@ -381,8 +382,8 @@ func (s *Server) Shutdown(ctx context.Context) {
 	defer t.Stop()
 	drained := 0
 	defer func() {
-		if drained > 0 {
-			s.log.Info("shutdown: tunnels idle after a response closed", "tunnels", drained)
+		if next := int(s.tunnels.atNext.Load()); drained+next > 0 {
+			s.log.Info("shutdown: tunnels idle after a response closed", "tunnels", drained+next, "at_next_request", next)
 		}
 	}()
 	for s.active.Load() > 0 {
@@ -456,9 +457,15 @@ func relayTracked(client, dst net.Conn, idle time.Duration, t *tunnel) (up, down
 			if k > 0 {
 				now := time.Now()
 				last.Store(now.UnixNano())
-				if !t.observe(fromClient, buf[:k], now) {
+				switch t.observe(fromClient, buf[:k], now) {
+				case actionClose:
 					closeBoth() // the drain closes the tunnel
 					return
+				case actionHold:
+					if !t.holdNext() {
+						closeBoth() // the client's next request, not passed on
+						return
+					}
 				}
 				_ = to.SetWriteDeadline(time.Now().Add(idle))
 				_, werr := to.Write(buf[:k])

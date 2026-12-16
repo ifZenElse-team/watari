@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
+	"github.com/ifZenElse-team/watari/internal/controller"
 	"github.com/ifZenElse-team/watari/internal/i18n"
 	"github.com/ifZenElse-team/watari/internal/kube"
 	"github.com/ifZenElse-team/watari/internal/metricnames"
@@ -126,6 +127,9 @@ type Operator struct {
 	listErr map[string]error
 	// wait sleeps between readiness attempts (tests replace it).
 	wait func(context.Context, time.Duration)
+	// pendingHold: how long a pending rollout this replica stored is shown
+	// at least (forwardRollout); tests set 0 unless they follow the clock.
+	pendingHold time.Duration
 }
 
 // egState is what the operator remembers about an object between
@@ -145,6 +149,10 @@ type egState struct {
 	// done); "" before one or while the controller reports a rollout
 	// (restState).
 	restHash string
+	// pendingTarget, pendingAt: the target of the rollout this replica
+	// last stored as pending, and when (pendingSince).
+	pendingTarget string
+	pendingAt     time.Time
 	// claim is the peers cluster this leader decided to apply for the object
 	// (before its status shows it): the conflict check sees it at once.
 	claim string
@@ -214,7 +222,7 @@ func New(kc *kube.Client, opt Options) *Operator {
 		state: map[string]*egState{}, cache: map[string]*v1.Egress{}, synced: map[string]bool{},
 		queue: make(chan string, 1024), pending: map[string]bool{}, running: map[string]bool{},
 		metrics: m, ready: make(chan struct{}),
-		listed: map[string]bool{}, listErr: map[string]error{}, wait: sleep}
+		listed: map[string]bool{}, listErr: map[string]error{}, wait: sleep, pendingHold: pendingHold}
 }
 
 func newMetrics(version string) *metrics {
@@ -331,6 +339,36 @@ func (o *Operator) holdState(n names, rep *engineReport) bool {
 		s.quietSince = now
 	}
 	return now.Sub(s.quietSince) <= controllerQuietHold
+}
+
+// notePending records a stored status whose rollout is pending: when this
+// replica first stored pending for its target.
+func (o *Operator) notePending(n names, st *v1.EgressStatus) {
+	if st.Rollout.Phase != controller.RolloutPending {
+		return
+	}
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.pendingTarget != st.Rollout.Target || s.pendingAt.IsZero() {
+		s.pendingTarget, s.pendingAt = st.Rollout.Target, o.now()
+	}
+}
+
+// pendingSince is when this replica stored the pending rollout of the
+// stored status (prev); zero when prev is not pending, or this replica has
+// not stored it (another replica did, before it took over).
+func (o *Operator) pendingSince(n names, prev *v1.EgressStatus) time.Time {
+	if prev == nil || prev.Rollout.Phase != controller.RolloutPending || o.pendingHold <= 0 {
+		return time.Time{}
+	}
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if s.pendingTarget != prev.Rollout.Target {
+		return time.Time{}
+	}
+	return s.pendingAt
 }
 
 // restState records the template the controller reports its rollout at

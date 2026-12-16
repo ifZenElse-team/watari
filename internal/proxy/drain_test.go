@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/binary"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -72,7 +73,7 @@ func TestTunnelWritesAndClosing(t *testing.T) {
 	if !tn.claimIdle(t0.Add(1300*ms), drainQuiet) {
 		t.Fatal("not idle after a response written and quiet")
 	}
-	if tn.observe(true, []byte("GET / HTTP/1.1\r\n\r\n"), t0.Add(1301*ms)) {
+	if tn.observe(true, []byte("GET / HTTP/1.1\r\n\r\n"), t0.Add(1301*ms)) != actionClose {
 		t.Error("a request relayed after the drain took the tunnel for idle")
 	}
 }
@@ -488,5 +489,201 @@ func TestTunnelWindowsOfEarlierBodyRecords(t *testing.T) {
 		if got := tn.idleAfterResponse(end.Add(2*time.Second), drainQuiet); got != c.idle {
 			t.Errorf("%s: idle %v, want %v", c.name, got, c.idle)
 		}
+	}
+}
+
+// slowCycles: n requests of a client whose next request is due when the
+// response ends: the response comes 1.3 s after the request, the next
+// request 1.5 ms after it (measured: curl --http2 --rate 1/s and a public
+// server answering in 1.3 s, no PING; the HEADERS of 26 bytes).
+func slowCycles(n int) []step {
+	var s []step
+	for range n {
+		s = append(s, step{1500 * time.Microsecond, true, app(26)}, step{1300 * ms, false, app(348)})
+	}
+	return s
+}
+
+// drainable is a tunnel of a server; drain() starts its Shutdown.
+func drainable() (tn *tunnel, drain func()) {
+	d := &atomic.Bool{}
+	return &tunnel{draining: d}, func() { d.Store(true) }
+}
+
+// #90, #94: while draining, the client's next request after a whole
+// response is held (actionHold) — not before the tunnel has shown real
+// answers, not after a response that came at once (an interim 100 Continue
+// before the body, an early answer while the body is sent), not while a
+// request waits, not on a tunnel that multiplexes.
+func TestTunnelHoldsNextRequest(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		steps    []step
+		next     step
+		draining bool
+		hold     bool
+	}{
+		{"a slow response, the next request at once", steps(handshake13(), slowCycles(3)), step{1500 * time.Microsecond, true, app(26)}, true, true},
+		{"not draining", steps(handshake13(), slowCycles(3)), step{1500 * time.Microsecond, true, app(26)}, false, false},
+		{"a long poll over HTTP/1.1 (one record each way)", steps(handshake13(), []step{
+			{1 * ms, true, app(86)}, {20 * time.Second, false, app(652)},
+			{1 * ms, true, app(86)}, {20 * time.Second, false, app(652)},
+			{1 * ms, true, app(86)}, {20 * time.Second, false, app(652)},
+		}), step{1 * ms, true, app(86)}, true, true},
+		{"a fresh connection: the session tickets and SETTINGS are not an answer", steps(handshake13(), []step{
+			{1 * ms, true, app(112)}, {330 * ms, false, app(460)}, {0, false, app(55)},
+		}), step{1 * ms, true, app(9)}, true, false},
+		{"the first requests of a connection", steps(handshake13(), slowCycles(1)), step{1500 * time.Microsecond, true, app(26)}, true, false},
+		{"an interim answer at once (100 Continue), then the body", steps(handshake13(), slowCycles(3), []step{
+			{1500 * time.Microsecond, true, app(300)}, {1300 * ms, false, app(348)},
+			{800 * ms, true, app(400)}, {40 * ms, false, app(25)},
+		}), step{1 * ms, true, app(16384)}, true, false},
+		{"a request waiting for its response", steps(handshake13(), slowCycles(3), []step{{1500 * time.Microsecond, true, app(26)}}),
+			step{1 * time.Second, true, app(17)}, true, false},
+		{"a tunnel that multiplexes", steps(handshake13(), slowCycles(3), []step{
+			{800 * ms, true, app(29)}, {200 * ms, true, app(31)}, {200 * ms, false, app(55)}, {1 * ms, false, app(55)},
+		}), step{1 * ms, true, app(29)}, true, false},
+	} {
+		tn, drain := drainable()
+		at := run(tn, t0, c.steps).Add(c.next.dt)
+		if c.draining {
+			drain()
+		}
+		got := tn.observe(c.next.up, c.next.b, at)
+		if (got == actionHold) != c.hold {
+			t.Errorf("%s: action %d, want hold %v", c.name, got, c.hold)
+		}
+	}
+}
+
+// A held read: passed on when the server sends more (the response was not
+// whole, or another stream goes on), dropped with the tunnel closing when
+// the server stays quiet.
+func TestTunnelHoldNext(t *testing.T) {
+	start := func() *tunnel {
+		tn, drain := drainable()
+		tn.wake = make(chan struct{}, 1)
+		tn.atNext = &atomic.Int64{}
+		now := time.Now()
+		run(tn, now.Add(-time.Minute), steps(handshake13(), slowCycles(3)))
+		// The last response just now, then the client's next request.
+		see(tn, true, app(26), now.Add(-1300*ms))
+		see(tn, false, app(348), now)
+		drain()
+		if a := tn.observe(true, app(26), now.Add(1500*time.Microsecond)); a != actionHold {
+			t.Fatalf("action %d, want hold", a)
+		}
+		return tn
+	}
+	tn := start()
+	t0 := time.Now()
+	if tn.holdNext() {
+		t.Fatal("a held request passed on although the server stayed quiet")
+	}
+	if d := time.Since(t0); d < drainQuiet-50*ms || d > drainQuiet+time.Second {
+		t.Errorf("held for %v, want about %v", d, drainQuiet)
+	}
+	if !tn.closing || tn.atNext.Load() != 1 {
+		t.Errorf("closing %v, counted %d", tn.closing, tn.atNext.Load())
+	}
+
+	tn = start()
+	go func() {
+		time.Sleep(100 * ms)
+		see(tn, false, app(1000), time.Now()) // more of the response
+	}()
+	if !tn.holdNext() {
+		t.Fatal("a held read dropped although the server went on")
+	}
+	tn.passed(true, time.Now())
+	if tn.closing || tn.atNext.Load() != 0 || tn.passing != 0 {
+		t.Errorf("closing %v, counted %d, passing %d", tn.closing, tn.atNext.Load(), tn.passing)
+	}
+
+	// #94: the server pings the connection, quiet since the client's held
+	// request did not reach it (Go's HTTP/2 server, SendPingTimeout). A
+	// PING is no response: the tunnel closes drainQuiet after it.
+	tn = start()
+	t0 = time.Now()
+	go func() {
+		time.Sleep(100 * ms)
+		see(tn, false, app(17), time.Now())
+	}()
+	if tn.holdNext() {
+		t.Fatal("a held request passed on at the server's PING")
+	}
+	if d := time.Since(t0); d < 100*ms+drainQuiet-50*ms || d > drainQuiet+time.Second {
+		t.Errorf("held for %v, want about %v", d, 100*ms+drainQuiet)
+	}
+	if !tn.closing || tn.atNext.Load() != 1 {
+		t.Errorf("closing %v, counted %d", tn.closing, tn.atNext.Load())
+	}
+}
+
+// #90: a body that pauses because the proxy could not pass it on faster
+// (its write to the destination ended late), or until the server's
+// WINDOW_UPDATE let it go on, is the same request: not multiplexing. A
+// client that pauses by itself and sends while its request waits is.
+func TestTunnelBodyPausesAreNotMultiplexing(t *testing.T) {
+	post := steps(handshake13(), cycles(3), []step{{800 * ms, true, app(40)}})
+	for _, c := range []struct {
+		name       string
+		build      func(tn *tunnel, at time.Time) time.Time
+		concurrent bool
+	}{
+		{"the proxy's write of the body ended late", func(tn *tunnel, at time.Time) time.Time {
+			for range 4 {
+				at = at.Add(ms)
+				tn.observe(true, app(16384), at)
+				at = at.Add(200 * ms) // the destination reads slowly
+				tn.passed(true, at)
+			}
+			return at
+		}, false},
+		{"the server's WINDOW_UPDATE let the body go on", func(tn *tunnel, at time.Time) time.Time {
+			for range 4 {
+				at = run(tn, at, []step{{ms, true, app(16384)}, {200 * ms, false, app(26)}})
+			}
+			return at
+		}, false},
+		{"a short answer the sizes cannot tell from control frames, then the next POST", func(tn *tunnel, at time.Time) time.Time {
+			at = run(tn, at, steps(body(16), []step{{ms, false, app(13 * 40)}, {340 * ms, false, app(30)}}))
+			return run(tn, at, steps([]step{{700 * ms, true, app(40)}}, body(16)))
+		}, false},
+		{"the client paused by itself", func(tn *tunnel, at time.Time) time.Time {
+			return run(tn, at, []step{{ms, true, app(16384)}, {200 * ms, true, app(16384)}})
+		}, true},
+	} {
+		tn := &tunnel{}
+		c.build(tn, run(tn, t0, post))
+		if tn.concurrent != c.concurrent {
+			t.Errorf("%s: multiplexing %v, want %v", c.name, tn.concurrent, c.concurrent)
+		}
+	}
+}
+
+// #94: a server sends no WINDOW_UPDATE for a request without a body, so the
+// response to a GET is a response whatever its size; the allowance for
+// control frames beyond the body's credit is for a request with a body.
+func TestTunnelGetResponseOfControlFramesSize(t *testing.T) {
+	for _, size := range []int{13, 26, 48, 69, 65 * 13} {
+		tn := &tunnel{}
+		end := run(tn, t0, steps(handshake13(), cycles(3), []step{{800 * ms, true, app(21)}, {time.Second, false, app(size)}}))
+		if !tn.idleAfterResponse(end.Add(400*ms), drainQuiet) {
+			t.Errorf("a GET's response of %d bytes not taken for one", size)
+		}
+	}
+	tn := &tunnel{}
+	end := run(tn, t0, steps(handshake13(), cycles(3), []step{{800 * ms, true, app(40)}, {0, true, app(1000)}, {5 * ms, false, app(48)}}))
+	if tn.idleAfterResponse(end.Add(2*time.Second), drainQuiet) {
+		t.Error("after a body, the server's WINDOW_UPDATE frames taken for a response")
+	}
+	// What comes windowsFor after the body is an answer, whatever its size:
+	// a POST answered with 30 bytes (a WINDOW_UPDATE and a PING in size).
+	tn = &tunnel{}
+	end = run(tn, t0, steps(handshake13(), cycles(3), []step{{800 * ms, true, app(40)}}, body(16),
+		[]step{{ms, false, app(13 * 40)}, {1200 * ms, false, app(30)}}))
+	if !tn.idleAfterResponse(end.Add(400*ms), drainQuiet) {
+		t.Error("a short answer 1.2 s after the body not taken for one")
 	}
 }
