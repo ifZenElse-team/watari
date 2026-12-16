@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## v1.10.0-rc.6 — 2026-12-16
+
+**Upgrading.** In place from 1.10.0-rc.5, rc.4, rc.3, rc.2 or rc.1, or
+from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
+1.10.0-rc.6 chart with `--reset-then-reuse-values` (or your values file
+again), then promote the canary of every object with the command in
+`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
+as well (and from 1.9.2 or older those of the versions in between). No
+RBAC, admission policy, CRD, chart value or configuration key changes; the
+`/status` contract and the object's status gain no field and lose none.
+
+### Fixed
+
+- **The rollout phase `pending` was still not seen in an operator
+  upgrade** (#85). Production, 1.10.0-rc.4 → rc.5 (daemonset mode, two
+  controller replicas, Flux with `image.digest`), read every 1–2 s: `done`
+  with the previous target for about 4 s while the new ConfigMaps existed,
+  then `canary`, nothing in the operator log. The reconciliation that
+  writes the new template also replaces the controller Deployment. When
+  its own status is not stored (the operator of Flux's values-first step
+  is replaced seconds after it took over, possibly before it wrote it; or
+  a write conflict), the next reconciliations read controllers that the
+  same upgrade is replacing: not reachable, just started, or started and
+  not evaluated yet (rollout phase `unknown`). Each of those kept the last
+  known rollout, `done` at the previous target, until the new leader
+  reported its canary; rc.5 judged the template only against a report at
+  rest. A kept rollout at rest (`idle`/`done`) now becomes `pending` with
+  the new target when the template is not the one the controller was last
+  at rest on: the operator compares the template hash of the last report
+  at rest; an operator replica that has just taken over compares the
+  template's version with the kept `target`. A controller that reports no
+  template hash (1.8.0) is judged by its target version too, so an upgrade
+  from 1.8.0 says `pending` as well. The end-to-end upgrade step now fails
+  when an object's `status.rollout.phase`, read every second as a user
+  reads it, was not `pending` before its rollout went on.
+  `docs/operator.md` ("status") and `docs/reference.md` ("Rollout") say so.
+
 ## v1.10.0-rc.5 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.4, rc.3, rc.2 or rc.1, or from
