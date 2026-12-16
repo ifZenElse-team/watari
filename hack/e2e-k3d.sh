@@ -40,6 +40,7 @@
 #               the rollout phases recorded every second and logged by the
 #               new controllers never blocked (#71), status.rollout.phase of
 #               every object seen pending before its rollout went on (#85),
+#               its status.version changed at most once, never back (#92),
 #               no WARN "instance poll
 #               failed" from them (#72), VERDICT/READY sane at every sample, the admission policies
 #               of the tree's defaults never refuse or warn, the registration
@@ -109,7 +110,8 @@
 #               objects and Prometheus are removed;
 #   rollout   - canary, awaiting promotion, promote annotation, the rest;
 #               the rollout phases (recorded every second and in the
-#               controllers' logs) never blocked (#71), no WARN "instance
+#               controllers' logs) never blocked (#71), status.version
+#               changed at most once, never back (#92), no WARN "instance
 #               poll failed" for the instances it replaces (#72);
 #   daemonset - switch to daemonset and back (two daemonset objects at once:
 #               slot names differ only by the peers cluster); its rollout
@@ -483,14 +485,15 @@ pc() {
   printf '%s' "$c"
 }
 # phase_sampler <file> <ns/name>...: every second, one line per object:
-# "<time> <ns/name> <phase>|<target>|<message>" of status.rollout. In the
+# "<time> <ns/name> <phase>|<target>|<version>|<message>": phase, target and
+# message of status.rollout, status.version (the VERSION column). In the
 # background until <file>.stop exists or the script is gone (phase_stop).
 phase_sampler() {
   local f=$1 o s; shift
   rm -f "$f.stop"
   while [ ! -f "$f.stop" ] && kill -0 $$ 2>/dev/null; do
     for o in "$@"; do
-      s=$(K -n "${o%%/*}" get egress "${o#*/}" -o jsonpath='{.status.rollout.phase}|{.status.rollout.target}|{.status.rollout.message}' 2>/dev/null) || s=read-error
+      s=$(K -n "${o%%/*}" get egress "${o#*/}" -o jsonpath='{.status.rollout.phase}|{.status.rollout.target}|{.status.version}|{.status.rollout.message}' 2>/dev/null) || s=read-error
       echo "$(date -u +%H:%M:%S) $o $s"
     done >> "$f"
     sleep 1
@@ -505,15 +508,29 @@ phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
 # on purpose does not record its phases here. With PHASES_PENDING=1 every
 # object must have been seen pending before its rollout went on (canary,
 # verify, waiting_promotion, promoting): the samples are what a user reads,
-# status.rollout.phase of the Egress object, every second (#85).
+# status.rollout.phase of the Egress object, every second (#85). The
+# status.version samples of each object, repeats and empty ones folded,
+# change at most once and never go back to a version shown before (#92:
+# the version the instances run, not the target; it went new → previous →
+# new while the rollout was pending).
 phases_check() {
-  local f=$1 step=$2 o seq
+  local f=$1 step=$2 o seq vseq
   for o in $(awk '{print $2}' "$f" | sort -u); do
     seq=$(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")
     echo "  $step: $o rollout phases: $seq"
     if [ "${PHASES_PENDING:-}" = 1 ] && ! awk '{for (i = 1; i <= NF; i++) {if ($i == "pending") exit 0; if ($i ~ /^(canary|verify|waiting_promotion|promoting)$/) exit 1}; exit 1}' <<<"$seq"; then
       grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2]; if (k != last) print; last = k}' | head -6 | sed 's/^/    /'
       fail "$step: $o was never seen with status.rollout.phase pending before its rollout went on (#85; $f)"
+    fi
+    vseq=$(awk -v o="$o" '$2 == o {split($3, a, "|"); v = a[3]; if (v != "" && v != last) printf "%s ", v; if (v != "") last = v}' "$f")
+    echo "  $step: $o status.version: $vseq"
+    if ! awk '{for (i = 1; i <= NF; i++) if (seen[$i]++) exit 1}' <<<"$vseq"; then
+      grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2] "|" a[3]; if (k != last) print; last = k}' | head -20 | sed 's/^/    /'
+      fail "$step: $o status.version went back to a version it had shown before (#92; $f)"
+    fi
+    if [ "$(wc -w <<<"$vseq")" -gt 2 ]; then
+      grep " $o " "$f" | awk '{split($3, a, "|"); k = a[1] "|" a[2] "|" a[3]; if (k != last) print; last = k}' | head -20 | sed 's/^/    /'
+      fail "$step: $o status.version changed more than once in one rollout (#92; $f)"
     fi
   done
   awk '{split($3, a, "|"); if (a[1] == "blocked") print}' "$f" > "$f.blocked"

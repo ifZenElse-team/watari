@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+## v1.10.0-rc.8 — 2026-12-17
+
+**Upgrading.** In place from 1.10.0-rc.7, rc.6, rc.5, rc.4, rc.3, rc.2 or
+rc.1, or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
+1.10.0-rc.8 chart with `--reset-then-reuse-values` (or your values file
+again), then promote the canary of every object with the command in
+`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
+as well (and from 1.9.2 or older those of the versions in between). No
+RBAC, admission policy, CRD, chart value or configuration key changes; the
+`/status` contract and the object's status gain no field and lose none.
+
+### Fixed
+
+- **`status.version` went back and forth while a rollout was pending**
+  (#92; seen in the update rc.6 → rc.7). Two writers alternated: the
+  pending rollout the operator writes itself (#85), and the controller's
+  own `pending`, set the version to the new target, while a controller that
+  had just started (rollout phase not known yet) gave the version its
+  instances report, the previous one: `VERSION` read new → previous → new
+  before the canary. `status.version` is now the version the instances run:
+  the previous one until an instance of the new version runs (the canary
+  has its pod), then the new one, once per rollout and never back, also
+  while the controllers are replaced or restart; the version being rolled
+  out is `status.rollout.target`, as before. `docs/operator.md` ("status")
+  says so; the end-to-end upgrade and rollout steps record the version
+  with the phase and fail on a second change.
+
 ## v1.10.0-rc.7 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.6, rc.5, rc.4, rc.3, rc.2 or rc.1,

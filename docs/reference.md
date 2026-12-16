@@ -4526,7 +4526,9 @@ not restart pods by itself. The number of instances is not needed in CI.
   writes the template until the controller reports the new target (since
   1.10.0-rc.5; since 1.10.0-rc.6 also while the controllers replaced by
   the same upgrade are not reachable or have just started; see
-  docs/operator.md, "status").
+  docs/operator.md, "status"). `status.version` stays the version the
+  instances run until the canary of the new one has its pod, then changes
+  once (since 1.10.0-rc.8, #92); the new version is `status.rollout.target`.
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including

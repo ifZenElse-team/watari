@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -148,7 +149,13 @@ type engineReport struct {
 		Updated     int    `json:"updated"`
 		Total       int    `json:"total"`
 		PromoteHint string `json:"promote_hint"`
-		Target      *struct {
+		// Copies: the instances in the rollout; whether one runs the target
+		// (on the target, with a pod) tells status.version (#92).
+		Copies []struct {
+			OnTarget bool   `json:"on_target"`
+			Pod      string `json:"pod"`
+		} `json:"copies"`
+		Target *struct {
 			Version string `json:"version"`
 			Hash    string `json:"template_hash"` // hash of the pod template the instances are rolled out to
 		} `json:"target"`
@@ -272,6 +279,60 @@ func pendingRollout(version string, l i18n.Lang) v1.RolloutStatus {
 	return v1.RolloutStatus{Phase: controller.RolloutPending, Target: version, Message: i18n.M("op.rollout_template_pending").In(l)}
 }
 
+// runningVersion is status.version for a report: the version the instances
+// run, not the target of a rollout (that is status.rollout.target). prev is
+// the version of the last status ("": none).
+//
+//   - At rest (idle, done, off) every instance runs the target the
+//     controller reports. A target the operator has just written and the
+//     controller has not taken yet (templatePending) is not running: the
+//     version stays the one the controller reports.
+//   - While the controller does not know its rollout (phase unknown: it has
+//     just started), the last version stays.
+//   - In a rollout (pending, canary … promoting, stopped, blocked) the
+//     version becomes the target once an instance runs it (a copy on the
+//     target with its pod: the canary), and stays the previous one until
+//     then. Once shown, the target stays for the rest of the rollout: the
+//     version changes once per rollout and never goes back (#92).
+//
+// Without a previous version (a new object) the target is taken at once,
+// as before; without a target, the single version the instances report.
+func runningVersion(r *engineReport, prev string) string {
+	target := ""
+	if r.Rollout.Target != nil {
+		target = r.Rollout.Target.Version
+	}
+	single := ""
+	if len(r.Versions) == 1 {
+		single = r.Versions[0].Version
+	}
+	switch r.Rollout.Phase {
+	case controller.RolloutIdle, controller.RolloutDone, controller.RolloutOff, "":
+		return cmp.Or(target, single, prev)
+	case controller.RolloutUnknown:
+		return cmp.Or(prev, target, single)
+	}
+	if target == "" {
+		return cmp.Or(prev, single)
+	}
+	if prev == "" || prev == target || r.targetRuns() {
+		return target
+	}
+	return prev
+}
+
+// targetRuns reports whether an instance of the rollout runs its target: a
+// copy on the target with a pod (a copy on the target without one is still
+// to be created).
+func (r *engineReport) targetRuns() bool {
+	for _, c := range r.Rollout.Copies {
+		if c.OnTarget && c.Pod != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // starting reports whether the controller says "unknown, I have just
 // started", and its text for that.
 func (r *engineReport) starting() (string, bool) {
@@ -385,7 +446,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		st.Verdict, st.Reason, st.Message, st.Changing = p.Verdict, p.Reason, p.Message, p.Changing
 		st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = p.Copies, p.Ready, p.Version, p.Rollout, p.Servers
 		if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
-			st.Rollout, st.Version = pendingRollout(version, in.lang), version
+			st.Rollout = pendingRollout(version, in.lang)
 		}
 		keepPeers(st.Peers, p.Peers)
 		set(v1.CondProgressing, "Unknown", reason, m)
@@ -402,7 +463,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		if in.prev != nil { // keep the last known state
 			st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = in.prev.Copies, in.prev.Ready, in.prev.Version, in.prev.Rollout, in.prev.Servers
 			if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
-				st.Rollout, st.Version = pendingRollout(version, in.lang), version
+				st.Rollout = pendingRollout(version, in.lang)
 			}
 			keepPeers(st.Peers, in.prev.Peers)
 		}
@@ -436,12 +497,11 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 	}
 	st.Ready = fmt.Sprintf("%d/%d", st.Copies.Ready, max(st.Copies.Desired, st.Copies.Requested))
 	st.Copies.Pending = pendingOf(r)
-	if r.Rollout.Target != nil {
-		st.Version = r.Rollout.Target.Version
+	prevVersion := ""
+	if in.prev != nil {
+		prevVersion = in.prev.Version
 	}
-	if st.Version == "" && len(r.Versions) == 1 {
-		st.Version = r.Versions[0].Version
-	}
+	st.Version = runningVersion(r, prevVersion)
 	st.Rollout = v1.RolloutStatus{Phase: rolloutPhase(r.Rollout.Phase, r.Rollout.BlockedBy), Canary: r.Rollout.Canary, Updated: int32(r.Rollout.Updated),
 		Total: int32(r.Rollout.Total), Hint: r.Rollout.PromoteHint, Message: r.Rollout.PhaseText}
 	if r.Rollout.Target != nil {
@@ -453,11 +513,8 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		// it was a moment ago, so the last known phase stays until the
 		// controller tells it again.
 		st.Rollout = in.prev.Rollout
-		if st.Version == "" {
-			st.Version = in.prev.Version
-		}
 		if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
-			st.Rollout, st.Version = pendingRollout(version, in.lang), version
+			st.Rollout = pendingRollout(version, in.lang)
 		}
 	}
 	if version, ok := templatePending(r, in.template); ok {
@@ -465,7 +522,7 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		// applied it, or the controller has not evaluated it yet): the
 		// controller still reports the previous target at rest. The rollout
 		// of the new one is pending until the controller takes it (#85).
-		st.Rollout, st.Version = pendingRollout(version, in.lang), version
+		st.Rollout = pendingRollout(version, in.lang)
 	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),
