@@ -1651,6 +1651,34 @@ func init() {
 	}
 }
 
+// startingKinds are the unknown kinds of a controller that has just
+// started and does not know the state yet; each is bounded by the startup
+// window (startupGrace). The operator's engineReport.starting reads the
+// same kinds.
+var startingKinds = map[string]bool{
+	IssueNoPollYet: true, IssueNoAnswerYet: true, IssueListsPending: true, IssueDiscoveryPending: true,
+}
+
+// controllerStarting reports whether the verdict is unknown only because
+// the controller has just started (every unknown issue is one of
+// startingKinds): a change into it is logged at info (#84).
+func controllerStarting(rep *Report) bool {
+	if rep.Verdict != VerdictUnknown {
+		return false
+	}
+	n := 0
+	for _, is := range rep.Issues {
+		if is.Severity != SeverityUnknown {
+			continue
+		}
+		if !startingKinds[is.Kind] {
+			return false
+		}
+		n++
+	}
+	return n > 0
+}
+
 // applyListsStarting: a controller that has just started and has not read
 // its lists yet (listsStarting) does not know whether a stopping, missing or
 // not-ready instance is part of a planned change (#68: every start during a

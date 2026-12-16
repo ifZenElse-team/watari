@@ -351,3 +351,28 @@ func TestHealthJudgeLanguages(t *testing.T) {
 		t.Errorf("relayed check: %q (%+v)", got, wire)
 	}
 }
+
+// controllerStarting, by the unknown issues (#84).
+func TestControllerStarting(t *testing.T) {
+	is := func(sev, kind string) Issue { return Issue{Severity: sev, Kind: kind} }
+	for _, tt := range []struct {
+		name    string
+		verdict string
+		issues  []Issue
+		want    bool
+	}{
+		{"lists_pending", VerdictUnknown, []Issue{is(SeverityNote, IssueInstanceStopping), is(SeverityUnknown, IssueListsPending)}, true},
+		{"discovery_pending", VerdictUnknown, []Issue{is(SeverityUnknown, IssueDiscoveryPending)}, true},
+		{"no_answer_yet", VerdictUnknown, []Issue{is(SeverityUnknown, IssueNoAnswerYet)}, true},
+		{"no_poll_yet", VerdictUnknown, []Issue{is(SeverityUnknown, IssueNoPollYet)}, true},
+		{"poll stalled", VerdictUnknown, []Issue{is(SeverityUnknown, IssuePollStalled)}, false},
+		{"tunnels starting", VerdictUnknown, []Issue{is(SeverityUnknown, IssueTunnelsStarting)}, false},
+		{"a start and a stall", VerdictUnknown, []Issue{is(SeverityUnknown, IssueListsPending), is(SeverityUnknown, IssuePollStalled)}, false},
+		{"degraded", VerdictDegraded, []Issue{is(SeverityDegraded, IssueInstanceStopping)}, false},
+		{"unknown without an issue", VerdictUnknown, nil, false},
+	} {
+		if got := controllerStarting(&Report{Verdict: tt.verdict, Issues: tt.issues}); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

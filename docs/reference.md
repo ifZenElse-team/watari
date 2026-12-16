@@ -1844,7 +1844,14 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   problem is a note too, with the verdict `unknown` (`lists_pending`)
   instead of `degraded`. A list that fails is reported at once, lists not
   read within the window as before. The first verdict a controller logs is
-  at info level when it is `unknown`.
+  at info level when it is `unknown`. So is a change into `unknown` whose
+  every reason is one of the start (`no_poll_yet`, `no_answer_yet`,
+  `lists_pending`, `discovery_pending`; since 1.10.0-rc.5): a controller
+  that started during a rollout says `ok` ("how many are expected is not
+  known yet") and then, when an instance of the rollout begins to stop
+  before the lists are read, `unknown` — before, that second change was a
+  warning. A problem found once the lists are read is logged as a warning,
+  as before.
 - From an instance's answer the controller takes: name, version, node,
   readiness, start time, reload, notifications, open connections and, per
   upstream, state, probes, errors, counters, server, exit and server

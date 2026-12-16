@@ -965,9 +965,13 @@ func (c *Controller) cycle(ctx context.Context) {
 	c.mu.Unlock()
 	if prev != rep.Verdict {
 		lvl := slog.LevelInfo
-		if rep.Verdict != VerdictOK && (prev != "" || rep.Verdict != VerdictUnknown) {
+		if rep.Verdict != VerdictOK && (prev != "" || rep.Verdict != VerdictUnknown) && !controllerStarting(&rep) {
 			// The first verdict of a controller that does not know the
-			// state yet is no warning.
+			// state yet is no warning, and neither is a change into "I have
+			// just started and do not know yet" (#84: ok → unknown,
+			// lists_pending, when an instance of a planned rollout begins
+			// to stop before the lists are read). What the controller
+			// finds once it knows is a warning as before.
 			lvl = slog.LevelWarn
 		}
 		reason := rep.Reason
