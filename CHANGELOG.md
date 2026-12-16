@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A pooled HTTP/2 tunnel was cut at the shutdown deadline after one slow
+  response** (#66, found by the final end-to-end run of 1.10.0). A client
+  that answers every response with a PING acknowledgement and sends its
+  next request right after it — because that request was already due (a
+  response slower than the client's interval, a queue of requests) — had
+  the acknowledgement's size taken for a request size for the rest of the
+  connection: from then on its tunnel was never seen between requests and
+  was cut at the deadline, possibly in the middle of a request. Measured:
+  `curl --http2 --rate 1/s` through the proxy, one response of 1.3–1.9 s,
+  the next request 0.7 ms after the acknowledgement. An acknowledgement's
+  size followed at once by another client record (the HEADERS of a POST
+  before its DATA, or an acknowledgement before the next request) is no
+  longer refuted for good: the record after it marks the request, and the
+  size needs two fresh confirmations before it is taken for an
+  acknowledgement again. A size the server has answered stays a request
+  size. `docs/reference.md` (`shutdown.timeout`) says so.
+- **`ServerIntroduced` was not written when the other servers went down
+  while a server was being introduced.** The introduction ended in the
+  cycle where no tunnel was healthy (`status.servers[].introducing` went
+  false while the new server was still down), so its later recovery was
+  not news to the operator. An introduction now starts only while some
+  tunnel is healthy, as before, and goes on through an outage of the
+  others (reported as such); the server's own problems stay out of the
+  report until it is healthy everywhere or its grace is over.
+  `docs/reference.md` ("Planned operations") says so.
+
 ## v1.10.0-rc.6 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.5, rc.4, rc.3, rc.2 or rc.1, or

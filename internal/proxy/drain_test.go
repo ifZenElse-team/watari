@@ -266,10 +266,35 @@ func TestTunnelIdleRecordRule(t *testing.T) {
 		{"the same size answered once before", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(29)}, {200 * ms, false, app(800)}, {1 * ms, true, app(17)}, {500 * ms, false, app(40)},
 		}, cycles(1)), 400 * ms, false},
-		{"an acknowledgement's size followed at once by more (HEADERS, DATA)", steps(handshake13(), []step{
+		// An acknowledgement's size followed at once by more: the HEADERS of
+		// a POST and its DATA, or an acknowledgement and the client's next
+		// request. The record after it marks the request; the size's
+		// confirmations start over, and two more confirm it again.
+		{"an acknowledgement's size followed at once by more (HEADERS, DATA)", steps(handshake13(), cycles(3), []step{
 			{800 * ms, true, app(29)}, {200 * ms, false, app(55)}, {200 * time.Microsecond, true, app(17)},
 			{1 * ms, true, app(88)}, {500 * ms, false, app(55)}, {200 * time.Microsecond, true, app(17)},
-		}, cycles(3)), 400 * ms, false},
+		}, cycles(1)), 400 * ms, false},
+		{"followed at once, then confirmed twice again", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {200 * ms, false, app(55)}, {200 * time.Microsecond, true, app(17)},
+			{1 * ms, true, app(88)}, {500 * ms, false, app(55)}, {200 * time.Microsecond, true, app(17)},
+		}, cycles(2)), 400 * ms, true},
+		{"a POST whose HEADERS is an acknowledgement's size, sent right after a response", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {200 * ms, false, app(55)}, {200 * time.Microsecond, true, app(17)},
+			{500 * time.Microsecond, true, app(17)}, {500 * time.Microsecond, true, app(88)},
+		}), 2 * time.Second, false},
+		// Measured (1.10.0 final e2e, curl --http2 --rate 1/s through the
+		// cluster): a response slower than the client's interval, so its
+		// next request is due at once and leaves 0.7 ms after the PING
+		// acknowledgement. Refuting 17 for good there left the tunnel to the
+		// deadline for the rest of its life.
+		{"a slow response: the next request right after the acknowledgement", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {1500 * ms, false, app(55)}, {500 * time.Microsecond, true, app(17)},
+			{700 * time.Microsecond, true, app(29)}, {330 * ms, false, app(55)}, {400 * time.Microsecond, true, app(17)},
+		}, cycles(2)), 400 * ms, true},
+		{"a slow response, one cycle after", steps(handshake13(), cycles(3), []step{
+			{800 * ms, true, app(29)}, {1500 * ms, false, app(55)}, {500 * time.Microsecond, true, app(17)},
+			{700 * time.Microsecond, true, app(29)}, {330 * ms, false, app(55)}, {400 * time.Microsecond, true, app(17)},
+		}, cycles(1)), 400 * ms, false},
 		{"an acknowledgement too late", steps(handshake13(), cycles(2), []step{
 			{800 * ms, true, app(29)}, {200 * ms, false, app(55)}, {60 * ms, true, app(17)},
 		}), 400 * ms, false},

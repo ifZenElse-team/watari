@@ -50,12 +50,19 @@ import (
 //     server's last bytes, whose content is the size of 1–4 control frames
 //     (SETTINGS acknowledgement, WINDOW_UPDATE or RST_STREAM, PING: 9, 13,
 //     17 bytes), and that THIS tunnel has seen as an acknowledgement at
-//     least ackConfirmations times and never as a request. Seen as an
-//     acknowledgement: nothing came from the server after it, and the
-//     client's next record came after drainQuiet of silence. Seen as a
-//     request: the server answered it, or the client went on within
-//     requestBurst (the HEADERS of a POST before its DATA) — the size is a
-//     request size on this tunnel for good;
+//     least ackConfirmations times since it last saw it followed at once,
+//     and never as a request. Seen as an acknowledgement: nothing came from
+//     the server after it, and the client's next record came after
+//     drainQuiet of silence. Seen as a request: the server answered it —
+//     the size is a request size on this tunnel for good. Followed at once:
+//     the client went on within requestBurst; that is the HEADERS of a POST
+//     before its DATA, or an acknowledgement right before the client's next
+//     request (a client whose next request is due when a response ends: a
+//     slow response, a queue of requests). Either way the record after it
+//     is taken for a request and marks it, so the size is not refuted for
+//     good, only its confirmations start over: refuted, one slow response
+//     on a pooled connection left that tunnel to the deadline for the rest
+//     of its life (1.10.0 final e2e);
 //   - a client that sends a request while an earlier one has had no
 //     response (more than requestBurst later) multiplexes requests (HTTP/2):
 //     the end of one response no longer says the others have ended, and the
@@ -78,9 +85,11 @@ import (
 // What remains: requests sent at the same moment on one HTTP/2 connection,
 // or one sent after another's response has begun, are not seen as
 // multiplexed, and the end of one response looks like the end of all (the
-// direction rule had that for every multiplexing client); a first request of
-// a size the tunnel has only seen as an acknowledgement, sent within
-// ackWindow of a response, is taken for one; when a server answers before
+// direction rule had that for every multiplexing client); a request made of
+// records of sizes the server has never answered on this tunnel and the
+// tunnel has seen as acknowledgements (a GET whose HEADERS is as small as a
+// PING acknowledgement, the first such GET), sent within ackWindow of a
+// response, is taken for one; when a server answers before
 // it has read a request body (a streaming upload) and the client pauses its
 // body for more than requestBurst after that, the acknowledgements of the
 // records before the pause, more than maxServerWindows beyond what the later
@@ -445,7 +454,7 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	case gap >= drainQuiet:
 		t.settle(settledAck)
 	case gap <= requestBurst:
-		t.settle(settledRequest) // more of the same request: HEADERS, then DATA
+		t.settle(settledFollowed) // HEADERS, then DATA; or an acknowledgement, then the next request
 	default:
 		t.settle(settledUnknown)
 	}
@@ -472,9 +481,10 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 type settled uint8
 
 const (
-	settledAck     settled = iota // the tunnel went quiet after them
-	settledRequest                // the server answered, or the client went on at once
-	settledUnknown                // the client's next record came soon, not at once
+	settledAck      settled = iota // the tunnel went quiet after them
+	settledRequest                 // the server answered
+	settledFollowed                // the client went on at once
+	settledUnknown                 // the client's next record came soon, not at once
 )
 
 // settle records how the pending acknowledgement candidates turned out.
@@ -484,6 +494,8 @@ func (t *tunnel) settle(how settled) {
 			switch s := i*64 + mathbits.TrailingZeros64(bits); how {
 			case settledRequest:
 				t.refuted[s] = true
+			case settledFollowed:
+				t.acks[s] = 0
 			case settledAck:
 				t.acks[s] = min(t.acks[s]+1, ackConfirmations)
 			case settledUnknown:

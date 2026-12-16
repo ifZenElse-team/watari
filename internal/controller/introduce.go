@@ -34,6 +34,15 @@ import (
 // agent began to let the cluster in. After the grace its problems are
 // raised as usual. A server of a running egress that this controller
 // finds unhealthy when it starts is not being introduced.
+//
+// An introduction starts only while some tunnel is healthy: a new egress,
+// or one where nothing works, is not one a server is being added to. Once
+// started it goes on if the other servers then go down too (an outage of
+// theirs, reported as such): the server is still the one being added, and
+// when it comes up on every instance the operator says it was introduced
+// (ServerIntroduced). Ending the introduction for the outage used to drop
+// that event: status.servers[].introducing went false while the server was
+// still down, and its later recovery was no news.
 
 // PlanKindServerAdded is planned.changes[].kind of a server being
 // introduced.
@@ -57,6 +66,7 @@ type introRec struct {
 	since     time.Time // the grace counts from here
 	addedLive bool      // added to the configuration while this controller runs
 	healthy   bool      // has been healthy on all its instances
+	working   bool      // reported as being introduced into a working egress
 }
 
 // introTracker follows the servers of the configuration across poll
@@ -115,6 +125,9 @@ func (t *introTracker) observe(cfg *Config, rep *Report, now time.Time) {
 		if u.State == UpstreamHealthy {
 			r.healthy = true
 		}
+		if u.Introducing {
+			r.working = true
+		}
 		if u.Agent != nil && u.Agent.Refused != "" {
 			r.since = now // the grace starts when the agent lets the cluster in
 		}
@@ -171,14 +184,16 @@ var introSuppressed = []string{IssueUpstreamNotConfigured, IssueUpstreamDown, Is
 // (kind server_added) instead, unless the agent does not let the cluster in
 // yet (awaiting_registration says so). Texts are in in.lang.
 func applyIntroduce(rep *Report, in buildInput) {
-	if in.cycles == 0 || rep.Summary.TunnelsHealthy == 0 {
-		return // a new egress, or nothing works: nothing is being added to a working one
+	if in.cycles == 0 {
+		return // a new egress: nothing is being added to a working one
 	}
+	// Nothing works: no introduction starts, one under way goes on.
+	outage := rep.Summary.TunnelsHealthy == 0
 	l := in.lang
 	for i := range rep.Upstreams {
 		u := &rep.Upstreams[i]
 		st, ok := in.introducing(u.Name)
-		if !ok {
+		if !ok || (outage && !in.intro.ups[u.Name].working) {
 			continue
 		}
 		u.Introducing = true
