@@ -4511,7 +4511,12 @@ not restart pods by itself. The number of instances is not needed in CI.
   rollout (`rollout.phase: blocked`, `blocked_by: mode_switch`). In
   daemonset mode the DaemonSet is first updated to the StatefulSet
   template, then the pods; until the DaemonSet is updated the phase is
-  `pending` (`blocked_by: converging`).
+  `pending` (`blocked_by: converging`). The leader updates the DaemonSet
+  in the evaluation that sees the new template, so the controller's
+  `pending` lasts until its next evaluation, about a second; under the
+  operator `status.rollout.phase` is `pending` from the moment the operator
+  writes the template until the controller reports the new target (since
+  1.10.0-rc.5; see docs/operator.md, "status").
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including

@@ -242,6 +242,26 @@ func versionLabel(image, hash string) string {
 // previous version as its target. Only a release build (vX.Y.Z, with or
 // without a pre-release suffix) under a release tag or none is taken: a CI
 // build reports its commit, and its tag (a branch) stays the name.
+// TemplateTarget is the target the rollout report gives (target.version,
+// target.template_hash) for a StatefulSet pod template as the API returns
+// it: the operator tells with it which rollout a template it has just
+// written is to start (#85). Empty when the template cannot be read.
+func TemplateTarget(raw json.RawMessage) (version, hash string) {
+	var t kPodTemplate
+	if len(raw) == 0 || json.Unmarshal(raw, &t) != nil {
+		return "", ""
+	}
+	hash = templateHash(raw)
+	if hash == "" {
+		return "", ""
+	}
+	var image string
+	if c, ok := mainContainer(t.Spec.Containers); ok {
+		image = c.Image
+	}
+	return targetVersion(image, hash, t.Metadata.Annotations[AnnVersion]), hash
+}
+
 func targetVersion(image, hash, build string) string {
 	if tag, dg := imageParts(image); dg != "" && tag != build && releaseVersionRe.MatchString(build) &&
 		(tag == "" || releaseVersionRe.MatchString(tag)) {
