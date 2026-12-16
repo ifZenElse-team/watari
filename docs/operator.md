@@ -1989,7 +1989,9 @@ What is collected where:
   the VPN server serves its metrics on the API the controller already uses
   (`GET /v1/metrics`, mTLS, agents of 1.10.0 and newer), and the controller
   that leads the connection manager reads them once a minute and serves them
-  on its own metrics port with the label `upstream`. Nothing listens on
+  on its own metrics port with the label `upstream`; the other controller
+  replicas serve none (see "Series of the leading controller" below).
+  Nothing listens on
   the VPN server for this and no firewall rule changes there; an agent
   reads to a cluster only the agent's health (version, read-only mode,
   reconciliation, drift, certificate expiry, all slots and its slot limit)
@@ -2086,6 +2088,29 @@ a scrape gives every target an `instance` label of its own, so without
 `watari_instance` (1.10.0), which has the same value whatever the scrape
 configuration.
 
+**Series of the leading controller.** The agents' `bannin_*` series come
+from one controller pod only: the replica that leads the connection
+manager (`watari_controller_accounts_leader` is 1 there); with two
+controller replicas one pod serves them, the other none, by design. When
+the leader changes (a controller restart, a rollout of the controller
+Deployment, a node drain) the series move to the new leader's pod: the
+old pod's series end, the new pod's begin with another `pod` label, after
+a gap of up to one reading of the agents (a minute; a new leader reads an
+agent at its first successful list of it, up to `accounts.interval`).
+The agent's counters (`bannin_client_operations_total`,
+`bannin_client_rejected_total`, `bannin_reconcile_total`) keep counting at
+the agent, so the new pod's series start from the agent's value, not from
+zero. Query them by the object, never by `pod` or `instance`: gauges with
+`max by (namespace, app_kubernetes_io_instance, upstream, …)`, counters
+merged across the pods before `rate`:
+`rate((max by (namespace, app_kubernetes_io_instance, upstream, op, result) (bannin_client_operations_total))[5m:30s])`
+(a `sum by` of per-pod `rate` doubles while two replicas both serve them
+for a moment, a `max by` of it halves at a change). Every `bannin_*`
+expression of the dashboard does so (a test checks it); none of the
+chart's alerts reads them, and an alert of your own on them should
+aggregate the same way, with a `for` longer than the gap, so that a leader
+change neither fires nor resolves it.
+
 **Cardinality.** Bounded by the configuration, never by the traffic: no
 label carries a client, a destination or a connection. Per object: about
 40 controller series, plus about 25 per server, plus 15 per instance and
@@ -2142,7 +2167,11 @@ source tree); `runbookURL` sets another address (your copy of the docs),
 empty: no `runbook_url`. All but the last need the controllers' metrics
 (`spec.metrics.enabled`): a controller that is not scraped at all gives no
 series and no alert, so also alert on `absent(watari_controller_verdict)`
-if every cluster is expected to have an object.
+if every cluster is expected to have an object. Every expression
+aggregates by the object without `pod` and `instance`, and reads series
+that every controller replica serves (none reads the leader's `bannin_*`):
+a controller restart or a leader change neither fires nor resolves an
+alert by itself.
 
 | Alert | Fires when | For (default) | Severity |
 |---|---|---|---|

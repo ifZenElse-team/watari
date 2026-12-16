@@ -2561,7 +2561,10 @@ answer on its `/metrics` with the label `upstream`: `bannin_build_info{version}`
 `bannin_client_slots_limit`, `bannin_client_operations_total{op,result}`,
 `bannin_client_rejected_total{reason}`. Only these names with exactly
 these labels pass, at most 200 series per agent; an answer older than five
-minutes is no longer served, and a follower serves none. An agent without
+minutes is no longer served, and a follower serves none: the series
+carry the leader's `pod` and move to another pod when the leader changes
+(query them by the object, never by `pod`; counters merged across the
+pods before `rate`, see docs/operator.md, "Metrics"). An agent without
 the endpoint (1.8.0 to 1.9.x) answers 404: it gives no agent metrics, is
 not counted as an error, and is asked again only when its version changes
 (or after an hour).

@@ -2775,7 +2775,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "As the agent counts them (agents of 1.10.0 and newer, through the controller).",
+      "description": "As the agent counts them (agents of 1.10.0 and newer, through the leading controller: the series move to another pod when the leader changes, so they are merged across pods before rate).",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -2819,7 +2819,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream, op, result) (rate(bannin_client_operations_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))",
+          "expr": "rate((max by (namespace, app_kubernetes_io_instance, upstream, op, result) (bannin_client_operations_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}))[5m:30s])",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}} {{op}} {{result}}",
           "range": true,
@@ -2877,7 +2877,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream, reason) (rate(bannin_client_rejected_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))",
+          "expr": "rate((max by (namespace, app_kubernetes_io_instance, upstream, reason) (bannin_client_rejected_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}))[5m:30s])",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}} {{reason}}",
           "range": true,

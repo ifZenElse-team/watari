@@ -1490,7 +1490,11 @@ the firewall.
 - **Suggested alerts:** `bannin_reconcile_last_success_timestamp_seconds` older
   than 5 min, `bannin_drift` > 0 for more than 10 min, growth of
   `bannin_lease_expired_total`, `bannin_tls_certificate_not_after_timestamp_seconds`
-  closer than a day, growth of `bannin_rejected_total`.
+  closer than a day, growth of `bannin_rejected_total`. Taken through a
+  watari controller instead (the `bannin_*` series it re-exposes), the
+  series come from the leading controller only and move to another pod
+  when the leader changes: aggregate them by the object, never by `pod`
+  (docs/operator.md, "Metrics").
 
 ### Removing the agent
 
