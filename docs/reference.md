@@ -4519,7 +4519,9 @@ not restart pods by itself. The number of instances is not needed in CI.
   `pending` lasts until its next evaluation, about a second; under the
   operator `status.rollout.phase` is `pending` from the moment the operator
   writes the template until the controller reports the new target (since
-  1.10.0-rc.5; see docs/operator.md, "status").
+  1.10.0-rc.5; since 1.10.0-rc.6 also while the controllers replaced by
+  the same upgrade are not reachable or have just started; see
+  docs/operator.md, "status").
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including

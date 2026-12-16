@@ -203,21 +203,73 @@ const controllerQuietHold = time.Minute
 // says its rollout is at rest (idle or done): the operator has written a
 // new template that the controller has not taken yet (it evaluates on its
 // next step, or it is being replaced itself). That is the start of a
-// rollout, and its target version. A controller that does not report the
-// template hash (before 1.9), or a template that cannot be read, is not
-// judged.
+// rollout, and its target version. The template hashes are compared; a
+// controller that does not report the hash (before 1.9) is judged by the
+// target version. A template that cannot be read is not judged.
 func templatePending(r *engineReport, template json.RawMessage) (string, bool) {
-	if r == nil || r.Rollout.Target == nil || r.Rollout.Target.Hash == "" {
+	if r == nil || r.Rollout.Target == nil {
 		return "", false
 	}
 	if ph := r.Rollout.Phase; ph != controller.RolloutIdle && ph != controller.RolloutDone {
 		return "", false
 	}
-	version, hash := controller.TemplateTarget(template)
-	if hash == "" || hash == r.Rollout.Target.Hash {
+	return templateNotAt(template, r.Rollout.Target.Hash, r.Rollout.Target.Version)
+}
+
+// templateNotAt reports whether the template is not the one of a rollout at
+// rest with this template hash or, without a hash, this target version;
+// and the template's version.
+func templateNotAt(template json.RawMessage, hash, version string) (string, bool) {
+	tv, th := controller.TemplateTarget(template)
+	switch {
+	case th == "":
+		return "", false
+	case hash != "":
+		return tv, th != hash
+	}
+	return tv, tv != "" && version != "" && tv != version
+}
+
+// keptTemplatePending reports whether a status that keeps the last known
+// rollout (kept) is to say pending instead, and the target version: the
+// controller does not tell its rollout now (it is not reachable, has just
+// started or has not read the StatefulSet yet: an operator upgrade
+// replaces the controllers together with the instances' template), the
+// kept rollout is at rest (idle or done) and the instances' template is not
+// the one it was at rest on. Which template that was: restHash, the
+// template hash of the last report at rest this operator received; after
+// an operator restart (no such report yet) the kept target version is
+// compared with the template's version, so that a new version is pending
+// at once, also when the first report the new operator gets is that of a
+// controller that has just started (#85).
+func keptTemplatePending(kept v1.RolloutStatus, restHash string, template json.RawMessage) (string, bool) {
+	if kept.Phase != controller.RolloutIdle && kept.Phase != controller.RolloutDone {
 		return "", false
 	}
-	return version, true
+	return templateNotAt(template, restHash, kept.Target)
+}
+
+// restHash is the template hash of a report whose rollout is at rest (idle
+// or done), "" for a report in another known phase; ok is false when the
+// report does not tell (nil, just started, phase unknown or no hash): the
+// operator then keeps what it knew.
+func restHash(r *engineReport) (hash string, ok bool) {
+	if _, starting := r.starting(); r == nil || starting || r.Rollout.Phase == controller.RolloutUnknown {
+		return "", false
+	}
+	if r.Rollout.Target == nil || r.Rollout.Target.Hash == "" {
+		return "", true
+	}
+	if ph := r.Rollout.Phase; ph == controller.RolloutIdle || ph == controller.RolloutDone {
+		return r.Rollout.Target.Hash, true
+	}
+	return "", true
+}
+
+// pendingRollout is the rollout status "pending" of a new template the
+// operator has written (#85).
+func pendingRollout(version string, l i18n.Lang) v1.RolloutStatus {
+	return v1.RolloutStatus{Phase: controller.RolloutPending, Target: version, Message: i18n.M("op.rollout_template_pending").In(l)}
 }
 
 // starting reports whether the controller says "unknown, I have just
@@ -281,6 +333,10 @@ type statusInput struct {
 	// template is the instances' pod template as the API holds it (nil:
 	// not known); see templatePending.
 	template json.RawMessage
+	// restHash is the template hash of the last report at rest (idle or
+	// done) the operator received ("": none since it started, or the
+	// controller has been in a rollout since); see keptTemplatePending.
+	restHash string
 }
 
 // buildStatus builds the object status from the controller state and the
@@ -328,6 +384,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		p := in.prev
 		st.Verdict, st.Reason, st.Message, st.Changing = p.Verdict, p.Reason, p.Message, p.Changing
 		st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = p.Copies, p.Ready, p.Version, p.Rollout, p.Servers
+		if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
+			st.Rollout, st.Version = pendingRollout(version, in.lang), version
+		}
 		keepPeers(st.Peers, p.Peers)
 		set(v1.CondProgressing, "Unknown", reason, m)
 		st.Conditions = conds
@@ -342,6 +401,9 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		set(v1.CondProgressing, "Unknown", reason, m)
 		if in.prev != nil { // keep the last known state
 			st.Copies, st.Ready, st.Version, st.Rollout, st.Servers = in.prev.Copies, in.prev.Ready, in.prev.Version, in.prev.Rollout, in.prev.Servers
+			if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
+				st.Rollout, st.Version = pendingRollout(version, in.lang), version
+			}
 			keepPeers(st.Peers, in.prev.Peers)
 		}
 		st.Conditions = conds
@@ -394,15 +456,16 @@ func buildStatus(in statusInput) *v1.EgressStatus {
 		if st.Version == "" {
 			st.Version = in.prev.Version
 		}
+		if version, ok := keptTemplatePending(st.Rollout, in.restHash, in.template); ok {
+			st.Rollout, st.Version = pendingRollout(version, in.lang), version
+		}
 	}
 	if version, ok := templatePending(r, in.template); ok {
 		// The instances' template has just changed (this reconciliation
 		// applied it, or the controller has not evaluated it yet): the
 		// controller still reports the previous target at rest. The rollout
 		// of the new one is pending until the controller takes it (#85).
-		st.Rollout = v1.RolloutStatus{Phase: controller.RolloutPending, Target: version,
-			Message: i18n.M("op.rollout_template_pending").In(in.lang)}
-		st.Version = version
+		st.Rollout, st.Version = pendingRollout(version, in.lang), version
 	}
 	for _, u := range r.Upstreams {
 		ss := v1.ServerStatus{Name: u.Name, State: u.State, Healthy: int32(u.HealthyInstances), Total: int32(u.TotalInstances),

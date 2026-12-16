@@ -704,7 +704,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
 		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
-		hold: o.holdState(in.n, rep), template: in.copiesTemplate})
+		hold: o.holdState(in.n, rep), template: in.copiesTemplate, restHash: o.restState(in.n, rep)})
 	changed := eg.Status == nil || !sameStatus(eg.Status, st)
 	follow := o.followAfter(in.n, st, changed)
 	if !changed {

@@ -141,6 +141,10 @@ type egState struct {
 	// quietSince: since when the controller has not told the state (it is
 	// unreachable or has just started); zero while it does.
 	quietSince time.Time
+	// restHash: the template hash of the last report at rest (idle or
+	// done); "" before one or while the controller reports a rollout
+	// (restState).
+	restHash string
 	// claim is the peers cluster this leader decided to apply for the object
 	// (before its status shows it): the conflict check sees it at once.
 	claim string
@@ -327,6 +331,20 @@ func (o *Operator) holdState(n names, rep *engineReport) bool {
 		s.quietSince = now
 	}
 	return now.Sub(s.quietSince) <= controllerQuietHold
+}
+
+// restState records the template the controller reports its rollout at
+// rest on (restHash) and returns what the operator knows of it: the report
+// of this reconciliation or, when that does not tell (the controller is
+// not reachable or has just started), the last one that did.
+func (o *Operator) restState(n names, rep *engineReport) string {
+	s := o.st(n)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if h, ok := restHash(rep); ok {
+		s.restHash = h
+	}
+	return s.restHash
 }
 
 func (o *Operator) setCtlReady(n names, v int32) {
