@@ -119,3 +119,47 @@ func TestUnhealthyAtStartNotIntroduced(t *testing.T) {
 		t.Fatalf("issues %v", issuesView(rep))
 	}
 }
+
+// TestServerIntroducedThroughAnOutage — the other servers go down while a
+// server is being introduced: the introduction goes on (the outage is
+// reported, the server's own problems are not), and it ends when the server
+// is healthy everywhere, so the operator still writes ServerIntroduced. An
+// outage before any introduction starts none.
+func TestServerIntroducedThroughAnOutage(t *testing.T) {
+	tc, a, b := introEnv(t)
+	addServer(tc)
+	down := map[string]bool{"vpn-1": false, "vpn-2": false, "vpn-3": false}
+	a.setUpstreams(down)
+	b.setUpstreams(down)
+	tc.clk.Add(30 * time.Second)
+	rep := tc.cycleNow(t)
+	if u := findUpstream(rep, "vpn-3"); u == nil || u.Introducing || rep.Verdict != VerdictCritical {
+		t.Fatalf("an outage before the introduction started: %s %v %+v", rep.Verdict, issuesView(rep), u)
+	}
+
+	tc2, a2, b2 := introEnv(t)
+	addServer(tc2)
+	a2.setUpstreams(map[string]bool{"vpn-1": true, "vpn-2": true, "vpn-3": false})
+	b2.setUpstreams(map[string]bool{"vpn-1": true, "vpn-2": true, "vpn-3": false})
+	wantIntroducing(t, tc2.cycleNow(t), "added")
+	a2.setUpstreams(down)
+	b2.setUpstreams(down)
+	tc2.clk.Add(30 * time.Second)
+	rep = tc2.cycleNow(t)
+	if u := findUpstream(rep, "vpn-3"); u == nil || !u.Introducing || rep.Verdict != VerdictCritical {
+		t.Fatalf("the others down while vpn-3 is introduced: %s %v %+v", rep.Verdict, issuesView(rep), u)
+	}
+	for _, is := range rep.Issues {
+		if slices.Contains(introSuppressed, is.Kind) && slices.Contains(is.Upstreams, "vpn-3") {
+			t.Fatalf("vpn-3's own problem raised during the outage: %v", issuesView(rep))
+		}
+	}
+	up3 := map[string]bool{"vpn-1": false, "vpn-2": false, "vpn-3": true}
+	a2.setUpstreams(up3)
+	b2.setUpstreams(up3)
+	tc2.clk.Add(30 * time.Second)
+	rep = tc2.cycleNow(t)
+	if u := findUpstream(rep, "vpn-3"); u == nil || u.Introducing || u.State != UpstreamHealthy {
+		t.Fatalf("vpn-3 healthy everywhere: %+v", u)
+	}
+}

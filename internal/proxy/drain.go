@@ -50,12 +50,23 @@ import (
 //     server's last bytes, whose content is the size of 1–4 control frames
 //     (SETTINGS acknowledgement, WINDOW_UPDATE or RST_STREAM, PING: 9, 13,
 //     17 bytes), and that THIS tunnel has seen as an acknowledgement at
-//     least ackConfirmations times and never as a request. Seen as an
-//     acknowledgement: nothing came from the server after it, and the
-//     client's next record came after drainQuiet of silence. Seen as a
-//     request: the server answered it, or the client went on within
-//     requestBurst (the HEADERS of a POST before its DATA) — the size is a
-//     request size on this tunnel for good;
+//     least ackConfirmations times since it last saw it followed at once,
+//     and never as a request. Seen as an acknowledgement: nothing came from
+//     the server after it, and the client's next record came after
+//     drainQuiet of silence. Seen as a request: the server answered it —
+//     the size is a request size on this tunnel for good; when the records
+//     it answered include some taken for requests, only those (an
+//     acknowledgement and then a request of a control frames' size, sent
+//     together after a slow response), and the rest start over as below.
+//     Followed at once:
+//     the client went on within requestBurst; that is the HEADERS of a POST
+//     before its DATA, or an acknowledgement right before the client's next
+//     request (a client whose next request is due when a response ends: a
+//     slow response, a queue of requests). Either way the record after it
+//     is taken for a request and marks it, so the size is not refuted for
+//     good, only its confirmations start over: refuted, one slow response
+//     on a pooled connection left that tunnel to the deadline for the rest
+//     of its life (1.10.0 final e2e);
 //   - a client that sends a request while an earlier one has had no
 //     response (more than requestBurst later) multiplexes requests (HTTP/2):
 //     the end of one response no longer says the others have ended, and the
@@ -78,9 +89,11 @@ import (
 // What remains: requests sent at the same moment on one HTTP/2 connection,
 // or one sent after another's response has begun, are not seen as
 // multiplexed, and the end of one response looks like the end of all (the
-// direction rule had that for every multiplexing client); a first request of
-// a size the tunnel has only seen as an acknowledgement, sent within
-// ackWindow of a response, is taken for one; when a server answers before
+// direction rule had that for every multiplexing client); a request made of
+// records of sizes the server has never answered on this tunnel and the
+// tunnel has seen as acknowledgements (a GET whose HEADERS is as small as a
+// PING acknowledgement, the first such GET), sent within ackWindow of a
+// response, is taken for one; when a server answers before
 // it has read a request body (a streaming upload) and the client pauses its
 // body for more than requestBurst after that, the acknowledgements of the
 // records before the pause, more than maxServerWindows beyond what the later
@@ -255,6 +268,7 @@ type tunnel struct {
 	concurrent        bool      // the client has sent a request while another one waited
 	pend              struct {  // the client records since the last server record, if they may be acknowledgements
 		sizes [2]uint64 // content sizes, a bit each
+		reqs  [2]uint64 // those of them taken for requests (not known as acknowledgements)
 		at    time.Time // the last one
 	}
 	acks    [maxControl + 1]uint8 // by content size: seen as an acknowledgement
@@ -438,6 +452,7 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 		t.pend.at = now
 		if t.acks[size] < ackConfirmations || t.refuted[size] {
 			t.lastReq = t.seq // not known as an acknowledgement on this tunnel: a request
+			t.pend.reqs[size/64] |= 1 << (size % 64)
 		}
 		return
 	}
@@ -445,7 +460,7 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	case gap >= drainQuiet:
 		t.settle(settledAck)
 	case gap <= requestBurst:
-		t.settle(settledRequest) // more of the same request: HEADERS, then DATA
+		t.settle(settledFollowed) // HEADERS, then DATA; or an acknowledgement, then the next request
 	default:
 		t.settle(settledUnknown)
 	}
@@ -472,25 +487,37 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 type settled uint8
 
 const (
-	settledAck     settled = iota // the tunnel went quiet after them
-	settledRequest                // the server answered, or the client went on at once
-	settledUnknown                // the client's next record came soon, not at once
+	settledAck      settled = iota // the tunnel went quiet after them
+	settledRequest                 // the server answered
+	settledFollowed                // the client went on at once
+	settledUnknown                 // the client's next record came soon, not at once
 )
 
 // settle records how the pending acknowledgement candidates turned out.
+// When the server answers candidates some of which were taken for requests,
+// those explain the answer: they are refuted, and the others — known
+// acknowledgements that came along, an acknowledgement and then a request
+// of a control frames' size, as curl sends after a slow response — start
+// their confirmations over, as when followed at once. Only an answer to
+// candidates all taken for acknowledgements refutes them all.
 func (t *tunnel) settle(how settled) {
+	reqs := t.pend.reqs != [2]uint64{}
 	for i, bits := range t.pend.sizes {
 		for ; bits != 0; bits &= bits - 1 {
-			switch s := i*64 + mathbits.TrailingZeros64(bits); how {
-			case settledRequest:
+			s := i*64 + mathbits.TrailingZeros64(bits)
+			switch {
+			case how == settledRequest && reqs && t.pend.reqs[i]&(1<<(s%64)) == 0:
+				t.acks[s] = 0
+			case how == settledRequest:
 				t.refuted[s] = true
-			case settledAck:
+			case how == settledFollowed:
+				t.acks[s] = 0
+			case how == settledAck:
 				t.acks[s] = min(t.acks[s]+1, ackConfirmations)
-			case settledUnknown:
 			}
 		}
 	}
-	t.pend.sizes = [2]uint64{}
+	t.pend.sizes, t.pend.reqs = [2]uint64{}, [2]uint64{}
 }
 
 // idleAfterResponse reports whether the tunnel waits for its client's next

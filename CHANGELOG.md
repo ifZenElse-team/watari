@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+## v1.10.0-rc.7 — 2026-12-16
+
+**Upgrading.** In place from 1.10.0-rc.6, rc.5, rc.4, rc.3, rc.2 or rc.1,
+or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm upgrade` to the
+1.10.0-rc.7 chart with `--reset-then-reuse-values` (or your values file
+again), then promote the canary of every object with the command in
+`status.rollout.hint`. From 1.9.3 or older the notes of 1.10.0-rc.1 apply
+as well (and from 1.9.2 or older those of the versions in between). No
+RBAC, admission policy, CRD, chart value or configuration key changes; the
+`/status` contract and the object's status gain no field and lose none.
+
+### Fixed
+
+- **A pooled HTTP/2 tunnel was cut at the shutdown deadline after one slow
+  response** (#90, #66; found by the final end-to-end run of 1.10.0). A
+  client that answers every response with a PING acknowledgement and sends its
+  next request right after it — because that request was already due (a
+  response slower than the client's interval, a queue of requests) — had
+  the acknowledgement's size taken for a request size for the rest of the
+  connection: from then on its tunnel was never seen between requests and
+  was cut at the deadline, possibly in the middle of a request. Measured:
+  `curl --http2 --rate 1/s` through the proxy, one response of 1.3–1.9 s,
+  the next request 0.7 ms after the acknowledgement. An acknowledgement's
+  size followed at once by another client record (the HEADERS of a POST
+  before its DATA, or an acknowledgement before the next request) is no
+  longer refuted for good: the record after it marks the request, and the
+  size needs two fresh confirmations before it is taken for an
+  acknowledgement again. The same when the next request is itself of a
+  control frames' size (curl's HEADERS of 30 bytes, 13 + 17): the server's
+  answer refutes the size of the record taken for the request, not that of
+  the acknowledgement before it. A size the server has answered as the
+  only candidate stays a request size. `docs/reference.md`
+  (`shutdown.timeout`) says so.
+- **`ServerIntroduced` was not written when the other servers went down
+  while a server was being introduced** (#91). The introduction ended in the
+  cycle where no tunnel was healthy (`status.servers[].introducing` went
+  false while the new server was still down), so its later recovery was
+  not news to the operator. An introduction now starts only while some
+  tunnel is healthy, as before, and goes on through an outage of the
+  others (reported as such); the server's own problems stay out of the
+  report until it is healthy everywhere or its grace is over.
+  `docs/reference.md` ("Planned operations") says so.
+
 ## v1.10.0-rc.6 — 2026-12-16
 
 **Upgrading.** In place from 1.10.0-rc.5, rc.4, rc.3, rc.2 or rc.1, or
