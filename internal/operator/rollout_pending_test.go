@@ -21,12 +21,21 @@ import (
 // reports at rest.
 
 // rolloutReport is a controller report of a daemonset object with the
-// rollout in phase at the target (version, template hash).
+// rollout in phase at the target (version, template hash): updated of its 3
+// instances on the target, each with its pod.
 func rolloutReport(phase, version, hash string, updated int) string {
+	copies := ""
+	for i := range 3 {
+		if i > 0 {
+			copies += ","
+		}
+		copies += fmt.Sprintf(`{"name":"node-%d","set":"daemonset","pod":"egress-%d","on_target":%v}`, i, i, i < updated)
+	}
 	return fmt.Sprintf(`{"verdict":"ok","reason":"3 of 3 instances ready","issues":[],
  "summary":{"instances_expected":3,"instances_visible":3,"instances_ready":3},
  "scaling":{"mode":"daemonset"},
- "rollout":{"mode":"controller","phase":%q,"updated":%d,"total":3,"target":{"version":%q,"template_hash":%q}}}`, phase, updated, version, hash)
+ "rollout":{"mode":"controller","phase":%q,"updated":%d,"total":3,"target":{"version":%q,"template_hash":%q},"copies":[%s]}}`,
+		phase, updated, version, hash, copies)
 }
 
 func stsTemplate(t *testing.T, api *fakeAPI) json.RawMessage {
@@ -67,8 +76,8 @@ func TestRolloutPendingWhileTheControllerHasNotTakenTheTemplate(t *testing.T) {
 		t.Fatal("the template did not change")
 	}
 	st = api.egress(t, "egress", "egress").Status
-	if st.Rollout.Phase != controller.RolloutPending || st.Rollout.Target != "v1.7.0" || st.Version != "v1.7.0" || st.Rollout.Message == "" {
-		t.Fatalf("the new template written, the controller at the previous target: %+v (version %s)", st.Rollout, st.Version)
+	if st.Rollout.Phase != controller.RolloutPending || st.Rollout.Target != "v1.7.0" || st.Version != "v1.6.0" || st.Rollout.Message == "" {
+		t.Fatalf("the new template written, the controller at the previous target: %+v (version %s, want the running v1.6.0)", st.Rollout, st.Version)
 	}
 	wantCond(t, st, v1.CondProgressing, "True", ReasonRolloutInProgress)
 	if atTarget(st) || after <= 0 || after > statusFollow {
@@ -92,8 +101,12 @@ func TestRolloutPendingWhileTheControllerHasNotTakenTheTemplate(t *testing.T) {
 		eng.set(rolloutReport(ph, "v1.7.0", newHash, updated))
 		mustReconcile(t, next)
 		st = api.egress(t, "egress", "egress").Status
-		if st.Rollout.Phase != ph || st.Rollout.Target != "v1.7.0" {
-			t.Fatalf("controller %s: %+v", ph, st.Rollout)
+		want := "v1.7.0" // the canary runs it
+		if ph == controller.RolloutPending {
+			want = "v1.6.0"
+		}
+		if st.Rollout.Phase != ph || st.Rollout.Target != "v1.7.0" || st.Version != want {
+			t.Fatalf("controller %s: %+v (version %s, want %s)", ph, st.Rollout, st.Version, want)
 		}
 	}
 	if !atTarget(st) {
@@ -197,8 +210,8 @@ func TestRolloutPendingWhileTheControllersAreReplaced(t *testing.T) {
 			eng.set(tt.report)
 			mustReconcile(t, next)
 			st := api.egress(t, "egress", "egress").Status
-			if st.Rollout.Phase != controller.RolloutPending || st.Rollout.Target != "v1.7.0" || st.Version != "v1.7.0" || st.Rollout.Message == "" {
-				t.Fatalf("the controller replaced by the upgrade (%s): %+v (version %s), want pending v1.7.0", tt.name, st.Rollout, st.Version)
+			if st.Rollout.Phase != controller.RolloutPending || st.Rollout.Target != "v1.7.0" || st.Version != "v1.6.0" || st.Rollout.Message == "" {
+				t.Fatalf("the controller replaced by the upgrade (%s): %+v (version %s), want pending v1.7.0 with v1.6.0 running", tt.name, st.Rollout, st.Version)
 			}
 			if atTarget(st) {
 				t.Fatal("a pending rollout is not at target")
