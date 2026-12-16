@@ -39,6 +39,7 @@ func operatorBuild(t *testing.T, api *fakeAPI, eng *fakeEngine, image, version s
 		StatusURL: func(string, string) string { return eng.srv.URL + "/status" },
 		Now:       func() time.Time { return clk }})
 	op.synced[""] = true // reconciled by hand: the watch scope counts as listed
+	op.pendingHold = 0   // the clock stands still: no pending would ever end
 	return op
 }
 

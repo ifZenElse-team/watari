@@ -392,3 +392,38 @@ func TestRolloutPhaseUnknownUntilRead(t *testing.T) {
 		}
 	}
 }
+
+// #95: a controller that has just started reads the StatefulSet before the
+// pods. With no pod known every instance counted as on the target: "idle",
+// updated = all, in the middle of a rollout (two instances still on the
+// previous revision), and back to the rollout at the next evaluation. Until the
+// pods are read the phase is unknown; then the rollout is where it was.
+func TestRolloutPhaseUnknownUntilPodsRead(t *testing.T) {
+	sc := &Scaling{StatefulSet: "egress", Mode: ScaleFixed, Count: 3}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	three := int32(3)
+	sts := kStatefulSet{}
+	sts.Spec.Replicas = &three
+	sts.Spec.UpdateStrategy.Type = "OnDelete"
+	sts.Status.Replicas, sts.Status.UpdateRevision, sts.Status.CurrentRevision = 3, "new", "old"
+	read := refState{synced: true, lastGood: now}
+	pod := func(name, rev string) kPod {
+		p := kPod{Metadata: kMeta{Name: name, Labels: map[string]string{"controller-revision-hash": rev}}}
+		p.Spec.NodeName, p.Status.Phase = "n1", "Running"
+		return p
+	}
+	pods := []kPod{pod("egress-0", "old"), pod("egress-1", "old")} // egress-2, the canary, being recreated
+	for _, tt := range []struct {
+		name string
+		in   scaleInput
+		want string
+	}{
+		{"the pods not read yet", scaleInput{now: now, sc: sc, stsList: []kStatefulSet{sts}, stsSt: read, podsOn: true}, RolloutUnknown},
+		{"the pods read", scaleInput{now: now, sc: sc, stsList: []kStatefulSet{sts}, stsSt: read, podsOn: true, pods: pods, podsSt: read}, RolloutVerify},
+	} {
+		p := decide(tt.in)
+		if p.RO.Phase != tt.want {
+			t.Errorf("%s: phase %q (updated %d of %d), want %q", tt.name, p.RO.Phase, p.RO.Updated, p.RO.Total, tt.want)
+		}
+	}
+}

@@ -225,6 +225,16 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		return r
 	}
 	r.Key = set + "|" + r.Hash
+	if in.podsOn && !in.podsSt.synced {
+		// A controller that has just started has read the StatefulSet but
+		// not the pods yet: with no pod known, every instance would count
+		// as on the target ("idle", updated = all) in the middle of a
+		// rollout, and the next evaluation would go back to it (#95). Not
+		// known yet, as before the StatefulSet is read.
+		r.Mode, r.Phase = RolloutUnknown, RolloutUnknown
+		r.ModeText = i18n.M("rollout.mode.unknown")
+		return r
+	}
 	podsFresh := in.podsOn && in.podsSt.fresh(in.now, in.sc.Kubernetes.StaleAfter.D())
 
 	// The instances of the set and their version.

@@ -704,7 +704,8 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 	}
 	st := buildStatus(statusInput{eg: eg, rep: rep, pollErr: pollErr, ctlReady: o.ctlReady(in.n), statusURL: o.statusURL(in.n),
 		applyReason: reason, applyMsg: m, peers: peers, now: o.now(), prev: eg.Status, lang: o.opt.Lang, msgs: msgs,
-		hold: o.holdState(in.n, rep), template: in.copiesTemplate, restHash: o.restState(in.n, rep)})
+		hold: o.holdState(in.n, rep), template: in.copiesTemplate, restHash: o.restState(in.n, rep),
+		pendingSince: o.pendingSince(in.n, eg.Status), pendingHold: o.pendingHold})
 	changed := eg.Status == nil || !sameStatus(eg.Status, st)
 	follow := o.followAfter(in.n, st, changed)
 	if !changed {
@@ -722,6 +723,7 @@ func (o *Operator) writeStatus(ctx context.Context, eg *v1.Egress, in *renderInp
 		}
 		return 0, fmt.Errorf("status: %w", err)
 	}
+	o.notePending(in.n, st)
 	// The events tell a change of the status, so they are written once it
 	// is stored: a write that failed (409: the object changed meanwhile) is
 	// repeated, and the events would be repeated with it.

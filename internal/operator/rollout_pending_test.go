@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	v1 "github.com/ifZenElse-team/watari/api/v1alpha1"
 	"github.com/ifZenElse-team/watari/internal/controller"
@@ -331,6 +332,140 @@ func TestKeptTemplatePending(t *testing.T) {
 	} {
 		if h, ok := restHash(report(tt.body)); h != tt.want || ok != tt.ok {
 			t.Errorf("restHash %s: %q %v, want %q %v", tt.name, h, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+// #95: production update rc.7 → rc.8 (3 instances), read every second:
+// done → canary (the previous controller took the new template before the
+// operator's pending was stored) → pending (a report at rest on the
+// previous template, the operator's own pending of #85) → canary → idle
+// with every instance updated (a new controller that had read the
+// StatefulSet but not the pods) → canary. The phase now only moves
+// forward: pending first, never back to an earlier phase of the same
+// target, and status.version does not go back with it.
+func TestRolloutPhaseOnlyMovesForward(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setEgress(t, sampleEgress())
+	eng.set(engineOK)
+	mustReconcile(t, operatorOf(t, api, eng, testImage))
+	oldHash := controller.TemplateHash(stsTemplate(t, api))
+	eng.set(rolloutReport(controller.RolloutDone, "v1.6.0", oldHash, 3))
+	mustReconcile(t, operatorOf(t, api, eng, testImage))
+	next := operatorOf(t, api, eng, newImage)
+	eng.set(rolloutReport(controller.RolloutDone, "v1.6.0", oldHash, 0))
+	newHash := ""
+	steps := []struct {
+		name, phase, version string
+		report               func() string
+	}{
+		{"the previous controller has already taken the new template", controller.RolloutPending, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutCanary, "v1.7.0", newHash, 1) }},
+		{"the canary", controller.RolloutCanary, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutCanary, "v1.7.0", newHash, 1) }},
+		{"a report at rest on the previous template", controller.RolloutCanary, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutDone, "v1.6.0", oldHash, 3) }},
+		{"the controller's own pending (the set converging)", controller.RolloutCanary, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutPending, "v1.7.0", newHash, 0) }},
+		{"a new controller, rollout not read yet", controller.RolloutCanary, "v1.7.0",
+			func() string { return unknownReport("v1.6.0", "v1.7.0") }},
+		{"the canary again", controller.RolloutCanary, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutCanary, "v1.7.0", newHash, 1) }},
+		{"verify", controller.RolloutVerify, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutVerify, "v1.7.0", newHash, 1) }},
+		{"a stale canary", controller.RolloutVerify, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutCanary, "v1.7.0", newHash, 1) }},
+		{"waiting for the promotion", controller.RolloutWaiting, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutWaiting, "v1.7.0", newHash, 1) }},
+		{"promoting", controller.RolloutPromoting, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutPromoting, "v1.7.0", newHash, 2) }},
+		{"verify of the next instance", controller.RolloutVerify, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutVerify, "v1.7.0", newHash, 2) }},
+		{"done", controller.RolloutDone, "v1.7.0",
+			func() string { return rolloutReport(controller.RolloutDone, "v1.7.0", newHash, 3) }},
+	}
+	for i, s := range steps {
+		if i == 0 {
+			// The operator writes the new template; the controller's next
+			// report is already its canary (the first write of the status
+			// conflicted, or the controller was faster than the poll).
+			mustReconcile(t, next)
+			newHash = controller.TemplateHash(stsTemplate(t, api))
+			if newHash == oldHash {
+				t.Fatal("the template did not change")
+			}
+			eg := api.egress(t, "egress", "egress")
+			eg.Status.Rollout = v1.RolloutStatus{Phase: controller.RolloutDone, Target: "v1.6.0"}
+			api.setEgress(t, eg)
+		}
+		eng.set(s.report())
+		mustReconcile(t, next)
+		st := api.egress(t, "egress", "egress").Status
+		if st.Rollout.Phase != s.phase || st.Rollout.Target != "v1.7.0" || st.Version != s.version {
+			t.Errorf("%s: phase %s target %s version %s; want %s v1.7.0 %s", s.name, st.Rollout.Phase, st.Rollout.Target, st.Version, s.phase, s.version)
+		}
+	}
+}
+
+// forwardRollout, by its inputs.
+func TestForwardRollout(t *testing.T) {
+	ro := func(phase, target string) v1.RolloutStatus { return v1.RolloutStatus{Phase: phase, Target: target} }
+	for _, c := range []struct {
+		name       string
+		prev, next v1.RolloutStatus
+		want       string
+		kept       bool
+	}{
+		{"pending, then canary", ro("pending", "v2"), ro("canary", "v2"), "canary", false},
+		{"at rest, then canary: pending first", ro("done", "v1"), ro("canary", "v2"), "pending", false},
+		{"at rest, then the controller's pending", ro("done", "v1"), ro("pending", "v2"), "pending", false},
+		{"canary, then pending", ro("canary", "v2"), ro("pending", "v2"), "canary", true},
+		{"promoting, then canary", ro("promoting", "v2"), ro("canary", "v2"), "promoting", true},
+		{"verify and promoting alternate", ro("promoting", "v2"), ro("verify", "v2"), "verify", false},
+		{"a new target in the middle: pending first", ro("promoting", "v2"), ro("canary", "v3"), "pending", false},
+		{"a new target, its pending", ro("canary", "v2"), ro("pending", "v3"), "pending", false},
+		{"stopped, the canary tried again", ro("stopped", "v2"), ro("canary", "v2"), "canary", false},
+		{"the end", ro("promoting", "v2"), ro("done", "v2"), "done", false},
+		{"unknown passes (the caller keeps the stored one)", ro("canary", "v2"), ro("unknown", ""), "unknown", false},
+	} {
+		got, kept := forwardRollout(c.prev, c.next, "en")
+		if got.Phase != c.want || kept != c.kept {
+			t.Errorf("%s: %s kept %v, want %s kept %v", c.name, got.Phase, kept, c.want, c.kept)
+		}
+	}
+}
+
+// #95: the operator stores pending when it writes a new template, and the
+// controller takes the template within a second: canary came before a
+// reader that looks every second had seen pending. Pending stays
+// pendingHold at least, then the controller's phase shows.
+func TestRolloutPendingShownLongEnough(t *testing.T) {
+	api, eng := newFakeAPI(t), newFakeEngine(t)
+	api.setEgress(t, sampleEgress())
+	eng.set(engineOK)
+	mustReconcile(t, operatorOf(t, api, eng, testImage))
+	oldHash := controller.TemplateHash(stsTemplate(t, api))
+	eng.set(rolloutReport(controller.RolloutDone, "v1.6.0", oldHash, 3))
+	mustReconcile(t, operatorOf(t, api, eng, testImage))
+
+	clk := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	next := operatorOf(t, api, eng, newImage)
+	next.now = func() time.Time { return clk }
+	next.pendingHold = pendingHold
+	mustReconcile(t, next) // the new template, pending
+	newHash := controller.TemplateHash(stsTemplate(t, api))
+	if st := api.egress(t, "egress", "egress").Status; st.Rollout.Phase != controller.RolloutPending {
+		t.Fatalf("the new template written: %+v", st.Rollout)
+	}
+	eng.set(rolloutReport(controller.RolloutCanary, "v1.7.0", newHash, 1))
+	for _, c := range []struct {
+		after time.Duration
+		phase string
+	}{{500 * time.Millisecond, controller.RolloutPending}, {2 * time.Second, controller.RolloutPending}, {pendingHold, controller.RolloutCanary}} {
+		clk = time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC).Add(c.after)
+		mustReconcile(t, next)
+		if st := api.egress(t, "egress", "egress").Status; st.Rollout.Phase != c.phase {
+			t.Errorf("%v after pending was stored, the controller in canary: %s, want %s", c.after, st.Rollout.Phase, c.phase)
 		}
 	}
 }
