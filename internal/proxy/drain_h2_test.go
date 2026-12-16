@@ -292,3 +292,163 @@ func TestShutdownKeepsMultiplexedRequest(t *testing.T) {
 	case <-time.After(drainWait):
 	}
 }
+
+// #90, #94: a client whose next request is due when a response ends — a
+// response slower than its interval (curl --rate 1/s and an answer of
+// 1.1–1.9 s, measured in production), a long poll — has a request in flight
+// all the time: its tunnel never waits quiet for a request, and the drain
+// cut it at the deadline. While draining, the client's next request after a
+// whole response is held; the server stays quiet, so the request is not
+// passed on and the tunnel is closed. No request the destination answered
+// is lost: every request the server handled got its answer to the client.
+func TestShutdownClosesBackToBackClientAtNextRequest(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		h2    bool
+		delay time.Duration
+		ping  time.Duration // the server pings a connection quiet this long (0: never)
+	}{
+		{"HTTP/2, answers slower than the client's interval", true, 400 * time.Millisecond, 0},
+		{"HTTP/1.1, a long poll", false, time.Second, 0},
+		{"HTTP/2, a long poll", true, time.Second, 0},
+		// The server pings while it holds the poll, and when the client's
+		// next poll, held, has not reached it (e2e: the PING came 13 ms into
+		// the hold, the poll was passed on, the tunnel cut at the deadline).
+		{"HTTP/2, a long poll, the server pings", true, time.Second, 150 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cert, pool := testCert(t)
+			var handled atomic.Int64
+			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				time.Sleep(c.delay)
+				handled.Add(1)
+				_, _ = io.WriteString(w, r.URL.RawQuery)
+			}))
+			srv.EnableHTTP2 = c.h2
+			if c.ping > 0 {
+				srv.Config.HTTP2 = &http.HTTP2Config{SendPingTimeout: c.ping, PingTimeout: 10 * time.Second}
+			}
+			srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+			srv.StartTLS()
+			t.Cleanup(srv.Close)
+			port := uint16(srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port
+			e := setup(t, opts{upstreams: []string{"a"}, policy: allowPort(port)})
+			cl := h2Client(t, e, pool)
+			if !c.h2 {
+				tr := cl.Transport.(*http.Transport)
+				tr.ForceAttemptHTTP2 = false
+				tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+			}
+			u := "https://dst.test:" + strconv.Itoa(int(port)) + "/?n="
+			var answered atomic.Int64
+			stop := make(chan struct{})
+			loop := make(chan struct{})
+			t.Cleanup(func() {
+				select {
+				case <-stop:
+				default:
+					close(stop)
+				}
+				<-loop
+			})
+			go func() { // one request after another, on one pooled connection
+				defer close(loop)
+				for i := 0; ; i++ {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					resp, err := cl.Get(u + strconv.Itoa(i))
+					if err != nil {
+						time.Sleep(10 * time.Millisecond) // the proxy is shut down: no new tunnel
+						continue
+					}
+					b, err := io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if err == nil && string(b) == "n="+strconv.Itoa(i) {
+						answered.Add(1)
+					}
+				}
+			}()
+			testwait.For(t, "four answers", func() bool { return answered.Load() >= 4 })
+			done, start := shutdownAsync(e)
+			select {
+			case <-done:
+			case <-time.After(testwait.Budget(c.delay + 3*time.Second)):
+				t.Fatal("the tunnel of a client that always has a request in flight was left to the deadline")
+			}
+			t.Logf("drained in %v", time.Since(start))
+			close(stop)
+			<-loop
+			if h, a := handled.Load(), answered.Load(); h != a {
+				t.Errorf("the server handled %d requests, the client got %d answers: a request was cut after it reached the server", h, a)
+			}
+		})
+	}
+}
+
+// While draining, a request sent on an HTTP/2 connection while another
+// response still streams is held only until the server's next bytes: it is
+// passed on, and both requests get their answers.
+func TestShutdownPassesRequestWhileAResponseStreams(t *testing.T) {
+	cert, pool := testCert(t)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/stream" {
+			time.Sleep(400 * time.Millisecond)
+			_, _ = io.WriteString(w, r.URL.Path)
+			return
+		}
+		time.Sleep(400 * time.Millisecond)
+		for i := range 30 {
+			_, _ = fmt.Fprintf(w, "%d\n", i)
+			w.(http.Flusher).Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	port := uint16(srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port
+	e := setup(t, opts{upstreams: []string{"a"}, policy: allowPort(port)})
+	c := h2Client(t, e, pool)
+	u := "https://dst.test:" + strconv.Itoa(int(port))
+	get := func(path string) (string, error) {
+		resp, err := c.Get(u + path)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, err := io.ReadAll(resp.Body)
+		return string(b), err
+	}
+	for i := range 4 { // answers on the tunnel, one after another
+		if b, err := get("/a" + strconv.Itoa(i)); err != nil || b != "/a"+strconv.Itoa(i) {
+			t.Fatal(b, err)
+		}
+	}
+	resp, err := c.Get(u + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	br := bufio.NewReader(resp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	done, _ := shutdownAsync(e)
+	if b, err := get("/b"); err != nil || b != "/b" { // sent while /stream goes on
+		t.Fatalf("the request sent while a response streamed: %q %v", b, err)
+	}
+	rest, err := io.ReadAll(br)
+	if err != nil || !bytes.HasSuffix(rest, []byte("29\n")) {
+		t.Fatalf("the streaming response: %q %v", rest, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(testwait.Budget(5 * time.Second)):
+		t.Fatal("the tunnel was not closed early after both responses")
+	}
+}

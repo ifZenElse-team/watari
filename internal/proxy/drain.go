@@ -5,6 +5,7 @@ import (
 	mathbits "math/bits"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,6 +128,26 @@ const requestBurst = 50 * time.Millisecond
 // acknowledgement on a tunnel before a record of that size is taken for one.
 const ackConfirmations = 2
 
+// answerWait: a response that came this long or longer after the request
+// it answers is the server's answer to the whole request, not an interim
+// one (100 Continue, sent at once, before the client sends its body) nor an
+// early answer while the client still sends (the server refused the body):
+// the client's next request after it begins a new one (holdNext).
+const answerWait = 300 * time.Millisecond
+
+// windowsFor is how long after the client's last body record the server's
+// records may still be its WINDOW_UPDATE frames (windowsAllowed): a loaded
+// server writes them late, piled up (#80).
+const windowsFor = time.Second
+
+// minAnswers: the client's next request is held only on a tunnel that has
+// had that many answers after the handshake. The first records of a fresh
+// TLS 1.3 connection after the client's first request — the server's
+// session tickets, its HTTP/2 SETTINGS — look like a response that came a
+// round trip after it, and the client's SETTINGS acknowledgement like its
+// next request (measured: curl and a public HTTP/2 server).
+const minAnswers = 3
+
 // drainTick is how often the drain looks for tunnels that became idle: the
 // close should reach the client's pool before its next request.
 const drainTick = 25 * time.Millisecond
@@ -240,12 +261,19 @@ func (r *records) halfway() bool { return r.nh > 0 || r.left > 0 }
 
 // tunnel is what the drain knows of one relay.
 type tunnel struct {
-	close func()
+	close    func()
+	draining *atomic.Bool  // the server's: Shutdown has begun (nil: never)
+	atNext   *atomic.Int64 // the server's count of tunnels holdNext closed (nil: none)
+	wake     chan struct{} // a held read (holdNext) waits on it for the server's bytes
 
 	mu               sync.Mutex
 	closing          bool      // taken for idle by the drain: nothing more is relayed
 	passing          int       // writes under way (observe, then passed)
 	lastUp, lastDown time.Time // the last bytes from and to the client (the end of their write)
+	upDone           time.Time // the end of the last write of the client's bytes
+	holding          bool      // a read from the client is held (holdNext): not passed on yet
+	holdDown         uint64    // downRead when the hold began
+	holdResp         uint64    // lastResp when the hold began
 	// reads, both directions, in the order observe saw them; upRead and
 	// downRead: the last one from the client and from the server. The
 	// direction rule orders by them, not by lastUp and lastDown: a write
@@ -259,6 +287,15 @@ type tunnel struct {
 
 	seq               uint64    // records so far, both directions
 	lastReq, lastResp uint64    // seq of the last request and response records
+	reqAt             time.Time // when the first record of the last request came (request)
+	reqSmall          bool      // reqAt is that of a record that may be an acknowledgement
+	downAt            time.Time // when the server's last record came
+	answers           int       // responses that followed a request (the first record of each), after the handshake
+	upApp             bool      // the client has sent encrypted records (its handshake ends with one)
+	bodySent          bool      // a client record larger than control frames since the server's last response
+	bodyAt            time.Time // when the client's last record larger than control frames came
+	waited            bool      // the last response came answerWait or more after the request it answers
+	nextReq           bool      // the client began its next request after a waited response (holdNext)
 	chain             bool      // only possible acknowledgements from the client since the last server record
 	firm              uint64    // seq of the last client record that cannot be an acknowledgement
 	firmAt            time.Time // when it came
@@ -280,23 +317,91 @@ type tunnel struct {
 // on — whatever the client sends after that decision never reaches the
 // destination, so a request that fails on the closed connection is safe to
 // retry.
-func (t *tunnel) observe(up bool, p []byte, now time.Time) bool {
+func (t *tunnel) observe(up bool, p []byte, now time.Time) action {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closing {
-		return false
+		return actionClose
 	}
 	t.reads++
 	if up {
 		t.lastUp, t.upRead = now, t.reads
 	} else {
 		t.lastDown, t.downRead = now, t.reads
+		if t.holding {
+			select {
+			case t.wake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	if t.framing != framingOther {
 		t.frame(up, p, now)
 	}
+	if up && t.nextReq {
+		t.nextReq = false
+		t.holding, t.holdDown, t.holdResp = true, t.downRead, t.lastResp
+		return actionHold
+	}
 	t.passing++
-	return true
+	return actionPass
+}
+
+// What the relay does with a read.
+type action uint8
+
+const (
+	actionPass  action = iota // pass it on
+	actionClose               // the drain has taken the tunnel for idle: drop it and close
+	actionHold                // the client's next request while draining: holdNext decides
+)
+
+// holdNext waits, for a read from the client that observe held, until the
+// server sends more of a response — the read is passed on (true) — or the
+// server has been quiet for drainQuiet since its last bytes: the response
+// the client had was whole, the read begins the client's next request, and
+// the tunnel is closing (false): the read never reaches the destination.
+// Server records that may be control frames only do not release the read:
+// a server that pings a quiet connection (Go's HTTP/2 server with
+// SendPingTimeout, keepalive pings of long-poll servers) sends a PING when
+// the client's held request has not reached it (#94: the PING came 13 ms
+// into the hold, and a long poll was passed on every time); the tunnel
+// closes drainQuiet after it. A server record not whole yet releases the
+// read: it may be a response.
+func (t *tunnel) holdNext() bool {
+	for {
+		t.mu.Lock()
+		if t.closing {
+			t.holding = false
+			t.mu.Unlock()
+			return false
+		}
+		if t.lastResp > t.holdResp || (t.downRead > t.holdDown && t.down.halfway()) {
+			t.holding = false
+			t.passing++
+			t.mu.Unlock()
+			return true
+		}
+		wait := drainQuiet - time.Since(t.lastDown)
+		if t.passing == 0 && wait <= 0 {
+			t.closing, t.holding = true, false
+			t.mu.Unlock()
+			if t.atNext != nil {
+				t.atNext.Add(1)
+			}
+			return false
+		}
+		t.mu.Unlock()
+		if wait <= 0 {
+			wait = drainTick // the server's last bytes are still being written
+		}
+		tm := time.NewTimer(wait)
+		select {
+		case <-t.wake:
+		case <-tm.C:
+		}
+		tm.Stop()
+	}
 }
 
 // passed: the bytes of the last observe have been written to the other side
@@ -307,7 +412,7 @@ func (t *tunnel) passed(up bool, now time.Time) {
 	defer t.mu.Unlock()
 	t.passing--
 	if up {
-		t.lastUp = now
+		t.lastUp, t.upDone = now, now
 	} else {
 		t.lastDown = now
 	}
@@ -429,29 +534,38 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	if !up {
 		t.settle(settledRequest) // the server answered what the client sent last
 		t.chain = true
+		t.downAt = now
 		switch {
 		case typ == recHandshake:
 			t.answered = t.seq // the ClientHello's answer
 		case typ != recApplicationData || size < frameSettingsAck:
 			// not a frame
 		default:
-			if w, ok := serverWindows(size); ok && w <= maxServerWindows+t.windowCredit {
+			if w, ok := serverWindows(size); ok && w <= t.windowsAllowed(now) {
 				// Control frames: they acknowledge w of the body's windows,
 				// the rest may still come (#80).
 				t.windowCredit = max(t.windowCredit-w, 0)
 				return
 			}
+			if t.lastResp < t.lastReq && t.upApp { // the first record of an answer after the handshake
+				t.answers++
+				t.waited = now.Sub(t.reqAt) >= answerWait
+			}
 			t.lastResp, t.answered = t.seq, t.seq
 			t.creditAnswered = true
+			t.bodySent = false
 		}
 		return
+	}
+	if typ == recApplicationData {
+		t.upApp = true
 	}
 	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
 		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
 		t.pend.sizes[size/64] |= 1 << (size % 64)
 		t.pend.at = now
 		if t.acks[size] < ackConfirmations || t.refuted[size] {
-			t.lastReq = t.seq // not known as an acknowledgement on this tunnel: a request
+			t.request(now, true) // not known as an acknowledgement on this tunnel: a request
 			t.pend.reqs[size/64] |= 1 << (size % 64)
 		}
 		return
@@ -465,22 +579,94 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 		t.settle(settledUnknown)
 	}
 	t.chain = false
-	t.lastReq = t.seq
+	t.request(now, false)
+	pause := t.pause(now)
 	if t.creditAnswered {
-		if now.Sub(t.firmAt) > requestBurst {
+		if pause > requestBurst {
 			t.windowCredit = 0 // a new request: the last one's body has been answered
 		}
 		t.creditAnswered = false
 	}
 	if typ == recApplicationData && size > maxControl { // a DATA record of a body, or a large HEADERS
+		if now.Sub(t.bodyAt) > windowsFor {
+			t.windowCredit = 0 // what an earlier body allowed has expired (windowsAllowed)
+		}
 		t.windowCredit += windowsPerChunk * ((size + windowChunk - 1) / windowChunk)
+		t.bodySent, t.bodyAt = true, now
 	}
-	// A request while an earlier one has had no response: HTTP/2
-	// multiplexing (the records of one request come together).
-	if t.firm > t.answered && now.Sub(t.firmAt) > requestBurst {
+	// A request while an earlier one has had no answer at all: HTTP/2
+	// multiplexing (the records of one request come together). Not a body
+	// that goes on after a pause the client did not make (#90): the proxy's
+	// write of its previous bytes ended late (the destination reads slowly,
+	// a body through a slow path), or the server's flow control let it go
+	// on. Nor a request after a server record that the sizes could not tell
+	// from control frames: a short answer to a POST (30 bytes, one
+	// WINDOW_UPDATE and a PING in size) and the client's next request.
+	// Measured: curl's POST of 256 KiB to a CDN through a VPN, gaps of
+	// 90–230 ms within the body; taken for multiplexing, the tunnel was left
+	// to the deadline for the rest of its life.
+	if t.firm > t.answered && pause > requestBurst && !t.downAt.After(t.firmAt) {
 		t.concurrent = true
 	}
 	t.firm, t.firmAt = t.seq, now
+}
+
+// windowsAllowed is how many WINDOW_UPDATE frames a server record may hold
+// and still be taken for control frames: what the client's body records
+// allow (windowCredit), and maxServerWindows beyond it only when the client
+// has sent a record larger than control frames (a body, a large HEADERS)
+// since the server's last response. A server sends no WINDOW_UPDATE for a
+// request without a body: with maxServerWindows for every request, a GET's
+// response of 48 or 69 bytes (three windows and a SETTINGS acknowledgement,
+// four and a PING, in size) was taken for control frames every time, and the
+// tunnel of a client that polls was never seen between requests (#94).
+//
+// The server acknowledges a body as it reads it: what comes windowsFor or
+// more after the client's last body record is an answer, whatever its size
+// (a POST answered with a few bytes, 0.3 s after its body, looked like a
+// WINDOW_UPDATE and a PING).
+func (t *tunnel) windowsAllowed(now time.Time) int {
+	if now.Sub(t.bodyAt) > windowsFor {
+		return 0
+	}
+	if t.bodySent {
+		return maxServerWindows + t.windowCredit
+	}
+	return t.windowCredit
+}
+
+// pause is how long the client had been able to send and had not: since
+// its last record that cannot be an acknowledgement, or since the proxy
+// finished passing its bytes on, whichever came later.
+func (t *tunnel) pause(now time.Time) time.Duration {
+	from := t.firmAt
+	if t.upDone.After(from) {
+		from = t.upDone
+	}
+	return now.Sub(from)
+}
+
+// request records a client record taken for (a part of) a request; small
+// after the server's bytes: it may be an acknowledgement. One that comes
+// after a waited response while the server is draining begins the client's
+// next request: observe holds it (holdNext).
+//
+// reqAt, from which a response's wait is measured (waited), is the first
+// record of the request: not the acknowledgements the client sends while it
+// waits, which a server that pings the connection (a long poll) "answers"
+// with its next PING, so that they count as requests. A small record after
+// the server's bytes starts it only provisionally: the client's next record
+// that cannot be an acknowledgement starts it again.
+func (t *tunnel) request(now time.Time, small bool) {
+	first := t.lastResp >= t.lastReq
+	if first && t.waited && t.answers >= minAnswers && !t.concurrent && t.lastResp > t.lastReq &&
+		!t.down.halfway() && t.draining != nil && t.draining.Load() {
+		t.nextReq = true
+	}
+	if first || (!small && t.reqSmall) {
+		t.reqAt, t.reqSmall = now, small
+	}
+	t.lastReq = t.seq
 }
 
 // How the acknowledgement candidates turned out.
@@ -549,8 +735,10 @@ func (t *tunnel) idle(now time.Time, quiet time.Duration) bool {
 
 // tunnels is the set of open relays of a server.
 type tunnels struct {
-	mu  sync.Mutex
-	set map[*tunnel]struct{}
+	mu       sync.Mutex
+	set      map[*tunnel]struct{}
+	draining atomic.Bool  // Shutdown has begun
+	atNext   atomic.Int64 // tunnels closed at the client's next request (holdNext)
 }
 
 func (ts *tunnels) add(t *tunnel) {
@@ -592,7 +780,12 @@ func (ts *tunnels) closeIdle(now time.Time, quiet time.Duration) int {
 
 // relay is the package relay tracked for draining.
 func (s *Server) relay(client, dst net.Conn) (up, down int64) {
-	t := &tunnel{close: func() { _ = client.Close(); _ = dst.Close() }}
+	t := &tunnel{
+		close:    func() { _ = client.Close(); _ = dst.Close() },
+		draining: &s.tunnels.draining,
+		atNext:   &s.tunnels.atNext,
+		wake:     make(chan struct{}, 1),
+	}
 	s.tunnels.add(t)
 	defer s.tunnels.remove(t)
 	return relayTracked(client, dst, s.pol().IdleTimeout, t)
