@@ -65,6 +65,21 @@ version.
   (`check.key_world_readable`) ran in `pinned` and `mixed` modes only; with
   `tls.mode: ca` a key file of mode 0644 passed silently.
 
+### Fixed
+
+- **`bannin rejected` no longer lists refusals the service dropped at its
+  restart** (#118). At its start the service takes back only the entries of
+  `rejected.json` seen in the last 24 hours, but left the file as it was
+  until the next refusal; on a quiet server the command, which reads the
+  file, went on listing addresses and keys of a week before while the log
+  said `list of rejected source addresses restored … sources 0`. The
+  service now rewrites the file right after a restore that left anything
+  out (the log record gains `dropped`), and `bannin rejected` and `bannin
+  client add` without `-source` leave out an entry not seen for 7 days, the
+  age at which the running service drops it from the list (a file the
+  service has not rewritten for a while, a stopped agent's, one of an
+  older agent). The file's format and the fields of `-json` are unchanged.
+
 ## [1.9.3] — 2026-12-15
 
 No change in the agent; released together with watari 1.9.3. Updated in

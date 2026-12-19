@@ -14,10 +14,14 @@
 // the background after every change, at most once per minGap (a scan of the
 // public port is at most a write a second), and once more when the service
 // stops (Sync), so what `bannin rejected` reads is at most about a second
-// old. The accept path never waits for the disk. At its start the service takes back the entries of the file seen in
-// the last RestoreMaxAge (Restore), so that a restart or an update does not
-// empty the list. Nothing here admits an address: a person reads the list
-// and registers the client with -source.
+// old. The accept path never waits for the disk. An entry not seen for
+// Retention is dropped. At its start the service takes back the entries of
+// the file seen in the last RestoreMaxAge (RestoreFile), so that a restart
+// or an update does not empty the list, and rewrites the file at once when
+// it left anything out, so that the file holds what the service holds.
+// `bannin rejected` reads the file through Current, which applies Retention
+// the way the next write would (#118). Nothing here admits an address: a
+// person reads the list and registers the client with -source.
 package rejected
 
 import (
@@ -142,6 +146,21 @@ func Read(dir string) (f File, ok bool, err error) {
 	return f, true, nil
 }
 
+// expired: an entry last seen at last is dropped at now (Retention).
+func expired(now, last time.Time) bool { return now.Sub(last) > Retention }
+
+// Current is f without the entries the service drops when it writes the
+// list at now (not seen for Retention): what `bannin rejected` and `bannin
+// client add` without -source read, so that a file the service has not
+// rewritten for a while (a quiet server, a stopped agent, an older agent's
+// file) lists only what the service itself would (#118).
+func (f File) Current(now time.Time) File {
+	out := f
+	out.Sources = slices.DeleteFunc(slices.Clone(f.Sources), func(s Source) bool { return expired(now, s.LastSeen) })
+	out.Identities = slices.DeleteFunc(slices.Clone(f.Identities), func(id Identity) bool { return expired(now, id.LastSeen) })
+	return out
+}
+
 // Recorder is the in-memory list of the service and its background writer.
 type Recorder struct {
 	// Now is the clock; Write stores a snapshot; After runs f after d
@@ -182,10 +201,32 @@ func NewRecorder(dir string, onErr func(error)) *Recorder {
 // refusals from before a restart or an update are still listed.
 const RestoreMaxAge = 24 * time.Hour
 
+// RestoreFile takes back the entries of f, the file written before the
+// service started (Restore, RestoreIdentities), and, when it left any out
+// (older than RestoreMaxAge, beyond the bounds, invalid), rewrites the file
+// at once with what it took: until then `bannin rejected` would list
+// entries the service no longer has (#118). It returns how many sources
+// and identities were taken; a failed write is reported to onErr of
+// NewRecorder and returned. Called before the listener serves.
+func (r *Recorder) RestoreFile(f File) (sources, identities int, err error) {
+	if r == nil {
+		return 0, 0, nil
+	}
+	sources, identities = r.Restore(f), r.RestoreIdentities(f)
+	if sources == len(f.Sources) && identities == len(f.Identities) {
+		return sources, identities, nil
+	}
+	r.mu.Lock()
+	r.dirty = true
+	r.mu.Unlock()
+	return sources, identities, r.Sync()
+}
+
 // Restore takes the entries of f (the file written before the service
 // started) last seen within RestoreMaxAge into the list, the most recent
-// MaxSources; the file is rewritten with them at the next write. It returns
-// how many were taken (the identities: RestoreIdentities). Called before the listener serves.
+// MaxSources; the file is rewritten with them at the next write
+// (RestoreFile: at once). It returns how many were taken (the identities:
+// RestoreIdentities).
 func (r *Recorder) Restore(f File) int {
 	if r == nil {
 		return 0
@@ -348,7 +389,7 @@ func (r *Recorder) snapshotLocked() File {
 	now := r.Now()
 	f := File{Version: formatVersion, UpdatedAt: now, Sources: []Source{}}
 	for a, s := range r.list {
-		if now.Sub(s.LastSeen) > Retention {
+		if expired(now, s.LastSeen) {
 			delete(r.list, a)
 			continue
 		}
@@ -356,7 +397,7 @@ func (r *Recorder) snapshotLocked() File {
 	}
 	Sort(f.Sources)
 	for k, id := range r.ids {
-		if now.Sub(id.LastSeen) > Retention {
+		if expired(now, id.LastSeen) {
 			delete(r.ids, k)
 			continue
 		}

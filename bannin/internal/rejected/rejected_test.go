@@ -251,3 +251,90 @@ func TestRestoreAfterRestart(t *testing.T) {
 		t.Fatal("a nil recorder restored entries")
 	}
 }
+
+// #118: the service restored only the entries of the last RestoreMaxAge into
+// memory but left the file as it was until the next refusal, so on a quiet
+// server `bannin rejected` went on listing what the service had dropped
+// (the log said "sources 0"). RestoreFile rewrites the file at once when it
+// left anything out; when it took everything, the file is not touched.
+func TestRestoreFileRewritesWhatWasDropped(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	recent, old := netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.9")
+	f := File{Version: 1, UpdatedAt: now.Add(-6 * 24 * time.Hour), Sources: []Source{
+		{Address: recent, Reason: ReasonSource, FirstSeen: now.Add(-2 * time.Hour), LastSeen: now.Add(-time.Hour), Connections: 4},
+		{Address: old, Reason: ReasonSource, FirstSeen: now.Add(-6 * 24 * time.Hour), LastSeen: now.Add(-6 * 24 * time.Hour), Connections: 1},
+	}, Identities: []Identity{
+		{Address: recent, Reason: ReasonIdentity, Mode: "pinned", PublicKeySHA256: "sha256:old", FirstSeen: now.Add(-3 * 24 * time.Hour), LastSeen: now.Add(-3 * 24 * time.Hour), Connections: 2},
+	}}
+	w := NewRecorder(dir, nil)
+	if err := w.Write(f); err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRecorder(dir, nil)
+	r.Now = func() time.Time { return now }
+	ns, ni, err := r.RestoreFile(saved)
+	if err != nil || ns != 1 || ni != 0 {
+		t.Fatalf("restored %d sources, %d identities, %v; want 1, 0", ns, ni, err)
+	}
+	g, _, err := Read(dir)
+	if err != nil || !g.UpdatedAt.Equal(now) || len(g.Sources) != 1 || g.Sources[0].Address != recent ||
+		g.Sources[0].Connections != 4 || len(g.Identities) != 0 {
+		t.Fatalf("the file after the restore: %+v %v", g, err)
+	}
+
+	// Everything taken: no write (the file keeps its updated_at).
+	r2 := NewRecorder(dir, nil)
+	r2.Now = func() time.Time { return now.Add(time.Minute) }
+	if ns, ni, err := r2.RestoreFile(g); err != nil || ns != 1 || ni != 0 {
+		t.Fatalf("second restore: %d %d %v", ns, ni, err)
+	}
+	if h, _, _ := Read(dir); !h.UpdatedAt.Equal(now) {
+		t.Fatalf("rewritten although nothing was dropped: %v", h.UpdatedAt)
+	}
+	var nilRec *Recorder
+	if ns, ni, err := nilRec.RestoreFile(g); ns != 0 || ni != 0 || err != nil {
+		t.Fatal("a nil recorder restored entries")
+	}
+}
+
+// #118: Current leaves out what the service drops at its next write (not
+// seen for Retention) and keeps the rest, in a file of any agent: here one
+// of an agent older than 1.9.0-rc.5 (no identities) and one of 1.9.x
+// (identities without chain_verified).
+func TestCurrentAppliesRetention(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	for name, raw := range map[string]string{
+		"before 1.9.0-rc.5": `{"version":1,"updated_at":"2026-12-12T10:00:00Z","sources":[` +
+			`{"address":"198.51.100.7","reason":"source","first_seen":"2026-12-19T09:00:00Z","last_seen":"2026-12-19T10:00:00Z","connections":3},` +
+			`{"address":"203.0.113.9","reason":"source","first_seen":"2026-12-12T09:00:00Z","last_seen":"2026-12-12T10:00:00Z","connections":1}]}`,
+		"1.9.x": `{"version":1,"updated_at":"2026-12-12T10:00:00Z","sources":[` +
+			`{"address":"198.51.100.7","reason":"source","first_seen":"2026-12-19T09:00:00Z","last_seen":"2026-12-19T10:00:00Z","connections":3},` +
+			`{"address":"203.0.113.9","reason":"source","first_seen":"2026-12-12T09:00:00Z","last_seen":"2026-12-12T10:00:00Z","connections":1}],` +
+			`"identities":[{"address":"198.51.100.8","reason":"identity","mode":"pinned","public_key_sha256":"sha256:a","first_seen":"2026-12-12T09:00:00Z","last_seen":"2026-12-12T10:00:00Z","connections":1},` +
+			`{"address":"198.51.100.8","reason":"identity","mode":"pinned","public_key_sha256":"sha256:b","first_seen":"2026-12-18T09:00:00Z","last_seen":"2026-12-18T10:00:00Z","connections":2}]}`,
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(Path(dir), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, ok, err := Read(dir)
+		if err != nil || !ok || len(f.Sources) != 2 {
+			t.Fatalf("%s: %+v %v %v", name, f, ok, err)
+		}
+		c := f.Current(now)
+		if len(c.Sources) != 1 || c.Sources[0].Address.String() != "198.51.100.7" || c.Sources[0].Connections != 3 || !c.UpdatedAt.Equal(f.UpdatedAt) {
+			t.Fatalf("%s: sources %+v", name, c.Sources)
+		}
+		if want := min(len(f.Identities), 1); len(c.Identities) != want || (want == 1 && c.Identities[0].PublicKeySHA256 != "sha256:b") {
+			t.Fatalf("%s: identities %+v", name, c.Identities)
+		}
+		if len(f.Sources) != 2 {
+			t.Fatalf("%s: Current changed the file it was given", name)
+		}
+	}
+}

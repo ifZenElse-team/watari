@@ -384,15 +384,18 @@ func (c *cli) serve(args []string) int {
 	// `bannin client add` without -source: the state directory is fixed for
 	// the life of the service (a change of state.dir needs a restart).
 	// The refusals of the last day before this start are kept (a restart,
-	// an update).
+	// an update); the file is rewritten at once when older ones were left
+	// out, so that `bannin rejected` does not list them (#118).
 	rec := rejected.NewRecorder(e.cfg.State.Dir, func(err error) {
 		e.log.Warn("list of rejected source addresses not written", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
 	})
 	if f, ok, err := rejected.Read(e.cfg.State.Dir); err != nil {
 		e.log.Warn("list of rejected source addresses not read; it starts empty", "path", rejected.Path(e.cfg.State.Dir), "error", err.Error())
 	} else if ok {
+		ns, ni, _ := rec.RestoreFile(f) // a failed write is logged by the recorder
 		e.log.Info("list of rejected source addresses restored", "path", rejected.Path(e.cfg.State.Dir),
-			"sources", rec.Restore(f), "identities", rec.RestoreIdentities(f), "max_age", rejected.RestoreMaxAge.String())
+			"sources", ns, "identities", ni, "max_age", rejected.RestoreMaxAge.String(),
+			"dropped", len(f.Sources)-ns+len(f.Identities)-ni)
 	}
 	srv.RecordRejected(rec)
 	// When each client last reached the agent, for `bannin client list` and

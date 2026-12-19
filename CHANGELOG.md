@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+## v1.10.0-rc.11 — 2026-12-20
+
+**Upgrading.** In place from 1.10.0-rc.10, rc.9, rc.8, rc.7, rc.6, rc.5,
+rc.4, rc.3, rc.2 or rc.1, or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0:
+`helm upgrade` to the 1.10.0-rc.11 chart with `--reset-then-reuse-values`
+(or your values file again), then promote the canary of every object with
+the command in `status.rollout.hint`. From 1.9.3 or older the notes of
+1.10.0-rc.1 apply as well (and from 1.9.2 or older those of the versions
+in between); from 1.10.0-rc.9 or older, those of rc.10 (an address with
+credentials in `alert.paths.proxies` is refused). No RBAC, CRD, chart
+value or other configuration key changes; the `/status` contract and the
+object's status gain no field and lose none. The agent bannin changes only
+in what `bannin rejected` lists after a restart of the service (#118): at
+its start the service rewrites `rejected.json` when it left old entries
+out (its log record `list of rejected source addresses restored` gains
+`dropped`); the file's format and the fields of `bannin rejected -json`
+are unchanged. Update the agents on the VPN servers whenever it suits (`sh
+install.sh -S -v <version>`): an agent of 1.8.0 to 1.10.0-rc.10 works with
+this controller and operator.
+
+### Fixed
+
+- **`bannin rejected` listed refusals the service had dropped at its
+  restart** (#118): the service takes back only the entries of
+  `rejected.json` seen in the last 24 hours, but left the file as it was
+  until the next refusal, so on a quiet server the command went on listing
+  addresses refused a week before while the log said `sources 0`. The
+  service now rewrites the file right after a restore that left anything
+  out, and `bannin rejected` and `bannin client add` without `-source`
+  leave out what is older than the 7 days the list keeps (a file not
+  rewritten since: a stopped agent's, an older agent's). See bannin's
+  changelog.
+
 ## v1.10.0-rc.10 — 2026-12-20
 
 **Upgrading.** In place from 1.10.0-rc.9, rc.8, rc.7, rc.6, rc.5, rc.4,

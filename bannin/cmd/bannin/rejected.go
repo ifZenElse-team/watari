@@ -35,6 +35,10 @@ type rejectedView struct {
 	SourceFlag string `json:"source_flag"`
 }
 
+// rejectedNow is the clock of the age limit of the list (Current; replaced
+// in tests).
+var rejectedNow = time.Now
+
 // sourceFlag is the -source value for one address: the address alone.
 func sourceFlag(a netip.Addr) string { return netip.PrefixFrom(a, a.BitLen()).String() }
 
@@ -59,6 +63,9 @@ func (c *cli) rejected(args []string) int {
 		c.fileError(rejected.Path(dir), err)
 		return 1
 	}
+	// What the service holds: not the entries it drops at its next write
+	// (#118).
+	f = f.Current(rejectedNow())
 	views, cfgErr := rejectedViews(*path, f.Sources)
 	cfg, _ := config.Load(*path)
 	ids := identityViews(cfg, *path, f.Identities)
@@ -429,6 +436,7 @@ func (c *cli) suggestSources(configPath string, update bool, cmd []string) bool 
 	if err != nil {
 		return false
 	}
+	f = f.Current(rejectedNow())
 	var lines []string
 	first := ""
 	views, _ := rejectedViews(configPath, f.Sources)
