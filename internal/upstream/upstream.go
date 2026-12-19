@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -776,6 +777,10 @@ func (u *Upstream) resolve(ctx context.Context, t Tunnel, host string, ttl time.
 	if a, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{a.Unmap()}, nil
 	}
+	// A fully qualified name ("example.com."): the tunnel's resolver adds the
+	// root dot itself, and "example.com.." is a malformed query that failed
+	// as an error of the tunnel (#100). One cache entry for both spellings.
+	host = strings.TrimSuffix(host, ".")
 	now := time.Now()
 	if ttl > 0 {
 		u.mu.Lock()

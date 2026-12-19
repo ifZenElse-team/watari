@@ -137,17 +137,13 @@ func (s *Server) handleSOCKS(c net.Conn) {
 		_ = up.Close()
 		return
 	}
-	var pre int64
-	if n := br.Buffered(); n > 0 {
-		b, _ := br.Peek(n)
-		if _, err := up.Write(b); err != nil {
-			_ = up.Close()
-			return
-		}
-		pre = int64(n)
+	// The client may have sent the start of TLS right behind its request.
+	pre, _ := br.Peek(br.Buffered())
+	upB, downB, ok := s.relay(c, up, pre)
+	if !ok {
+		return
 	}
-	upB, downB := s.relay(c, up)
-	s.finishWith(connAttrs(up, connectD), kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
+	s.finishWith(connAttrs(up, connectD), kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB, downB, nil)
 }
 
 var errSocksNoAcceptable = errors.New("the client offered no method without authentication")

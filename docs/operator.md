@@ -1851,7 +1851,16 @@ closes the tunnel: the request never reaches the destination, and the
 client sends it again on a new connection, as above (since 1.10.0-rc.9;
 before, such tunnels ran to the shutdown deadline and were cut there, a
 request in the middle, with the WARN `shutdown deadline expired, closing
-connections forcibly`).
+connections forcibly`). Only a record that can begin a new request is held,
+never a part of a request the server has already begun to receive (a body
+after a `100 Continue`, the DATA after its HEADERS) or bytes a streaming
+answer waits for (a WINDOW_UPDATE); when the instance cannot tell, it
+passes the request on and the tunnel waits for the next response or the
+deadline (since 1.10.0-rc.10). Streams in both directions inside one
+request (gRPC bidirectional streaming, WebSocket) are not told from
+requests: while draining, a message the client sends right after one of
+the server's may be held, and the stream cut before the deadline if the
+server waits for that message.
 
 **Long polling.** A poll in flight when the instance gets SIGTERM runs on
 until the server answers it — within `shutdown.timeout` (25 s by default:

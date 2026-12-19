@@ -452,3 +452,115 @@ func TestShutdownPassesRequestWhileAResponseStreams(t *testing.T) {
 		t.Fatal("the tunnel was not closed early after both responses")
 	}
 }
+
+// eagerConn sends its client's request (CONNECT, or the SOCKS5 greeting and
+// request) together with the first bytes written to it — the start of the
+// TLS handshake — and skips the proxy's answer of reply bytes before the
+// first read: a client that does not wait for the proxy's answer, so that
+// the handshake reaches the proxy in the same read as the request.
+type eagerConn struct {
+	net.Conn
+	req   []byte
+	reply int // bytes of the proxy's answer to skip; -1: up to an empty line
+	br    *bufio.Reader
+}
+
+func (c *eagerConn) Write(p []byte) (int, error) {
+	if c.req != nil {
+		b := append(c.req, p...)
+		c.req = nil
+		if _, err := c.Conn.Write(b); err != nil {
+			return 0, err
+		}
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *eagerConn) Read(p []byte) (int, error) {
+	if c.br == nil {
+		c.br = bufio.NewReader(c.Conn)
+		if c.reply < 0 {
+			for {
+				line, err := c.br.ReadString('\n')
+				if err != nil {
+					return 0, err
+				}
+				if line == "\r\n" {
+					break
+				}
+			}
+		} else if _, err := io.ReadFull(c.br, make([]byte, c.reply)); err != nil {
+			return 0, err
+		}
+	}
+	return c.br.Read(p)
+}
+
+// #100: the start of the TLS handshake that came in the same read as the
+// CONNECT or SOCKS5 request was passed on before the relay, unseen by the
+// drain: it followed the records from the middle, gave up on them, and an
+// HTTP/2 client that acknowledges every response was left to the deadline.
+func TestShutdownClosesTunnelWhoseHandshakeCameWithTheRequest(t *testing.T) {
+	for _, socks := range []bool{false, true} {
+		name := "CONNECT"
+		if socks {
+			name = "SOCKS5"
+		}
+		t.Run(name, func(t *testing.T) {
+			cert, pool := testCert(t)
+			port, _ := pingServer(t, cert)
+			e := setup(t, opts{upstreams: []string{"a"}, policy: allowPort(port)})
+			dest := "dst.test:" + strconv.Itoa(int(port))
+			tr := &http.Transport{
+				ForceAttemptHTTP2: true,
+				DialTLSContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					var d net.Dialer
+					ec := &eagerConn{reply: -1}
+					addr := e.http
+					if socks {
+						addr = e.socks
+						ec.reply = 2 + 10 // the method, then the request's reply
+						ec.req = append([]byte{5, 1, 0, 5, 1, 0, 3, byte(len("dst.test"))}, "dst.test"...)
+						ec.req = binary.BigEndian.AppendUint16(ec.req, port)
+					} else {
+						ec.req = []byte("CONNECT " + dest + " HTTP/1.1\r\nHost: " + dest + "\r\n\r\n")
+					}
+					c, err := d.DialContext(ctx, "tcp", addr)
+					if err != nil {
+						return nil, err
+					}
+					ec.Conn = c
+					tc := tls.Client(ec, &tls.Config{
+						ServerName: "dst.test", RootCAs: pool, NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS13,
+					})
+					if err := tc.HandshakeContext(ctx); err != nil {
+						_ = c.Close()
+						return nil, err
+					}
+					return tc, nil
+				},
+			}
+			t.Cleanup(tr.CloseIdleConnections)
+			c := &http.Client{Transport: tr, Timeout: testwait.Budget(testwait.Default)}
+			for range 4 {
+				resp, err := c.Get("https://" + dest + "/")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.ProtoMajor != 2 {
+					t.Fatalf("%s %d", resp.Proto, resp.StatusCode)
+				}
+				time.Sleep(400 * time.Millisecond)
+			}
+			done, start := shutdownAsync(e)
+			select {
+			case <-done:
+			case <-time.After(testwait.Budget(2 * time.Second)):
+				t.Fatal("the tunnel whose handshake came with the request was not closed early")
+			}
+			t.Logf("drained in %v", time.Since(start))
+		})
+	}
+}

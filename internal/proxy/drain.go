@@ -99,8 +99,13 @@ import (
 // body for more than requestBurst after that, the acknowledgements of the
 // records before the pause, more than maxServerWindows beyond what the later
 // records allow in one server record, have that record taken for a
-// response. Anything else the rules cannot read — TLS 1.2, a TLS 1.3 cipher
-// with a short tag, a protocol other than TLS — keeps the direction rule.
+// response; a stream in both directions within one request (gRPC
+// bidirectional streaming, WebSocket) is not told from requests: while
+// draining, the client's message right after a server's message that came
+// answerWait after the client's last one is held, and the tunnel closed if
+// the server waits for it (holdNext). Anything else the rules cannot read
+// — TLS 1.2, a TLS 1.3 cipher with a short tag, a protocol other than TLS —
+// keeps the direction rule.
 
 // drainQuiet is how long a tunnel must have been quiet after a response to
 // be taken for idle between requests: longer than the usual pauses within
@@ -133,7 +138,24 @@ const ackConfirmations = 2
 // one (100 Continue, sent at once, before the client sends its body) nor an
 // early answer while the client still sends (the server refused the body):
 // the client's next request after it begins a new one (holdNext).
+//
+// Not when it comes late only because of the round trip (a destination
+// through the VPN): an answer whose first record is no larger than
+// interimMax may still be an interim one, and it counts as waited only once
+// more of it comes before the client's next record (#100: the body that
+// followed a late 100 Continue was held as the next request, and the tunnel
+// closed with the request's headers at the server).
 const answerWait = 300 * time.Millisecond
+
+// interimMax is the largest record that may be an interim response alone:
+// HTTP/1.1 "100 Continue" is 25 bytes, an HTTP/2 HEADERS of :status 100
+// about 10–14 (with a PING of the server's in the same record, 31). A
+// final answer may be as small (measured: Go's HTTP/2 server, an empty
+// answer whose headers are all in the HPACK table already, 12 bytes; 48
+// with a 3-byte body and a new date); one of interimMax or less and nothing
+// more is not taken for waited: its client's next request is not held, and
+// the tunnel goes to the next response or the deadline.
+const interimMax = 32
 
 // windowsFor is how long after the client's last body record the server's
 // records may still be its WINDOW_UPDATE frames (windowsAllowed): a loaded
@@ -295,6 +317,10 @@ type tunnel struct {
 	bodySent          bool      // a client record larger than control frames since the server's last response
 	bodyAt            time.Time // when the client's last record larger than control frames came
 	waited            bool      // the last response came answerWait or more after the request it answers
+	waitedIfMore      bool      // it did, but its first record may be an interim answer (interimMax): waited once more of it comes
+	upRec             uint64    // seq of the client's last record
+	upPassed          uint64    // seq of the client's last record passed on to the server (upRec when its read was passed)
+	downSince         int       // content bytes of the server's encrypted records since the client's last record
 	nextReq           bool      // the client began its next request after a waited response (holdNext)
 	chain             bool      // only possible acknowledgements from the client since the last server record
 	firm              uint64    // seq of the last client record that cannot be an acknowledgement
@@ -343,6 +369,9 @@ func (t *tunnel) observe(up bool, p []byte, now time.Time) action {
 		t.holding, t.holdDown, t.holdResp = true, t.downRead, t.lastResp
 		return actionHold
 	}
+	if up {
+		t.upPassed = t.upRec
+	}
 	t.passing++
 	return actionPass
 }
@@ -378,6 +407,7 @@ func (t *tunnel) holdNext() bool {
 		}
 		if t.lastResp > t.holdResp || (t.downRead > t.holdDown && t.down.halfway()) {
 			t.holding = false
+			t.upPassed = t.upRec
 			t.passing++
 			t.mu.Unlock()
 			return true
@@ -535,6 +565,9 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 		t.settle(settledRequest) // the server answered what the client sent last
 		t.chain = true
 		t.downAt = now
+		if typ == recApplicationData {
+			t.downSince += max(size, 0)
+		}
 		switch {
 		case typ == recHandshake:
 			t.answered = t.seq // the ClientHello's answer
@@ -549,7 +582,10 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 			}
 			if t.lastResp < t.lastReq && t.upApp { // the first record of an answer after the handshake
 				t.answers++
-				t.waited = now.Sub(t.reqAt) >= answerWait
+				late := now.Sub(t.reqAt) >= answerWait
+				t.waited, t.waitedIfMore = late && size > interimMax, late && size <= interimMax
+			} else if t.waitedIfMore { // more of a late answer: not an interim one
+				t.waited, t.waitedIfMore = true, false
 			}
 			t.lastResp, t.answered = t.seq, t.seq
 			t.creditAnswered = true
@@ -560,12 +596,22 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 	if typ == recApplicationData {
 		t.upApp = true
 	}
+	// Whether this record may begin the client's next request, held while
+	// draining (holdNext): only when nothing the client sent since the
+	// server's last response has been passed on — the request may have begun
+	// with it (#100: a request's HEADERS of an acknowledgement's size went
+	// through as one, and its DATA was held) — and when it is not of the size
+	// of control frames after enough of the server's data for the client to
+	// owe WINDOW_UPDATE frames (windowChunk): those let a response that
+	// still streams go on, and held, it stalled until the tunnel closed.
+	holdable := t.upPassed <= t.lastResp && (!isControl(size) || t.downSince < windowChunk)
+	t.upRec, t.downSince = t.seq, 0
 	if t.chain && t.framing == framingTLS13 && typ == recApplicationData &&
 		now.Sub(t.lastDown) <= ackWindow && isControl(size) {
 		t.pend.sizes[size/64] |= 1 << (size % 64)
 		t.pend.at = now
 		if t.acks[size] < ackConfirmations || t.refuted[size] {
-			t.request(now, true) // not known as an acknowledgement on this tunnel: a request
+			t.request(now, true, holdable) // not known as an acknowledgement on this tunnel: a request
 			t.pend.reqs[size/64] |= 1 << (size % 64)
 		}
 		return
@@ -579,7 +625,7 @@ func (t *tunnel) record(up bool, typ byte, n int, now time.Time) {
 		t.settle(settledUnknown)
 	}
 	t.chain = false
-	t.request(now, false)
+	t.request(now, false, holdable)
 	pause := t.pause(now)
 	if t.creditAnswered {
 		if pause > requestBurst {
@@ -649,7 +695,7 @@ func (t *tunnel) pause(now time.Time) time.Duration {
 // request records a client record taken for (a part of) a request; small
 // after the server's bytes: it may be an acknowledgement. One that comes
 // after a waited response while the server is draining begins the client's
-// next request: observe holds it (holdNext).
+// next request: observe holds it (holdNext), if it is holdable (record).
 //
 // reqAt, from which a response's wait is measured (waited), is the first
 // record of the request: not the acknowledgements the client sends while it
@@ -657,9 +703,9 @@ func (t *tunnel) pause(now time.Time) time.Duration {
 // with its next PING, so that they count as requests. A small record after
 // the server's bytes starts it only provisionally: the client's next record
 // that cannot be an acknowledgement starts it again.
-func (t *tunnel) request(now time.Time, small bool) {
+func (t *tunnel) request(now time.Time, small, holdable bool) {
 	first := t.lastResp >= t.lastReq
-	if first && t.waited && t.answers >= minAnswers && !t.concurrent && t.lastResp > t.lastReq &&
+	if first && holdable && t.waited && t.answers >= minAnswers && !t.concurrent && t.lastResp > t.lastReq &&
 		!t.down.halfway() && t.draining != nil && t.draining.Load() {
 		t.nextReq = true
 	}
@@ -778,8 +824,13 @@ func (ts *tunnels) closeIdle(now time.Time, quiet time.Duration) int {
 	return len(idle)
 }
 
-// relay is the package relay tracked for draining.
-func (s *Server) relay(client, dst net.Conn) (up, down int64) {
+// relay is the package relay tracked for draining. pre is what the client
+// sent right behind its CONNECT or SOCKS request (read with it, buffered):
+// the start of its TLS handshake, which the drain must see like the rest of
+// the stream (#100: passed on unseen, the records were followed from the
+// middle and the tunnel fell back to the direction rule). false: pre could
+// not be passed on; both connections are closed.
+func (s *Server) relay(client, dst net.Conn, pre []byte) (up, down int64, ok bool) {
 	t := &tunnel{
 		close:    func() { _ = client.Close(); _ = dst.Close() },
 		draining: &s.tunnels.draining,
@@ -788,5 +839,18 @@ func (s *Server) relay(client, dst net.Conn) (up, down int64) {
 	}
 	s.tunnels.add(t)
 	defer s.tunnels.remove(t)
-	return relayTracked(client, dst, s.pol().IdleTimeout, t)
+	if len(pre) > 0 {
+		// A fresh tunnel: nothing to hold yet, and the drain has not seen
+		// it idle (no server bytes), so observe passes it.
+		t.observe(true, pre, time.Now())
+		_, err := dst.Write(pre)
+		t.passed(true, time.Now())
+		if err != nil {
+			_ = client.Close()
+			_ = dst.Close()
+			return 0, 0, false
+		}
+	}
+	up, down = relayTracked(client, dst, s.pol().IdleTimeout, t)
+	return up + int64(len(pre)), down, true
 }

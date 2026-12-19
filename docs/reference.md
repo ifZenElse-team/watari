@@ -1177,8 +1177,18 @@ were removed, see [Controller configuration](#controller-configuration)).
   one 0.3 s or more after its request (a whole answer, not an interim
   `100 Continue`; measured from the request's first record, not from the
   acknowledgements the client sends while it waits), with no request
-  multiplexed; a request held while the server still sends a response (the
-  answer was not whole) is passed on — not for records that can be control
+  multiplexed. Only a record that can begin a new request is held (since
+  1.10.0-rc.10): the client's first after the response — not when
+  something it sent after the response has gone through already (the
+  HEADERS of a request of an acknowledgement's size, then its DATA); not a
+  record of the size of HTTP/2 control frames after 4 KiB or more of the
+  server's data (a WINDOW_UPDATE or a PING while a large answer streams,
+  which the server may be waiting for); and an answer whose first record is
+  32 bytes or less (an interim `100 Continue` that came 0.3 s late because
+  of the round trip, before the request body) counts as whole only once
+  more of it comes. When in doubt the request goes through, and the tunnel
+  waits for the next response or the deadline. A request held while the
+  server still sends a response (the answer was not whole) is passed on — not for records that can be control
   frames only, such as the PING of a server that pings a quiet connection
   (long-poll servers do, and Go's HTTP/2 server with `SendPingTimeout`). The
   instance cannot read inside TLS; it tells the two apart this way:
