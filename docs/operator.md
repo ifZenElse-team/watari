@@ -79,7 +79,9 @@ All of them are in the namespace of the Egress and have `ownerReferences`
 pointing to it: delete the object and Kubernetes removes everything. The
 only cluster-wide trace of an object is its controller's entry in the
 node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
-the operator adds it with the object and removes it when the object is gone.
+the operator adds it with the object (once that ServiceAccount exists and
+belongs to the object: one of another owner gets no node read) and removes
+it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
 name is at most 40 characters and is a DNS-1035 label: lowercase letters,
 digits and `-`, starting with a letter and ending with a letter or digit
@@ -1170,7 +1172,10 @@ Step 1 is bounded. For every object the finalizer
 released the slots, at most `spec.deletion.timeout` (5 min by default); when
 the controller is already gone (its namespace is being deleted), at most
 30 s. After that the object is removed in any case, with a Warning event,
-and whatever is left at the agent expires with the lease (24 h).
+and whatever is left at the agent expires with the lease (24 h). The
+release does not depend on the object being valid: an object the operator
+refuses (`InvalidSpec`, a RoleBinding of another owner) still has its
+slots released when it is deleted.
 
 The wait is only for agents where something can be released. Each agent
 is asked at once when the deletion starts; it is done when

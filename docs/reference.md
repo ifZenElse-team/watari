@@ -3055,7 +3055,9 @@ time". The recovery message is silent.
    addresses of `api.telegram.org` (DNS, December 2026), all from Telegram
    networks (AS62041) published at https://core.telegram.org/resources/cidr.txt
    (`149.154.160.0/20`, `2001:67c:4e8::/48`);
-5. `proxy`: additional HTTP proxies `paths.proxies`.
+5. `proxy`: additional HTTP proxies `paths.proxies` (`http://host:port` or
+   `https://host:port`; an address with credentials, `user:password@`, is
+   refused: the configuration is shown in the web UI).
 
 Direct paths always use TLS with SNI and Host `api_host` and normal
 certificate verification: a response from someone else's address cannot be
@@ -3151,7 +3153,7 @@ alert:
     egress_service: "watari.watari.svc.cluster.local.:8888"   # "" = none
     direct_dns: true
     fallback_addresses: ["149.154.166.110", "149.154.167.220", "2001:67c:4e8:f004::9"]   # address or address:port
-    proxies: []                  # http://host:port
+    proxies: []                  # http://host:port, no user:password@
   peers:
     dns: ""                      # headless Service of the controller replicas; "" = a single replica
     port: 9090
@@ -3160,8 +3162,10 @@ alert:
 ### Web UI
 
 An optional controller page, **read-only**: everything that is in
-`/status`, plus the effective configuration without secrets, with live
-updates over WebSocket. It changes nothing: the UI has no endpoint that
+`/status`, plus the effective configuration without secrets (values of
+keys like `password`, `token`, `key` are hidden; an address with
+credentials, `scheme://user:password@host`, is shown without them
+whatever its key), with live updates over WebSocket. It changes nothing: the UI has no endpoint that
 changes the state of egress or of the controller (except the viewer's own
 login and logout). Package `internal/webui` (`html/template` templates, its
 own CSS and JavaScript without frameworks or a build step, everything

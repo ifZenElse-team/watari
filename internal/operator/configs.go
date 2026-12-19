@@ -126,6 +126,27 @@ func configVolume(template json.RawMessage) string {
 	return ""
 }
 
+// generationRe is the generation suffix of a configuration name
+// (configGeneration).
+var generationRe = regexp.MustCompile(`^[0-9a-f]{10}$`)
+
+// liveControllerConfig is the ConfigMap the controller pod template mounts
+// when its name is one of this Egress's controller configurations
+// (<egress>-controller-config, of any generation); "" otherwise. The
+// operator writes into it on deletion and reads the applied servers from it,
+// so a volume edited to name another ConfigMap is not followed (whose it
+// is, is checked by the owner before any write: writeDecommission).
+func liveControllerConfig(n names, template json.RawMessage) string {
+	name, base := configVolume(template), n.controllerConfig()
+	if name == base {
+		return name
+	}
+	if gen, ok := strings.CutPrefix(name, base+"-"); ok && generationRe.MatchString(gen) {
+		return name
+	}
+	return ""
+}
+
 // previousConfigs is the list of ConfigMaps that pods of a workload may
 // still read besides cur: those remembered in its annotation plus the one
 // its live template mounts (it is superseded by this reconciliation).

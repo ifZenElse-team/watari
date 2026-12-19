@@ -75,6 +75,8 @@ func init() {
 		"op.cli.controller_role_kind":           "-controller-role-kind {kind}: ClusterRole or Role; watching all namespaces requires ClusterRole",
 		"op.cli.kube_api":                       "Kubernetes API",
 		"op.cli.cluster_name":                   "-cluster-name (WATARI_CLUSTER_NAME) {value}: expected [a-z0-9-]{1,20} — the name of this Kubernetes cluster in the default peers cluster",
+		"op.cli.resync":                         "-resync {value}: must not be negative (0: the default, 15s)",
+		"op.cli.log_level":                      "-log-level (WATARI_LOG_LEVEL) {value}: allowed values are debug, info, warn, error",
 		"op.flag.watch_namespace":               "namespaces of the Egress objects, comma-separated; empty: all namespaces",
 		"op.flag.namespace":                     "own namespace (leader Lease)",
 		"op.flag.image":                         "own image: the image of the controller and the default image of the instances (required)",

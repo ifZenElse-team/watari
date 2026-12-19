@@ -715,22 +715,40 @@ func (o *Operator) allSynced() bool {
 // syncNodeReaders keeps the subjects of the node-reader ClusterRoleBinding
 // equal to the controller ServiceAccounts of the Egress objects in the cache:
 // an entry appears with the object and disappears with it (also when its
-// namespace was deleted). The binding is a single object of the chart, so
-// objects with the same name in different namespaces do not clash (a subject
-// is namespace + name). The operator may only get and update this binding
-// (resourceNames) and bind only the node-reader role.
+// namespace was deleted). Only a ServiceAccount whose controlling owner is
+// that Egress (by UID) is bound: one of the same name made by someone else
+// (ensureControllerRBAC refuses it) gets no node read. The binding is a
+// single object of the chart, so objects with the same name in different
+// namespaces do not clash (a subject is namespace + name). The operator may
+// only get and update this binding (resourceNames) and bind only the
+// node-reader role.
 func (o *Operator) syncNodeReaders(ctx context.Context) error {
 	crb := o.opt.NodesClusterRoleBinding
 	if crb == "" || !o.allSynced() {
 		return nil
 	}
-	want := map[string]obj{}
 	o.mu.Lock()
+	egs := make([]*v1.Egress, 0, len(o.cache))
 	for _, e := range o.cache {
-		n := names{ns: e.Metadata.Namespace, egress: e.Metadata.Name}
-		want[n.ns+"/"+n.controllerSA()] = obj{"kind": "ServiceAccount", "name": n.controllerSA(), "namespace": n.ns}
+		egs = append(egs, e)
 	}
 	o.mu.Unlock()
+	want := map[string]obj{}
+	for _, e := range egs {
+		n := names{ns: e.Metadata.Namespace, egress: e.Metadata.Name}
+		var sa existing
+		err := o.kc.Get(ctx, kube.Path("", "v1", n.ns, "serviceaccounts", n.controllerSA()), &sa)
+		if kube.IsNotFound(err) {
+			continue // not created yet: ensureControllerRBAC marks the binding dirty when it is
+		}
+		if err != nil {
+			return err
+		}
+		if how, _ := ownedBy(&sa, e); how != ownMine {
+			continue
+		}
+		want[n.ns+"/"+n.controllerSA()] = obj{"kind": "ServiceAccount", "name": n.controllerSA(), "namespace": n.ns}
+	}
 	path := kube.Path("rbac.authorization.k8s.io", "v1", "", "clusterrolebindings", crb)
 	var cur struct {
 		Metadata json.RawMessage `json:"metadata"`
