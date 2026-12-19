@@ -2069,7 +2069,13 @@ if has daemonset; then
     echo "  pooled client $c: $n requests over $conns connections during the rollout"
     [ -z "$bad" ] || fail "requests of the client $c keeping its tunnel failed during the daemonset rollout:
 $bad"
-    [ "$n" -ge 20 ] || fail "only $n requests of the pooled client $c: it did not run through the rollout"
+    # The least a client that ran through the whole rollout makes: 20, but
+    # poll8-h1 asks once per 8 s hold, so about 17 in the rollout's
+    # 135-145 s (144 s / 8 s = 18, less the reconnects): 12 leaves a margin
+    # and still fails a client that stopped half-way.
+    min=20
+    [ "$c" = poll8-h1 ] && min=12
+    [ "$n" -ge "$min" ] || fail "only $n requests of the pooled client $c (at least $min): it did not run through the rollout"
   done
   # How the replaced instances let the clients' tunnels go: between two
   # requests (idle after a response, or at the client's next request), or
