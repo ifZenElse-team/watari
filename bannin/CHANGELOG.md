@@ -25,6 +25,30 @@ version.
   firewall rule on the server. The API protocol is 1.4 (`api/openapi.yaml`,
   only an added path); the local `/metrics` is unchanged.
 
+### Security
+
+- **`bannin rejected` no longer prints a ready key replacement for a
+  registered client** (#104). A key refused from an address in a
+  registered client's `allowed_sources` was offered as `bannin client add
+  -update -name A -key <refused key> …` ("if its key changed, replace
+  it"), although anyone able to connect from that address can present a
+  key of its own. The fingerprint is shown with the warning to compare it
+  with what the cluster itself reports (`status.peers.registerCommand`, or
+  the controller's own output), and the command has `KEY` (`URI`, `CN` for
+  a client known by certificate) in its place; `-json` gains
+  `identities[].placeholder`. A client that is not registered at all still
+  gets a ready command (`NAME`, `CLUSTER` to fill in) under the same
+  warning.
+- **Certificate names of a refused peer are cleaned** (#104): the CN and
+  URI SANs of a certificate the handshake refused are stored in
+  `rejected.json`, logged (`rejected: client not allowed`) and printed by
+  `bannin rejected` with every control or format character escaped (ESC,
+  newlines, bidi overrides: `\x1b`, `\n`, `\u202e`), at most 256
+  characters each and 8 URIs; so is the `http` error-log message. In
+  `mixed` mode they count as a registered client's names only when the
+  certificate chained to the client CA (`rejected.json`:
+  `"chain_verified"`, `-json`: `identities[].chain_verified`).
+
 ## [1.9.3] — 2026-12-15
 
 No change in the agent; released together with watari 1.9.3. Updated in
