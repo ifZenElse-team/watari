@@ -216,7 +216,11 @@ var errClientNotAllowed = errors.New("client not allowed")
 //
 // The same key refused again (a controller asks a refusing agent every few
 // seconds while it awaits its registration) is logged once a minute, with
-// the number of refusals left out since (lograte).
+// the number of refusals left out since (lograte). The key is the peer's
+// choice (a fresh self-signed key on every handshake is a new one), so the
+// records are also bounded per source address: lograte.PerSource a minute,
+// then one summary record for the rest of that minute; the next record of
+// the address carries how many were left out (not_logged_before).
 func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Addr, chainOK bool) {
 	srv.m.Rejected(reason)
 	pin := client.PinOf(leaf).String()
@@ -229,13 +233,32 @@ func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Ad
 	if !ok {
 		return
 	}
+	src := ""
+	if remote.IsValid() {
+		src = remote.Unmap().String()
+	}
+	v := srv.handshakes.Take(src)
+	if v.Summary {
+		args := []any{"reason", reason, "mode", mode}
+		if src != "" {
+			args = append(args, "remote", src)
+		}
+		srv.log.Warn("rejected: client not allowed: more refused handshakes from this address, not logged one by one", args...)
+		return
+	}
+	if !v.Write {
+		return
+	}
 	args := []any{"reason", reason, "mode", mode,
 		"public_key_sha256", pin, "cn", cn, "uris", uris}
-	if remote.IsValid() {
-		args = append(args, "remote", remote.Unmap().String())
+	if src != "" {
+		args = append(args, "remote", src)
 	}
 	if skipped > 0 {
 		args = append(args, "repeated", skipped)
+	}
+	if v.Left > 0 {
+		args = append(args, "not_logged_before", v.Left)
 	}
 	srv.log.Warn("rejected: client not allowed", args...)
 }

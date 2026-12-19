@@ -15,15 +15,19 @@ in between). One incompatible change: an address with credentials in
 and a controller with such a configuration does not start (see Changed).
 The operator never writes that key, so only a controller configuration
 written by hand can have one; the address has always been documented as
-`http://host:port`. No RBAC, admission policy, CRD, chart value or other
-configuration key changes; the `/status` contract and the object's status
+`http://host:port`. One admission policy rule is added (the operator may
+change only objects that already have its Egress owner, see Security;
+every object of 1.8.0 and later has it). No RBAC, CRD, chart value or
+other configuration key changes; the `/status` contract and the object's status
 gain no field and lose none (`rollout.blocked_text` may carry a new text).
 The dashboard's connection statistics panels and the two panels of the
 instances' own metrics have new expressions: re-import
 `charts/watari/dashboards/watari.json` if you imported it by hand. The
-agent bannin changes only in what it keeps and prints about refused keys
-and certificates (`rejected.json` gains `chain_verified`, `bannin rejected
--json` gains `identities[].placeholder` and `identities[].chain_verified`);
+agent bannin changes only in what it keeps, prints and logs about refused
+keys and certificates (`rejected.json` gains `chain_verified`, `bannin
+rejected -json` gains `identities[].placeholder` and
+`identities[].chain_verified`; refused handshakes are logged at most 5 a
+minute per address);
 update the agents on the VPN servers whenever it suits (`sh install.sh -S
 -v <version>`): an agent of 1.8.0 to 1.10.0-rc.9 works with this
 controller and operator. Every release now also has the asset
@@ -55,6 +59,27 @@ files.
   nodes** (#103): the node-reader ClusterRoleBinding now names only the
   controller ServiceAccounts that belong to their object; a new object is
   still bound within seconds of its ServiceAccount's creation.
+- **The operator's admission policy checked a change against the new
+  object only** (#112): with the operator's token, one patch could add the
+  label `app.kubernetes.io/managed-by: watari-operator` and an Egress
+  owner to an object the operator never owned (a ConfigMap, Service,
+  StatefulSet, any kind the policy covers) and change the rest of it in
+  the same request. The policy `…-operator-objects` now also requires the
+  controlling Egress owner of the object before an `UPDATE` (not the
+  label: objects written by 1.8.0 and later all have the owner, and the
+  label of a proxy Service may be replaced by `spec.proxy.service.labels`).
+  The operator itself only ever changes objects it owns, so nothing it
+  does is refused; the end-to-end `security` step checks the refusal.
+- **bannin: refused handshakes with fresh keys bypassed the log limit**
+  (#113): the once-a-minute limit of `rejected: client not allowed` was
+  per key fingerprint, which the peer chooses, so a fresh self-signed key
+  on every handshake was a log record every time. The records are now also
+  bounded per address (5 a minute, then one summary record), and the
+  limiter's memory is a hard cap without a full scan per new key. See
+  bannin's changelog.
+- **`bannin check` did not report a world-readable agent key in `ca`
+  mode** (#114): the permission check of `tls.key_file` ran in `pinned`
+  and `mixed` modes only; it now runs in every mode.
 
 ### Changed
 

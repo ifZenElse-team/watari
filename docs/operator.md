@@ -1635,7 +1635,10 @@ The rules:
   object claiming a non-existent owner is also removed by the garbage
   collector within seconds) and, except Services, the label
   `app.kubernetes.io/managed-by: watari-operator` (`spec.proxy.service.labels`
-  of an object may replace that label on its proxy Service). Pod templates:
+  of an object may replace that label on its proxy Service). A change must
+  find that owner already in place: a request that adds the label and an
+  Egress owner to an object the operator does not own is refused (the
+  label is not required of the object before the change). Pod templates:
   no `hostNetwork`/`hostPID`/`hostIPC`, no `hostPath` volumes, no init
   containers, and — unless the operator runs with
   `allowUnsafeSecurityContext`, which lifts the same check in the operator —
