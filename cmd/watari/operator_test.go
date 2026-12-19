@@ -79,3 +79,30 @@ func TestEnvBool(t *testing.T) {
 		}
 	}
 }
+
+// A negative -resync (time.NewTicker would panic) and a log level that is
+// not one are refused with exit code 2; -resync 0 is the default.
+func TestRunOperatorResyncAndLogLevel(t *testing.T) {
+	t.Setenv("WATARI_IMAGE", "example.com/watari:v1")
+	t.Setenv("WATARI_LANG", "en")
+	t.Setenv("WATARI_CONTROLLER_ROLE", "r")
+	t.Setenv("WATARI_LOG_LEVEL", "")
+	var out bytes.Buffer
+	if code := runOperator([]string{"-resync", "-1s"}, &out); code != 2 || !strings.Contains(out.String(), "-resync -1s") {
+		t.Fatalf("-resync -1s: %d %q", code, out.String())
+	}
+	out.Reset()
+	if code := runOperator([]string{"-log-level", "verbose"}, &out); code != 2 || !strings.Contains(out.String(), `-log-level (WATARI_LOG_LEVEL) "verbose"`) {
+		t.Fatalf("-log-level verbose: %d %q", code, out.String())
+	}
+	out.Reset()
+	t.Setenv("WATARI_LOG_LEVEL", "loud")
+	if code := runOperator(nil, &out); code != 2 || !strings.Contains(out.String(), `"loud"`) {
+		t.Fatalf("WATARI_LOG_LEVEL=loud: %d %q", code, out.String())
+	}
+	out.Reset()
+	t.Setenv("WATARI_LANG", "ru")
+	if code := runOperator([]string{"-resync", "-1s"}, &out); code != 2 || !strings.Contains(out.String(), i18n.T(i18n.RU, "op.cli.resync", "value", "-1s")) {
+		t.Fatalf("ru: %d %q", code, out.String())
+	}
+}

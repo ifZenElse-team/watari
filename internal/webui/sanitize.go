@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"net/url"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -13,7 +14,8 @@ import (
 // replaced by a "set" mark. Paths to secret files are shown — their contents
 // are not. The rule goes by key name, not by a list of known fields, so that
 // a new block (including a future one) with a field like api_token does not
-// leak.
+// leak. A second rule goes by value: an address with credentials
+// (scheme://user:password@host) is shown without them, whatever its key.
 
 // treeNode is a tree node: a value (Kind=scalar), an object (map) or a list.
 // A redacted value carries only redactedSet or "" (not set); it is rendered
@@ -95,7 +97,35 @@ func toTree(n *yaml.Node, redact bool) treeNode {
 	if v == "" && n.Tag == "!!str" {
 		v = `""`
 	}
-	return treeNode{Kind: "scalar", Value: v}
+	return treeNode{Kind: "scalar", Value: withoutUserinfo(v)}
+}
+
+// withoutUserinfo is v without the user and password when v is a URL that
+// carries them (scheme://user:password@host/...); any other value is
+// returned as it is.
+func withoutUserinfo(v string) string {
+	if !strings.Contains(v, "@") || !strings.Contains(v, "://") {
+		return v
+	}
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil {
+		// Not a URL by the parser, but it may still hold credentials in
+		// the authority part: everything up to the last @ of it is cut.
+		scheme, rest, _ := strings.Cut(v, "://")
+		auth, path := rest, ""
+		if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+			auth, path = rest[:i], rest[i:]
+		}
+		if i := strings.LastIndex(auth, "@"); i >= 0 {
+			return scheme + "://" + auth[i+1:] + path
+		}
+		return v
+	}
+	if u.User == nil {
+		return v
+	}
+	u.User = nil
+	return u.String()
 }
 
 // treeJSON is the tree as a plain JSON object (for /api/config); redacted

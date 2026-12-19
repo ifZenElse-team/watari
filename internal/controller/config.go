@@ -927,7 +927,9 @@ func (a *Alert) validate() []error {
 		}
 	}
 	for _, x := range p.Proxies {
-		if u, err := url.Parse(x); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		// No credentials in the address: the configuration is shown in the
+		// web UI and /api/config, which hide values by key name only.
+		if u, err := url.Parse(x); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 			add(i18n.Errorf("ctlconfig.alert.proxies", "value", strconv.Quote(x)))
 		}
 	}

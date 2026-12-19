@@ -41,8 +41,15 @@ type existing struct {
 			UID        string `json:"uid"`
 			Controller *bool  `json:"controller"`
 		} `json:"ownerReferences"`
+		// ManagedFields: who owns spec.replicas of a StatefulSet
+		// (replicasHandedOver).
+		ManagedFields []struct {
+			Manager  string          `json:"manager"`
+			FieldsV1 json.RawMessage `json:"fieldsV1"`
+		} `json:"managedFields"`
 	} `json:"metadata"`
 	Spec struct {
+		Replicas *int32 `json:"replicas"`
 		Selector *struct {
 			MatchLabels map[string]string `json:"matchLabels"`
 		} `json:"selector"`
@@ -179,12 +186,18 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	if in.copiesImage == o.opt.Image {
 		in.copiesBuild = o.opt.Version
 	}
-	if err := validateSpec(&eg.Spec); err != nil {
-		return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
-	}
-	if !o.opt.AllowUnsafeSecurityContext {
-		if errs := unsafeSecurityContexts(&eg.Spec); len(errs) > 0 {
-			return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", specErrors(errs))
+	// The checks of the objects to create are skipped on deletion: only the
+	// controller configuration with decommission is written then, and a spec
+	// that was never valid must not keep the slots at the agents (what the
+	// controller reads is still checked by its own parser in controllerConfig).
+	if !decommission {
+		if err := validateSpec(&eg.Spec); err != nil {
+			return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", err)
+		}
+		if !o.opt.AllowUnsafeSecurityContext {
+			if errs := unsafeSecurityContexts(&eg.Spec); len(errs) > 0 {
+				return in, ReasonInvalidSpec, i18n.M("op.invalid_spec", "error", specErrors(errs))
+			}
 		}
 	}
 	// Existing StatefulSet and Deployment: the selector is immutable, so theirs
@@ -218,15 +231,20 @@ func (o *Operator) prepare(ctx context.Context, eg *v1.Egress, n names, decommis
 	}
 	// Pods started from earlier templates read the configuration of their
 	// own generation (configs.go).
-	in.controllerLiveConfig = configVolume(dep.Spec.Template)
+	in.controllerLiveConfig = liveControllerConfig(n, dep.Spec.Template)
 	in.copiesTemplate = sts.Spec.Template
 	in.prevCopiesConfigs = previousConfigs(&sts, in.copiesCM())
 	in.prevControllerConfigs = previousConfigs(&dep, in.controllerCM())
 	// The controller's RBAC before the generated Secrets: a RoleBinding of
 	// a deleted object of the same name tells that its Secrets may still be
-	// there too (secretPrevious).
-	if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
-		return in, reason, m
+	// there too (secretPrevious). Not on deletion: nothing is created for a
+	// controller that is going away, and a binding of another owner must not
+	// stop the release of the slots (the running controller needs no API
+	// access to release them).
+	if !decommission {
+		if reason, m := o.ensureControllerRBAC(ctx, eg, n); reason != "" {
+			return in, reason, m
+		}
 	}
 	if eg.Spec.Peers != nil && in.managed() {
 		in.clientSecret = eg.Spec.Peers.ClientSecretName
@@ -429,6 +447,14 @@ func (o *Operator) applyOne(ctx context.Context, eg *v1.Egress, in *renderInput,
 		if err := checkOwner(&ex, eg, d.kind(), d.name); err != nil {
 			return err
 		}
+		if d.kind() == "StatefulSet" && ex.Spec.Replicas != nil && !replicasHandedOver(&ex, o.kc.FieldManager()) {
+			// The hand-over at creation did not happen (its apply failed):
+			// an apply without replicas would remove the field, that is,
+			// set the StatefulSet to one replica. It is repeated first.
+			if err := o.handOverReplicas(ctx, in, d.name, path, *ex.Spec.Replicas); err != nil {
+				return err
+			}
+		}
 	}
 	var out any // the answer is read only for the StatefulSet (its template)
 	var sts existing
@@ -486,9 +512,46 @@ func (o *Operator) createStatefulSet(ctx context.Context, in *renderInput, d des
 	if err := o.kc.Apply(ctx, path, body, nil); err != nil {
 		return err
 	}
+	// If this apply fails, the next pass repeats it before its own apply
+	// (applyOne, replicasHandedOver).
+	return o.handOverReplicas(ctx, in, d.name, path, initial)
+}
+
+// handOverReplicas applies spec.replicas as replicasOwner, so that the
+// operator's applies, which leave the field out, do not remove it.
+func (o *Operator) handOverReplicas(ctx context.Context, in *renderInput, name, path string, replicas int32) error {
 	handover := obj{"apiVersion": "apps/v1", "kind": "StatefulSet",
-		"metadata": obj{"name": d.name, "namespace": in.n.ns}, "spec": obj{"replicas": initial}}
+		"metadata": obj{"name": name, "namespace": in.n.ns}, "spec": obj{"replicas": replicas}}
 	return o.kc.ApplyAs(ctx, path, replicasOwner, handover, nil)
+}
+
+// replicasHandedOver reports whether spec.replicas of a StatefulSet has an
+// owner besides the operator (its field manager op): replicasOwner, the
+// controller, the scale subresource, a kubectl scale. False only when the
+// operator is its sole owner, which happens when the hand-over at creation
+// failed. An object without managedFields (an API server that does not
+// report them) counts as handed over: nothing is known, nothing is done.
+func replicasHandedOver(ex *existing, op string) bool {
+	if len(ex.Metadata.ManagedFields) == 0 {
+		return true
+	}
+	ours := false
+	for _, mf := range ex.Metadata.ManagedFields {
+		var f struct {
+			Spec map[string]json.RawMessage `json:"f:spec"`
+		}
+		if json.Unmarshal(mf.FieldsV1, &f) != nil {
+			continue
+		}
+		if _, ok := f.Spec["f:replicas"]; !ok {
+			continue
+		}
+		if mf.Manager != op {
+			return true
+		}
+		ours = true
+	}
+	return !ours
 }
 
 // secretRecheck is how often the operator makes sure a Secret it generated
@@ -1022,23 +1085,13 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 	o.leavingPeers(eg, in)
 	if reason == "" {
 		// Only the controller config (with decommission): nothing else is
-		// touched. It goes to the ConfigMap the Deployment mounts now: the
-		// Deployment is not applied here, so right after an operator upgrade
-		// that is still the one of the previous generation.
-		objs, err := render(in)
-		if err == nil {
-			for _, d := range objs {
-				if d.resource == "configmaps" && d.name == in.controllerCM() {
-					name := cmp.Or(in.controllerLiveConfig, d.name)
-					body := clone(d.body)
-					body["metadata"].(map[string]any)["name"] = name
-					err = o.kc.Apply(ctx, kube.Path("", "v1", n.ns, "configmaps", name), body, nil)
-				}
-			}
-		}
-		if err != nil {
-			text = i18n.ErrMessage(err)
-		}
+		// rendered or touched (the instance configuration and the workloads
+		// may be invalid for this spec). It goes to the ConfigMap the
+		// Deployment mounts now: the Deployment is not applied here, so right
+		// after an operator upgrade that is still the one of the previous
+		// generation. A ConfigMap of that name that is not this object's is
+		// never written.
+		text = o.writeDecommission(ctx, eg, in)
 	}
 	rep, pollErr := o.report(n)
 	// State of the release for the event: the controller's decommission text
@@ -1071,6 +1124,33 @@ func (o *Operator) finalize(ctx context.Context, eg *v1.Egress, n names) (time.D
 		o.event(ctx, eg, "Normal", ReasonSlotsReleasing, i18n.M("op.slots_releasing", "text", state))
 	}
 	return 5 * time.Second, nil
+}
+
+// writeDecommission applies the controller configuration with decommission
+// to the ConfigMap the live controller Deployment mounts (the one of this
+// generation when none); a non-empty message: it was not written.
+func (o *Operator) writeDecommission(ctx context.Context, eg *v1.Egress, in *renderInput) i18n.Message {
+	ctl, err := controllerConfig(in)
+	if err != nil {
+		return i18n.ErrMessage(i18n.Wrap(err, "op.render.controller_config"))
+	}
+	name := cmp.Or(in.controllerLiveConfig, in.controllerCM())
+	path := kube.Path("", "v1", in.n.ns, "configmaps", name)
+	var ex existing
+	switch err := o.kc.Get(ctx, path, &ex); {
+	case kube.IsNotFound(err):
+	case err != nil:
+		return i18n.ErrMessage(err)
+	default:
+		if err := checkOwner(&ex, eg, "ConfigMap", name); err != nil {
+			_, m, _ := o.ownerResult(in.n, err)
+			return m
+		}
+	}
+	if err := o.kc.Apply(ctx, path, configMap(in, name, controllerApp, "controller.yaml", ctl).body, nil); err != nil {
+		return i18n.ErrMessage(err)
+	}
+	return i18n.Message{}
 }
 
 // slotsLeft says where slots of the cluster may be left behind when the
@@ -1135,6 +1215,13 @@ func (o *Operator) ensureControllerRBAC(ctx context.Context, eg *v1.Egress, n na
 		err := o.kc.Get(ctx, path, &ex)
 		if kube.IsNotFound(err) {
 			err = o.kc.Create(ctx, kube.Path(it.group, "v1", n.ns, it.res, ""), it.body, nil)
+			if err == nil && it.kind == "ServiceAccount" {
+				// The node-reader binding takes only existing
+				// ServiceAccounts of this object (syncNodeReaders).
+				o.mu.Lock()
+				o.nodesDirty = true
+				o.mu.Unlock()
+			}
 			if err == nil || kube.IsAlreadyExists(err) {
 				continue
 			}
