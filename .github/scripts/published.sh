@@ -4,7 +4,7 @@
 #
 #   absent              no such tag (also when the package does not exist yet)
 #   this-run <digest>   published by an earlier attempt of the run RUN_ID: its
-#                       annotation space.ifzenelse.watari.release-run is RUN_ID
+#                       annotation watari.ifzenelse.space/release-run is RUN_ID
 #
 # Exit code 0 for both. A tag published by anything else (another run, a push by
 # hand, a version without the annotation) is exit code 2, with an error; any
@@ -16,7 +16,7 @@ ref=${1:?usage: published.sh REF RUN_ID}
 run=${2:?usage: published.sh REF RUN_ID}
 : "${GH_TOKEN:?GH_TOKEN is not set}"
 # The annotation the release workflow puts on the image index and the chart.
-key=space.ifzenelse.watari.release-run
+key=watari.ifzenelse.space/release-run
 
 case "$ref" in
   ghcr.io/*:*) ;;
