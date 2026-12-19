@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+## v1.10.0-rc.11 — 2026-12-20
+
+**Upgrading.** In place from 1.10.0-rc.10, rc.9, rc.8, rc.7, rc.6, rc.5,
+rc.4, rc.3, rc.2 or rc.1, or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0:
+`helm upgrade` to the 1.10.0-rc.11 chart with `--reset-then-reuse-values`
+(or your values file again), then promote the canary of every object with
+the command in `status.rollout.hint`. From 1.9.3 or older the notes of
+1.10.0-rc.1 apply as well (and from 1.9.2 or older those of the versions
+in between); from 1.10.0-rc.9 or older, those of rc.10 (an address with
+credentials in `alert.paths.proxies` is refused). No RBAC, CRD, chart
+value or other configuration key changes; the `/status` contract and the
+object's status gain no field and lose none. The instances' drain is
+unchanged; the docs now say what a long poll sees when its instance stops
+(#117). The agent bannin changes only
+in what `bannin rejected` lists after a restart of the service (#118): at
+its start the service rewrites `rejected.json` when it left old entries
+out (its log record `list of rejected source addresses restored` gains
+`dropped`); the file's format and the fields of `bannin rejected -json`
+are unchanged. Update the agents on the VPN servers whenever it suits (`sh
+install.sh -S -v <version>`): an agent of 1.8.0 to 1.10.0-rc.10 works with
+this controller and operator.
+
+### Changed
+
+- **Long polling at an instance stop: what is cut, and why** (#117; seen in
+  production with two aiogram bots, `getUpdates` of 10 s under a shutdown
+  timeout of 25 s, `ServerDisconnectedError` at every stopped instance).
+  The poll in flight is not the one that fails: it gets its answer when the
+  server answers within `shutdown.timeout`, and only a poll held longer is
+  cut at the deadline. The one that fails is the client's next poll, sent
+  as soon as the answer comes: its tunnel never waits quiet between two
+  polls, so the instance holds that poll and closes the tunnel without
+  passing it on (#90, #94, #100). It never reaches the server; a client that
+  sends such a request again loses nothing, one that does not (aiohttp and
+  so aiogram, whose every Bot API call is a POST; Go `net/http` and httpx
+  for a POST) gets one error per kept tunnel and stop, whatever the poll's
+  length. The instance cannot do better (inside TLS only the next
+  request shows that an answer was whole). `docs/operator.md` ("Clients
+  that keep their connections", "Long polling") and `docs/reference.md`
+  ("Shutdown") say so, name aiohttp and aiogram among the clients, and what
+  to do: retry such a poll (it never reached the server), keep the poll
+  below `shutdown.timeout` with a margin, or raise
+  `spec.copies.terminationGracePeriodSeconds` for the objects serving such
+  clients so that no poll is cut in flight. A test pins the behaviour.
+
+### Fixed
+
+- **`bannin rejected` listed refusals the service had dropped at its
+  restart** (#118): the service takes back only the entries of
+  `rejected.json` seen in the last 24 hours, but left the file as it was
+  until the next refusal, so on a quiet server the command went on listing
+  addresses refused a week before while the log said `sources 0`. The
+  service now rewrites the file right after a restore that left anything
+  out, and `bannin rejected` and `bannin client add` without `-source`
+  leave out what is older than the 7 days the list keeps (a file not
+  rewritten since: a stopped agent's, an older agent's). See bannin's
+  changelog.
+
 ## v1.10.0-rc.10 — 2026-12-20
 
 **Upgrading.** In place from 1.10.0-rc.9, rc.8, rc.7, rc.6, rc.5, rc.4,
@@ -114,6 +172,11 @@ files.
 
   Streams in both directions within one request (gRPC bidirectional
   streaming, WebSocket) are still not told from requests (`docs/operator.md`).
+  A held request that the server's silence shows to be a new one is not
+  passed on at all: it fails on the client's side before any response byte
+  and has to be sent again, so a client that does not resend a POST
+  (aiohttp, Go `net/http`) reports one error per kept tunnel at every
+  stopped instance (1.10.0-rc.11, #117).
 - **A tunnel whose TLS handshake came in the same read as the CONNECT or
   SOCKS5 request fell back to the direction rule** (#100): those bytes were
   passed on before the relay, unseen by the drain, which then followed the

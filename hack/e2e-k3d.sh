@@ -1977,7 +1977,9 @@ if has daemonset; then
   #     the next request is due when the answer comes, so a request is in
   #     flight all the time (#90, as measured in production);
   #   - long polls, one after another (held 5 s by the server, which pings
-  #     the HTTP/2 connection meanwhile), HTTP/1.1 and HTTP/2 (#94);
+  #     the HTTP/2 connection meanwhile), HTTP/1.1 and HTTP/2 (#94), and
+  #     held 8 s over HTTP/1.1, a third of the instances' 25 s (#117: the
+  #     poll in flight gets its answer, the next one is held and sent again);
   #   - POSTs of 256 KiB and 1 KiB in turn, a second apart, HTTP/2 (#90).
   # The endpoints are hack/e2e/slowserver in the VPN server's container,
   # reached through the tunnels at $AWG_IP:443 (spec.proxy.allowedDestinations).
@@ -2037,6 +2039,7 @@ if has daemonset; then
   pooled slow --http2 -k --rate 1/s "https://$AWG_IP/slow?n=[1-1800]"
   pooled poll-h1 --http1.1 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
   pooled poll-h2 --http2 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
+  pooled poll8-h1 --http1.1 -k "https://$AWG_IP/poll?hold=8&n=[1-300]"
   pooled upload --rate 1/s -K /tmp/upload.cfg
   pooled_answered() {
     local c
@@ -2066,7 +2069,13 @@ if has daemonset; then
     echo "  pooled client $c: $n requests over $conns connections during the rollout"
     [ -z "$bad" ] || fail "requests of the client $c keeping its tunnel failed during the daemonset rollout:
 $bad"
-    [ "$n" -ge 20 ] || fail "only $n requests of the pooled client $c: it did not run through the rollout"
+    # The least a client that ran through the whole rollout makes: 20, but
+    # poll8-h1 asks once per 8 s hold, so about 17 in the rollout's
+    # 135-145 s (144 s / 8 s = 18, less the reconnects): 12 leaves a margin
+    # and still fails a client that stopped half-way.
+    min=20
+    [ "$c" = poll8-h1 ] && min=12
+    [ "$n" -ge "$min" ] || fail "only $n requests of the pooled client $c (at least $min): it did not run through the rollout"
   done
   # How the replaced instances let the clients' tunnels go: between two
   # requests (idle after a response, or at the client's next request), or

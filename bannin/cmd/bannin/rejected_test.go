@@ -164,3 +164,41 @@ func TestClientAddSuggestsRefusedSources(t *testing.T) {
 		t.Fatalf("with -source:\n%s", errs)
 	}
 }
+
+// #118: `bannin rejected` and `bannin client add` without -source do not
+// offer an entry older than the list keeps (rejected.Retention), although a
+// file the service has not rewritten since (an older agent's, a stopped
+// one's) still has it; -json keeps its fields and lists only the current
+// entries. The tests' clock is 2026-12-14 12:00 UTC (TestMain).
+func TestRejectedLeavesOutExpiredEntries(t *testing.T) {
+	cfg := pinnedConfig(t, true)
+	stale := refused("203.0.113.9", rejected.Retention+time.Hour, 7, rejected.ReasonSource)
+	writeRejected(t, cfg, refused("198.51.100.7", 0, 5, rejected.ReasonSource), stale)
+	code, out, errs := bannin(t, "rejected", "-config", cfg)
+	if code != 0 || !strings.Contains(out, "198.51.100.7") || strings.Contains(out, "203.0.113.9") {
+		t.Fatalf("text: %d\n%s%s", code, out, errs)
+	}
+	code, out, _ = bannin(t, "rejected", "-config", cfg, "-json")
+	var got map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil {
+		t.Fatalf("-json: %d %s", code, out)
+	}
+	for _, k := range []string{"updated_at", "checked_at", "sources", "identities"} {
+		if _, ok := got[k]; !ok {
+			t.Fatalf("-json lost %q: %s", k, out)
+		}
+	}
+	if ss, _ := got["sources"].([]any); len(ss) != 1 || strings.Contains(out, "203.0.113.9") {
+		t.Fatalf("-json sources: %s", out)
+	}
+	_, _, errs = bannin(t, "client", "add", "-config", cfg, "-name", "east", "-key", testPin("B"), "-cluster", "east")
+	if !strings.Contains(errs, "198.51.100.7") || strings.Contains(errs, "203.0.113.9") {
+		t.Fatalf("client add suggests an expired address:\n%s", errs)
+	}
+
+	// Only an expired entry: the list is empty.
+	writeRejected(t, cfg, stale)
+	if _, out, _ := bannin(t, "rejected", "-config", cfg); !strings.Contains(out, "no address has been refused recently") {
+		t.Fatalf("only expired:\n%s", out)
+	}
+}

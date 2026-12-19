@@ -1357,9 +1357,9 @@ bannin token create  [-config F] -cluster C [-cluster C2 …] -source CIDR [-sou
 bannin token list    [-config F] [-json] [-lang L]        join tokens: active, used, expired (never the token itself)
 bannin token revoke  [-config F] [-lang L] ID             delete a token by its id
 bannin rejected  [-config F] [-json] [-lang L]            source addresses the service refused recently (the
-                last 32, with times and counts, <state dir>/rejected.json, written within a second
-                of each refusal; those of the last 24 h
-                survive a restart or an update): where a cluster that is not registered yet
+                last 32 of the last 7 days, with times and counts, <state dir>/rejected.json,
+                written within a second of each refusal; those of the last 24 h survive a
+                restart or an update, the older ones leave the file at the start): where a cluster that is not registered yet
                 connects from; nothing in it is ever admitted by itself. Then the keys and
                 certificates refused from admitted addresses (the last 32: fingerprint or
                 CN/URI SANs, address, times, count) with the command that registers each

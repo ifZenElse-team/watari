@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestMain keeps the commands from telling a service on this machine's
@@ -15,6 +16,10 @@ import (
 // default nothing answers. A test of the notice replaces notifyService.
 func TestMain(m *testing.M) {
 	notifyService = func(string) int { return notifyNone }
+	// The lists of the tests are of mid-December 2026: the age limit of
+	// `bannin rejected` is counted from a fixed day, not from the day the
+	// tests run.
+	rejectedNow = func() time.Time { return time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC) }
 	os.Exit(m.Run())
 }
 
