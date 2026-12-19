@@ -2224,6 +2224,19 @@ YAML
   K -n $NS create service clusterip foreign --tcp=80 >/dev/null
   denied "deleting a Service of $NS not owned by the operator" -n $NS delete service foreign
   uid=$(K -n $NS get egress e2e -o jsonpath='{.metadata.uid}')
+  # A change is checked against the object before it too: one patch that
+  # adds the label and an Egress owner to a foreign object (and changes the
+  # rest of it) is refused, and the object stays as it was. Not a dry run:
+  # the object itself is checked afterwards.
+  K -n $NS create configmap foreign --from-literal=a=b >/dev/null
+  takeover=$(printf '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"watari-operator"},"ownerReferences":[{"apiVersion":"%s/v1alpha1","kind":"Egress","name":"e2e","uid":"%s","controller":true}]},"data":{"a":"taken"}}' "$GROUP" "$uid")
+  if out=$(K -n $NS patch configmap foreign --as="$op_sa" --type=merge -p "$takeover" 2>&1); then fail "the operator took over a foreign ConfigMap with one patch (label and Egress owner added)"; fi
+  grep -q "ValidatingAdmissionPolicy 'watari-operator-operator-objects'" <<<"$out" || fail "the takeover of a foreign ConfigMap refused, but not by the operator-objects policy: $out"
+  grep -q "already have its Egress owner" <<<"$out" || fail "the takeover of a foreign ConfigMap refused, but not by the rule on the object before the change: $out"
+  got=$(K -n $NS get configmap foreign -o jsonpath='{.data.a}|{.metadata.labels}|{.metadata.ownerReferences}')
+  [ "$got" = "b||" ] || fail "the foreign ConfigMap changed although the patch was refused: $got"
+  echo "    denied: a patch adding the label and an Egress owner to a foreign ConfigMap (ValidatingAdmissionPolicy 'watari-operator-operator-objects'); the ConfigMap is unchanged"
+  K -n $NS delete configmap foreign >/dev/null
   cat > "$WORK/priv.yaml" <<YAML
 apiVersion: apps/v1
 kind: Deployment

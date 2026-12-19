@@ -15,8 +15,10 @@ in between). One incompatible change: an address with credentials in
 and a controller with such a configuration does not start (see Changed).
 The operator never writes that key, so only a controller configuration
 written by hand can have one; the address has always been documented as
-`http://host:port`. No RBAC, admission policy, CRD, chart value or other
-configuration key changes; the `/status` contract and the object's status
+`http://host:port`. One admission policy rule is added (the operator may
+change only objects that already have its Egress owner, see Security;
+every object of 1.8.0 and later has it). No RBAC, CRD, chart value or
+other configuration key changes; the `/status` contract and the object's status
 gain no field and lose none (`rollout.blocked_text` may carry a new text).
 The dashboard's connection statistics panels and the two panels of the
 instances' own metrics have new expressions: re-import
@@ -55,6 +57,17 @@ files.
   nodes** (#103): the node-reader ClusterRoleBinding now names only the
   controller ServiceAccounts that belong to their object; a new object is
   still bound within seconds of its ServiceAccount's creation.
+- **The operator's admission policy checked a change against the new
+  object only** (#112): with the operator's token, one patch could add the
+  label `app.kubernetes.io/managed-by: watari-operator` and an Egress
+  owner to an object the operator never owned (a ConfigMap, Service,
+  StatefulSet, any kind the policy covers) and change the rest of it in
+  the same request. The policy `…-operator-objects` now also requires the
+  controlling Egress owner of the object before an `UPDATE` (not the
+  label: objects written by 1.8.0 and later all have the owner, and the
+  label of a proxy Service may be replaced by `spec.proxy.service.labels`).
+  The operator itself only ever changes objects it owns, so nothing it
+  does is refused; the end-to-end `security` step checks the refusal.
 
 ### Changed
 
