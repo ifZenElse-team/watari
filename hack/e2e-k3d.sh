@@ -981,11 +981,20 @@ img_digest() {
 # controller Deployment, the StatefulSet and the DaemonSet mount and run
 # ("<kind>/<name>=<ConfigMap>|<image>"; a ConfigMap has neither). In the
 # background until $WORK/up/stop exists or the script is gone.
+# The DaemonSet is read by its name: the controller creates it with the
+# labels app.kubernetes.io/name, app.kubernetes.io/managed-by and the copies
+# label only (no app.kubernetes.io/instance, in every version since 1.8.0),
+# so the selector of the other objects never matches it.
 up_gen_sampler() {
-  local ns s
+  local ns s d
+  local tpl='{.kind}/{.metadata.name}={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}|{.spec.template.spec.containers[0].image}{" "}'
   while [ ! -f "$WORK/up/stop" ] && kill -0 $$ 2>/dev/null; do
     for ns in "${UP_NS[@]}"; do
-      s=$(K -n "$ns" get cm,deploy,sts,ds -l app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}|{.spec.template.spec.containers[0].image}{" "}{end}' 2>/dev/null) || s=read-error
+      s=$(K -n "$ns" get cm,deploy,sts -l app.kubernetes.io/instance=up -o jsonpath="{range .items[*]}$tpl{end}" 2>/dev/null) || s=read-error
+      if [ "$s" != read-error ] && [ "$(up_mode "$ns")" = daemonset ]; then
+        d=$(K -n "$ns" get ds up-node --ignore-not-found -o jsonpath="$tpl" 2>/dev/null) || d=read-error
+        if [ "$d" = read-error ]; then s=read-error; else s="$s$d"; fi
+      fi
       echo "$(date -u +%H:%M:%S) $ns $s"
     done >> "$WORK/up/generations.txt"
     sleep 1
