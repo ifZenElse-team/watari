@@ -423,11 +423,26 @@ that is not admitted is closed before TLS. Look at the client's
 recently (`bannin rejected`). `bannin rejected` also lists the keys and
 certificates refused from an admitted address (a second table: the key
 fingerprint, or the CN and URI SANs in `ca` mode, the address, when and how
-often), with the command that registers each: a new client, or `bannin
-client add -update` of the client registered for that address when its key
-changed — for example, the Egress object was deleted and created again and
-has a new key; its `status.peers.registerCommand` shows the exact command.
-A key whose client has since had a newer key registered from the same
+often), with the command that registers each. A refused key proves
+nothing about who presented it: anyone who can connect from an admitted
+address (any pod behind the cluster's NAT) can present a self-signed
+certificate with a key and names of its own. So for an address that a
+registered client has in its `allowed_sources` the command is `bannin client
+add -update` of that client with `KEY` in place of the key (`URI` or `CN` for
+a client known by its certificate; `-json`: `"placeholder"`, since 1.10.0):
+compare the listed fingerprint with the one the cluster itself reports — the
+`status.peers.registerCommand` of its Egress object (for example, the object
+was deleted and created again and has a new key), or the controller's own
+output — and run that exact command; never put a key from this list into a
+registered client unchecked. A client that is not registered at all gets a
+ready command with the refused key and `NAME`, `CLUSTER` to fill in (a new
+client takes no cluster from another one: a cluster under two clients is
+refused), under the same warning. The certificate names (CN, URI SANs) are
+the peer's own text: the service keeps and logs them, and `bannin rejected`
+prints them, with every control or format character escaped (`\x1b`,
+`\n`, `\u202e`), at most 256 characters each and 8 URIs; in `mixed` mode
+they count as a registered client's names only when the certificate chained
+to the client CA (`"chain_verified": true` in the file). A key whose client has since had a newer key registered from the same
 address is shown as superseded, without a command (`-json`:
 `"superseded": true`), and the address row says that its key is refused
 only for a key still not registered that was refused at or after the
@@ -1339,7 +1354,8 @@ bannin rejected  [-config F] [-json] [-lang L]            source addresses the s
                 connects from; nothing in it is ever admitted by itself. Then the keys and
                 certificates refused from admitted addresses (the last 32: fingerprint or
                 CN/URI SANs, address, times, count) with the command that registers each
-                (-json: "identities")
+                (-json: "identities"); for a registered client with KEY in place of the
+                key: compare with the cluster's own status.peers.registerCommand first
 bannin keygen    [-client] -cert F -key F [-name N] [-host H …] [-alg ed25519|ecdsa-p256] [-client-ca F] [-force] [-lang L]
                 key pair for pinned mode: private key and a self-signed certificate
                 without expiry; prints the fingerprint. The agent pair made by root on a

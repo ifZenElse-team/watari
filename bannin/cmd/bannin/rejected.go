@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -172,12 +173,20 @@ type identityView struct {
 	Registered   bool   `json:"registered"`
 	RegisteredAs string `json:"registered_as,omitempty"`
 	// Client: a client registered with this address in its own
-	// allowed_sources, with another identity — most likely the same
-	// cluster with a new key (its object was recreated).
+	// allowed_sources, with another identity — perhaps the same cluster
+	// with a new key (its object was recreated), perhaps anyone else who
+	// can connect from that address (a pod behind the same NAT).
 	Client string `json:"client,omitempty"`
-	// Command registers the identity: `bannin client add -update` of Client
-	// with the new identity, or a new client with placeholders.
+	// Command registers the identity: a new client with placeholders for
+	// its name and clusters, or `bannin client add -update` of Client with
+	// Placeholder in place of the identity — never the refused key itself
+	// as the replacement of a registered client's key (#104).
 	Command string `json:"command,omitempty"`
+	// Placeholder: the word in Command to replace with the key (KEY) or
+	// certificate name (URI, CN) the cluster itself reports
+	// (status.peers.registerCommand of the Egress), after comparing it with
+	// this one. Added in 1.10.0.
+	Placeholder string `json:"placeholder,omitempty"`
 	// Superseded: not registered, but Client has had another key
 	// registered since that was refused from this address later: this one
 	// is no longer wanted (no Command). Added in 1.9.1.
@@ -187,9 +196,25 @@ type identityView struct {
 // identityViews marks the identities the current config knows by now and
 // builds the command that registers each of the others; cfg nil (the
 // config cannot be loaded) — nothing is known, no command.
+//
+// The refused key or certificate came from whoever connected from an
+// admitted address: nothing proves it is the cluster's. So for a client
+// registered with that address the command has a placeholder for the
+// identity, to be filled with what the cluster itself reports; a ready
+// command there would hand the client's clusters to whoever knocked (#104).
+// A client that is not registered at all gets a ready command with the
+// refused key and placeholders for its name and clusters: a new client
+// takes no cluster from anyone (a cluster under two clients is refused by
+// the config), the person types the name and clusters anyway, and the
+// hint says to compare the key with the cluster's own first.
 func identityViews(cfg *config.Config, configPath string, is []rejected.Identity) []identityView {
 	out := make([]identityView, 0, len(is))
 	for _, id := range is {
+		// The file is written by the service, but may come from an older
+		// one that kept the names as they came: clean them again.
+		id.PublicKeySHA256 = rejected.Printable(id.PublicKeySHA256, rejected.MaxNameLen)
+		id.CN = rejected.Printable(id.CN, rejected.MaxNameLen)
+		id.URIs = rejected.PrintableList(id.URIs)
 		v := identityView{Identity: id}
 		if cfg == nil {
 			out = append(out, v)
@@ -215,7 +240,9 @@ func identityViews(cfg *config.Config, configPath string, is []rejected.Identity
 			v.Client = owner.Name
 			cmd = append([]string{"-update"}, cmd...)
 			cmd = append(cmd, "-name", owner.Name)
-			cmd = append(cmd, identityArgs(cfg, id)...)
+			args := placeholderArgs(cfg, *owner)
+			v.Placeholder = args[1]
+			cmd = append(cmd, args...)
 			for _, k := range owner.Clusters {
 				cmd = append(cmd, "-cluster", k)
 			}
@@ -227,7 +254,11 @@ func identityViews(cfg *config.Config, configPath string, is []rejected.Identity
 			}
 		} else {
 			cmd = append(cmd, "-name", "NAME")
-			cmd = append(cmd, identityArgs(cfg, id)...)
+			args := identityArgs(cfg, id)
+			if slices.Contains([]string{"KEY", "URI", "CN"}, args[1]) {
+				v.Placeholder = args[1]
+			}
+			cmd = append(cmd, args...)
 			cmd = append(cmd, "-cluster", "CLUSTER", "-source", sourceFlag(id.Address))
 		}
 		v.Command = "bannin client add " + strings.Join(cmd, " ")
@@ -239,7 +270,11 @@ func identityViews(cfg *config.Config, configPath string, is []rejected.Identity
 
 // knownIdentity finds the client the current config has for the identity:
 // its key (pinned, mixed) or its certificate names (ca, mixed; the chain is
-// not checked here).
+// not checked here). The names say who the client is only when the
+// certificate chained to the client CA: always at a refusal in ca mode (TLS
+// verifies the chain before the names are looked at), in mixed mode only
+// when the agent recorded it (chain_verified) — a self-signed certificate
+// may carry any name, also that of a registered client.
 func knownIdentity(cfg *config.Config, id rejected.Identity) (config.Client, bool) {
 	if cfg.TLS.UsesPins() {
 		if p, err := client.ParsePin(id.PublicKeySHA256); err == nil {
@@ -248,38 +283,79 @@ func knownIdentity(cfg *config.Config, id rejected.Identity) (config.Client, boo
 			}
 		}
 	}
-	if cfg.TLS.UsesCA() && (id.CN != "" || len(id.URIs) > 0) {
+	verified := id.Mode == config.ModeCA || id.ChainVerified
+	if cfg.TLS.UsesCA() && verified && (id.CN != "" || len(id.URIs) > 0) {
 		return cfg.ClientByIdentity(id.URIs, id.CN)
 	}
 	return config.Client{}, false
 }
 
-// identityArgs are the flags of `bannin client add` for the identity: the
-// key (pinned, mixed) or the certificate's URI SAN or CN (ca).
-func identityArgs(cfg *config.Config, id rejected.Identity) []string {
+// placeholderArgs are the identity flags of `bannin client add -update` of
+// a registered client: the kind it is registered by, with a placeholder
+// for the value.
+func placeholderArgs(cfg *config.Config, owner config.Client) []string {
 	switch {
+	case cfg.TLS.UsesPins() && (len(owner.PublicKeySHA256) > 0 || !cfg.TLS.UsesCA()):
+		return []string{"-key", "KEY"}
+	case owner.URI != "":
+		return []string{"-uri", "URI"}
+	case owner.CN != "":
+		return []string{"-cn", "CN"}
 	case cfg.TLS.UsesPins():
-		return []string{"-key", id.PublicKeySHA256}
-	case len(id.URIs) > 0:
-		return []string{"-uri", id.URIs[0]}
-	case id.CN != "":
-		return []string{"-cn", id.CN}
+		return []string{"-key", "KEY"}
 	default:
-		return []string{"-key", id.PublicKeySHA256}
+		return []string{"-uri", "URI"}
 	}
 }
 
+// identityArgs are the flags of `bannin client add` for the identity: the
+// key (pinned, mixed) or the certificate's URI SAN or CN (ca). A name that
+// is not a plain word for the shell (spaces, quotes, ;, $, …: it came from
+// the peer) is not put in the command: a placeholder instead.
+func identityArgs(cfg *config.Config, id rejected.Identity) []string {
+	switch {
+	case cfg.TLS.UsesPins():
+		if _, err := client.ParsePin(id.PublicKeySHA256); err != nil {
+			return []string{"-key", "KEY"}
+		}
+		return []string{"-key", id.PublicKeySHA256}
+	case len(id.URIs) > 0:
+		return []string{"-uri", shellWord(id.URIs[0], "URI")}
+	case id.CN != "":
+		return []string{"-cn", shellWord(id.CN, "CN")}
+	default:
+		return []string{"-key", "KEY"}
+	}
+}
+
+// shellWord is s when it is a plain word for the shell, otherwise
+// placeholder.
+func shellWord(s, placeholder string) string {
+	if s == "" || len(s) > rejected.MaxNameLen {
+		return placeholder
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case strings.ContainsRune("-._~:/@%+=,", r):
+		default:
+			return placeholder
+		}
+	}
+	return s
+}
+
 // identityText is the identity column: the key fingerprint, and the
-// certificate names in ca and mixed modes.
+// certificate names in ca and mixed modes (cleaned: they came from the peer).
 func identityText(id rejected.Identity) string {
 	parts := []string{}
 	if id.Mode != config.ModeCA || (id.CN == "" && len(id.URIs) == 0) {
-		parts = append(parts, id.PublicKeySHA256)
+		parts = append(parts, rejected.Printable(id.PublicKeySHA256, rejected.MaxNameLen))
 	}
 	if id.Mode != config.ModePinned {
-		parts = append(parts, id.URIs...)
+		parts = append(parts, rejected.PrintableList(id.URIs)...)
 		if id.CN != "" {
-			parts = append(parts, "cn="+id.CN)
+			parts = append(parts, "cn="+rejected.Printable(id.CN, rejected.MaxNameLen))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -314,9 +390,11 @@ func (c *cli) printIdentities(ids []identityView) {
 		switch {
 		case v.Registered || v.Command == "":
 		case v.Client != "":
-			c.say(c.stdout, "rejected.identity.hint_update", "address", v.Address.String(), "client", v.Client, "command", v.Command)
+			c.say(c.stdout, "rejected.identity.hint_update", "address", v.Address.String(), "client", v.Client,
+				"identity", identityText(v.Identity), "placeholder", v.Placeholder, "command", v.Command)
 		default:
-			c.say(c.stdout, "rejected.identity.hint_add", "address", v.Address.String(), "command", v.Command)
+			c.say(c.stdout, "rejected.identity.hint_add", "address", v.Address.String(),
+				"identity", identityText(v.Identity), "command", v.Command)
 		}
 	}
 }

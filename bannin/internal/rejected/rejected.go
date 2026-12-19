@@ -90,12 +90,21 @@ type Identity struct {
 	Mode string `json:"mode,omitempty"`
 	// PublicKeySHA256 is the fingerprint of the presented key (sha256:…);
 	// CN and URIs are the names of the presented certificate.
-	PublicKeySHA256 string    `json:"public_key_sha256"`
-	CN              string    `json:"cn,omitempty"`
-	URIs            []string  `json:"uris,omitempty"`
-	FirstSeen       time.Time `json:"first_seen"`
-	LastSeen        time.Time `json:"last_seen"`
-	Connections     int       `json:"connections"`
+	// They come from a certificate the handshake did not accept: CN and
+	// URIs are stored cleaned (Printable, at most MaxNameLen runes, MaxURIs
+	// names), and are no proof of who connected.
+	PublicKeySHA256 string   `json:"public_key_sha256"`
+	CN              string   `json:"cn,omitempty"`
+	URIs            []string `json:"uris,omitempty"`
+	// ChainVerified: the certificate chains to the agent's client CA
+	// (tls.client_ca_file), so CN and URIs were issued by that CA — only
+	// then do they say who the client is (ca and mixed modes; a file
+	// written before 1.10.0 does not have it: not verified). Added in
+	// 1.10.0.
+	ChainVerified bool      `json:"chain_verified,omitempty"`
+	FirstSeen     time.Time `json:"first_seen"`
+	LastSeen      time.Time `json:"last_seen"`
+	Connections   int       `json:"connections"`
 }
 
 // identityKey is the key of an entry: the address and the key presented.
@@ -264,8 +273,9 @@ func (r *Recorder) Add(addr netip.Addr, reason, client string) {
 
 // AddIdentity records a handshake from addr refused for the client's
 // identity: the fingerprint pin (sha256:…) of the presented key, the names
-// of its certificate and the agent's tls.mode. It never blocks on the disk.
-func (r *Recorder) AddIdentity(addr netip.Addr, mode, pin, cn string, uris []string) {
+// of its certificate (cleaned: Printable), whether its chain verified to
+// the client CA, and the agent's tls.mode. It never blocks on the disk.
+func (r *Recorder) AddIdentity(addr netip.Addr, mode, pin, cn string, uris []string, chainVerified bool) {
 	if r == nil || !addr.IsValid() || pin == "" {
 		return
 	}
@@ -285,8 +295,8 @@ func (r *Recorder) AddIdentity(addr netip.Addr, mode, pin, cn string, uris []str
 		id = &Identity{Address: addr, Reason: ReasonIdentity, PublicKeySHA256: pin, FirstSeen: now}
 		r.ids[k] = id
 	}
-	id.LastSeen, id.Mode, id.CN = now, mode, cn
-	id.URIs = slices.Clone(uris)
+	id.LastSeen, id.Mode, id.CN = now, mode, Printable(cn, MaxNameLen)
+	id.URIs, id.ChainVerified = PrintableList(uris), chainVerified
 	id.Connections++
 	r.dirty = true
 	r.scheduleLocked(now)
