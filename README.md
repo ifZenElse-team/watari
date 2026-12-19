@@ -56,7 +56,7 @@ The whole path from nothing to a working proxy. What it assumes:
    agent fingerprint.
 
 2. **The operator**, in its own namespace (the CRD comes with the chart;
-   `<version>` is a release without `v`, for example `1.9.3`):
+   `<version>` is a release without `v`, for example `1.10.0`):
 
    ```sh
    helm install watari oci://ghcr.io/ifzenelse-team/charts/watari --version <version> \
@@ -168,7 +168,7 @@ The whole path from nothing to a working proxy. What it assumes:
    ```sh
    kubectl get egress -A
    # NAMESPACE   NAME     VERDICT   READY   VERSION   ROLLOUT   REASON       AGE
-   # watari      watari   ok        1/1     v1.9.3    done      AllHealthy   2m
+   # watari      watari   ok        1/1     v1.10.0   done      AllHealthy   2m
    ```
 
    If it stays `unknown` or `critical`, `kubectl -n watari describe egress
