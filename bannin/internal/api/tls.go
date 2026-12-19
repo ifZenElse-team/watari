@@ -14,6 +14,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/config"
 	"github.com/ifZenElse-team/watari/bannin/internal/i18n"
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
+	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 	"github.com/ifZenElse-team/watari/internal/filestamp"
 )
 
@@ -184,11 +185,11 @@ func (srv *Server) tlsConfig() *tls.Config {
 			// switch the key" must not fail a handshake in flight).
 			cfg := srv.conf()
 			_, pool := srv.certs.Load().current()
-			if _, _, reason := authenticate(cfg, pool, cs, time.Now()); reason != "" {
+			if _, _, reason, chainOK := authenticate(cfg, pool, cs, time.Now()); reason != "" {
 				if remote.IsValid() && srv.joinAdmits(remote) {
 					return nil // may only present a join token (see ServeHTTP)
 				}
-				srv.reject(reason, cs.PeerCertificates[0], remote)
+				srv.reject(reason, cs.PeerCertificates[0], remote, chainOK)
 				return errClientNotAllowed
 			}
 			return nil
@@ -209,33 +210,64 @@ var errClientNotAllowed = errors.New("client not allowed")
 // key fingerprint is not a secret (a hash of the public key): it tells the
 // operator which key was presented.
 //
+// The certificate was not accepted, so its names (CN, URI SANs) are
+// whatever the peer put there: they are logged and kept cleaned
+// (rejected.Printable), never as they came — the log is read in a terminal.
+//
 // The same key refused again (a controller asks a refusing agent every few
 // seconds while it awaits its registration) is logged once a minute, with
-// the number of refusals left out since (lograte).
-func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Addr) {
+// the number of refusals left out since (lograte). The key is the peer's
+// choice (a fresh self-signed key on every handshake is a new one), so the
+// records are also bounded per source address: lograte.PerSource a minute,
+// then one summary record for the rest of that minute; the next record of
+// the address carries how many were left out (not_logged_before).
+func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Addr, chainOK bool) {
 	srv.m.Rejected(reason)
 	pin := client.PinOf(leaf).String()
 	mode := srv.conf().TLS.Mode
+	cn, uris := rejected.Printable(leaf.Subject.CommonName, rejected.MaxNameLen), rejected.PrintableList(uriStrings(leaf))
 	if reason == "identity" {
-		srv.recent.Load().AddIdentity(remote, mode, pin, leaf.Subject.CommonName, uriStrings(leaf))
+		srv.recent.Load().AddIdentity(remote, mode, pin, cn, uris, chainOK)
 	}
 	ok, skipped := srv.repeats.Allow("handshake|" + reason + "|" + pin)
 	if !ok {
 		return
 	}
-	args := []any{"reason", reason, "mode", mode,
-		"public_key_sha256", pin, "cn", leaf.Subject.CommonName, "uris", uriStrings(leaf)}
+	src := ""
 	if remote.IsValid() {
-		args = append(args, "remote", remote.Unmap().String())
+		src = remote.Unmap().String()
+	}
+	v := srv.handshakes.Take(src)
+	if v.Summary {
+		args := []any{"reason", reason, "mode", mode}
+		if src != "" {
+			args = append(args, "remote", src)
+		}
+		srv.log.Warn("rejected: client not allowed: more refused handshakes from this address, not logged one by one", args...)
+		return
+	}
+	if !v.Write {
+		return
+	}
+	args := []any{"reason", reason, "mode", mode,
+		"public_key_sha256", pin, "cn", cn, "uris", uris}
+	if src != "" {
+		args = append(args, "remote", src)
 	}
 	if skipped > 0 {
 		args = append(args, "repeated", skipped)
+	}
+	if v.Left > 0 {
+		args = append(args, "not_logged_before", v.Left)
 	}
 	srv.log.Warn("rejected: client not allowed", args...)
 }
 
 // authenticate decides who the client is. It returns the rule, the name for
-// the log and, on rejection, the reason (label of bannin_rejected_total).
+// the log and, on rejection, the reason (label of bannin_rejected_total);
+// chainOK: the certificate chains to the client CA (so its URI SAN and CN
+// were issued by that CA; false when the chain was not checked: pinned
+// mode, or a key pinned in mixed mode).
 //
 //   - pinned, mixed: the public key fingerprint (SHA-256 of SPKI) among
 //     clients[].public_key_sha256 — constant-time comparison; certificate
@@ -243,23 +275,23 @@ func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Ad
 //   - ca, mixed: chain to the CA tls.client_ca_file (extKeyUsage clientAuth,
 //     validity at time at) and URI SAN/CN from clients. If TLS has already
 //     verified the chain (ca mode, VerifiedChains), it is not re-verified.
-func authenticate(cfg *config.Config, pool *x509.CertPool, cs tls.ConnectionState, at time.Time) (config.Client, string, string) {
+func authenticate(cfg *config.Config, pool *x509.CertPool, cs tls.ConnectionState, at time.Time) (cl config.Client, actor, reason string, chainOK bool) {
 	if len(cs.PeerCertificates) == 0 {
-		return config.Client{}, "", "no_certificate"
+		return config.Client{}, "", "no_certificate", false
 	}
 	leaf := cs.PeerCertificates[0]
 	if cfg.TLS.UsesPins() {
 		p := client.PinOf(leaf)
 		if cl, ok := cfg.ClientByPin(p); ok {
-			return cl, cl.PinIdentity(p), ""
+			return cl, cl.PinIdentity(p), "", false
 		}
 		if !cfg.TLS.UsesCA() {
-			return config.Client{}, "", "identity"
+			return config.Client{}, "", "identity", false
 		}
 	}
 	if len(cs.VerifiedChains) == 0 {
 		if pool == nil {
-			return config.Client{}, "", "identity"
+			return config.Client{}, "", "identity", false
 		}
 		inter := x509.NewCertPool()
 		for _, c := range cs.PeerCertificates[1:] {
@@ -267,14 +299,14 @@ func authenticate(cfg *config.Config, pool *x509.CertPool, cs tls.ConnectionStat
 		}
 		if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, CurrentTime: at,
 			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
-			return config.Client{}, "", "identity"
+			return config.Client{}, "", "identity", false
 		}
 	}
 	cl, ok := cfg.ClientByIdentity(uriStrings(leaf), leaf.Subject.CommonName)
 	if !ok {
-		return config.Client{}, "", "identity"
+		return config.Client{}, "", "identity", true
 	}
-	return cl, cl.Identity(), ""
+	return cl, cl.Identity(), "", true
 }
 
 func uriStrings(c *x509.Certificate) []string {

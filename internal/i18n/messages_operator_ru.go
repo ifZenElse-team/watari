@@ -73,6 +73,8 @@ func init() {
 		"op.cli.controller_role_kind":           "-controller-role-kind {kind}: ClusterRole или Role; для наблюдения за всеми namespace нужна ClusterRole",
 		"op.cli.kube_api":                       "API Kubernetes",
 		"op.cli.cluster_name":                   "-cluster-name (WATARI_CLUSTER_NAME) {value}: нужен формат [a-z0-9-]{1,20} — имя этого кластера Kubernetes в кластере мест по умолчанию",
+		"op.cli.resync":                         "-resync {value}: не может быть отрицательным (0 — значение по умолчанию, 15s)",
+		"op.cli.log_level":                      "-log-level (WATARI_LOG_LEVEL) {value}: допустимые значения — debug, info, warn, error",
 		"op.flag.watch_namespace":               "namespace объектов Egress через запятую; пусто — все namespace",
 		"op.flag.namespace":                     "свой namespace (Lease ведущей копии)",
 		"op.flag.image":                         "свой образ: образ контроллера копий и копий по умолчанию (обязателен)",

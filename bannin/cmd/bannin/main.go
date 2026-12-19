@@ -569,10 +569,13 @@ func (c *cli) check(args []string) int {
 				n += len(cl.Pins())
 			}
 			ok(i18n.M("check.pinned_count", "n", n))
-			if st, err := os.Stat(e.cfg.TLS.KeyFile); err == nil && st.Mode().Perm()&0o007 != 0 {
-				bad(i18n.M("check.key_world_readable", "path", e.cfg.TLS.KeyFile, "mode", st.Mode().Perm()))
-			}
 		}
+	}
+	// The agent's private key matters in every TLS mode (#114: it was
+	// checked in pinned and mixed modes only), and also when the pair did
+	// not load.
+	if st, err := os.Stat(e.cfg.TLS.KeyFile); err == nil && st.Mode().Perm()&0o007 != 0 {
+		bad(i18n.M("check.key_world_readable", "path", e.cfg.TLS.KeyFile, "mode", st.Mode().Perm()))
 	}
 
 	// State

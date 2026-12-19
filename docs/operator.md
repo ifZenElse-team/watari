@@ -79,7 +79,9 @@ All of them are in the namespace of the Egress and have `ownerReferences`
 pointing to it: delete the object and Kubernetes removes everything. The
 only cluster-wide trace of an object is its controller's entry in the
 node-reader ClusterRoleBinding of the chart (a subject `<namespace>/X-controller`);
-the operator adds it with the object and removes it when the object is gone.
+the operator adds it with the object (once that ServiceAccount exists and
+belongs to the object: one of another owner gets no node read) and removes
+it when the object is gone.
 Objects with the same name in different namespaces do not clash. The object
 name is at most 40 characters and is a DNS-1035 label: lowercase letters,
 digits and `-`, starting with a letter and ending with a letter or digit
@@ -1170,7 +1172,10 @@ Step 1 is bounded. For every object the finalizer
 released the slots, at most `spec.deletion.timeout` (5 min by default); when
 the controller is already gone (its namespace is being deleted), at most
 30 s. After that the object is removed in any case, with a Warning event,
-and whatever is left at the agent expires with the lease (24 h).
+and whatever is left at the agent expires with the lease (24 h). The
+release does not depend on the object being valid: an object the operator
+refuses (`InvalidSpec`, a RoleBinding of another owner) still has its
+slots released when it is deleted.
 
 The wait is only for agents where something can be released. Each agent
 is asked at once when the deletion starts; it is done when
@@ -1630,7 +1635,10 @@ The rules:
   object claiming a non-existent owner is also removed by the garbage
   collector within seconds) and, except Services, the label
   `app.kubernetes.io/managed-by: watari-operator` (`spec.proxy.service.labels`
-  of an object may replace that label on its proxy Service). Pod templates:
+  of an object may replace that label on its proxy Service). A change must
+  find that owner already in place: a request that adds the label and an
+  Egress owner to an object the operator does not own is refused (the
+  label is not required of the object before the change). Pod templates:
   no `hostNetwork`/`hostPID`/`hostIPC`, no `hostPath` volumes, no init
   containers, and — unless the operator runs with
   `allowUnsafeSecurityContext`, which lifts the same check in the operator —
@@ -1851,7 +1859,16 @@ closes the tunnel: the request never reaches the destination, and the
 client sends it again on a new connection, as above (since 1.10.0-rc.9;
 before, such tunnels ran to the shutdown deadline and were cut there, a
 request in the middle, with the WARN `shutdown deadline expired, closing
-connections forcibly`).
+connections forcibly`). Only a record that can begin a new request is held,
+never a part of a request the server has already begun to receive (a body
+after a `100 Continue`, the DATA after its HEADERS) or bytes a streaming
+answer waits for (a WINDOW_UPDATE); when the instance cannot tell, it
+passes the request on and the tunnel waits for the next response or the
+deadline (since 1.10.0-rc.10). Streams in both directions inside one
+request (gRPC bidirectional streaming, WebSocket) are not told from
+requests: while draining, a message the client sends right after one of
+the server's may be held, and the stream cut before the deadline if the
+server waits for that message.
 
 **Long polling.** A poll in flight when the instance gets SIGTERM runs on
 until the server answers it — within `shutdown.timeout` (25 s by default:
@@ -2114,6 +2131,24 @@ a scrape gives every target an `instance` label of its own, so without
 `honor_labels` that one arrives as `exported_instance`: use
 `watari_instance` (1.10.0), which has the same value whatever the scrape
 configuration.
+
+**Series of every controller replica.** The other `watari_controller_*`
+series come from every controller pod with the same values: each replica
+polls the instances itself. Query them by the object, never summed over
+`pod` or `instance`: with two replicas a `sum by` doubles. The counters of
+the connection statistics (`watari_controller_tunnel_*`) are taken per
+series and merged across the replicas before any sum:
+`sum by (namespace, app_kubernetes_io_instance, upstream) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream) (rate(watari_controller_tunnel_connections_established_total[5m])))`
+(the dashboard does so since 1.10.0; a test checks it).
+
+**Choosing an instance.** The dashboard's `instance` variable is the
+instance name (`watari_instance`): the pod name in the fixed mode, the node
+name in the daemonset mode. The panels of the instances' own metrics, which
+carry the `pod` label of their scrape, find the pods by that name in the
+instance's `watari_build_info` (its `instance` label, `exported_instance`
+after a scrape without `honor_labels`), so one instance can be picked in
+both modes (since 1.10.0; before, those panels were empty in the
+daemonset mode).
 
 **Series of the leading controller.** The agents' `bannin_*` series come
 from one controller pod only: the replica that leads the connection

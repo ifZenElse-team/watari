@@ -62,6 +62,7 @@ type fakeKube struct {
 	dsWrites []string          // create | update | delete: mutating DaemonSet calls
 	evicts   []string          // evicted pods
 	evict429 bool              // the PDB does not allow it: 429
+	noCreate map[string]bool   // StatefulSet pods that are never created (admission or quota rejects them)
 	revs     map[string]string // template hash -> StatefulSet revision
 	// readyNow: new pods are ready since creation (not an hour ago): the
 	// soak/pause hold is counted from it.
@@ -363,6 +364,9 @@ func (k *fakeKube) reconcile() {
 	for i := range reps {
 		name := fmt.Sprintf("egress-%d", i)
 		p, ok := k.pods[name]
+		if !ok && k.noCreate[name] {
+			continue
+		}
 		if !ok {
 			created := k.now()
 			p = &kPod{Metadata: kMeta{Name: name, Namespace: "egress", Labels: map[string]string{
@@ -1103,6 +1107,19 @@ func (k *fakeKube) serveEviction(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := k.pods[name]; !ok {
 		k.writeStatus(w, http.StatusNotFound, "NotFound", "pod not found")
+		return
+	}
+	var body struct {
+		DeleteOptions *struct {
+			Preconditions *struct {
+				UID *string `json:"uid"`
+			} `json:"preconditions"`
+		} `json:"deleteOptions"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	if d := body.DeleteOptions; d != nil && d.Preconditions != nil && d.Preconditions.UID != nil && *d.Preconditions.UID != k.pods[name].Metadata.UID {
+		k.writeStatus(w, http.StatusConflict, "Conflict", "Precondition failed: UID in precondition: "+*d.Preconditions.UID+
+			", UID in object meta: "+k.pods[name].Metadata.UID)
 		return
 	}
 	k.evicts = append(k.evicts, name)

@@ -79,8 +79,15 @@ func runOperator(args []string, errOut io.Writer) int {
 		_, _ = fmt.Fprintln(errOut, i18n.T(l, "op.cli.cluster_name", "value", fmt.Sprintf("%q", o.ClusterName)))
 		return 2
 	}
+	if o.Resync < 0 {
+		_, _ = fmt.Fprintln(errOut, i18n.T(l, "op.cli.resync", "value", o.Resync.String()))
+		return 2
+	}
 	var lv slog.Level
-	_ = lv.UnmarshalText([]byte(*level))
+	if err := lv.UnmarshalText([]byte(*level)); err != nil {
+		_, _ = fmt.Fprintln(errOut, i18n.T(l, "op.cli.log_level", "value", fmt.Sprintf("%q", *level)))
+		return 2
+	}
 	o.Log = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lv})).With("component", "operator")
 	o.Identity = operator.Identity()
 	kc, err := kube.New(kube.Config{Server: *server, TokenFile: *token, CAFile: *ca, Log: o.Log})

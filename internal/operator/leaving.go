@@ -93,6 +93,7 @@ func (o *Operator) appliedAgents(ctx context.Context, in *renderInput) ([]applie
 		name = in.controllerCM()
 	}
 	var cm struct {
+		existing
 		Data map[string]string `json:"data"`
 	}
 	err := o.kc.Get(ctx, kube.Path("", "v1", in.n.ns, "configmaps", name), &cm)
@@ -101,6 +102,9 @@ func (o *Operator) appliedAgents(ctx context.Context, in *renderInput) ([]applie
 	}
 	if err != nil {
 		return nil, err
+	}
+	if how, _ := ownedBy(&cm.existing, in.eg); how != ownMine {
+		return nil, nil // not this object's configuration: nothing to take over
 	}
 	var cfg struct {
 		Accounts *struct {

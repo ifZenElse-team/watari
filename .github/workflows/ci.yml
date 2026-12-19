@@ -28,7 +28,17 @@ env:
   HELM_VERSION: v3.17.3
   KUBECONFORM_VERSION: v0.6.7
   KUBECONFORM_SHA256: 95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73 # kubeconform-linux-amd64.tar.gz
-  TRIVY_IMAGE: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+  # No image is pulled from Docker Hub: its anonymous rate limit once failed a
+  # release. Trivy comes from GitHub's registry; BuildKit is the one image of
+  # release.yml (BUILDKIT_IMAGE there, keep both equal) and pulls the golang
+  # image of deploy/Dockerfile through mirror.gcr.io (BUILDKITD_CONFIG).
+  # Every image is pinned by digest; check one with
+  #   docker buildx imagetools inspect <image>:<tag>
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+  BUILDKIT_IMAGE: mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  BUILDKITD_CONFIG: |
+    [registry."docker.io"]
+      mirrors = ["mirror.gcr.io"]
 
 jobs:
   lint:
@@ -192,6 +202,12 @@ jobs:
             echo "IMAGE_REPORTS=${release:-$version}"
           } >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        id: buildx
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          buildkitd-config-inline: ${{ env.BUILDKITD_CONFIG }}
+          # The debug log names every registry request, checked below.
+          buildkitd-flags: --debug
       - name: Build for linux/amd64 and linux/arm64 (nothing is pushed)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -215,6 +231,30 @@ jobs:
           build-args: |
             VERSION=${{ env.IMAGE_VERSION }}
             RELEASE=${{ env.IMAGE_RELEASE }}
+      # Every pull of the builds above went through the mirror, none to Docker
+      # Hub (registry-1.docker.io), so a rate limit there cannot fail a release.
+      # The debug log names the host of a blob request ("url=…"), not of a
+      # manifest request; a mirror that fails a request is logged as "trying
+      # next host" (the next host is Docker Hub).
+      - name: The builder pulled from the mirror only
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          set -euo pipefail
+          docker logs "buildx_buildkit_${BUILDER}0" > "${RUNNER_TEMP}/buildkitd.log" 2>&1
+          grep -oE 'url="https://[^/"]+' "${RUNNER_TEMP}/buildkitd.log" | sort | uniq -c
+          grep -q 'url="https://mirror\.gcr\.io/' "${RUNNER_TEMP}/buildkitd.log" ||
+            { echo "::error::no request of the builder went to mirror.gcr.io"; exit 1; }
+          if grep -q 'trying next host' "${RUNNER_TEMP}/buildkitd.log"; then
+            echo "::error::the mirror failed a request and the builder went on to the next host"
+            grep 'trying next host' "${RUNNER_TEMP}/buildkitd.log" | head -5
+            exit 1
+          fi
+          if grep -qE 'url="https://([a-z0-9-]+\.)*docker\.io/' "${RUNNER_TEMP}/buildkitd.log"; then
+            echo "::error::the builder made a request to Docker Hub"
+            grep -E 'url="https://([a-z0-9-]+\.)*docker\.io/' "${RUNNER_TEMP}/buildkitd.log" | head -5
+            exit 1
+          fi
       - name: The image starts and reports its version
         run: |
           got=$(docker run --rm watari:ci -version)

@@ -2,6 +2,218 @@
 
 ## Unreleased
 
+## v1.10.0-rc.10 — 2026-12-20
+
+**Upgrading.** In place from 1.10.0-rc.9, rc.8, rc.7, rc.6, rc.5, rc.4,
+rc.3, rc.2 or rc.1, or from 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0: `helm
+upgrade` to the 1.10.0-rc.10 chart with `--reset-then-reuse-values` (or
+your values file again), then promote the canary of every object with the
+command in `status.rollout.hint`. From 1.9.3 or older the notes of
+1.10.0-rc.1 apply as well (and from 1.9.2 or older those of the versions
+in between). One incompatible change: an address with credentials in
+`alert.paths.proxies` (`http://user:password@host:port`) is now refused,
+and a controller with such a configuration does not start (see Changed).
+The operator never writes that key, so only a controller configuration
+written by hand can have one; the address has always been documented as
+`http://host:port`. One admission policy rule is added (the operator may
+change only objects that already have its Egress owner, see Security;
+every object of 1.8.0 and later has it). No RBAC, CRD, chart value or
+other configuration key changes; the `/status` contract and the object's status
+gain no field and lose none (`rollout.blocked_text` may carry a new text).
+The dashboard's connection statistics panels and the two panels of the
+instances' own metrics have new expressions: re-import
+`charts/watari/dashboards/watari.json` if you imported it by hand. The
+agent bannin changes only in what it keeps, prints and logs about refused
+keys and certificates (`rejected.json` gains `chain_verified`, `bannin
+rejected -json` gains `identities[].placeholder` and
+`identities[].chain_verified`; refused handshakes are logged at most 5 a
+minute per address);
+update the agents on the VPN servers whenever it suits (`sh install.sh -S
+-v <version>`): an agent of 1.8.0 to 1.10.0-rc.9 works with this
+controller and operator. Every release now also has the asset
+`THIRD_PARTY_LICENSES.tar.gz` (the licenses of the third-party modules in
+the binaries, with `LICENSE`), listed in `SHA256SUMS`: a release has 13
+files.
+
+### Security
+
+- **`bannin rejected` offered a ready command that put a refused key into
+  a registered client** (#104): a key refused from an address in client
+  A's `allowed_sources` came with `bannin client add -update -name A -key
+  <that key>` ("if its key changed, replace it"), so anyone able to
+  connect from that address (any pod behind the cluster's NAT) with a
+  self-signed certificate could get the operator to hand A's clusters
+  over. The agent now shows the fingerprint with the warning to compare it
+  with what the cluster itself reports (`status.peers.registerCommand` of
+  the Egress object, or the controller's own output), and the command has
+  `KEY` (`URI`, `CN` for a client known by its certificate) in its place.
+  A client that is not registered at all still gets a ready command, under
+  the same warning. See bannin's changelog.
+- **The certificate names of a refused peer were taken as they came**
+  (#104): the CN and URI SANs are now stored, logged and printed by
+  `bannin rejected` with control and format characters escaped, at most
+  256 characters each and 8 URIs; in `mixed` mode they count as a
+  registered client's names only when the certificate chained to the
+  client CA.
+- **A ServiceAccount `<object>-controller` of another owner could read
+  nodes** (#103): the node-reader ClusterRoleBinding now names only the
+  controller ServiceAccounts that belong to their object; a new object is
+  still bound within seconds of its ServiceAccount's creation.
+- **The operator's admission policy checked a change against the new
+  object only** (#112): with the operator's token, one patch could add the
+  label `app.kubernetes.io/managed-by: watari-operator` and an Egress
+  owner to an object the operator never owned (a ConfigMap, Service,
+  StatefulSet, any kind the policy covers) and change the rest of it in
+  the same request. The policy `…-operator-objects` now also requires the
+  controlling Egress owner of the object before an `UPDATE` (not the
+  label: objects written by 1.8.0 and later all have the owner, and the
+  label of a proxy Service may be replaced by `spec.proxy.service.labels`).
+  The operator itself only ever changes objects it owns, so nothing it
+  does is refused; the end-to-end `security` step checks the refusal.
+- **bannin: refused handshakes with fresh keys bypassed the log limit**
+  (#113): the once-a-minute limit of `rejected: client not allowed` was
+  per key fingerprint, which the peer chooses, so a fresh self-signed key
+  on every handshake was a log record every time. The records are now also
+  bounded per address (5 a minute, then one summary record), and the
+  limiter's memory is a hard cap without a full scan per new key. See
+  bannin's changelog.
+- **`bannin check` did not report a world-readable agent key in `ca`
+  mode** (#114): the permission check of `tls.key_file` ran in `pinned`
+  and `mixed` modes only; it now runs in every mode.
+
+### Changed
+
+- **`alert.paths.proxies` refuses an address with credentials** (#103):
+  the controller configuration is shown in the web UI and `/api/config`,
+  which hid values by key name only. The address has always been
+  documented as `http://host:port`. The web UI and `/api/config` also show
+  any URL value without its `user:password@`, whatever its key.
+- **Release assets: `THIRD_PARTY_LICENSES.tar.gz`** (the licenses of the
+  third-party modules in the binaries, with `LICENSE`) is published with
+  every release and listed in `SHA256SUMS`; a release has 13 files (#105).
+
+### Fixed
+
+- **The shutdown drain could close a tunnel in the middle of a request
+  the server had already seen** (#100). The hold of the client's next
+  request added in rc.9 applies only to a record that begins a new request
+  after a whole answer; when the instance cannot tell, the request goes
+  through and the tunnel waits for the next response or the deadline:
+  - a `100 Continue` that came 0.3 s or more after the request because of
+    the round trip (a destination through the VPN) was taken for a whole
+    answer, and the request body after it was held: an answer whose first
+    record is 32 bytes or less now counts as whole only once more of it
+    comes;
+  - a request whose HEADERS was of the size of an acknowledgement went
+    through as one, and its DATA was held: nothing is held once the client
+    has sent anything after the server's last response;
+  - a WINDOW_UPDATE or a PING while a large answer streamed was held, and
+    a download blocked by flow control stalled until the tunnel was
+    closed: a record of HTTP/2 control frames' size after 4 KiB or more of
+    the server's data is not held.
+
+  Streams in both directions within one request (gRPC bidirectional
+  streaming, WebSocket) are still not told from requests (`docs/operator.md`).
+- **A tunnel whose TLS handshake came in the same read as the CONNECT or
+  SOCKS5 request fell back to the direction rule** (#100): those bytes were
+  passed on before the relay, unseen by the drain, which then followed the
+  records from the middle and gave up on them; an HTTP/2 client that
+  acknowledges every response was left to the shutdown deadline.
+- **A destination with a trailing dot (`example.com.`) failed and was
+  charged to the tunnel** (#100): the tunnel's resolver asked for
+  `example.com..`, a malformed query; the failure counted as a connection
+  failure of the tunnel, the request was retried through another one and
+  an extra probe was asked for. The trailing dot is now dropped before
+  resolving.
+- **An outage of a working egress was reported as `unknown` while another
+  server awaited its registration at an agent** (#101): with one working
+  server and one just added whose agent did not know the cluster yet, the
+  working server going down gave the verdict `unknown` ("waiting for this
+  cluster to be registered"), and the alert never fired.
+  `awaiting_registration` now makes the verdict `unknown` only at the first
+  start (no tunnel of the egress has ever been healthy); once another
+  server has worked, its loss is critical `no_healthy_tunnels` and the
+  alert fires.
+- **Notifications: an event pushed during a delivery could be lost**
+  (#101): acknowledging a delivered message removed the first events of the
+  group rather than the delivered ones, so with a full queue (memory or
+  Redis) an event that arrived meanwhile — a "recovered" — was dropped, and
+  the in-memory "N events missed" counted events that had been sent. The
+  delivered events are now removed by identity (in Redis, in the same
+  atomic script); the events of a message being sent are not pushed out by
+  an overflow; after `max_attempts` only the rest of that message is
+  dropped.
+- **Dashboard: the connection statistics were doubled with two controller
+  replicas** (#101): the rates of `watari_controller_tunnel_*` were summed
+  over both controller pods. They are now merged across the replicas
+  before the sum.
+- **Dashboard: choosing one instance emptied two panels in the daemonset
+  mode** (#101): "Open client connections" and "Retries through another
+  tunnel" matched the instance name (the node's name in that mode) against
+  the pod name. They now find the pods by the instance's own
+  `watari_build_info`.
+- **Rollout: an eviction by a stale StatefulSet or DaemonSet** (#102): only
+  the pod list was checked for freshness, so a controller whose StatefulSet
+  watch was broken could evict by an old update revision, and a new version
+  then rolled out without its canary. The rollout now waits (`blocked_by:
+  api`, "StatefulSet data from the API is unknown or stale") until the list
+  is fresh again.
+- **Rollout: a canary whose pod is never created un-stopped itself**
+  (#102): when admission or a quota rejected the new pod, the stopped
+  rollout went back to `verify` an hour after the eviction or after a
+  controller restart. The verification time now counts from the eviction
+  or from the first time the controller saw the instance without a pod.
+- **Rollout: an eviction could hit the successor pod** (#102): the
+  eviction now carries the pod's UID as its precondition; a pod of the same
+  name created since the decision is not evicted (409, decided again).
+- **Rollout: a verified canary turning unhealthy while awaiting promotion
+  showed `promoting`** (#102): the phase stays `waiting_promotion`, with
+  `blocked_by: not_ready` and the reason in its text.
+- **The controller logged a warning every cycle for a failing DNS
+  discovery** (#102): the error text of a DNS timeout carries the local
+  port of the query, so each cycle looked like a new error. The same error
+  with another port is no longer a new one.
+- **The controller's rollout memory of verified pods grew for ever**
+  (#102): it now forgets the pods that are gone.
+- **Deleting an Egress the operator refuses left its slots at the agents**
+  (#103): with an `InvalidSpec` (a check beyond the schema, a refused
+  security context) or a controller RoleBinding of another owner, the
+  controller configuration with `decommission` was never written; the
+  deletion waited `spec.deletion.timeout` and ended with
+  `SlotsReleaseTimeout`. The checks of the objects to create are now
+  skipped on deletion, and only the controller configuration is rendered.
+- **The decommission configuration was written to whatever ConfigMap the
+  controller Deployment mounted** (#103): it now goes only to a controller
+  configuration of this object (by name and by owner); the applied servers
+  are no longer read from a ConfigMap of another owner either.
+- **A failed hand-over of `spec.replicas` at StatefulSet creation reset
+  the instances to one on the next pass** (#103): the hand-over is repeated
+  while the operator is the field's only owner.
+- **The instance's service port had no read, write or idle timeout**
+  (#103): it now has the limits of the metrics port (read 10 s, write
+  30 s, idle 2 min, headers 16 KiB).
+- **`watari operator -resync` with a negative value panicked, and an
+  unknown `-log-level` / `WATARI_LOG_LEVEL` silently became `info`**
+  (#103): both are refused with exit code 2 (`-resync 0` is still the
+  default).
+- **The release workflow no longer pulls from Docker Hub** (#105):
+  BuildKit comes from `mirror.gcr.io` pinned by digest, the golang base
+  image through the same mirror, trivy from `ghcr.io`; the first attempt
+  of the rc.9 release failed on Docker Hub's anonymous rate limit.
+- **A re-run of the release workflow no longer replaces a published image
+  tag or chart version** (#105): the run fails at the start when they
+  exist, unless an earlier attempt of the same run pushed them, which are
+  then signed and released as they are; a tag on a commit outside `main`
+  fails at the start too.
+- `hack/third-party-licenses.sh` failed silently when `go list` failed and
+  could replace `THIRD_PARTY_LICENSES/` with an empty directory (#105).
+- e2e: an error of `bannin list` at the agent counted as zero slots, so
+  "slots released" could pass unchecked; the rollout phase and upgrade
+  generation checks passed with no samples (#105).
+- `docs/reference.ru.md` lacked the `internal/i18n` package, the `X_code`
+  and `X_params` fields of `/status` and the `lang` parameter of `/check`;
+  the license link of `bannin/README.md` was broken (#105).
+
 ## v1.10.0-rc.9 — 2026-12-17
 
 **Upgrading.** In place from 1.10.0-rc.8, rc.7, rc.6, rc.5, rc.4, rc.3,

@@ -340,6 +340,9 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	type agentIssue struct {
 		up, sev, kind, text, outageSev, outageText string
 		insts                                      []string
+		// awaiting: the agent awaits the cluster's registration (raised to
+		// unknown in an outage only at a first start, #101).
+		awaiting bool
 	}
 	var agentIssues []agentIssue
 	waiting := map[string]bool{} // upstreams whose usable instances wait for parameters
@@ -495,7 +498,7 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 				text += " " + exp
 			}
 			agentIssues = append(agentIssues, agentIssue{up: u.Name, sev: sev, kind: kind, text: text,
-				outageSev: outageSev, outageText: text})
+				outageSev: outageSev, outageText: text, awaiting: awaiting})
 		case st.checked && !st.reachable:
 			retry := retryMsg(st.nextTry, now)
 			text := i18n.T(l, "accounts.issue.agent_unreachable", "upstream", u.Name, "agent", srv.Agent,
@@ -746,8 +749,22 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	}
 	sum := rep.Summary
 	outage := in.cycles > 0 && sum.InstancesReachable > 0 && (sum.InstancesReady == 0 || sum.TunnelsHealthy == 0)
+	// A registration awaited at an agent is the reason of an outage (unknown,
+	// no alert) only at the first start, while no tunnel of the egress has
+	// ever been healthy. Once the egress has worked (another server), losing
+	// it is an outage whatever a server being added waits for: no healthy
+	// tunnel decides the verdict, critical, and the alert fires (#101).
+	awaitingUps := map[string]bool{}
+	for _, a := range agentIssues {
+		if a.awaiting {
+			awaitingUps[a.up] = true
+		}
+	}
+	worked := len(awaitingUps) > 0 && egressWorked(in, awaitingUps)
 	for _, a := range agentIssues {
 		switch {
+		case outage && waiting[a.up] && a.awaiting && worked:
+			rep.add(a.sev, a.kind, a.text, a.insts, []string{a.up})
 		case outage && waiting[a.up]:
 			rep.add(a.outageSev, a.kind, a.outageText, a.insts, []string{a.up})
 		case a.sev != "":
@@ -765,6 +782,29 @@ func applyAccounts(rep *Report, in buildInput, rows []row) {
 	for _, o := range cleanups {
 		rep.add(SeverityNote, IssueAccountCleanup, o.text, []string{o.inst}, []string{o.up})
 	}
+}
+
+// egressWorked reports whether some tunnel of the egress has been healthy:
+// to this controller since it started (healthySeen) or by an instance's own
+// answer (a healthy upstream, a successful probe). The upstreams in skip
+// (servers whose agent awaits the cluster's registration: the cluster has
+// never held a slot there, so they cannot have been healthy) do not count.
+func egressWorked(in buildInput, skip map[string]bool) bool {
+	if in.healthySeen {
+		return true
+	}
+	for _, r := range in.rows {
+		st := r.t.status
+		if st == nil {
+			continue
+		}
+		for _, u := range st.Upstreams {
+			if !skip[u.Name] && (u.Healthy || u.LastProbeOKAt != nil) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pendingSince is where the wait of an instance for the parameters of a

@@ -236,6 +236,12 @@ func TestSyncNodeReaders(t *testing.T) {
 	api.put(crb, map[string]any{"metadata": map[string]any{"name": "watari-operator-controller-nodes"},
 		"roleRef":  map[string]any{"kind": "ClusterRole", "name": "watari-operator-controller-nodes"},
 		"subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "stale", "namespace": "gone"}}})
+	// The controller ServiceAccounts, as ensureControllerRBAC creates them.
+	for ns, uid := range map[string]string{"team-a": "uid-a", "team-b": "uid-b"} {
+		api.put(nsPath(ns, "", "serviceaccounts", "egress-controller"), map[string]any{"metadata": map[string]any{
+			"name": "egress-controller", "namespace": ns,
+			"ownerReferences": []any{map[string]any{"apiVersion": v1.APIVersion, "kind": v1.Kind, "name": "egress", "uid": uid, "controller": true}}}})
+	}
 	api.mu.Unlock()
 	a, b := egressIn("team-a", "egress", "uid-a", ""), egressIn("team-b", "egress", "uid-b", "")
 	op.relisted("", []v1.Egress{*a, *b})

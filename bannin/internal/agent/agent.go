@@ -100,7 +100,10 @@ func New(o Options) *Agent {
 		a.m = metrics.New()
 	}
 	a.started = a.Now()
-	a.repeats = &lograte.Limiter{Now: func() time.Time { return a.Now() }}
+	a.repeats = &lograte.Limiter{Now: func() time.Time { return a.Now() },
+		OnFull: func(dropped int) {
+			a.log.Warn("log rate limiter full: records of new refusals not logged one by one", "not_logged", dropped)
+		}}
 	a.m.SetReadOnly(a.ReadOnly())
 	a.m.SetVersion(a.version)
 	a.m.SetMaxSlots(a.conf().Peers.MaxSlots)

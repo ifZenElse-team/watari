@@ -25,6 +25,46 @@ version.
   firewall rule on the server. The API protocol is 1.4 (`api/openapi.yaml`,
   only an added path); the local `/metrics` is unchanged.
 
+### Security
+
+- **`bannin rejected` no longer prints a ready key replacement for a
+  registered client** (#104). A key refused from an address in a
+  registered client's `allowed_sources` was offered as `bannin client add
+  -update -name A -key <refused key> …` ("if its key changed, replace
+  it"), although anyone able to connect from that address can present a
+  key of its own. The fingerprint is shown with the warning to compare it
+  with what the cluster itself reports (`status.peers.registerCommand`, or
+  the controller's own output), and the command has `KEY` (`URI`, `CN` for
+  a client known by certificate) in its place; `-json` gains
+  `identities[].placeholder`. A client that is not registered at all still
+  gets a ready command (`NAME`, `CLUSTER` to fill in) under the same
+  warning.
+- **Certificate names of a refused peer are cleaned** (#104): the CN and
+  URI SANs of a certificate the handshake refused are stored in
+  `rejected.json`, logged (`rejected: client not allowed`) and printed by
+  `bannin rejected` with every control or format character escaped (ESC,
+  newlines, bidi overrides: `\x1b`, `\n`, `\u202e`), at most 256
+  characters each and 8 URIs; so is the `http` error-log message. In
+  `mixed` mode they count as a registered client's names only when the
+  certificate chained to the client CA (`rejected.json`:
+  `"chain_verified"`, `-json`: `identities[].chain_verified`).
+- **Refused handshakes with fresh keys are no longer logged without
+  bound** (#113). The once-a-minute limit of `rejected: client not
+  allowed` was per key, and the key is the peer's choice: a fresh
+  self-signed key on every handshake was a record every time, from any
+  address the agent admits. The records are now also bounded per address:
+  at most 5 a minute, then one record `…: more refused handshakes from this
+  address, not logged one by one` for the rest of the minute; the next
+  record of the address carries `not_logged_before`. The limiter's table
+  of keys is a hard cap now (4096): it is swept of old entries at most
+  every 10 s instead of scanned on every new key, and the records of keys
+  that do not fit are left out and reported once a minute (`log rate
+  limiter full: …`, `not_logged`). The metric still counts every refusal.
+- **`bannin check` reports an agent key readable by others in every TLS
+  mode** (#114): the check of the key file's permissions
+  (`check.key_world_readable`) ran in `pinned` and `mixed` modes only; with
+  `tls.mode: ca` a key file of mode 0644 passed silently.
+
 ## [1.9.3] — 2026-12-15
 
 No change in the agent; released together with watari 1.9.3. Updated in

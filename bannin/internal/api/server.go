@@ -48,6 +48,10 @@ type Server struct {
 	rejects *rejectLog
 	// repeats limits the log of repeated refusals of a client (lograte).
 	repeats *lograte.Limiter
+	// handshakes bounds the records of refused handshakes per source
+	// address across keys (the peer chooses its key, so every handshake
+	// with a fresh one is a new key of repeats).
+	handshakes *lograte.Sources
 	// recent remembers the refused source addresses for `bannin rejected`
 	// (nil: not kept, see RecordRejected).
 	recent atomic.Pointer[rejected.Recorder]
@@ -80,7 +84,10 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New()}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New(), handshakes: lograte.NewSources()}
+	srv.repeats.OnFull = func(dropped int) {
+		log.Warn("log rate limiter full: records of new refusals not logged one by one", "not_logged", dropped)
+	}
 	srv.rejects.admitted = func(a netip.Addr) bool { return srv.conf().SourceAllowed(a) || srv.joinAdmits(a) }
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)
@@ -212,7 +219,9 @@ func (w *slogWriter) Write(p []byte) (int, error) {
 	if !ok {
 		return len(p), nil
 	}
-	args := []any{"message", msg}
+	// The message may quote what a peer sent before it was authenticated:
+	// cleaned like the names of a refused certificate (rejected.Printable).
+	args := []any{"message", rejected.Printable(msg, 1024)}
 	if skipped > 0 {
 		args = append(args, "repeated", skipped)
 	}
@@ -285,7 +294,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		at = time.Now()
 	}
 	_, pool := srv.certs.Load().current()
-	cl, actor, reason := authenticate(cfg, pool, *r.TLS, at)
+	cl, actor, reason, chainOK := authenticate(cfg, pool, *r.TLS, at)
 	if reason != "" {
 		// A client the agent does not know may do one thing, and only while a
 		// join token for its address is active: present the token.
@@ -296,7 +305,7 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		srv.m.Rejected(reason)
 		if reason == "identity" {
 			leaf := r.TLS.PeerCertificates[0]
-			srv.recent.Load().AddIdentity(ap.Addr(), cfg.TLS.Mode, client.PinOf(leaf).String(), leaf.Subject.CommonName, uriStrings(leaf))
+			srv.recent.Load().AddIdentity(ap.Addr(), cfg.TLS.Mode, client.PinOf(leaf).String(), leaf.Subject.CommonName, uriStrings(leaf), chainOK)
 		}
 		// It got this far only because a join token let its handshake through
 		// (or its rule was removed a moment ago): do not keep the connection.

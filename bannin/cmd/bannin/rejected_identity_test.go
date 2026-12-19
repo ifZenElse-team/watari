@@ -51,14 +51,16 @@ func TestRejectedListsRefusedIdentities(t *testing.T) {
 		refusedKey("203.0.113.6", testPin("A"), 2),
 	}})
 	code, out, errs := bannin(t, "rejected", "-config", cfg)
-	update := "bannin client add -update -config " + cfg + " -name east -key " + testPin("C") + " -cluster east -max-slots 4 -source 198.51.100.7/32"
+	// #104: never the refused key as the replacement of a registered
+	// client's key: a placeholder to fill from the cluster's own report.
+	update := "bannin client add -update -config " + cfg + " -name east -key KEY -cluster east -max-slots 4 -source 198.51.100.7/32"
 	add := "bannin client add -config " + cfg + " -name NAME -key " + testPin("D") + " -cluster CLUSTER -source 192.0.2.5/32"
 	for _, want := range []string{
 		"admitted by the config now, but its key is refused (see below)",
 		"Refused client keys and certificates",
 		testPin("C"), "not registered; client east has this address with another identity",
 		"registered by now (client demo-controller)",
-		update, add, "status.peers.registerCommand", "deleted and created again",
+		update, add, "status.peers.registerCommand", "deleted and created again", "replace KEY with it",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s%s", want, out, errs)
@@ -77,7 +79,7 @@ func TestRejectedListsRefusedIdentities(t *testing.T) {
 		t.Fatalf("-json: %v\n%s", err, out)
 	}
 	if id := got.Identities[0]; id.Reason != "identity" || id.PublicKeySHA256 != testPin("C") || id.Client != "east" || id.Command != update ||
-		id.Registered || id.Connections != 11 || id.CN != "watari-controller" {
+		id.Placeholder != "KEY" || id.Registered || id.Connections != 11 || id.CN != "watari-controller" {
 		t.Errorf("identity for east: %+v", id)
 	}
 	if id := got.Identities[2]; !id.Registered || id.RegisteredAs != "demo-controller" || id.Command != "" {

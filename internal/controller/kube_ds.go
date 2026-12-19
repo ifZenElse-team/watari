@@ -644,10 +644,15 @@ func (k *kubeClient) deleteDaemonSet(ctx context.Context, path, uid string) erro
 }
 
 // evictPod evicts a pod through the Eviction API: unlike a plain DELETE, it
-// respects the PDB (429: the budget does not allow it now).
-func (k *kubeClient) evictPod(ctx context.Context, ns, name string) error {
+// respects the PDB (429: the budget does not allow it now). With a UID the
+// eviction has it as its precondition: a pod of the same name created since
+// the decision (the successor) is not evicted, the API answers 409 (#102).
+func (k *kubeClient) evictPod(ctx context.Context, ns, name, uid string) error {
 	body := map[string]any{"apiVersion": "policy/v1", "kind": "Eviction",
 		"metadata": map[string]any{"name": name, "namespace": ns}}
+	if uid != "" {
+		body["deleteOptions"] = map[string]any{"preconditions": map[string]any{"uid": uid}}
+	}
 	return k.do(ctx, http.MethodPost, "/api/v1/namespaces/"+ns+"/pods/"+url.PathEscape(name)+"/eviction", body, nil)
 }
 

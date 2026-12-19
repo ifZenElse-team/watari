@@ -60,6 +60,7 @@ func init() {
 		"rollout.block.verdict":              "вердикт {verdict} — копии не трогаю",
 		"rollout.block.api":                  "состояние подов из API неизвестно или устарело",
 		"rollout.block.api_error":            "состояние подов из API неизвестно или устарело: {error}",
+		"rollout.block.set_stale":            "данные {kind} из API неизвестны или устарели: целевая ревизия может быть старой{err}",
 		"rollout.block.min_available":        "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (rollout.min_available)",
 		"rollout.block.min_available_egress": "исправных копий кроме {instance} — {healthy}, нужно не меньше {need} (spec.rollout.minAvailable)",
 		"rollout.block.pdb": "PodDisruptionBudget не разрешил выселить под {pod} ({ago} назад, повтор через {retry}): {error} — " +

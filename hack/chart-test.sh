@@ -126,6 +126,22 @@ done
 got=$(helm template prod "$CH" -n watari-system --set nameOverride=proxy --show-only templates/deployment.yaml | awk '$1 == "name:" && !n++ { print $2 }')
 [ "$got" = prod-proxy-operator ] || { echo "nameOverride=proxy: the operator is named $got, not prod-proxy-operator"; fail=1; }
 
+# The operator's object policy checks the object before a change as well
+# (#112): an UPDATE must find the controlling Egress owner on oldObject, so
+# that one patch cannot take over a foreign object by adding the label and
+# the owner; the label is not required of the old object.
+group=$(awk -F'"' '/^const Group/{print $2}' internal/apigroup/apigroup.go)
+vap=$(helm template watari "$CH" -n watari-system --set 'admissionPolicy.validationActions={Deny}' --show-only templates/extras.yaml |
+  awk '/^kind: /{k = $2} /^  name: /{n = $2} k == "ValidatingAdmissionPolicy" && n == "watari-operator-operator-objects"')
+for want in "request.operation != 'UPDATE' ||" \
+  "has(oldObject.metadata.ownerReferences) &&" \
+  "oldObject.metadata.ownerReferences.exists(r, r.kind == 'Egress' && r.apiVersion == '$group/v1alpha1' && has(r.controller) && r.controller)"; do
+  grep -qF -- "$want" <<<"$vap" || { echo "operator-objects policy: no \"$want\""; fail=1; }
+done
+if grep -qF "oldObject.metadata.labels" <<<"$vap"; then
+  echo "operator-objects policy: the label is required of the old object (objects of 1.8.0 must stay manageable)"; fail=1
+fi
+
 # The Grafana dashboard ConfigMap: the sidecar label (configurable), and the
 # data is exactly the generated file (internal/dashboard).
 dash=$(helm template watari "$CH" -n watari-system --set metrics.grafanaDashboard.enabled=true \

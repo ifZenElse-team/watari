@@ -347,10 +347,7 @@ func (a *App) Start(ctx context.Context) error {
 	}))
 	mux.HandleFunc("PUT /v1/tunnels/{upstream}", a.handleTunnelParams)
 	mux.HandleFunc("PUT /v1/tunnels/{upstream}/awaiting", a.handleTunnelAwaiting)
-	a.admin = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	a.admin = adminServer(mux)
 	go func() { _ = a.admin.Serve(lsAdmin) }()
 	// The metrics port: only GET /metrics, none of the service endpoints.
 	if lsMetrics != nil {
@@ -803,4 +800,21 @@ func (a *App) reloadReport(l i18n.Lang) ReloadReport {
 		rep.LastAt = &at
 	}
 	return rep
+}
+
+// adminServer is the HTTP server of the service port (/status, /readyz,
+// /metrics, the parameters endpoints), with the limits of the metrics port
+// (admin.MetricsServer): a client that sends slowly or keeps an idle
+// connection open does not hold it. Every handler answers at once (none
+// streams or waits for an event), and a request body is at most
+// maxParamsBody (64 KiB).
+func adminServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    16 << 10,
+	}
 }

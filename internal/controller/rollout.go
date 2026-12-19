@@ -132,6 +132,7 @@ type rolloutPlan struct {
 	Single      bool
 
 	Evict     string // pod to evict
+	EvictUID  string // its UID: the eviction's precondition (a successor of the same name is not evicted, #102)
 	EvictCopy string
 	// Reason is the next action in words (ScalingAction.Reason).
 	Reason i18n.Message
@@ -164,6 +165,7 @@ type rolloutMemView struct {
 	seen     map[string]time.Time // pod (uid|name) → when this process first saw it
 	lastDone map[string]string
 	evicted  map[string]time.Time // instance → when it was evicted (pod not created yet)
+	missing  map[string]time.Time // instance → since when this process sees it without a pod
 }
 
 // restarting handles a pod of the target version that is being deleted (a
@@ -406,10 +408,16 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		}
 		created := c.Created
 		if c.Pod == nil {
-			if at, ok := in.roMem.evicted[c.Name]; ok {
+			// Its verification time counts from the eviction, or from when
+			// this process first saw the instance without a pod: a pod that
+			// is never created (admission, quota) keeps its deadline, and a
+			// stopped rollout does not turn back to verify (#102).
+			created = in.now
+			if at, ok := in.roMem.evicted[c.Name]; ok && at.Before(created) {
 				created = at
-			} else {
-				created = in.now
+			}
+			if at, ok := in.roMem.missing[c.Name]; ok && at.Before(created) {
+				created = at
 			}
 		} else if seen, ok := in.roMem.seen[uid]; !ok || seen.After(created.Add(rc.VerifyTimeout.D())) {
 			// This process first saw the pod when its verification time was
@@ -467,6 +475,16 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 	if len(outdated) == 0 {
 		return r // idle / done
 	}
+	if r.Blocked != "" && len(updated) >= 1 && r.Total > 1 && !r.PromoteOK {
+		// The gate is closed and a verified instance (the canary) is
+		// unhealthy now: the rollout still waits for promotion, and says
+		// what it waits for besides (#102: it showed "promoting").
+		r.GateNeeded = true
+		r.Phase = RolloutWaiting
+		r.PhaseText = i18n.M("rollout.phase.with_wait", "phase", rc.waitingText(versionMsg(r.Version), r.Canary, r.HealthyFor, r.promoteName()),
+			"why", r.BlockedText)
+		return r
+	}
 	if r.Blocked != "" {
 		r.Phase, r.PhaseText = RolloutPromoting, i18n.M("rollout.phase.blocked", "version", versionMsg(r.Version), "updated", r.Updated, "total", r.Total, "why", r.BlockedText)
 		return r
@@ -516,6 +534,14 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		} else {
 			r.block(BlockAPI, i18n.M("rollout.block.api"))
 		}
+	case !in.stsSt.fresh(in.now, in.sc.Kubernetes.StaleAfter.D()):
+		// The target is the StatefulSet's updateRevision (and the pod
+		// template the DaemonSet is made from): a stale one may be an old
+		// revision, and evicting by it would roll a new version out with
+		// no canary (#102).
+		r.block(BlockAPI, i18n.M("rollout.block.set_stale", "kind", "StatefulSet", "err", errSuffixMsg(in.stsSt.err)))
+	case set == SetDaemonSet && (!in.dsOn || !in.dsSt.fresh(in.now, in.sc.Kubernetes.StaleAfter.D())):
+		r.block(BlockAPI, i18n.M("rollout.block.set_stale", "kind", "DaemonSet", "err", errSuffixMsg(in.dsSt.err)))
 	case others < r.MinAvail:
 		if r.fromEgress {
 			r.block(BlockNotReady, i18n.M("rollout.block.min_available_egress", "instance", cand.Name, "healthy", others, "need", r.MinAvail))
@@ -532,7 +558,7 @@ func decideRollout(in scaleInput, p *scalePlan) rolloutPlan {
 		r.block(BlockDryRun, i18n.M("rollout.block.dry_run", "setting", in.sc.setting("manage")))
 	}
 	if r.Blocked == "" {
-		r.Evict, r.EvictCopy = cand.Pod.Metadata.Name, cand.Name
+		r.Evict, r.EvictUID, r.EvictCopy = cand.Pod.Metadata.Name, cand.Pod.Metadata.UID, cand.Name
 	}
 	switch r.Phase {
 	case RolloutCanary:
@@ -652,17 +678,20 @@ type rolloutMemory struct {
 	lastDone                map[string]string
 	lastVersion             map[string]string
 	evicted                 map[string]time.Time
+	missing                 map[string]time.Time // instance → since when this process sees it without a pod
 	history                 []RolloutEvent
 	pdbAt                   time.Time // eviction rejected by a PDB (429)
 	pdbErr                  string
 }
 
 func newRolloutMemory() rolloutMemory {
-	return rolloutMemory{proven: map[string]bool{}, seen: map[string]time.Time{}, lastDone: map[string]string{}, lastVersion: map[string]string{}, evicted: map[string]time.Time{}}
+	return rolloutMemory{proven: map[string]bool{}, seen: map[string]time.Time{}, lastDone: map[string]string{}, lastVersion: map[string]string{},
+		evicted: map[string]time.Time{}, missing: map[string]time.Time{}}
 }
 
 func (m *rolloutMemory) view() rolloutMemView {
-	v := rolloutMemView{proven: cloneMap(m.proven), seen: cloneMap(m.seen), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
+	v := rolloutMemView{proven: cloneMap(m.proven), seen: cloneMap(m.seen), lastDone: cloneMap(m.lastDone), evicted: cloneMap(m.evicted),
+		missing: cloneMap(m.missing), pdbAt: m.pdbAt, pdbErr: m.pdbErr}
 	if !m.finished {
 		v.active = m.key
 	}
@@ -681,7 +710,7 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 func (m *rolloutMemory) snapshot() rolloutMemory {
 	c := *m
 	c.history = slices.Clone(m.history)
-	c.proven, c.seen, c.lastDone, c.lastVersion, c.evicted = nil, nil, nil, nil, nil
+	c.proven, c.seen, c.lastDone, c.lastVersion, c.evicted, c.missing = nil, nil, nil, nil, nil, nil
 	return c
 }
 
@@ -701,10 +730,18 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 		m.proven[uid] = true
 	}
 	live := map[string]bool{}
+	podless := map[string]bool{} // instances without a pod
+	names := map[string]bool{}
 	for _, c := range r.Copies {
+		names[c.Name] = true
 		if c.Pod == nil {
+			podless[c.Name] = true
+			if _, ok := m.missing[c.Name]; !ok {
+				m.missing[c.Name] = now
+			}
 			continue
 		}
+		delete(m.missing, c.Name)
 		uid := c.Pod.Metadata.UID + "|" + c.Pod.Metadata.Name
 		live[uid] = true
 		if _, ok := m.seen[uid]; !ok {
@@ -712,9 +749,22 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 		}
 	}
 	if len(r.Copies) > 0 {
+		// Pods that are gone are forgotten: those first seen, those that
+		// passed verification (#102: proven grew for ever), and instances
+		// that are no longer in the set.
 		for uid := range m.seen {
 			if !live[uid] {
 				delete(m.seen, uid)
+			}
+		}
+		for uid := range m.proven {
+			if !live[uid] {
+				delete(m.proven, uid)
+			}
+		}
+		for name := range m.missing {
+			if !names[name] {
+				delete(m.missing, name)
 			}
 		}
 	}
@@ -724,7 +774,9 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 				delete(m.evicted, name)
 			}
 		}
-		if now.Sub(m.evicted[name]) > time.Hour {
+		// Kept while the instance has no pod: its verification time counts
+		// from the eviction (#102).
+		if now.Sub(m.evicted[name]) > time.Hour && !podless[name] {
 			delete(m.evicted, name)
 		}
 	}
@@ -749,7 +801,7 @@ func (m *rolloutMemory) update(r *rolloutPlan, build string, now time.Time) {
 			from = i18n.M("rollout.from_build", "build", build)
 		}
 		*m = rolloutMemory{key: r.Key, set: r.Set, hash: r.Hash, version: r.Version, from: from, started: now,
-			proven: m.proven, seen: m.seen, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, history: m.history}
+			proven: m.proven, seen: m.seen, lastDone: m.lastDone, lastVersion: m.lastVersion, evicted: m.evicted, missing: m.missing, history: m.history}
 	}
 	if m.key == r.Key && r.Key != "" {
 		if r.Canary != "" && m.canary == "" && r.Updated > 0 {

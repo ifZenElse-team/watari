@@ -89,3 +89,38 @@ func TestAwaitingRegistrationWithHealthyTunnels(t *testing.T) {
 		t.Fatalf("an hour later: %s %v", rep.Verdict, issuesView(rep))
 	}
 }
+
+// TestAwaitingRegistrationOutageAfterHealthy — a working egress (vpn-2
+// healthy) with a server being added whose agent awaits the registration
+// (vpn-1): when vpn-2 goes down, that is an outage — critical
+// no_healthy_tunnels, the alert's verdict — not "awaiting registration"
+// (unknown), which is only a first start's state (#101). A controller that
+// restarts during that outage says the same (the instance says vpn-2 has
+// worked).
+func TestAwaitingRegistrationOutageAfterHealthy(t *testing.T) {
+	tc, agent, f := newRefusalEnvFake(t, nil, true, false)
+	agent.RefuseSource(true)
+	if rep := tc.round(t); rep.Verdict != VerdictOK {
+		t.Fatalf("verdict %s, issues: %v", rep.Verdict, issuesView(rep))
+	}
+	f.setUpstreams(map[string]bool{"vpn-1": false, "vpn-2": false})
+	check := func(rep Report) {
+		t.Helper()
+		if rep.Verdict != VerdictCritical || len(rep.Issues) == 0 || rep.Issues[0].Kind != IssueNoHealthyTunnels {
+			t.Fatalf("verdict %s %q, issues: %v", rep.Verdict, rep.Reason, issuesView(rep))
+		}
+		if is := hasIssue(rep, IssueAwaitingRegistration); is == nil || is.Severity != SeverityNote {
+			t.Fatalf("awaiting_registration: %v", issuesView(rep))
+		}
+	}
+	check(tc.round(t))
+	tc.clk.Add(time.Hour)
+	check(tc.round(t))
+
+	// A controller started during the outage: healthySeen is false, the
+	// instance's last successful probe of vpn-2 says the egress has worked.
+	tc.mu.Lock()
+	tc.healthySeen, tc.okSeen = false, false
+	tc.mu.Unlock()
+	check(tc.round(t))
+}

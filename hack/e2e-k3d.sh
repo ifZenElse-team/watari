@@ -308,7 +308,7 @@ log "watari image"
 pull_image "$GO_IMAGE"
 TAG1=e2e-$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 IMG=watari.local/watari
-sed -e '/^# syntax=/d' -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
+sed -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
 docker build -q --build-arg VERSION="$TAG1" -f "$WORK/Dockerfile" -t "$IMG:$TAG1" . >/dev/null
 docker tag "$IMG:$TAG1" "$IMG:${TAG1}-b" # a "new version" for the rollout: same code, another tag
 IMAGES=("$IMG:$TAG1" "$IMG:${TAG1}-b")
@@ -443,8 +443,27 @@ agent_allow() {
   CLIENTS=("${out[@]}" "$1@$2")
   docker exec e2e-awg awg-server "$AWG_IP" "${CLIENTS[@]}"
 }
-# slots <cluster>: slots of a cluster at the agent.
-slots() { docker exec e2e-awg bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk 'NR>1{print $1}' | grep -c "^$1/" || true; }
+# agent_list [container]: `bannin list` at the agent (e2e-awg by default), its
+# table on stdout. An error of docker exec or of bannin is an error here (exit
+# code 1, the reason on stderr), never an empty table.
+agent_list() {
+  local out err box=${1:-e2e-awg}
+  err=$(mktemp)
+  if ! out=$(docker exec "$box" bannin list -config /etc/bannin/config.yaml -no-live 2>"$err"); then
+    echo "bannin list at $box failed: $(cat "$err")" >&2
+    rm -f "$err"; return 1
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+# slots <cluster> [container]: the number of slots of a cluster at the agent.
+# When the agent cannot be asked it prints "error" (not a number: every
+# comparison with a count fails) and returns 1.
+slots() {
+  local out
+  out=$(agent_list "${2:-e2e-awg}") || { echo error; return 1; }
+  awk -v c="$1/" 'NR > 1 && index($1, c) == 1 {n++} END {print n + 0}' <<<"$out"
+}
 # egress_yaml <ns> <name> [mode] [count] [extra peers fields]: an Egress for the e2e VPN server.
 egress_yaml() {
   cat <<YAML
@@ -511,8 +530,11 @@ phase_sampler() {
 }
 # phase_stop <file> <pid>: stops the sampler of that file.
 phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
-# phases_check <file> <step>: the rollout phases recorded per object, in
-# order, repeats folded; the step fails on a sample with the phase blocked
+# phases_check <file> <step> <ns/name>...: the rollout phases recorded for
+# each object named (the ones its phase_sampler was given), in order,
+# repeats folded. Every object needs at least one readable sample (a phase,
+# not empty, not read-error): a check of no samples passes nothing. The
+# step fails on a sample with the phase blocked
 # (#71: a rollout that is about to start, or a set still being updated to
 # the new template, is pending, not blocked). A step that provokes a block
 # on purpose does not record its phases here. With PHASES_PENDING=1 every
@@ -530,8 +552,13 @@ phase_stop() { touch "$1.stop"; wait "$2" 2>/dev/null || true; }
 # turn by the operator and the old and new controllers); a sample unknown,
 # empty or unreadable says nothing and is skipped.
 phases_check() {
-  local f=$1 step=$2 o seq vseq back
-  for o in $(awk '{print $2}' "$f" | sort -u); do
+  local f=$1 step=$2 o seq vseq back n
+  shift 2
+  [ $# -gt 0 ] || fail "phases_check $step: no object named"
+  [ -s "$f" ] || fail "$step: no rollout phase was sampled ($f)"
+  for o in "$@"; do
+    n=$(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != "" && a[1] != "read-error") n++} END {print n + 0}' "$f")
+    [ "$n" -gt 0 ] || fail "$step: no readable sample of the rollout phase of $o ($f)"
     seq=$(awk -v o="$o" '$2 == o {split($3, a, "|"); if (a[1] != last) printf "%s ", a[1]; last = a[1]}' "$f")
     echo "  $step: $o rollout phases: $seq"
     back=$(awk -v o="$o" '
@@ -772,7 +799,11 @@ spec:
 YAML
 }
 up_images() { K -n "$1" get pods -l app.kubernetes.io/name=watari,app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.spec.containers[0].image}{"\n"}{end}'; }
-up_slots() { docker exec e2e-awg bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk -v c="$1/" 'NR > 1 && index($1, c) == 1 {print $1}' | sort; }
+up_slots() {
+  local out
+  out=$(agent_list) || { echo "<bannin list failed>"; return 1; }
+  awk -v c="$1/" 'NR > 1 && index($1, c) == 1 {print $1}' <<<"$out" | sort
+}
 # up_agent_clients: a digest of the agent's client configuration (the
 # clients the script registered and those of `bannin client add`).
 up_agent_clients() { docker exec e2e-awg sh -c 'cat /etc/bannin/config.yaml /etc/bannin/clients.d/*.yaml 2>/dev/null | sha256sum' | awk '{print $1}'; }
@@ -950,11 +981,20 @@ img_digest() {
 # controller Deployment, the StatefulSet and the DaemonSet mount and run
 # ("<kind>/<name>=<ConfigMap>|<image>"; a ConfigMap has neither). In the
 # background until $WORK/up/stop exists or the script is gone.
+# The DaemonSet is read by its name: the controller creates it with the
+# labels app.kubernetes.io/name, app.kubernetes.io/managed-by and the copies
+# label only (no app.kubernetes.io/instance, in every version since 1.8.0),
+# so the selector of the other objects never matches it.
 up_gen_sampler() {
-  local ns s
+  local ns s d
+  local tpl='{.kind}/{.metadata.name}={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}|{.spec.template.spec.containers[0].image}{" "}'
   while [ ! -f "$WORK/up/stop" ] && kill -0 $$ 2>/dev/null; do
     for ns in "${UP_NS[@]}"; do
-      s=$(K -n "$ns" get cm,deploy,sts,ds -l app.kubernetes.io/instance=up -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}={.spec.template.spec.volumes[?(@.name=="config")].configMap.name}|{.spec.template.spec.containers[0].image}{" "}{end}' 2>/dev/null) || s=read-error
+      s=$(K -n "$ns" get cm,deploy,sts -l app.kubernetes.io/instance=up -o jsonpath="{range .items[*]}$tpl{end}" 2>/dev/null) || s=read-error
+      if [ "$s" != read-error ] && [ "$(up_mode "$ns")" = daemonset ]; then
+        d=$(K -n "$ns" get ds up-node --ignore-not-found -o jsonpath="$tpl" 2>/dev/null) || d=read-error
+        if [ "$d" = read-error ]; then s=read-error; else s="$s$d"; fi
+      fi
       echo "$(date -u +%H:%M:%S) $ns $s"
     done >> "$WORK/up/generations.txt"
     sleep 1
@@ -981,10 +1021,13 @@ up_new_revisions() {
 # fails when a pod template went through more than one change (an extra
 # rollout of the controller Deployment or of the instances): by the samples
 # (A -> B -> C) and by the ReplicaSets and ControllerRevisions created since
-# the upgrade began (#67).
+# the upgrade began (#67). The ConfigMaps, the controller Deployment, the
+# StatefulSet (both modes) and, in daemonset mode, the DaemonSet need at
+# least one sample each: a check of no samples passes nothing.
 up_generations() {
   local ns=$1 seen name first last w states n bad=0
   seen=$(awk -v ns="$ns" '$2 == ns {for (i = 3; i <= NF; i++) if ($i ~ /^ConfigMap\//) {split($i, a, "="); print substr(a[1], 11)}}' "$WORK/up/generations.txt" | sort -u)
+  [ -n "$seen" ] || fail "$ns/up: no ConfigMap of the object in the samples of the upgrade ($WORK/up/generations.txt)"
   for name in $seen; do
     if grep -qxF "$name" <<<"$(up_get "$ns" cms)" || grep -qxF "$name" <<<"$(up_cms "$ns")"; then continue; fi
     first=$(awk -v ns="$ns" -v c="ConfigMap/$name=" '$2 == ns && index($0, " " c) {print $1; exit}' "$WORK/up/generations.txt")
@@ -995,7 +1038,11 @@ up_generations() {
   for w in Deployment/up-controller StatefulSet/up DaemonSet/up-node; do
     states=$(up_gen_states "$ns" "$w")
     n=$(grep -c . <<<"$states" || true)
-    [ "$n" -gt 0 ] || continue
+    if [ "$n" -eq 0 ]; then
+      # A fixed object has no DaemonSet.
+      if [ "$w" = DaemonSet/up-node ] && [ "$(up_mode "$ns")" != daemonset ]; then continue; fi
+      fail "$ns $w: no sample of its pod template during the upgrade ($WORK/up/generations.txt)"
+    fi
     echo "  $ns $w: pod template states $(xargs <<<"$states" | sed 's/ / -> /g')"
     if [ "$n" -gt 2 ]; then
       echo "    the template of $ns $w changed $((n - 1)) times during the upgrade"
@@ -1142,7 +1189,8 @@ if has upgrade; then
       c=$(pc "$ns" up)
       up_put "$ns" pc "$c"
       up_put "$ns" fp "$(jp "$ns" up '{.status.peers.clientKeyFingerprint}')"
-      up_put "$ns" slots "$(up_slots "$c")"
+      slots_now=$(up_slots "$c") || fail "$ns/up: the slots of $c at the agent: bannin list failed"
+      up_put "$ns" slots "$slots_now"
       up_put "$ns" cms "$(up_cms "$ns")"
       [ -n "$(up_get "$ns" slots)" ] || fail "$ns/up: no slots at the agent"
       [ -n "$(up_get "$ns" cms)" ] || fail "$ns/up: no ConfigMaps of v$FROM_VERSION found by label"
@@ -1234,7 +1282,8 @@ if has upgrade; then
     wait "$UP_SAMPLER" "$UP_GEN_SAMPLER" 2>/dev/null || true
     phase_stop "$WORK/up/phases.txt" "$UP_PHASE_SAMPLER"
     for ns in "${UP_NS[@]}"; do up_generations "$ns"; done
-    PHASES_PENDING=1 phases_check "$WORK/up/phases.txt" upgrade
+    # shellcheck disable=SC2046 # one word per object
+    PHASES_PENDING=1 phases_check "$WORK/up/phases.txt" upgrade $(printf '%s/up ' "${UP_NS[@]}")
     for ns in "${UP_NS[@]}"; do ctl_rollout_logs "$ns" up "${UP_T0%Z}" upgrade; done
     [ -s "$WORK/up/intermediate.txt" ] || echo "  no intermediate configuration generation"
     for ns in "${UP_NS[@]}"; do
@@ -1255,7 +1304,7 @@ if has upgrade; then
       c=$(up_get "$ns" pc)
       [ "$(pc "$ns" up)" = "$c" ] || fail "$ns/up: the peers cluster changed: $c -> $(pc "$ns" up)"
       [ "$(jp "$ns" up '{.status.peers.clientKeyFingerprint}')" = "$(up_get "$ns" fp)" ] || fail "$ns/up: the controller's client key changed (a new registration would be needed)"
-      slots_now=$(up_slots "$c")
+      slots_now=$(up_slots "$c") || fail "$ns/up: the slots of $c at the agent: bannin list failed"
       [ "$slots_now" = "$(up_get "$ns" slots)" ] || fail "$ns/up: slots $(up_get "$ns" slots | xargs) -> $(xargs <<<"$slots_now") (expected the same slots, reused)"
       [ -z "$(jp "$ns" up '{.status.controller.pollError}')" ] || fail "$ns/up: the operator cannot reach the controller: $(jp "$ns" up '{.status.controller.pollError}')"
       # shellcheck disable=SC2046 # the names are one per line, without spaces
@@ -1305,7 +1354,8 @@ if has upgrade; then
     for ns in "${UP_NS[@]}"; do K -n "$ns" delete egress up --wait=false >/dev/null; done
     for ns in "${UP_NS[@]}"; do
       wait_for 300 "$ns/up deleted, its slots released" gone -n "$ns" get egress up
-      [ -z "$(up_slots "$(up_get "$ns" pc)")" ] || fail "$(up_get "$ns" pc): slots left after deletion"
+      slots_now=$(up_slots "$(up_get "$ns" pc)") || fail "$(up_get "$ns" pc): the slots at the agent: bannin list failed"
+      [ -z "$slots_now" ] || fail "$(up_get "$ns" pc): slots left after deletion"
     done
     helm --kube-context "k3d-$CL" uninstall watari -n $OPNS --wait >/dev/null
     for ns in "${UP_NS[@]}"; do K delete namespace "$ns" --wait=false >/dev/null; done
@@ -1700,7 +1750,7 @@ if has addserver; then
   # Removing the server releases the cluster's slots at its agent (#43):
   # the instances drop vpn-2 when the kubelet refreshes their file (up to
   # ~90 s), the controller then releases the slots; the object stays ok.
-  slots2() { docker exec e2e-awg2 bannin list -config /etc/bannin/config.yaml -no-live 2>/dev/null | awk 'NR>1{print $1}' | grep -c "^$CL_ADD/" || true; }
+  slots2() { slots "$CL_ADD" e2e-awg2; }
   [ "$(slots2)" = 2 ] || fail "$CL_ADD: $(slots2) slots at the second agent before the removal, expected 2"
   log "vpn-2 removed from $NS/add: its slots at the second agent are released"
   K -n $NS patch egress add --type json -p '[{"op":"test","path":"/spec/servers/1/name","value":"vpn-2"},{"op":"remove","path":"/spec/servers/1"}]'
@@ -1889,7 +1939,7 @@ if has rollout; then
   wait_for 300 "rollout done, all instances on ${TAG1}-b" rollout_done
   phase_stop "$WORK/phases-rollout.txt" "$ro_phases"
   copies_images
-  PHASES_PENDING=1 phases_check "$WORK/phases-rollout.txt" rollout
+  PHASES_PENDING=1 phases_check "$WORK/phases-rollout.txt" rollout $NS/e2e
   ctl_rollout_logs $NS e2e "$ro_since" rollout
   no_new_failed_mounts $NS "$WORK/failedmount-rollout.txt" rollout
 fi
@@ -2030,7 +2080,7 @@ $bad"
   echo "  replaced instances: $idle clients' tunnels closed between two requests, $atnext of them at the client's next request"
   [ -z "$cut" ] || fail "replaced instances cut tunnels at the shutdown deadline (#66, #90, #94):
 $cut"
-  PHASES_PENDING=1 phases_check "$WORK/phases-daemonset.txt" "daemonset rollout"
+  PHASES_PENDING=1 phases_check "$WORK/phases-daemonset.txt" "daemonset rollout" $NS/e2e
   ctl_rollout_logs $NS e2e "$ds_since" "daemonset rollout"
 
   K -n $NS patch egress e2e --type merge -p '{"spec":{"copies":{"mode":"fixed"}}}'
@@ -2174,6 +2224,19 @@ YAML
   K -n $NS create service clusterip foreign --tcp=80 >/dev/null
   denied "deleting a Service of $NS not owned by the operator" -n $NS delete service foreign
   uid=$(K -n $NS get egress e2e -o jsonpath='{.metadata.uid}')
+  # A change is checked against the object before it too: one patch that
+  # adds the label and an Egress owner to a foreign object (and changes the
+  # rest of it) is refused, and the object stays as it was. Not a dry run:
+  # the object itself is checked afterwards.
+  K -n $NS create configmap foreign --from-literal=a=b >/dev/null
+  takeover=$(printf '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"watari-operator"},"ownerReferences":[{"apiVersion":"%s/v1alpha1","kind":"Egress","name":"e2e","uid":"%s","controller":true}]},"data":{"a":"taken"}}' "$GROUP" "$uid")
+  if out=$(K -n $NS patch configmap foreign --as="$op_sa" --type=merge -p "$takeover" 2>&1); then fail "the operator took over a foreign ConfigMap with one patch (label and Egress owner added)"; fi
+  grep -q "ValidatingAdmissionPolicy 'watari-operator-operator-objects'" <<<"$out" || fail "the takeover of a foreign ConfigMap refused, but not by the operator-objects policy: $out"
+  grep -q "already have its Egress owner" <<<"$out" || fail "the takeover of a foreign ConfigMap refused, but not by the rule on the object before the change: $out"
+  got=$(K -n $NS get configmap foreign -o jsonpath='{.data.a}|{.metadata.labels}|{.metadata.ownerReferences}')
+  [ "$got" = "b||" ] || fail "the foreign ConfigMap changed although the patch was refused: $got"
+  echo "    denied: a patch adding the label and an Egress owner to a foreign ConfigMap (ValidatingAdmissionPolicy 'watari-operator-operator-objects'); the ConfigMap is unchanged"
+  K -n $NS delete configmap foreign >/dev/null
   cat > "$WORK/priv.yaml" <<YAML
 apiVersion: apps/v1
 kind: Deployment
@@ -2225,8 +2288,10 @@ if has delete; then
   CA=$(pc $NS e2e)
   CB=$(pc $NSB e2e)
   CA2=$(pc $NS e2e2) # read before the object goes
-  before=$(slots "$CA2")
+  before=$(slots "$CA2") || fail "the slots of $CA2 at the agent: bannin list failed"
   echo "  slots of $CA2 before deletion: $before"
+  # Released slots are checked only where there were some.
+  [ "$before" -ge 1 ] || fail "$CA2 holds no slot at the agent before deletion: nothing to release"
   K -n $NS delete egress e2e2 --wait=false
   wait_for 300 "Egress object deleted (finalizer removed)" gone -n $NS get egress e2e2
   [ "$(slots "$CA2")" = 0 ] || fail "slots left at the agent"
