@@ -1054,7 +1054,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream) (rate(watari_controller_tunnel_connections_established_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))",
+          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream) (rate(watari_controller_tunnel_connections_established_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval])))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}}",
           "range": true,
@@ -1113,7 +1113,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream) (rate(watari_controller_tunnel_connections_abnormal_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval])) / sum by (namespace, app_kubernetes_io_instance, upstream) (rate(watari_controller_tunnel_connections_established_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))",
+          "expr": "sum by (namespace, app_kubernetes_io_instance, upstream) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream, cause) (rate(watari_controller_tunnel_connections_abnormal_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))) / sum by (namespace, app_kubernetes_io_instance, upstream) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream) (rate(watari_controller_tunnel_connections_established_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval])))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}}",
           "range": true,
@@ -1171,7 +1171,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (namespace, app_kubernetes_io_instance, upstream, le) (rate(watari_controller_tunnel_first_byte_seconds_bucket{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (namespace, app_kubernetes_io_instance, upstream, le) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream, le) (rate(watari_controller_tunnel_first_byte_seconds_bucket{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}}",
           "range": true,
@@ -1229,7 +1229,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (namespace, app_kubernetes_io_instance, upstream, le) (rate(watari_controller_tunnel_connect_duration_seconds_bucket{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (namespace, app_kubernetes_io_instance, upstream, le) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream, le) (rate(watari_controller_tunnel_connect_duration_seconds_bucket{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", upstream=~\"$server\"}[$__rate_interval]))))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{upstream}}",
           "range": true,
@@ -1716,7 +1716,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, pod) (watari_proxy_active_connections{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", pod=~\"$instance\"})",
+          "expr": "sum by (namespace, app_kubernetes_io_instance, pod) (watari_proxy_active_connections{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\"} and on (namespace, app_kubernetes_io_instance, pod) (max by (namespace, app_kubernetes_io_instance, pod) (watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", exported_instance=~\"$instance\"} or watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", instance=~\"$instance\"} or watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", pod=~\"$instance\"})))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{pod}}",
           "range": true,
@@ -1833,7 +1833,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, watari_instance, cause) (rate(watari_controller_tunnel_connections_abnormal_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", watari_instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum by (namespace, app_kubernetes_io_instance, watari_instance, cause) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream, cause) (rate(watari_controller_tunnel_connections_abnormal_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", watari_instance=~\"$instance\"}[$__rate_interval])))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{watari_instance}} {{cause}}",
           "range": true,
@@ -1891,7 +1891,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (namespace, app_kubernetes_io_instance, pod) (rate(watari_dial_retries_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", pod=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum by (namespace, app_kubernetes_io_instance, pod) (rate(watari_dial_retries_total{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\"}[$__rate_interval]) and on (namespace, app_kubernetes_io_instance, pod) (max by (namespace, app_kubernetes_io_instance, pod) (watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", exported_instance=~\"$instance\"} or watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", instance=~\"$instance\"} or watari_build_info{namespace=~\"$namespace\", app_kubernetes_io_instance=~\"$egress\", pod=~\"$instance\"})))",
           "instant": false,
           "legendFormat": "{{namespace}}/{{app_kubernetes_io_instance}} {{pod}}",
           "range": true,

@@ -250,3 +250,58 @@ func TestAgentSeriesSurviveALeaderChange(t *testing.T) {
 		t.Errorf("only %d expressions read bannin_*: the check is broken", n)
 	}
 }
+
+// #101: every controller replica serves watari_controller_tunnel_* with
+// the same values (each counts from the instances' answers). A rate of
+// them is merged across the replicas by max (never by pod or instance)
+// before it is summed, so two replicas do not double it.
+func TestControllerTunnelRatesNotSummedOverReplicas(t *testing.T) {
+	reRate := regexp.MustCompile(`rate\(watari_controller_tunnel_`)
+	reMerged := regexp.MustCompile(`max by \(([^()]*)\) \(rate\(watari_controller_tunnel_`)
+	n := 0
+	for _, q := range Queries() {
+		e := q.Expr
+		all := len(reRate.FindAllStringIndex(e, -1))
+		if all == 0 {
+			continue
+		}
+		n++
+		merged := reMerged.FindAllStringSubmatch(e, -1)
+		if len(merged) != all {
+			t.Errorf("a rate not merged across the controller replicas: %s", e)
+		}
+		for _, m := range merged {
+			for l := range strings.SplitSeq(m[1], ",") {
+				if l = strings.TrimSpace(l); l == "pod" || l == "instance" {
+					t.Errorf("merged by %s, which names the replica: %s", l, e)
+				}
+			}
+		}
+	}
+	if n < 5 {
+		t.Errorf("only %d expressions read watari_controller_tunnel_*: the check is broken", n)
+	}
+}
+
+// #101: $instance holds instance names (watari_instance), which are pod
+// names in the StatefulSet mode but node names in the DaemonSet mode. A
+// panel of the instances' own metrics (by the scrape's pod label) does not
+// select by pod=~"$instance" alone: it finds the pods by the instance name
+// in watari_build_info.
+func TestInstanceSelectionByName(t *testing.T) {
+	n := 0
+	for _, q := range Queries() {
+		e := q.Expr
+		if !strings.Contains(e, `pod=~"$instance"`) {
+			continue
+		}
+		n++
+		if !strings.Contains(e, `watari_build_info{`+selObj+`, exported_instance=~"$instance"}`) ||
+			!strings.Contains(e, "and on (namespace, app_kubernetes_io_instance, pod)") {
+			t.Errorf("selects the instance by its pod name only: %s", e)
+		}
+	}
+	if n < 2 {
+		t.Errorf("only %d expressions select instances by pod: the check is broken", n)
+	}
+}

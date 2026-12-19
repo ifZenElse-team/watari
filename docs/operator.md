@@ -2120,6 +2120,24 @@ a scrape gives every target an `instance` label of its own, so without
 `watari_instance` (1.10.0), which has the same value whatever the scrape
 configuration.
 
+**Series of every controller replica.** The other `watari_controller_*`
+series come from every controller pod with the same values: each replica
+polls the instances itself. Query them by the object, never summed over
+`pod` or `instance`: with two replicas a `sum by` doubles. The counters of
+the connection statistics (`watari_controller_tunnel_*`) are taken per
+series and merged across the replicas before any sum:
+`sum by (namespace, app_kubernetes_io_instance, upstream) (max by (namespace, app_kubernetes_io_instance, watari_instance, upstream) (rate(watari_controller_tunnel_connections_established_total[5m])))`
+(the dashboard does so since 1.10.0; a test checks it).
+
+**Choosing an instance.** The dashboard's `instance` variable is the
+instance name (`watari_instance`): the pod name in the fixed mode, the node
+name in the daemonset mode. The panels of the instances' own metrics, which
+carry the `pod` label of their scrape, find the pods by that name in the
+instance's `watari_build_info` (its `instance` label, `exported_instance`
+after a scrape without `honor_labels`), so one instance can be picked in
+both modes (since 1.10.0; before, those panels were empty in the
+daemonset mode).
+
 **Series of the leading controller.** The agents' `bannin_*` series come
 from one controller pod only: the replica that leads the connection
 manager (`watari_controller_accounts_leader` is 1 there); with two

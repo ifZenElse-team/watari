@@ -72,7 +72,18 @@ const (
 	selObj = `namespace=~"$namespace", app_kubernetes_io_instance=~"$egress"`
 	srv    = selObj + `, upstream=~"$server"`
 	inst   = selObj + `, watari_instance=~"$instance"`
-	pod    = selObj + `, pod=~"$instance"`
+	// instPods are the pods of the instances selected by $instance (the
+	// instance names, watari_instance), for the metrics of the instances
+	// themselves, which carry the pod label of their scrape. An instance's
+	// name is its pod's name in the StatefulSet mode but its node's name in
+	// the DaemonSet mode (#101), so the pods are found by the instance's own
+	// watari_build_info, whose instance label is the instance name: a scrape
+	// renames it to exported_instance (honor_labels: true keeps it as
+	// instance; the scrape's own instance, an address, does not match a
+	// name). The pod itself matching the name is kept for instances without
+	// it.
+	instPods = `(max by (namespace, app_kubernetes_io_instance, pod) (watari_build_info{` + selObj + `, exported_instance=~"$instance"}` +
+		` or watari_build_info{` + selObj + `, instance=~"$instance"} or watari_build_info{` + selObj + `, pod=~"$instance"}))`
 	legObj = "{{namespace}}/{{app_kubernetes_io_instance}}"
 	rate   = "[$__rate_interval]"
 	// leaderRate is the range of a counter that only the leading
@@ -84,6 +95,22 @@ const (
 	// $__rate_interval (four scrape intervals) can hold a single step.
 	leaderRate = "[5m:30s]"
 )
+
+// ofPods limits expr, series of the instances' own metrics (by their pod
+// label), to the instances selected by $instance (instPods).
+func ofPods(expr string) string {
+	return `(` + expr + ` and on (namespace, app_kubernetes_io_instance, pod) ` + instPods + `)`
+}
+
+// ctlRate is the per-second rate of a counter that every controller replica
+// serves with the same value (watari_controller_tunnel_*: each replica
+// counts from the instances' answers): the rate is taken per series and the
+// replicas are merged by max (without pod and instance, which name the
+// replica) before any sum, so two replicas do not double it (#101). keep
+// are the labels to keep besides the object's.
+func ctlRate(metric, sel, keep string) string {
+	return `max by (` + by + `, ` + keep + `) (rate(` + metric + `{` + sel + `}` + rate + `))`
+}
 
 // Variables of the dashboard (besides the data source).
 var Variables = []Variable{
@@ -157,15 +184,15 @@ func Panels() []Panel {
 		{Type: "timeseries", Title: "Healthy instances per server", W: 8, H: 7,
 			Queries: []Query{q(`max by (`+by+`, upstream) (watari_controller_upstream_healthy_instances{`+srv+`})`, legObj+" {{upstream}}")}},
 		{Type: "timeseries", Title: "Connections established per server", W: 8, H: 7, Unit: "cps",
-			Queries: []Query{q(`sum by (`+by+`, upstream) (rate(watari_controller_tunnel_connections_established_total{`+srv+`}`+rate+`))`, legObj+" {{upstream}}")}},
+			Queries: []Query{q(`sum by (`+by+`, upstream) (`+ctlRate("watari_controller_tunnel_connections_established_total", srv, "watari_instance, upstream")+`)`, legObj+" {{upstream}}")}},
 		{Type: "timeseries", Title: "Abnormal ends, share of established", W: 8, H: 7, Unit: "percentunit",
 			Description: "Established connections that ended abnormally (reset, timeout, no_data, idle_timeout) per connection established, by server.",
-			Queries: []Query{q(`sum by (`+by+`, upstream) (rate(watari_controller_tunnel_connections_abnormal_total{`+srv+`}`+rate+`))`+
-				` / sum by (`+by+`, upstream) (rate(watari_controller_tunnel_connections_established_total{`+srv+`}`+rate+`))`, legObj+" {{upstream}}")}},
+			Queries: []Query{q(`sum by (`+by+`, upstream) (`+ctlRate("watari_controller_tunnel_connections_abnormal_total", srv, "watari_instance, upstream, cause")+`)`+
+				` / sum by (`+by+`, upstream) (`+ctlRate("watari_controller_tunnel_connections_established_total", srv, "watari_instance, upstream")+`)`, legObj+" {{upstream}}")}},
 		{Type: "timeseries", Title: "Time to the first byte, p95", W: 8, H: 7, Unit: "s",
-			Queries: []Query{q(`histogram_quantile(0.95, sum by (`+by+`, upstream, le) (rate(watari_controller_tunnel_first_byte_seconds_bucket{`+srv+`}`+rate+`)))`, legObj+" {{upstream}}")}},
+			Queries: []Query{q(`histogram_quantile(0.95, sum by (`+by+`, upstream, le) (`+ctlRate("watari_controller_tunnel_first_byte_seconds_bucket", srv, "watari_instance, upstream, le")+`))`, legObj+" {{upstream}}")}},
 		{Type: "timeseries", Title: "Connect time through the tunnel, p95", W: 8, H: 7, Unit: "s",
-			Queries: []Query{q(`histogram_quantile(0.95, sum by (`+by+`, upstream, le) (rate(watari_controller_tunnel_connect_duration_seconds_bucket{`+srv+`}`+rate+`)))`, legObj+" {{upstream}}")}},
+			Queries: []Query{q(`histogram_quantile(0.95, sum by (`+by+`, upstream, le) (`+ctlRate("watari_controller_tunnel_connect_duration_seconds_bucket", srv, "watari_instance, upstream, le")+`))`, legObj+" {{upstream}}")}},
 		{Type: "timeseries", Title: "Servers standing out", W: 8, H: 7, Min: f(0), Max: f(1),
 			Description: "1: the server stands out among the object's servers over the last hour (abnormal: share of abnormal ends; slow: p95 of the time to the first byte). A note, never a verdict change.",
 			Queries:     []Query{q(`max by (`+by+`, upstream, kind) (watari_controller_upstream_stands_out{`+srv+`})`, legObj+" {{upstream}} {{kind}}")}},
@@ -185,13 +212,13 @@ func Panels() []Panel {
 		{Type: "timeseries", Title: "Age of the instances' data", W: 8, H: 7, Unit: "s",
 			Queries: []Query{q(`max by (`+by+`, watari_instance) (watari_controller_instance_data_age_seconds{`+inst+`})`, legObj+" {{watari_instance}}")}},
 		{Type: "timeseries", Title: "Open client connections", W: 8, H: 7,
-			Queries: []Query{q(`sum by (`+by+`, pod) (watari_proxy_active_connections{`+pod+`})`, legObj+" {{pod}}")}},
+			Queries: []Query{q(`sum by (`+by+`, pod) `+ofPods(`watari_proxy_active_connections{`+selObj+`}`), legObj+" {{pod}}")}},
 		{Type: "timeseries", Title: "Tunnel health per instance and server", W: 8, H: 7, Min: f(0), Max: f(1),
 			Queries: []Query{q(`min by (`+by+`, watari_instance, upstream) (watari_controller_upstream_healthy{`+inst+`, upstream=~"$server"})`, legObj+" {{watari_instance}} {{upstream}}")}},
 		{Type: "timeseries", Title: "Abnormal ends per instance", W: 8, H: 7, Unit: "cps",
-			Queries: []Query{q(`sum by (`+by+`, watari_instance, cause) (rate(watari_controller_tunnel_connections_abnormal_total{`+inst+`}`+rate+`))`, legObj+" {{watari_instance}} {{cause}}")}},
+			Queries: []Query{q(`sum by (`+by+`, watari_instance, cause) (`+ctlRate("watari_controller_tunnel_connections_abnormal_total", inst, "watari_instance, upstream, cause")+`)`, legObj+" {{watari_instance}} {{cause}}")}},
 		{Type: "timeseries", Title: "Retries through another tunnel", W: 8, H: 7, Unit: "cps",
-			Queries: []Query{q(`sum by (`+by+`, pod) (rate(watari_dial_retries_total{`+pod+`}`+rate+`))`, legObj+" {{pod}}")}},
+			Queries: []Query{q(`sum by (`+by+`, pod) `+ofPods(`rate(watari_dial_retries_total{`+selObj+`}`+rate+`)`), legObj+" {{pod}}")}},
 		{Type: "table", Title: "Nodes", W: 24, H: 6, Instant: true,
 			Queries: []Query{q(`max by (`+by+`, watari_instance, node) (watari_controller_instance_node_info{`+inst+`})`, "")}},
 

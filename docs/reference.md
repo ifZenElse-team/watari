@@ -1642,7 +1642,10 @@ the token.
 
 - **memory** (default) — a queue in process memory. If there are no healthy
   tunnels, events wait (marked "sent with a delay"); when `size` overflows, the
-  old ones are folded into "N events missed". With multiple instances
+  old ones are folded into "N events missed". The events of a message being
+  sent are not folded (they go out or stay): during a delivery the queue may
+  hold them beyond `size`, and it is trimmed once the delivery is settled
+  (since 1.10.0). With multiple instances
   **duplicates are unavoidable**: if vpn-2 goes down, three messages arrive, one
   per instance. That is the reason to enable redis.
 - **redis** — a queue shared by the instances. An instance without tunnels puts
@@ -1682,7 +1685,11 @@ never swapped. The algorithm:
 4. Ack (Lua, only if the lease is still ours): remove the delivered events;
    empty — delete the group; a new one arrived — deadline after the window;
    remove the lease. On failure — Nack: remove what was delivered, postpone the
-   rest with a backoff, after `max_attempts` — drop it. The in-memory queue's
+   rest with a backoff, after `max_attempts` — drop it. The events are removed
+   by value, the ones taken in step 2 (since 1.10.0; before, the first n of
+   the list): an event that arrived during the delivery stays, also when
+   `size` trimmed the list's head meanwhile, and after `max_attempts` only the
+   rest of the taken events is dropped. The in-memory queue's
    "N events missed" mark is removed only if this message really went out.
 
 Guarantees and limits: delivery **at least once** — if an instance took a group
@@ -1782,7 +1789,8 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   The address lookup itself is logged the same way (since 1.10.0-rc.4):
   "instance discovery failed" is at info level the first time, a warning
   once discovery has been failing for `poll.stale_after` (and for a new
-  error after that), and "instance discovery answers again" (info) ends it;
+  error after that; the same error with another local port, as a DNS
+  timeout has, is not a new one), and "instance discovery answers again" (info) ends it;
   `last_error` and the note `discovery_error` show every failure, as before.
   The poll port is `discovery.port`. If an instance calls
   itself differently than DNS does, the name is taken from the answer, note
@@ -2303,7 +2311,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `account_lease_expiring` | degraded | the lease of a slot in use expires in less than a quarter of the lease term (renewal fails) — the agent will delete the slot soon |
 | `agent_unreachable` | note; degraded when the slots there expire in less than a quarter of the lease or 6 h, whichever is smaller (or have expired); critical while no tunnel is healthy and the instances of this upstream wait for their slots (then it heads the report and says what to check) | the bannin agent does not answer or answers with an error (tunnels work); the text says when the next attempt is, in whole minutes, and (since 1.9.0) when the slots this cluster holds there expire unless the agent is reached — "expire in 18h (at 2026-12-14 09:53 UTC)", in whole hours, under an hour in whole minutes, in the last minute in seconds, always rounded down — and that the agent then deletes them and the tunnels through this server stop; once expired, that they did. The leases are not renewed while the agent cannot be reached; the expiry is the agent's own (`expires_at` of its last list or renewal), or the last confirmation plus the agent's lease when it did not tell (`upstreams[].agent.slots_expire_at`). The per-slot `account_lease_expiring` is not added for such an agent |
 | `not_registered_at_agent` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent answers, but does not know the controller's key (the TLS handshake is rejected, or 403 `unauthenticated`): the cluster is not registered there. The text has the command to run on the VPN server (`bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>`, also in `accounts.register_command`); `<address>` is the address the cluster connects from, which the controller cannot know. Not with a join token (the controller registers itself) |
-| `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
+| `awaiting_registration` | note; unknown (not critical: no alert) while no tunnel is healthy and the instances of this upstream wait for their slots, at the first start only: no tunnel of the egress has ever been healthy (to this controller since it started, or by an instance's own answer: a healthy upstream, a successful probe). Once another server has worked, losing it is an outage: critical `no_healthy_tunnels` heads the report and the alert fires, this entry stays a note (since 1.10.0) | the agent refuses the cluster (by key or by source, as the two below) and the cluster has never held a slot there (`servers[].held`, which the operator writes from `status.peers.slotsHeldAt`, and what this replica saw): the registration has not been made yet — a new object, a server just added. The text says which of the two refusals it is, has the register command and says where the `<address>` is found (`bannin rejected` on the VPN server, the agent's log line `rejected: source address not allowed`). The object shows it as `Ready` False with the reason `AwaitingRegistration`, `Degraded` False and a Normal event. Once the cluster has held a slot there, a refusal is `not_registered_at_agent` or `agent_source_not_admitted` |
 | `agent_source_not_admitted` | degraded; critical as above | the agent does not admit the address the controller connects from: it closes the connection before TLS (an agent without a client for this cluster admits no address), or answers 403 `forbidden_source` to the registered key from an address that is not its own. The same command; for a cluster registered with another address, with `-update` |
 | `agent_slot_limit_low`, `agent_server_slots_low` | note | before a limit is hit: the slot limit of this cluster's client at the agent (`clients[].max_slots`) is lower than `accounts.register_slots`, or the room left under the agent's limit for all clients (`peers.max_slots`) is smaller than what this egress may still need; the text has the numbers and the `-update` command or the config key. Also in `upstreams[].agent.limit_warnings` and the object's `status.peers.limitWarnings` |
 | `agent_slot_limit` | degraded; critical while no tunnel is healthy and the instances of this upstream wait for their slots | the agent knows the controller but refuses a new slot with `409 slot_limit`: this cluster's client there holds `clients[].max_slots` slots (for example, registered with `-max-slots 1` and the count raised to 2). The text says how many of how many are in use, the limit this egress may need (`accounts.register_slots`) and the command that raises it: `bannin client add -update -name <client> -key <fingerprint> -cluster <cluster> -max-slots <n> [-source …]` — with the client's name, its clusters and its own sources as the agent tells them (`limits` of its list); `<address>` only for an agent older than 1.8.0-rc.17 |
@@ -3513,7 +3521,9 @@ changes only:
   excluded nodes) and deletes it; it is not in git, and Flux does not touch
   it;
 - instance pods during a rollout: **evicts** them (Eviction API, respects
-  the PDB); Kubernetes itself creates the new pod from the current template
+  the PDB; since 1.10.0 with the pod's UID as the precondition, so a pod of
+  the same name created since the decision is not evicted: 409, decided
+  again); Kubernetes itself creates the new pod from the current template
   (both sets have `updateStrategy: OnDelete`).
 
 Observation: list + watch of the StatefulSet, the DaemonSet, their pods and
@@ -4504,8 +4514,10 @@ not restart pods by itself. The number of instances is not needed in CI.
   verification and has held for `pause` (the canary, for `soak`); healthy
   instances, other than the one being touched, are not fewer than
   `rollout.min_available` (default: all the others, N−1; not less than 0);
-  the verdict is not `critical`/`unknown`; pod data is fresh; no mode switch
-  is in progress. With a single instance the rollout proceeds, but with the
+  the verdict is not `critical`/`unknown`; pod data is fresh, and so are
+  the StatefulSet and, in the daemonset mode, the DaemonSet (since 1.10.0: a
+  stale one may hold an old target revision; `blocked_by: api` until it is
+  read again); no mode switch is in progress. With a single instance the rollout proceeds, but with the
   warning `rollout_single_copy` (an interruption is unavoidable). An
   eviction refused by the PDB (429) is retried on the next computation.
 - **Gate** (`rollout.promote`): without promotion the controller touches
@@ -4514,7 +4526,9 @@ not restart pods by itself. The number of instances is not needed in CI.
   mode: Kubernetes creates pods from the current template, that is how
   OnDelete works) do not count as promotion. While waiting:
   `rollout.phase: waiting_promotion`, verdict `ok` **with no time limit**
-  (waiting for a human is not an outage), note `rollout_waiting`, a line in
+  (waiting for a human is not an outage; a verified canary that turns
+  unhealthy meanwhile keeps the phase, with `blocked_by: not_ready` and the
+  reason in `phase_text`, since 1.10.0), note `rollout_waiting`, a line in
   "Planned changes" and a bar in the UI header saying what to do
   (`rollout.promote_hint`). Promotion is **only through git** (the UI only
   shows): the value of `rollout.promote` is an image tag, a reference, a
@@ -4537,7 +4551,11 @@ not restart pods by itself. The number of instances is not needed in CI.
   exact reason ("node-c on the new version v1.5.1 did not become healthy
   within 10m: image not pulling (ImagePullBackOff): …"); there is no alert,
   since the egress works. There is no automatic image rollback. If the
-  instance becomes healthy later, the rollout continues by itself. Fix it
+  instance becomes healthy later, the rollout continues by itself. An
+  instance whose pod is not created at all (admission, a quota) counts its
+  time from the eviction, or from when the controller process first saw it
+  without a pod: it stays stopped (since 1.10.0; it went back to verify an
+  hour after the eviction). Fix it
   with a new version (a new tag) or a rollback.
 - **Rollback is a `git revert`** of the `deploy` commit in the gitops
   repository: the template is the previous one again, and the already

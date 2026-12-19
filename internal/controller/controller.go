@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -224,7 +225,19 @@ type failStreak struct {
 	since  time.Time // the first cycle of the run; zero — the lookup works (or is not made)
 	cycles int       // failed cycles in the run
 	warned bool      // the run was logged as a warning
-	last   string    // the error text last logged
+	last   string    // the class of the error last logged (errClass)
+}
+
+// reEphemeral is the local address of a connection in an error text
+// ("read udp 10.42.0.7:41234->10.43.0.10:53: i/o timeout"): its port is a
+// new one in every lookup.
+var reEphemeral = regexp.MustCompile(`:\d+->`)
+
+// errClass is an error text without what changes between two failures of
+// the same kind (the local port of a DNS query, #102): a run that keeps
+// failing the same way is not a new error every cycle.
+func errClass(err error) string {
+	return reEphemeral.ReplaceAllString(err.Error(), "->")
 }
 
 // streakStep is what the outcome of a cycle means for the log of a run.
@@ -250,7 +263,7 @@ func (s *failStreak) step(err error, now time.Time, grace time.Duration) (streak
 		}
 		return streakRecovered, run
 	}
-	text := err.Error()
+	text := errClass(err)
 	s.cycles++
 	switch {
 	case s.since.IsZero():

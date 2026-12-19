@@ -151,7 +151,7 @@ func (s *scaler) applyEvict(ctx context.Context, cfg *Config, plan scalePlan) {
 	}
 	r := plan.RO
 	now := s.c.now()
-	err := kc.evictPod(ctx, ns, r.Evict)
+	err := kc.evictPod(ctx, ns, r.Evict, r.EvictUID)
 	if isTooMany(err) {
 		s.c.log.Info("rollout: PDB does not allow evicting the pod now, will retry", "pod", r.Evict, "error", err)
 		s.mu.Lock()
@@ -160,6 +160,13 @@ func (s *scaler) applyEvict(ctx context.Context, cfg *Config, plan scalePlan) {
 		return
 	}
 	if isNotFound(err) {
+		return
+	}
+	if isConflict(err) {
+		// The pod is no longer the one the decision was made on (its UID
+		// changed: a successor of the same name): nothing is evicted, the
+		// next evaluation decides again on the fresh lists (#102).
+		s.c.log.Info("rollout: the pod changed since the decision, not evicted; re-evaluating", "pod", r.Evict, "error", err)
 		return
 	}
 	act := newScalingAction(now, ActionEvict, r.Updated, r.Updated+1, r.Reason, i18n.M("planned.cause.rollout_version", "version", versionMsg(r.Version)),

@@ -82,8 +82,14 @@ return {'', {}, foreign}
 `)
 
 // ARGV: owner, n, now_ms, prefix, group, mode ("ack"|"nack"), window_ms,
-// base_ms, cap_ms, retry_after_ms, max_attempts. Reply: {attempt,
-// backoff_ms, dropped(0/1)} or -1 if the lease is no longer ours.
+// base_ms, cap_ms, retry_after_ms, max_attempts, then the batch's list
+// items as read by Claim (ARGV[12…]). The first n of them were delivered
+// and are removed by value (LREM: the group's head may have changed during
+// the delivery — Push trims the list to queue.size — and an event pushed
+// meanwhile must stay, #101); when the attempts are exhausted the rest of
+// the batch is removed, and events pushed meanwhile stay, with the merge
+// window. Reply: {attempt, backoff_ms, dropped(0/1)} or -1 if the lease is
+// no longer ours.
 var settleScript = redis.NewScript(`
 local due = KEYS[1]
 local p, gk = ARGV[4], ARGV[5]
@@ -93,7 +99,8 @@ local g = p .. 'notify:group:' .. gk
 local ak = p .. 'notify:attempts:' .. gk
 local n = tonumber(ARGV[2])
 local now = tonumber(ARGV[3])
-if n > 0 then redis.call('LTRIM', g, n, -1) end
+local items = #ARGV - 11
+for i = 1, math.min(n, items) do redis.call('LREM', g, 1, ARGV[11 + i]) end
 local attempts, wait, dropped = 0, 0, 0
 if redis.call('LLEN', g) == 0 then
   redis.call('DEL', g, ak)
@@ -105,9 +112,15 @@ elseif ARGV[6] == 'nack' then
   if wait > tonumber(ARGV[9]) then wait = tonumber(ARGV[9]) end
   if tonumber(ARGV[10]) > wait then wait = tonumber(ARGV[10]) end
   if attempts >= tonumber(ARGV[11]) then
-    redis.call('DEL', g, ak)
-    redis.call('ZREM', due, gk)
     dropped = 1
+    for i = n + 1, items do redis.call('LREM', g, 1, ARGV[11 + i]) end
+    redis.call('DEL', ak)
+    if redis.call('LLEN', g) == 0 then
+      redis.call('DEL', g)
+      redis.call('ZREM', due, gk)
+    else
+      redis.call('ZADD', due, now + tonumber(ARGV[7]), gk)
+    end
   else
     redis.call('ZADD', due, now + wait, gk)
   end
@@ -262,16 +275,20 @@ func (r *redisStore) Claim(ctx context.Context, now time.Time) (*Batch, error) {
 	}
 	items, _ := res[1].([]any)
 	b := &Batch{Group: gk, src: "redis", owner: r.owner}
+	var garbage []string
 	for _, it := range items {
 		s, _ := it.(string)
 		var e Event
 		if err := json.Unmarshal([]byte(s), &e); err == nil {
 			b.Events = append(b.Events, e)
+			b.raw = append(b.raw, s)
+		} else {
+			garbage = append(garbage, s)
 		}
 	}
 	if len(b.Events) == 0 {
 		// Garbage in the group: remove it so as not to get stuck.
-		_, _ = r.settle(ctx, b, len(items), now, "ack", Retry{})
+		_, _ = r.settle(ctx, &Batch{Group: gk, owner: r.owner, raw: garbage}, len(garbage), now, "ack", Retry{})
 		return nil, nil
 	}
 	return b, nil
@@ -280,9 +297,12 @@ func (r *redisStore) Claim(ctx context.Context, now time.Time) (*Batch, error) {
 func (r *redisStore) settle(ctx context.Context, b *Batch, n int, now time.Time, mode string, rt Retry) (NackResult, error) {
 	ctx, cancel := r.ctx(ctx)
 	defer cancel()
-	v, err := settleScript.Run(ctx, r.rdb, []string{r.dueKey()},
-		b.owner, n, now.UnixMilli(), r.prefix, b.Group, mode, r.window.Milliseconds(),
-		rt.Base.Milliseconds(), rt.Cap.Milliseconds(), rt.RetryAfter.Milliseconds(), max(rt.MaxAttempts, 1)).Result()
+	args := []any{b.owner, n, now.UnixMilli(), r.prefix, b.Group, mode, r.window.Milliseconds(),
+		rt.Base.Milliseconds(), rt.Cap.Milliseconds(), rt.RetryAfter.Milliseconds(), max(rt.MaxAttempts, 1)}
+	for _, s := range b.raw {
+		args = append(args, s)
+	}
+	v, err := settleScript.Run(ctx, r.rdb, []string{r.dueKey()}, args...).Result()
 	if err != nil {
 		return NackResult{}, err
 	}
