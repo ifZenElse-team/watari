@@ -687,3 +687,60 @@ func TestTunnelGetResponseOfControlFramesSize(t *testing.T) {
 		t.Error("a short answer 1.2 s after the body not taken for one")
 	}
 }
+
+// #100: the hold applies only to a record that begins a new request after
+// a whole answer. Not to a request body after a late interim answer (100
+// Continue through a slow path), not to the DATA of a request whose HEADERS
+// went through as an acknowledgement, not to a WINDOW_UPDATE or a PING
+// while a large answer streams: the server has the request, or waits for
+// those bytes, and the hold would cut it.
+func TestTunnelHoldsOnlyANewRequest(t *testing.T) {
+	// cycles(3) confirms 17 bytes (the PING acknowledgement) as an
+	// acknowledgement; the request after them settles the last one.
+	acked := steps(handshake13(), cycles(3), []step{{800 * ms, true, app(29)}, {1300 * ms, false, app(348)}})
+	large := []step{{1500 * time.Microsecond, true, app(29)}, {1300 * ms, false, app(16384)}, {0, false, app(16384)}, {0, false, app(9000)}}
+	for _, c := range []struct {
+		name  string
+		steps []step
+		next  []step // the last one is observed while draining
+		hold  bool
+	}{
+		{"HTTP/1.1: a late 100 Continue, then the body", steps(handshake13(), slowCycles(3), []step{
+			{1500 * time.Microsecond, true, app(300)}, {400 * ms, false, app(25)},
+		}), []step{{1 * ms, true, app(16384)}}, false},
+		{"HTTP/2: a late interim HEADERS, then the body", steps(handshake13(), slowCycles(3), []step{
+			{1500 * time.Microsecond, true, app(300)}, {400 * ms, false, app(14)},
+		}), []step{{1 * ms, true, app(1024)}}, false},
+		{"a late answer whose first record is small, and more of it", steps(handshake13(), slowCycles(3), []step{
+			{1500 * time.Microsecond, true, app(26)}, {1300 * ms, false, app(12)}, {0, false, app(300)},
+		}), []step{{1500 * time.Microsecond, true, app(26)}}, true},
+		{"HEADERS of an acknowledgement's size passed on, then its DATA", acked,
+			[]step{{1500 * time.Microsecond, true, app(17)}, {1 * ms, true, app(16384)}}, false},
+		{"an acknowledgement and the next request in one read", acked,
+			[]step{{1500 * time.Microsecond, true, append(app(17), app(29)...)}}, true},
+		{"a WINDOW_UPDATE while a large answer streams", steps(handshake13(), slowCycles(3), large),
+			[]step{{200 * time.Microsecond, true, app(26)}}, false},
+		{"a WINDOW_UPDATE of a client that reads slowly", steps(handshake13(), slowCycles(3), large),
+			[]step{{150 * ms, true, app(13)}}, false},
+		{"a PING while a large answer streams", steps(handshake13(), slowCycles(3), large),
+			[]step{{200 * time.Microsecond, true, app(17)}}, false},
+	} {
+		tn, drain := drainable()
+		at := run(tn, t0, c.steps)
+		drain()
+		var got action
+		for i, s := range c.next {
+			at = at.Add(s.dt)
+			got = tn.observe(s.up, s.b, at)
+			if i < len(c.next)-1 {
+				if got != actionPass {
+					t.Errorf("%s: record %d: action %d, want it passed on", c.name, i, got)
+				}
+				tn.passed(s.up, at)
+			}
+		}
+		if (got == actionHold) != c.hold {
+			t.Errorf("%s: action %d, want hold %v", c.name, got, c.hold)
+		}
+	}
+}

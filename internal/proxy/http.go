@@ -207,18 +207,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The client may have sent the start of TLS right after the headers: it is already buffered.
-	var pre int64
-	if n := brw.Reader.Buffered(); n > 0 {
-		b, _ := brw.Peek(n)
-		if _, err := up.Write(b); err != nil {
-			_ = up.Close()
-			_ = c.Close()
-			return
-		}
-		pre = int64(n)
+	pre, _ := brw.Peek(brw.Reader.Buffered())
+	upB, downB, ok := s.relay(c, up, pre)
+	if !ok {
+		return
 	}
-	upB, downB := s.relay(c, up)
-	s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB+pre, downB, nil)
+	s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB, downB, nil)
 }
 
 // errorText is the client-facing text of a failed connection outcome.

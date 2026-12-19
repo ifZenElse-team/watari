@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -525,5 +527,41 @@ func TestDialRejectsZone(t *testing.T) {
 	}
 	if n := b.Tunnel("a").Dials(); n != before {
 		t.Errorf("address with a zone reached the tunnel: %d attempts", n-before)
+	}
+}
+
+// #100: a destination given as a fully qualified name ("dst.test.") is
+// resolved without its trailing dot: the tunnel's resolver adds the root dot
+// itself, and the malformed "dst.test.." it made of the name failed as an
+// error of the tunnel (counted against it, retried through another one).
+func TestDialFullyQualifiedName(t *testing.T) {
+	probe := probeServer(t)
+	b := upstreamtest.NewBackend()
+	var asked []string
+	var mu sync.Mutex
+	b.Resolve = func(host string) ([]netip.Addr, error) {
+		mu.Lock()
+		asked = append(asked, host)
+		mu.Unlock()
+		if strings.HasSuffix(host, ".") { // what netstack does with it: host+"." is not a name
+			return nil, &net.DNSError{Err: "cannot marshal DNS message", Name: host}
+		}
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	s := settings(probe)
+	s.Interval = time.Hour
+	p := newQuietPool(t, b, s, "a")
+	c, err := p.Dial(t.Context(), "dst.test.", probe)
+	if err != nil {
+		t.Fatalf("a fully qualified name: %v", err)
+	}
+	_ = c.Close()
+	if st := statusOf(p, "a"); st.ConnectionsFailed != 0 || st.LastError != "" {
+		t.Errorf("failed=%d last_error=%q: the name charged to the tunnel", st.ConnectionsFailed, st.LastError)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(asked, "dst.test.") {
+		t.Errorf("resolved as %q", asked)
 	}
 }
