@@ -7,14 +7,27 @@
 #   chart    oci://ghcr.io/<owner>/charts/watari, version X.Y.Z (the tag without
 #            "v"), appVersion the tag, default image: the image above;
 #   release  a GitHub Release with the watari and bannin binaries, the agent's
-#            unit, example configs and install.sh, the CRD, the chart archive
-#            and SHA256SUMS (signed with cosign: SHA256SUMS.sigstore.json);
-#            its notes are the section of the tag in CHANGELOG.md
-#            ("## vX.Y.Z[-rc.N] — date"); a tag without one fails at the start.
+#            unit, example configs and install.sh, the CRD, the chart archive,
+#            THIRD_PARTY_LICENSES.tar.gz and SHA256SUMS (signed with cosign:
+#            SHA256SUMS.sigstore.json), 13 files; its notes are the section of
+#            the tag in CHANGELOG.md ("## vX.Y.Z[-rc.N] — date"); a tag without
+#            one fails at the start.
 #
 # <owner> and <repository> are the lower-cased names of this repository, so a
-# fork publishes under its own name. A published version is never replaced: the
-# run fails at the start when the release already exists.
+# fork publishes under its own name. Only a commit of the default branch is
+# released: the run fails at the start for a tag on any other commit.
+#
+# A published version is never replaced. The run fails at the start when the
+# release, the image tag <tag> or the chart version already exists, unless the
+# image and the chart were pushed by an earlier attempt of this same run (they
+# carry the annotation space.ifzenelse.watari.release-run: <run id>, see
+# .github/scripts/published.sh). The image and chart jobs check the same before
+# they push: what an earlier attempt of this run pushed is taken as it is (its
+# digest is signed and released), never built and pushed again. So after a
+# partial failure "Re-run failed jobs" (or "Re-run all jobs") finishes the
+# release with what was already published; a new run of the same tag (deleted
+# and pushed again) fails instead: release a new version. ":latest" moves with
+# every final release and is not checked.
 #
 # No job here touches a cluster.
 name: release
@@ -32,6 +45,12 @@ concurrency:
 env:
   GO_VERSION: "1.27.5" # as in ci.yml
   HELM_VERSION: v3.17.3 # as in ci.yml
+  # As in ci.yml (keep equal): BuildKit from a mirror, pinned by digest, and
+  # Docker Hub images through mirror.gcr.io.
+  BUILDKIT_IMAGE: mirror.gcr.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+  BUILDKITD_CONFIG: |
+    [registry."docker.io"]
+      mirrors = ["mirror.gcr.io"]
 
 jobs:
   prepare:
@@ -40,6 +59,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      packages: read # whether the image and the chart are published
     outputs:
       tag: ${{ steps.names.outputs.tag }}
       version: ${{ steps.names.outputs.version }}
@@ -54,7 +74,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -euo pipefail
-          if ! printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' <<<"$TAG"; then
             echo "::error::tag ${TAG} is not vX.Y.Z or vX.Y.Z-<pre-release>"
             exit 1
           fi
@@ -72,18 +92,44 @@ jobs:
             echo "image=ghcr.io/${repository}"
             echo "charts=ghcr.io/${owner}/charts"
           } >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the default branch, for the check below
+      - name: The tagged commit is on the default branch
+        env:
+          TAG: ${{ github.ref_name }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git rev-parse --verify "refs/remotes/origin/${BRANCH}^{commit}" >/dev/null
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "refs/remotes/origin/${BRANCH}"; then
+            echo "::error::${TAG} (${GITHUB_SHA}) is not a commit of ${BRANCH}; tag the merge commit of the release pull request (CONTRIBUTING.md, \"Releasing\")"
+            exit 1
+          fi
       - name: The version is not published yet
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          IMAGE: ${{ steps.names.outputs.image }}
+          CHARTS: ${{ steps.names.outputs.charts }}
+          VERSION: ${{ steps.names.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
         run: |
+          set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error::release ${TAG} already exists; a published version is not replaced"
             exit 1
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          # Absent, or pushed by an earlier attempt of this run (the image and
+          # chart jobs then take it as it is); anything else fails here.
+          for ref in "${IMAGE}:${TAG}" "${CHARTS}/watari:${VERSION}"; do
+            if ! state=$(.github/scripts/published.sh "$ref" "$RUN_ID"); then
+              echo "::error::${ref} is already published or the registry did not answer (see above); a published version is not replaced"
+              exit 1
+            fi
+            echo "${ref}: ${state}"
+          done
       # Every release, a release candidate included, is made with its own
       # section of CHANGELOG.md ("## vX.Y.Z[-rc.N] — date", CONTRIBUTING.md,
       # "Releasing"); the notes of the release are that section. Without it
@@ -144,18 +190,42 @@ jobs:
       id-token: write # keyless signing and attestations
       attestations: write
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
+      digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Nothing from Docker Hub (see ci.yml): a pinned BuildKit from the mirror,
+      # the golang image of deploy/Dockerfile through it.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+          buildkitd-config-inline: ${{ env.BUILDKITD_CONFIG }}
+      # An earlier attempt of this run may have pushed the image already (and
+      # failed after it): then it is signed and released as it is.
+      - name: Published by an earlier attempt
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.prepare.outputs.image }}:${{ needs.prepare.outputs.tag }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! state=$(.github/scripts/published.sh "$REF" "$RUN_ID"); then
+            echo "::error::${REF} is already published or the registry did not answer (see above); a published version is not replaced"
+            exit 1
+          fi
+          echo "${REF}: ${state}"
+          case "$state" in
+            "this-run "*) echo "digest=${state#this-run }" >> "$GITHUB_OUTPUT" ;;
+          esac
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Tags and labels
+        if: steps.published.outputs.digest == ''
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         env:
@@ -167,6 +237,7 @@ jobs:
             type=raw,value=${{ needs.prepare.outputs.tag }}
             type=raw,value=latest,enable=${{ needs.prepare.outputs.prerelease == 'false' }}
       - name: Build and push
+        if: steps.published.outputs.digest == ''
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -176,7 +247,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          annotations: ${{ steps.meta.outputs.annotations }}
+          # The run that pushed the image (the checks above).
+          annotations: |
+            ${{ steps.meta.outputs.annotations }}
+            index:space.ifzenelse.watari.release-run=${{ github.run_id }}
           # The binary reports the tag (deploy/Dockerfile: RELEASE wins over VERSION).
           build-args: |
             VERSION=${{ needs.prepare.outputs.tag }}
@@ -187,13 +261,13 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ needs.prepare.outputs.image }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-digest: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
           push-to-registry: true
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the image
         env:
           IMAGE: ${{ needs.prepare.outputs.image }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.published.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
   chart:
@@ -212,12 +286,32 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      # As for the image: a chart that an earlier attempt of this run pushed is
+      # taken from the registry as it is (the archive of the release included).
+      - name: Published by an earlier attempt
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ needs.prepare.outputs.charts }}/watari:${{ needs.prepare.outputs.version }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! state=$(.github/scripts/published.sh "$REF" "$RUN_ID"); then
+            echo "::error::${REF} is already published or the registry did not answer (see above); a published version is not replaced"
+            exit 1
+          fi
+          echo "${REF}: ${state}"
+          case "$state" in
+            "this-run "*) echo "digest=${state#this-run }" >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Package
+        if: steps.published.outputs.digest == ''
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
           IMAGE: ${{ needs.prepare.outputs.image }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           # The default image of the published chart is the image of this release.
@@ -233,7 +327,28 @@ jobs:
             { echo "::error::charts/watari/Chart.yaml: artifacthub.io/images was not rewritten"; exit 1; }
           grep -qxF "  artifacthub.io/prerelease: \"${PRERELEASE}\"" charts/watari/Chart.yaml ||
             { echo "::error::charts/watari/Chart.yaml: artifacthub.io/prerelease was not rewritten"; exit 1; }
+          # The run that pushed the chart (helm copies the annotations of
+          # Chart.yaml to the OCI manifest; the checks above read it there).
+          sed -i -E "s#^annotations:\$#annotations:\n  space.ifzenelse.watari.release-run: \"${RUN_ID}\"#" charts/watari/Chart.yaml
+          grep -qxF "  space.ifzenelse.watari.release-run: \"${RUN_ID}\"" charts/watari/Chart.yaml ||
+            { echo "::error::charts/watari/Chart.yaml: the release-run annotation was not added"; exit 1; }
           helm package charts/watari --version "$VERSION" --app-version "$TAG" -d dist
+      - name: Pull the published package
+        if: steps.published.outputs.digest != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHARTS: ${{ needs.prepare.outputs.charts }}
+          DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          mkdir -p dist
+          helm pull "oci://${CHARTS}/watari" --version "$VERSION" -d dist 2>&1 | tee pull.log
+          got=$(awk '$1 == "Digest:" { print $2 }' pull.log)
+          [ "$got" = "$DIGEST" ] || { echo "::error::pulled ${got:-no digest}, expected ${DIGEST}"; exit 1; }
+          [ -f "dist/watari-${VERSION}.tgz" ] || { echo "::error::no dist/watari-${VERSION}.tgz"; exit 1; }
       # The archive that is about to be published, not the tree: lint, render,
       # the default image, no test files inside.
       - name: Test the package
@@ -243,6 +358,7 @@ jobs:
           APP_VERSION: ${{ needs.prepare.outputs.tag }}
         run: hack/chart-test.sh
       - name: Push
+        if: steps.published.outputs.digest == ''
         id: push
         env:
           GH_TOKEN: ${{ github.token }}
@@ -264,7 +380,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
           CHARTS: ${{ needs.prepare.outputs.charts }}
-          DIGEST: ${{ steps.push.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest || steps.published.outputs.digest }}
         run: |
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | cosign login ghcr.io -u "$ACTOR" --password-stdin
@@ -305,9 +421,10 @@ jobs:
             watari-linux-amd64 watari-linux-arm64 \
             bannin-linux-amd64 bannin-linux-arm64 \
             bannin.service config.example.yaml config.example.ru.yaml install.sh \
-            egresses.yaml "watari-${VERSION}.tgz" > SHA256SUMS
+            egresses.yaml "watari-${VERSION}.tgz" THIRD_PARTY_LICENSES.tar.gz > SHA256SUMS
           cat SHA256SUMS
-          [ "$(ls | wc -l)" -eq 11 ] || { echo "::error::unexpected files in the release"; ls -l; exit 1; }
+          # The 11 files above and SHA256SUMS; its signature comes next (13).
+          [ "$(ls | wc -l)" -eq 12 ] || { echo "::error::unexpected files in the release"; ls -l; exit 1; }
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the checksums
         run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS

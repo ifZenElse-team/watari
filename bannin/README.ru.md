@@ -1794,4 +1794,4 @@ govulncheck, линт OpenAPI, сборка статических бинарн�
 
 ## Лицензия
 
-[MIT](LICENSE).
+[MIT](../LICENSE).

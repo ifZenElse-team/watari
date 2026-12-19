@@ -1822,4 +1822,4 @@ servers is done with `install.sh`, manually. Changes: [CHANGELOG.md](CHANGELOG.m
 
 ## License
 
-[MIT](LICENSE).
+[MIT](../LICENSE).

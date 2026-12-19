@@ -7,6 +7,10 @@
 #   bannin.service, config.example.yaml, config.example.ru.yaml, install.sh
 #                         the agent's unit, example configs and installer
 #   egresses.yaml         the CRD (deploy/crd/egresses.yaml)
+#   THIRD_PARTY_LICENSES.tar.gz
+#                         the licenses of the third-party modules in the
+#                         binaries (THIRD_PARTY_LICENSES/, kept up to date by
+#                         hack/third-party-licenses.sh) and the project's LICENSE
 #
 # <arch> is amd64 and arm64. The names of the agent files are the ones
 # bannin/deploy/install.sh downloads. The module path comes from go.mod.
@@ -32,6 +36,13 @@ done
 cp bannin/deploy/bannin.service bannin/deploy/config.example.yaml \
   bannin/deploy/config.example.ru.yaml bannin/deploy/install.sh "$out/"
 cp deploy/crd/egresses.yaml "$out/egresses.yaml"
+# The MIT and BSD licenses of the modules ask for their text to go with the
+# binaries.
+[ -s THIRD_PARTY_LICENSES/MODULES.txt ] || { echo "THIRD_PARTY_LICENSES/ is empty" >&2; exit 1; }
+tar -czf "$out/THIRD_PARTY_LICENSES.tar.gz" LICENSE THIRD_PARTY_LICENSES
+listed=$(tar -tzf "$out/THIRD_PARTY_LICENSES.tar.gz")
+grep -qx 'THIRD_PARTY_LICENSES/MODULES.txt' <<<"$listed" ||
+  { echo "THIRD_PARTY_LICENSES.tar.gz has no MODULES.txt" >&2; exit 1; }
 
 # The binaries report the version they were built with (install.sh checks the
 # agent's "bannin <version> " line). Only where the build machine can run them.
