@@ -180,3 +180,35 @@ func TestCheckSaysHowTheAgentIsVerified(t *testing.T) {
 		}
 	}
 }
+
+// bannin check reports an agent key readable by others in every TLS mode
+// (#114: in ca mode it passed silently), once.
+func TestCheckKeyWorldReadableInEveryMode(t *testing.T) {
+	asUser(t, 4242, -1)
+	ca := newTestCA(t)
+	const msg = "is accessible to everyone"
+	for _, mode := range []string{"pinned", "ca", "mixed"} {
+		cfg, _, _ := egressConfig(t, "{name: vpn1, endpoint: vpn1.example.com}", "")
+		dir := filepath.Dir(cfg)
+		crt, key, clientCA := filepath.Join(dir, "agent.crt"), filepath.Join(dir, "agent.key"), filepath.Join(dir, "client-ca.crt")
+		if mode != "pinned" {
+			if err := os.WriteFile(clientCA, ca.pem, 0o644); err != nil { // #nosec G306 -- a test certificate
+				t.Fatal(err)
+			}
+			setTLS(t, cfg, "tls: {mode: "+mode+", cert_file: "+crt+", key_file: "+key+", client_ca_file: "+clientCA+"}")
+		}
+		if err := os.Chmod(key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, out, _ := bannin(t, "check", "-config", cfg); strings.Contains(out, msg) {
+			t.Fatalf("%s, key 0600: reported as accessible to everyone:\n%s", mode, out)
+		}
+		if err := os.Chmod(key, 0o644); err != nil { // #nosec G302 -- the case under test
+			t.Fatal(err)
+		}
+		code, out, _ := bannin(t, "check", "-config", cfg)
+		if n := strings.Count(out, msg); n != 1 || code == 0 {
+			t.Fatalf("%s, key 0644: reported %d times, exit code %d, want once and a failure:\n%s", mode, n, code, out)
+		}
+	}
+}

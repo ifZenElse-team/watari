@@ -77,6 +77,9 @@ files.
   bounded per address (5 a minute, then one summary record), and the
   limiter's memory is a hard cap without a full scan per new key. See
   bannin's changelog.
+- **`bannin check` did not report a world-readable agent key in `ca`
+  mode** (#114): the permission check of `tls.key_file` ran in `pinned`
+  and `mixed` modes only; it now runs in every mode.
 
 ### Changed
 

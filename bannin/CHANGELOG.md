@@ -60,6 +60,10 @@ version.
   every 10 s instead of scanned on every new key, and the records of keys
   that do not fit are left out and reported once a minute (`log rate
   limiter full: …`, `not_logged`). The metric still counts every refusal.
+- **`bannin check` reports an agent key readable by others in every TLS
+  mode** (#114): the check of the key file's permissions
+  (`check.key_world_readable`) ran in `pinned` and `mixed` modes only; with
+  `tls.mode: ca` a key file of mode 0644 passed silently.
 
 ## [1.9.3] — 2026-12-15
 
