@@ -1,10 +1,11 @@
-# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # watari: an image of a single static binary.
-# Both build inputs are pinned by digest (the digest of the multi-platform
-# index), so a moved tag cannot change what is built. The golang line is
-# updated by Dependabot (tag and digest together); the digest of the syntax
-# line above is updated by hand:
-#   docker buildx imagetools inspect docker/dockerfile:1
+# The build input is pinned by digest (the digest of the multi-platform index),
+# so a moved tag cannot change what is built; the line is updated by Dependabot
+# (tag and digest together). No "# syntax=" line: the Dockerfile frontend built
+# into BuildKit handles everything used here (RUN --mount, FROM --platform), and
+# an external frontend would be one more image pulled from Docker Hub. CI pulls
+# the golang image through mirror.gcr.io (the buildkitd config of
+# .github/workflows/ci.yml and release.yml); the digest is the same there.
 # Locally:
 #   docker build -f deploy/Dockerfile -t watari:dev .
 # Several architectures at once (the compiler runs on the build machine and

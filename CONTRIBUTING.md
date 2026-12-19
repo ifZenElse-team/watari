@@ -132,6 +132,23 @@ CI checks the shape of the file on every pull request:
 .github/scripts/changelog-section.sh v1.8.0   # the notes a tag would get
 ```
 
+A tag on a commit that is not on `main` fails in the same first job.
+
+A published version is never replaced. The first job also fails when the
+GitHub Release, the image tag `vX.Y.Z[-rc.N]` or the chart version already
+exists, unless the image and the chart were pushed by an earlier attempt of
+the same workflow run. So when a run fails after it has pushed something,
+re-run it from the Actions page ("Re-run failed jobs"): what it already
+pushed is signed and released as it is, nothing is built and pushed again.
+Deleting the tag and pushing it again starts a new run, which fails on what
+the old one published: release the next `-rc.N` (or patch version) instead.
+
+The release assets are the `watari` and `bannin` binaries (linux/amd64,
+linux/arm64), `bannin.service`, both example configs, `install.sh`, the CRD
+(`egresses.yaml`), the chart archive, `THIRD_PARTY_LICENSES.tar.gz` (the
+licenses of the third-party modules in the binaries and `LICENSE`),
+`SHA256SUMS` and its signature `SHA256SUMS.sigstore.json`: 13 files.
+
 The agent's own `bannin/CHANGELOG.md` is not used by the release workflow.
 
 ## License
