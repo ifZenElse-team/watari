@@ -1120,7 +1120,16 @@ not logged one by one`, со счётчиками `connections` и `sources` и 
 собственных `allowed_sources` клиента, отказ в месте из-за предела мест,
 режима только чтения, исчерпанных адресов или недопущенного кластера —
 одна запись в минуту на клиента (и место), следующая с `repeated`: сколько
-пропущено. Метрика считает каждое соединение и каждый отказ.
+пропущено. Отказы в рукопожатии ограничены ещё и на адрес, какие бы ключи
+он ни предъявлял (свежий самоподписанный ключ каждый раз — новый ключ): не
+больше 5 записей в минуту с одного адреса, затем одна запись `rejected:
+client not allowed: more refused handshakes from this address, not logged
+one by one` на остаток минуты; следующая запись с этого адреса несёт
+`not_logged_before` — сколько пропущено. Память этих ограничений тоже
+ограничена: когда она заполнена, записи о новых отказах считаются, и раз в
+минуту выходит запись `log rate limiter full: records of new refusals not
+logged one by one` с `not_logged`. Метрика считает каждое соединение и
+каждый отказ.
 
 **Метрики** (`/metrics`): `bannin_slots`, `bannin_slots_limit`, `bannin_read_only`,
 `bannin_operations_total{op,result}`, `bannin_reconcile_total{result}`,

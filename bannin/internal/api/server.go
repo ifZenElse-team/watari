@@ -48,6 +48,10 @@ type Server struct {
 	rejects *rejectLog
 	// repeats limits the log of repeated refusals of a client (lograte).
 	repeats *lograte.Limiter
+	// handshakes bounds the records of refused handshakes per source
+	// address across keys (the peer chooses its key, so every handshake
+	// with a fresh one is a new key of repeats).
+	handshakes *lograte.Sources
 	// recent remembers the refused source addresses for `bannin rejected`
 	// (nil: not kept, see RecordRejected).
 	recent atomic.Pointer[rejected.Recorder]
@@ -80,7 +84,10 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New()}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New(), handshakes: lograte.NewSources()}
+	srv.repeats.OnFull = func(dropped int) {
+		log.Warn("log rate limiter full: records of new refusals not logged one by one", "not_logged", dropped)
+	}
 	srv.rejects.admitted = func(a netip.Addr) bool { return srv.conf().SourceAllowed(a) || srv.joinAdmits(a) }
 	srv.cfg.Store(cfg)
 	srv.certs.Store(certs)

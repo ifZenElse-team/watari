@@ -1134,7 +1134,16 @@ in the meantime) are left out of the summary. A repeated refusal of a client
 the client's own `allowed_sources`, a slot refused for a slot limit,
 read-only mode, exhausted addresses or a cluster not allowed — is one record
 a minute per client (and slot), the next one with `repeated`: how many were
-left out. The metric counts every connection and refusal.
+left out. Refused handshakes are also bounded per address, whatever keys
+it presents (a fresh self-signed key each time is a new key): at most 5
+records a minute from one address, then one record `rejected: client not
+allowed: more refused handshakes from this address, not logged one by
+one` for the rest of the minute; the next record from that address
+carries `not_logged_before`, how many were left out. The memory of these
+limits is bounded too: when it is full, the records of new refusals are
+counted and reported once a minute (`log rate limiter full: records of
+new refusals not logged one by one`, with `not_logged`). The metric counts
+every connection and refusal.
 
 **Metrics** (`/metrics`): `bannin_slots`, `bannin_slots_limit`,
 `bannin_read_only`, `bannin_operations_total{op,result}`,

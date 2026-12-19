@@ -48,6 +48,18 @@ version.
   `mixed` mode they count as a registered client's names only when the
   certificate chained to the client CA (`rejected.json`:
   `"chain_verified"`, `-json`: `identities[].chain_verified`).
+- **Refused handshakes with fresh keys are no longer logged without
+  bound** (#113). The once-a-minute limit of `rejected: client not
+  allowed` was per key, and the key is the peer's choice: a fresh
+  self-signed key on every handshake was a record every time, from any
+  address the agent admits. The records are now also bounded per address:
+  at most 5 a minute, then one record `…: more refused handshakes from this
+  address, not logged one by one` for the rest of the minute; the next
+  record of the address carries `not_logged_before`. The limiter's table
+  of keys is a hard cap now (4096): it is swept of old entries at most
+  every 10 s instead of scanned on every new key, and the records of keys
+  that do not fit are left out and reported once a minute (`log rate
+  limiter full: …`, `not_logged`). The metric still counts every refusal.
 
 ## [1.9.3] — 2026-12-15
 

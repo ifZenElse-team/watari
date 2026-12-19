@@ -23,9 +23,11 @@ gain no field and lose none (`rollout.blocked_text` may carry a new text).
 The dashboard's connection statistics panels and the two panels of the
 instances' own metrics have new expressions: re-import
 `charts/watari/dashboards/watari.json` if you imported it by hand. The
-agent bannin changes only in what it keeps and prints about refused keys
-and certificates (`rejected.json` gains `chain_verified`, `bannin rejected
--json` gains `identities[].placeholder` and `identities[].chain_verified`);
+agent bannin changes only in what it keeps, prints and logs about refused
+keys and certificates (`rejected.json` gains `chain_verified`, `bannin
+rejected -json` gains `identities[].placeholder` and
+`identities[].chain_verified`; refused handshakes are logged at most 5 a
+minute per address);
 update the agents on the VPN servers whenever it suits (`sh install.sh -S
 -v <version>`): an agent of 1.8.0 to 1.10.0-rc.9 works with this
 controller and operator. Every release now also has the asset
@@ -68,6 +70,13 @@ files.
   label of a proxy Service may be replaced by `spec.proxy.service.labels`).
   The operator itself only ever changes objects it owns, so nothing it
   does is refused; the end-to-end `security` step checks the refusal.
+- **bannin: refused handshakes with fresh keys bypassed the log limit**
+  (#113): the once-a-minute limit of `rejected: client not allowed` was
+  per key fingerprint, which the peer chooses, so a fresh self-signed key
+  on every handshake was a log record every time. The records are now also
+  bounded per address (5 a minute, then one summary record), and the
+  limiter's memory is a hard cap without a full scan per new key. See
+  bannin's changelog.
 
 ### Changed
 
