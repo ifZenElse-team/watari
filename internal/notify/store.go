@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -15,6 +16,11 @@ type Batch struct {
 
 	src   string // "memory" or "redis" (for the failover store)
 	owner string // redis: who took it
+	// The identities of Events, in order (#101): Ack and Nack remove the
+	// delivered events themselves, not the first n of the group, which may
+	// have changed during the delivery (an overflow pushed out its head).
+	seqs []uint64 // memory: the store's sequence numbers
+	raw  []string // redis: the list items as read
 }
 
 // Store is the notification queue store.
@@ -23,10 +29,14 @@ type Batch struct {
 //     window after the first event (so that identical events from other
 //     instances have time to arrive).
 //   - Claim atomically takes one ready group (or nil).
-//   - Ack removes the first n delivered events and releases the group.
-//   - Nack removes the first n delivered events and postpones the rest with
-//     a growing backoff; after MaxAttempts failures in a row the rest of the
-//     group is dropped.
+//   - Ack removes the first n events of the batch (the delivered ones, by
+//     identity) and releases the group.
+//   - Nack removes the first n events of the batch the same way and
+//     postpones the rest with a growing backoff; after MaxAttempts failures
+//     in a row the rest of the batch is dropped (events pushed to the group
+//     during the delivery stay).
+//
+// Events pushed during a delivery are never removed by its Ack or Nack.
 type Store interface {
 	Push(ctx context.Context, e Event) error
 	Claim(ctx context.Context, now time.Time) (*Batch, error)
@@ -59,9 +69,15 @@ func (r Retry) wait(attempts int) time.Duration {
 
 // memoryStore is the queue in process memory. There is one sender, so no
 // "in progress" locks are needed. A common size limit: overflow pushes out
-// the oldest event and increments the "skipped" counter.
+// the oldest event that is not being delivered and increments the "skipped"
+// counter. The events being delivered are neither skipped nor counted
+// against the size meanwhile (they go out or stay): during a delivery the
+// queue may hold the batch beyond its size, and it is trimmed when the
+// delivery is settled.
 type memoryStore struct {
 	mu      sync.Mutex
+	seq     uint64          // the last sequence number given to an event
+	flight  map[uint64]bool // the events of the batch being delivered
 	window  time.Duration
 	size    int
 	groups  map[string]*memGroup
@@ -76,6 +92,7 @@ type memoryStore struct {
 
 type memGroup struct {
 	events   []Event
+	seqs     []uint64 // the events' sequence numbers
 	due      time.Time
 	attempts int
 }
@@ -92,24 +109,44 @@ func (m *memoryStore) Push(_ context.Context, e Event) error {
 		g = &memGroup{due: e.Emitted.Add(m.window)}
 		m.groups[e.Group()] = g
 	}
-	g.events = append(g.events, e)
+	m.seq++
+	g.events, g.seqs = append(g.events, e), append(g.seqs, m.seq)
 	m.total++
-	for m.total > m.size {
-		m.dropOldest()
-	}
+	m.trim()
 	return nil
 }
 
-func (m *memoryStore) dropOldest() {
+// trim pushes out the oldest events while the queue is over its size. The
+// events being delivered do not count: they go out or stay, and the queue is
+// trimmed again when the delivery is settled.
+func (m *memoryStore) trim() {
+	for m.total-len(m.flight) > m.size && m.dropOldest() {
+	}
+}
+
+// dropOldest pushes out the oldest event that is not being delivered; false
+// if there is none.
+func (m *memoryStore) dropOldest() bool {
 	var oldestKey string
+	var oldestIdx int
 	var oldest time.Time
 	for k, g := range m.groups {
-		if len(g.events) > 0 && (oldestKey == "" || g.events[0].Emitted.Before(oldest)) {
-			oldestKey, oldest = k, g.events[0].Emitted
+		for i := range g.events {
+			if m.flight[g.seqs[i]] {
+				continue
+			}
+			if oldestKey == "" || g.events[i].Emitted.Before(oldest) {
+				oldestKey, oldestIdx, oldest = k, i, g.events[i].Emitted
+			}
+			break // the first one not in flight is the group's oldest
 		}
 	}
+	if oldestKey == "" {
+		return false
+	}
 	g := m.groups[oldestKey]
-	g.events = g.events[1:]
+	g.events = slices.Delete(g.events, oldestIdx, oldestIdx+1)
+	g.seqs = slices.Delete(g.seqs, oldestIdx, oldestIdx+1)
 	if len(g.events) == 0 {
 		delete(m.groups, oldestKey)
 	}
@@ -118,6 +155,7 @@ func (m *memoryStore) dropOldest() {
 	if m.onDrop != nil {
 		m.onDrop()
 	}
+	return true
 }
 
 func (m *memoryStore) Claim(_ context.Context, now time.Time) (*Batch, error) {
@@ -136,10 +174,19 @@ func (m *memoryStore) Claim(_ context.Context, now time.Time) (*Batch, error) {
 		}
 		return nil, nil
 	}
-	return &Batch{Group: key, Events: append([]Event(nil), best.events...), Dropped: m.dropped, src: "memory"}, nil
+	m.flight = map[uint64]bool{}
+	for _, q := range best.seqs {
+		m.flight[q] = true
+	}
+	return &Batch{Group: key, Events: slices.Clone(best.events), seqs: slices.Clone(best.seqs), Dropped: m.dropped, src: "memory"}, nil
 }
 
-func (m *memoryStore) settle(b *Batch, n int) *memGroup {
+// settle removes the events of batch b given by seqs from its group (by
+// identity: events pushed meanwhile stay), ends the delivery and trims the
+// queue to its size. It returns the group if events remain in it.
+func (m *memoryStore) settle(b *Batch, seqs []uint64) *memGroup {
+	defer m.trim()
+	m.flight = nil
 	if b.Dropped > 0 {
 		// The note went out (or was rejected for good).
 		m.dropped -= min(b.Dropped, m.dropped)
@@ -149,9 +196,22 @@ func (m *memoryStore) settle(b *Batch, n int) *memGroup {
 	if !ok {
 		return nil
 	}
-	n = min(n, len(g.events))
-	g.events = g.events[n:]
-	m.total -= n
+	if len(seqs) > 0 {
+		gone := map[uint64]bool{}
+		for _, q := range seqs {
+			gone[q] = true
+		}
+		k := 0
+		for i, q := range g.seqs {
+			if !gone[q] {
+				g.events[k], g.seqs[k] = g.events[i], q
+				k++
+			}
+		}
+		m.total -= len(g.seqs) - k
+		clear(g.events[k:])
+		g.events, g.seqs = g.events[:k], g.seqs[:k]
+	}
 	if len(g.events) == 0 {
 		delete(m.groups, b.Group)
 		return nil
@@ -159,10 +219,15 @@ func (m *memoryStore) settle(b *Batch, n int) *memGroup {
 	return g
 }
 
+// delivered is the identities of the first n events of batch b.
+func (b *Batch) delivered(n int) []uint64 {
+	return b.seqs[:min(max(n, 0), len(b.seqs))]
+}
+
 func (m *memoryStore) Ack(_ context.Context, b *Batch, n int, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if g := m.settle(b, n); g != nil {
+	if g := m.settle(b, b.delivered(n)); g != nil {
 		g.due, g.attempts = now.Add(m.window), 0
 	}
 	return nil
@@ -184,16 +249,19 @@ func (m *memoryStore) Nack(_ context.Context, b *Batch, n int, now time.Time, r 
 		m.dropDue = now.Add(res.Wait)
 		return res, nil
 	}
-	g := m.settle(b, n)
+	g := m.settle(b, b.delivered(n))
 	if g == nil {
 		return NackResult{}, nil
 	}
 	g.attempts++
 	res := NackResult{Attempts: g.attempts, Wait: r.wait(g.attempts)}
 	if g.attempts >= r.MaxAttempts {
-		m.total -= len(g.events)
-		delete(m.groups, b.Group)
+		// The rest of the batch is dropped; events pushed during the
+		// delivery stay and get their own attempts after the merge window.
 		res.Dropped = true
+		if g = m.settle(&Batch{Group: b.Group}, b.seqs); g != nil {
+			g.due, g.attempts = now.Add(m.window), 0
+		}
 		return res, nil
 	}
 	g.due = now.Add(res.Wait)
@@ -216,6 +284,7 @@ func (m *memoryStore) drain() []Event {
 	}
 	m.groups = map[string]*memGroup{}
 	m.total = 0
+	m.flight = nil
 	return out
 }
 

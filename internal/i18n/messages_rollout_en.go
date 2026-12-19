@@ -63,6 +63,7 @@ func init() {
 		"rollout.block.verdict":              "verdict {verdict} — not touching instances",
 		"rollout.block.api":                  "pod state from the API is unknown or stale",
 		"rollout.block.api_error":            "pod state from the API is unknown or stale: {error}",
+		"rollout.block.set_stale":            "{kind} data from the API is unknown or stale: the target revision may be an old one{err}",
 		"rollout.block.min_available":        "healthy instances other than {instance}: {healthy}, at least {need} required (rollout.min_available)",
 		"rollout.block.min_available_egress": "healthy instances other than {instance}: {healthy}, at least {need} required (spec.rollout.minAvailable)",
 		"rollout.block.pdb": "PodDisruptionBudget did not allow evicting pod {pod} ({ago} ago, retry in {retry}): {error} — " +
