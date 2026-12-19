@@ -20,7 +20,7 @@
 # A published version is never replaced. The run fails at the start when the
 # release, the image tag <tag> or the chart version already exists, unless the
 # image and the chart were pushed by an earlier attempt of this same run (they
-# carry the annotation space.ifzenelse.watari.release-run: <run id>, see
+# carry the annotation watari.ifzenelse.space/release-run: <run id>, see
 # .github/scripts/published.sh). The image and chart jobs check the same before
 # they push: what an earlier attempt of this run pushed is taken as it is (its
 # digest is signed and released), never built and pushed again. So after a
@@ -250,7 +250,7 @@ jobs:
           # The run that pushed the image (the checks above).
           annotations: |
             ${{ steps.meta.outputs.annotations }}
-            index:space.ifzenelse.watari.release-run=${{ github.run_id }}
+            index:watari.ifzenelse.space/release-run=${{ github.run_id }}
           # The binary reports the tag (deploy/Dockerfile: RELEASE wins over VERSION).
           build-args: |
             VERSION=${{ needs.prepare.outputs.tag }}
@@ -329,8 +329,8 @@ jobs:
             { echo "::error::charts/watari/Chart.yaml: artifacthub.io/prerelease was not rewritten"; exit 1; }
           # The run that pushed the chart (helm copies the annotations of
           # Chart.yaml to the OCI manifest; the checks above read it there).
-          sed -i -E "s#^annotations:\$#annotations:\n  space.ifzenelse.watari.release-run: \"${RUN_ID}\"#" charts/watari/Chart.yaml
-          grep -qxF "  space.ifzenelse.watari.release-run: \"${RUN_ID}\"" charts/watari/Chart.yaml ||
+          sed -i -E "s#^annotations:\$#annotations:\n  watari.ifzenelse.space/release-run: \"${RUN_ID}\"#" charts/watari/Chart.yaml
+          grep -qxF "  watari.ifzenelse.space/release-run: \"${RUN_ID}\"" charts/watari/Chart.yaml ||
             { echo "::error::charts/watari/Chart.yaml: the release-run annotation was not added"; exit 1; }
           helm package charts/watari --version "$VERSION" --app-version "$TAG" -d dist
       - name: Pull the published package
