@@ -564,3 +564,121 @@ func TestShutdownClosesTunnelWhoseHandshakeCameWithTheRequest(t *testing.T) {
 		})
 	}
 }
+
+// #117: what a client that polls back to back with POST over HTTP/1.1 sees
+// when its instance stops (aiogram on aiohttp: every Bot API call, getUpdates
+// too, is a POST, which neither aiohttp nor Go's net/http sends again).
+//   - The poll in flight is not closed early: it gets its whole answer,
+//     however long the server holds it within the shutdown deadline.
+//   - The client sends its next poll at once, so the tunnel never waits
+//     quiet between two polls; that next poll is held and the tunnel closed
+//     without passing it on. It never reaches the server, and the client
+//     gets an error before any response byte: one failed poll per tunnel,
+//     whatever the poll's length and shutdown.timeout (the error of #117 with
+//     a poll of 10 s and a timeout of 25 s). A client that retries it, or
+//     uses GET, loses nothing (TestShutdownClosesBackToBackClientAtNextRequest).
+//   - A poll held past the deadline is cut there: it reached the server,
+//     and its answer is lost.
+func TestShutdownLongPollPOST(t *testing.T) {
+	const hold = 600 * time.Millisecond // above answerWait: a whole answer
+	cert, pool := testCert(t)
+	var handled atomic.Int64
+	got := make(chan struct{}, 16)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		got <- struct{}{}
+		d := hold
+		if r.URL.Query().Get("long") != "" {
+			d = 3 * time.Second
+		}
+		time.Sleep(d)
+		handled.Add(1)
+		_, _ = io.WriteString(w, r.URL.RawQuery)
+	}))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	port := uint16(srv.Listener.Addr().(*net.TCPAddr).Port) //nolint:gosec // a port
+	e := setup(t, opts{upstreams: []string{"a"}, policy: allowPort(port)})
+	cl := h2Client(t, e, pool)
+	tr := cl.Transport.(*http.Transport)
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	u := "https://dst.test:" + strconv.Itoa(int(port)) + "/?"
+
+	// Polls one after another on one connection until the first error.
+	var answered atomic.Int64
+	failed := make(chan error, 1)
+	go func() {
+		for i := 0; ; i++ {
+			q := "n=" + strconv.Itoa(i)
+			resp, err := cl.Post(u+q, "application/json", bytes.NewReader([]byte(`{"timeout":10}`)))
+			if err != nil {
+				failed <- err
+				return
+			}
+			b, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || string(b) != q {
+				failed <- fmt.Errorf("answer %q: %w", b, err)
+				return
+			}
+			answered.Add(1)
+		}
+	}()
+	testwait.For(t, "four answers", func() bool { return answered.Load() >= 4 })
+	for len(got) > 0 {
+		<-got
+	}
+	<-got // a poll is in flight
+	inFlight := answered.Load() + 1
+	start := time.Now()
+	done, _ := shutdownAsync(e)
+	var err error
+	select {
+	case err = <-failed:
+	case <-time.After(testwait.Budget(5 * time.Second)):
+		t.Fatal("the client's next poll was neither passed on nor failed")
+	}
+	if answered.Load() < inFlight {
+		t.Fatalf("the poll in flight was cut (answered %d, want %d): %v", answered.Load(), inFlight, err)
+	}
+	select {
+	case <-done:
+	case <-time.After(testwait.Budget(5 * time.Second)):
+		t.Fatal("the tunnel was left to the shutdown deadline")
+	}
+	t.Logf("drained in %v; the next poll: %v", time.Since(start), err)
+	if h, a := handled.Load(), answered.Load(); h != a {
+		t.Fatalf("the server handled %d polls, the client got %d answers: the failed poll had reached the server", h, a)
+	}
+
+	// A poll held past the deadline is cut there.
+	e2 := setup(t, opts{upstreams: []string{"a"}, policy: allowPort(port)})
+	cl2 := h2Client(t, e2, pool)
+	tr2 := cl2.Transport.(*http.Transport)
+	tr2.ForceAttemptHTTP2 = false
+	tr2.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	res := make(chan error, 1)
+	go func() {
+		resp, err := cl2.Post(u+"long=1", "application/json", bytes.NewReader([]byte(`{"timeout":10}`)))
+		if err == nil {
+			_, err = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+		}
+		res <- err
+	}()
+	<-got
+	before := handled.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	cutAt := time.Now()
+	e2.srv.Shutdown(ctx)
+	if err := <-res; err == nil {
+		t.Fatal("a poll held past the shutdown deadline got its answer")
+	}
+	if d := time.Since(cutAt); d > testwait.Budget(2*time.Second) {
+		t.Fatalf("the poll was cut %v after the shutdown began, not at the deadline", d)
+	}
+	testwait.For(t, "the server answered the cut poll", func() bool { return handled.Load() > before })
+}

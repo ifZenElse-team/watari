@@ -1239,16 +1239,25 @@ were removed, see [Controller configuration](#controller-configuration)).
   (`tunnels`), of them at a held request (`at_next_request`).
 
   **Long polling.** A long poll in flight when the instance gets SIGTERM
-  finishes if the server answers it before `shutdown.timeout`, and is cut
-  at the deadline otherwise (the client sees the connection reset and
-  polls again on a new connection). The next poll the client sends on that
+  is not closed early: it finishes if the server answers it before
+  `shutdown.timeout`, and is cut at the deadline otherwise, after it has
+  reached the server (the client sees the connection reset and polls
+  again on a new connection). The next poll the client sends on that
   tunnel is held and the tunnel closed (above): the poll never reaches the
   server, and the client sends it again on a new connection — curl, Go
-  `net/http` (a GET), browsers and urllib3 do it themselves, others report
-  an error before any response byte. Size `shutdown.timeout` (through the
-  pod's `terminationGracePeriodSeconds`, `docs/operator.md`) above the
-  longest time the server holds a poll, with a few seconds to spare; HTTP/1.1
-  and HTTP/2 alike. The service waits for **all** handlers — those still connecting to
+  `net/http` (a GET), browsers and urllib3 do it themselves; a client that
+  does not send a POST again (Go `net/http`, aiohttp and so aiogram, httpx)
+  reports an error before any response byte. That one failed poll per kept
+  tunnel and stop does not depend on the length of the poll or on
+  `shutdown.timeout` (#117: aiogram's 10 s `getUpdates` under 25 s logged
+  `ServerDisconnectedError`): a client that sends its next poll as soon as
+  the answer comes leaves no gap, and inside TLS only that next request
+  shows the answer was whole. So that no poll is cut in flight, size
+  `shutdown.timeout` (through the Egress's
+  `spec.copies.terminationGracePeriodSeconds`: that minus 10 s,
+  `docs/operator.md`) above the longest time the server holds a poll, with
+  a few seconds to spare, or keep the hold below it; HTTP/1.1 and HTTP/2
+  alike. The service waits for **all** handlers — those still connecting to
   the destination through a tunnel, ordinary HTTP requests and upgrades. Then
   the tunnel probes stop, and **the tunnels themselves are not closed**: there
   are no client connections left, and exiting the process closes the devices

@@ -1846,6 +1846,12 @@ none. By stack:
   retry a request that fails afterwards (`RemoteProtocolError: Server
   disconnected without sending a response`); retry in the application (API
   client libraries built on it often do: check their `max_retries`).
+- Python `aiohttp`, and what is built on it (aiogram and other Telegram
+  bot frameworks): does not send a POST again after it failed on a reused
+  connection (`ServerDisconnectedError: Server disconnected`). aiogram
+  sends every Bot API call, `getUpdates` too, as a POST: it logs
+  `TelegramNetworkError … Server disconnected` and polls again by itself
+  after its pause (see "Long polling" below).
 - Python `http.client`, or any connection reused by hand: neither checks
   nor retries; reconnect and retry.
 - Java OkHttp: retries (`retryOnConnectionFailure`, on by default).
@@ -1856,7 +1862,9 @@ answers in 1–2 s, a POST loop, a long poll sent as soon as the last one
 returns. On such a tunnel (TLS 1.3) the instance waits for a whole
 response, holds the client's next request instead of passing it on and
 closes the tunnel: the request never reaches the destination, and the
-client sends it again on a new connection, as above (since 1.10.0-rc.9;
+client sends it again on a new connection if its stack retries such a
+request, as above; one that does not reports one error per kept tunnel at
+every stopped instance ("Long polling" below) (since 1.10.0-rc.9;
 before, such tunnels ran to the shutdown deadline and were cut there, a
 request in the middle, with the WARN `shutdown deadline expired, closing
 connections forcibly`). Only a record that can begin a new request is held,
@@ -1870,21 +1878,46 @@ requests: while draining, a message the client sends right after one of
 the server's may be held, and the stream cut before the deadline if the
 server waits for that message.
 
-**Long polling.** A poll in flight when the instance gets SIGTERM runs on
-until the server answers it — within `shutdown.timeout` (25 s by default:
-the grace period of 35 s minus 5 s of `preStop` and 5 s to exit); a poll
-the server holds longer is cut at the deadline, and the client polls again
-on a new connection after an error (a reset connection, a response cut in
-the middle). The poll it sends next on that tunnel is held and the tunnel
-closed, so it fails before any response byte and is sent again (curl,
-Go `net/http`, browsers and urllib3 do it themselves). For a client whose
-polls should never be cut, set `terminationGracePeriodSeconds` to at
-least the longest time the server holds a poll plus 15 s (e.g. 45 for a
-Telegram Bot API `getUpdates` with `timeout=30`), or keep the server's
-hold below 25 s. A poll that is not idempotent on the server's side (one
-that consumes what it returns without an acknowledgement in the next
-poll) can lose its answer when it is cut; the usual long-poll APIs
-acknowledge with the next poll and lose nothing.
+**Long polling.** A client that polls one long poll after another on a
+kept connection sees this when the instance carrying its tunnel stops:
+
+- The poll in flight when the instance gets SIGTERM is not closed early: it
+  gets its answer if the server answers it within `shutdown.timeout` (25 s
+  by default: the grace period of 35 s minus 5 s of `preStop` and 5 s to
+  exit). A poll the server answers later than that is cut at the deadline
+  after it has reached the server (a reset connection, a response cut in the
+  middle; the instance logs the WARN `shutdown deadline expired, closing
+  connections forcibly`).
+- The client sends its next poll as soon as the answer comes, so its tunnel
+  never waits quiet between two polls and cannot be closed in a gap. The
+  instance holds that next poll and closes the tunnel without passing it
+  on: the poll never reaches the server and fails on the client's side
+  before any response byte. This happens once per kept tunnel at every
+  stop, **whatever the length of the poll and `shutdown.timeout`**: a poll
+  of 10 s under the default 25 s fails this way too. curl, browsers,
+  urllib3 and Go `net/http` with a GET send it again by themselves; a POST
+  is not sent again by Go `net/http`, aiohttp or httpx. aiogram, whose
+  `getUpdates` is a POST, logs `TelegramNetworkError … ServerDisconnectedError:
+  Server disconnected` once per stopped instance and polls again. The
+  instance cannot do better: it cannot read the end of a response inside
+  TLS, only the client's next request shows that the answer was whole, and
+  closing earlier could cut an answer in the middle.
+
+What to do: let the client retry a poll that failed before any response
+byte, on a new connection (it never reached the server; the usual
+long-poll APIs, the Telegram Bot API's `getUpdates` with its `offset`
+among them, acknowledge with the next poll and lose nothing by a repeated
+one), or treat that single error as expected rather than as an alarm. So
+that no poll is ever cut in flight, keep the time the server holds a poll
+below `shutdown.timeout` with a margin of a few seconds (a `getUpdates`
+`timeout` of 20 or less under the default 25 s), or raise
+`spec.copies.terminationGracePeriodSeconds` of the Egress that serves such
+clients to at least the longest hold plus 15 s (45 for `getUpdates` with
+`timeout=30`; `shutdown.timeout` is that minus 10 s). Neither removes the
+one failed next poll; only a retry hides it. A poll that is not idempotent
+on the server's side (one that consumes what it returns without an
+acknowledgement in the next poll) can lose its answer when it is cut in
+flight.
 
 **Removing a server.** Delete its entry from `spec.servers` (adding one is
 described in [status](#status), `introducing`). The instances drop it when

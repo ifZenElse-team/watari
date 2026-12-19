@@ -13,7 +13,9 @@ the command in `status.rollout.hint`. From 1.9.3 or older the notes of
 in between); from 1.10.0-rc.9 or older, those of rc.10 (an address with
 credentials in `alert.paths.proxies` is refused). No RBAC, CRD, chart
 value or other configuration key changes; the `/status` contract and the
-object's status gain no field and lose none. The agent bannin changes only
+object's status gain no field and lose none. The instances' drain is
+unchanged; the docs now say what a long poll sees when its instance stops
+(#117). The agent bannin changes only
 in what `bannin rejected` lists after a restart of the service (#118): at
 its start the service rewrites `rejected.json` when it left old entries
 out (its log record `list of rejected source addresses restored` gains
@@ -21,6 +23,29 @@ out (its log record `list of rejected source addresses restored` gains
 are unchanged. Update the agents on the VPN servers whenever it suits (`sh
 install.sh -S -v <version>`): an agent of 1.8.0 to 1.10.0-rc.10 works with
 this controller and operator.
+
+### Changed
+
+- **Long polling at an instance stop: what is cut, and why** (#117; seen in
+  production with two aiogram bots, `getUpdates` of 10 s under a shutdown
+  timeout of 25 s, `ServerDisconnectedError` at every stopped instance).
+  The poll in flight is not the one that fails: it gets its answer when the
+  server answers within `shutdown.timeout`, and only a poll held longer is
+  cut at the deadline. The one that fails is the client's next poll, sent
+  as soon as the answer comes: its tunnel never waits quiet between two
+  polls, so the instance holds that poll and closes the tunnel without
+  passing it on (#90, #94, #100). It never reaches the server; a client that
+  sends such a request again loses nothing, one that does not (aiohttp and
+  so aiogram, whose every Bot API call is a POST; Go `net/http` and httpx
+  for a POST) gets one error per kept tunnel and stop, whatever the poll's
+  length. The instance cannot do better (inside TLS only the next
+  request shows that an answer was whole). `docs/operator.md` ("Clients
+  that keep their connections", "Long polling") and `docs/reference.md`
+  ("Shutdown") say so, name aiohttp and aiogram among the clients, and what
+  to do: retry such a poll (it never reached the server), keep the poll
+  below `shutdown.timeout` with a margin, or raise
+  `spec.copies.terminationGracePeriodSeconds` for the objects serving such
+  clients so that no poll is cut in flight. A test pins the behaviour.
 
 ### Fixed
 
@@ -147,6 +172,11 @@ files.
 
   Streams in both directions within one request (gRPC bidirectional
   streaming, WebSocket) are still not told from requests (`docs/operator.md`).
+  A held request that the server's silence shows to be a new one is not
+  passed on at all: it fails on the client's side before any response byte
+  and has to be sent again, so a client that does not resend a POST
+  (aiohttp, Go `net/http`) reports one error per kept tunnel at every
+  stopped instance (1.10.0-rc.11, #117).
 - **A tunnel whose TLS handshake came in the same read as the CONNECT or
   SOCKS5 request fell back to the direction rule** (#100): those bytes were
   passed on before the relay, unseen by the drain, which then followed the

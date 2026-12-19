@@ -1977,7 +1977,9 @@ if has daemonset; then
   #     the next request is due when the answer comes, so a request is in
   #     flight all the time (#90, as measured in production);
   #   - long polls, one after another (held 5 s by the server, which pings
-  #     the HTTP/2 connection meanwhile), HTTP/1.1 and HTTP/2 (#94);
+  #     the HTTP/2 connection meanwhile), HTTP/1.1 and HTTP/2 (#94), and
+  #     held 8 s over HTTP/1.1, a third of the instances' 25 s (#117: the
+  #     poll in flight gets its answer, the next one is held and sent again);
   #   - POSTs of 256 KiB and 1 KiB in turn, a second apart, HTTP/2 (#90).
   # The endpoints are hack/e2e/slowserver in the VPN server's container,
   # reached through the tunnels at $AWG_IP:443 (spec.proxy.allowedDestinations).
@@ -2037,6 +2039,7 @@ if has daemonset; then
   pooled slow --http2 -k --rate 1/s "https://$AWG_IP/slow?n=[1-1800]"
   pooled poll-h1 --http1.1 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
   pooled poll-h2 --http2 -k "https://$AWG_IP/poll?hold=5&n=[1-400]"
+  pooled poll8-h1 --http1.1 -k "https://$AWG_IP/poll?hold=8&n=[1-300]"
   pooled upload --rate 1/s -K /tmp/upload.cfg
   pooled_answered() {
     local c
