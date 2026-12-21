@@ -128,7 +128,12 @@ func newPair(t testing.TB) (a, b *node) {
 	}
 	defer func() { _ = u.Close() }()
 	start := time.Now()
-	waitTrue(t, "handshake", 15*time.Second, func() bool {
+	// The bound is the protocol's, not a guess: a lost handshake packet is
+	// retried every 5 s (REKEY_TIMEOUT) until REKEY_ATTEMPT_TIME (90 s), and
+	// on a host loaded by a fully parallel go test ./... loopback UDP does
+	// lose packets (#111: three initiations in a row were lost, and the old
+	// 15 s budget allowed only three).
+	waitTrue(t, "handshake", device.RekeyAttemptTime, func() bool {
 		_, _ = u.Write([]byte("hi"))
 		return ipcInt(t, a.dev, "last_handshake_time_sec") != 0 && ipcInt(t, b.dev, "last_handshake_time_sec") != 0
 	})
@@ -302,15 +307,32 @@ func closeUnderLoad(t *testing.T, round int) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	// No time budget of its own: only the deadline of go test -timeout
+	// (a little before it, to fail with a message instead of a panic).
+	bound, unbound := ctx, func() {}
+	if d, ok := t.Deadline(); ok {
+		bound, unbound = context.WithDeadline(ctx, d.Add(-5*time.Second))
+	}
+	defer unbound()
+	const streams = 8
 	var wg sync.WaitGroup
+	// The test waits on events, not on time (#111): every connection is
+	// established (dialed) and data has flowed (flowing) before the devices
+	// are closed. Closing while a dial is still in flight aborts it
+	// ("operation aborted"): under a fully parallel go test ./... a pump
+	// goroutine could still be dialing when the others had already moved
+	// enough data, and that was reported as a failure.
+	var dialed sync.WaitGroup
+	dialed.Add(streams)
 	var moved atomic.Int64
+	flowing := make(chan struct{})
+	var flowOnce sync.Once
 	pump := func(from *node, to netip.AddrPort) {
 		defer wg.Done()
-		dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
-		c, err := from.tnet.DialContextTCPAddrPort(dctx, to)
-		dcancel()
+		c, err := from.tnet.DialContextTCPAddrPort(bound, to)
+		dialed.Done()
 		if err != nil {
-			t.Errorf("connection %v through the tunnel: %v", to, err)
+			t.Errorf("round %d: connection %v through the tunnel: %v", round, to, err)
 			return
 		}
 		defer func() { _ = c.Close() }()
@@ -318,7 +340,9 @@ func closeUnderLoad(t *testing.T, round int) {
 			buf := make([]byte, 32*1024)
 			for {
 				n, err := c.Read(buf)
-				moved.Add(int64(n))
+				if moved.Add(int64(n)) > 64*1024 {
+					flowOnce.Do(func() { close(flowing) })
+				}
 				if err != nil {
 					return
 				}
@@ -331,7 +355,7 @@ func closeUnderLoad(t *testing.T, round int) {
 			}
 		}
 	}
-	for range 4 {
+	for range streams / 2 {
 		wg.Add(2)
 		go pump(a, netip.AddrPortFrom(b.addr, 7000))
 		go pump(b, netip.AddrPortFrom(a.addr, 7001))
@@ -351,7 +375,17 @@ func closeUnderLoad(t *testing.T, round int) {
 			}
 		}
 	}()
-	waitTrue(t, fmt.Sprintf("round %d: data is flowing", round), 10*time.Second, func() bool { return moved.Load() > 64*1024 })
+	dialed.Wait()
+	if t.Failed() {
+		cancel()
+		wg.Wait()
+		t.FailNow()
+	}
+	select {
+	case <-flowing:
+	case <-bound.Done():
+		t.Fatalf("round %d: no data through the tunnel", round)
+	}
 
 	// Close in the middle of the transfer: both devices at once.
 	var cw sync.WaitGroup

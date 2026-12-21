@@ -28,6 +28,15 @@
   golang image of `deploy/Dockerfile` (the old rewrite of its `FROM` replaced
   the digest with a tag); an `E2E_*_IMAGE` value replaces the pinned
   reference as before.
+- **A flaky netstack test** (#111). `TestPairCloseUnderLoad` failed now
+  and then under a fully parallel `go test ./...`: not a race in the close
+  path (the `-race` runs and the code show none), but the test. It closed
+  the devices once enough data had flowed, while a connection of another
+  stream could still be dialing (`operation aborted`), and it gave the
+  first handshake 15 s, three attempts of WireGuard, while loopback UDP on
+  a loaded host loses packets. It now waits for every connection and for
+  the data (events, not time), and for the handshake as long as the
+  protocol retries (90 s).
 
 ## v1.10.0 — 2026-12-20
 
