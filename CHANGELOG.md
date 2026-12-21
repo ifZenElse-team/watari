@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Dependencies: prometheus/common 0.74.0, golang.org/x/crypto 0.62.0,
+  x/net 0.65.0, x/sys 0.51.0, x/term 0.49.0; new indirect module
+  github.com/pandatix/go-abnf (MIT) via prometheus/common, listed in
+  THIRD_PARTY_LICENSES.
+
 ## v1.10.0 — 2026-12-20
 
 **Upgrading.** In place from 1.10.0-rc.11, rc.10, rc.9, rc.8, rc.7, rc.6,
