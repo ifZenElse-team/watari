@@ -9,6 +9,26 @@
   github.com/pandatix/go-abnf (MIT) via prometheus/common, listed in
   THIRD_PARTY_LICENSES.
 
+### Fixed
+
+- **A controller replica with the old configuration could undo a mode
+  switch on the DaemonSet** (#99). `scaling.config_wait` held only the
+  change of `spec.replicas`: while a new configuration was reaching the
+  controller replicas, a leader that still had `mode: fixed` could exclude
+  a node from, or delete, the DaemonSet the switch to `daemonset` had just
+  created. The wait now holds every write of the scaling path: the
+  `spec.replicas` change, the DaemonSet (create, update, exclusion,
+  deletion) and the rollout's eviction; `scaling.daemonset.plan.blocked_by`
+  and `rollout.blocked_by` say `config_wait` meanwhile.
+- **The end-to-end script pulled images by tag** (#99). `hack/e2e-k3d.sh`
+  pulls every image by digest (k3s, curl, the VPN server image instead of
+  `amneziawg-go:latest`, Prometheus, the released image of
+  `E2E_FROM_VERSION` 1.8.0 or `E2E_FROM_DIGEST`), routes the docker.io ones
+  through `E2E_REGISTRY_MIRROR` when it is set, and builds with the pinned
+  golang image of `deploy/Dockerfile` (the old rewrite of its `FROM` replaced
+  the digest with a tag); an `E2E_*_IMAGE` value replaces the pinned
+  reference as before.
+
 ## v1.10.0 — 2026-12-20
 
 **Upgrading.** In place from 1.10.0-rc.11, rc.10, rc.9, rc.8, rc.7, rc.6,

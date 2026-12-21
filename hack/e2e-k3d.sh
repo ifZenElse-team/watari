@@ -136,16 +136,26 @@
 #               untouched; the permissions follow.
 #
 # Requires: docker, k3d, kubectl, helm, go, git, openssl. Variables:
-#   E2E_CLUSTER (watari-e2e), E2E_SUBNET (172.28.0.0/16), E2E_K3S_IMAGE,
-#   E2E_AWG_IMAGE (mirror.gcr.io/amneziavpn/amneziawg-go:latest),
-#   E2E_GO_IMAGE (golang:1.27.5-alpine for building the image),
+#   E2E_CLUSTER (watari-e2e), E2E_SUBNET (172.28.0.0/16),
+#   E2E_K3S_IMAGE (rancher/k3s, pinned below), E2E_CURL_IMAGE
+#     (curlimages/curl, pinned below),
+#   E2E_AWG_IMAGE (mirror.gcr.io/amneziavpn/amneziawg-go, pinned below),
+#   E2E_GO_IMAGE (default: the digest-pinned golang image of the FROM line
+#     of deploy/Dockerfile; a value replaces that FROM for the build),
+#   every default image is pinned by digest (name:tag@sha256:...): it is
+#     pulled by the digest and tagged name:tag on the host for the cluster;
+#     an E2E_*_IMAGE value replaces the pinned reference as it is (a tag
+#     alone is pulled by the tag);
 #   E2E_BANNIN_BIN: a ready bannin agent binary for linux/amd64 (otherwise it is
 #     built from bannin/ of this tree),
-#   E2E_PROM_IMAGE (mirror.gcr.io/prom/prometheus:v3.17.0): the metrics step;
+#   E2E_PROM_IMAGE (mirror.gcr.io/prom/prometheus:v3.17.0, pinned below): the
+#     metrics step;
 #   E2E_KEEP=1: keep the cluster at the end; E2E_STEPS: which steps;
 #   E2E_FROM_VERSION (1.8.0): the released version the upgrade step starts
 #     from (chart oci://ghcr.io/ifzenelse-team/charts/watari, image
-#     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and imported);
+#     ghcr.io/ifzenelse-team/watari:v<version>, pulled once on the host and
+#     imported; pinned by digest for 1.8.0, E2E_FROM_DIGEST for another
+#     version);
 #   E2E_UPGRADE_MODES ("fixed daemonset"): the objects of the upgrade step;
 #   E2E_UPGRADE_DIGEST (1): the upgrade step updates as Flux does with
 #     image.digest in the values: the chart of E2E_FROM_VERSION with this
@@ -158,7 +168,9 @@
 #     image cannot be pulled) fails the run;
 #   E2E_REGISTRY_MIRROR (e.g. https://mirror.gcr.io): the nodes pull docker.io
 #     images (coredns, metrics-server, local-path-provisioner, pause) through
-#     it (a k3s registries.yaml, k3d --registry-config);
+#     it (a k3s registries.yaml, k3d --registry-config), and the host pulls
+#     the script's docker.io images (k3s, curl, golang) through it, by the
+#     same digest;
 #   every docker pull and helm pull is tried 5 times, 15 s apart;
 #   E2E_UPGRADE_SLOW (3): seconds above which a probe answer counts as slow;
 #   E2E_UPGRADE_PEER_DELAY (8): during the upgrade and its rollout the VPN
@@ -181,11 +193,18 @@ AWG_IP=${E2E_AWG_IP:-${SUBNET%.*.*}.0.200}
 AWG2_IP=${SUBNET%.*.*}.0.201 # the second VPN server (addserver)
 REGISTER_AFTER=${E2E_REGISTER_AFTER:-180} # the ca step: how long the object waits before its registration
 FIRSTSTART_WAIT=${E2E_FIRSTSTART_WAIT:-60} # the firststart step: how long the object waits before its registration (at least 60)
-K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1}
-AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:latest}
-GO_IMAGE=${E2E_GO_IMAGE:-golang:1.27.5-alpine}
-CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1}
-PROM_IMAGE=${E2E_PROM_IMAGE:-mirror.gcr.io/prom/prometheus:v3.17.0} # the metrics step
+# The images, pinned by digest (the index digest: every platform). To move a
+# pin: docker buildx imagetools inspect <name:tag> (the Digest line).
+K3S_IMAGE=${E2E_K3S_IMAGE:-rancher/k3s:v1.36.6-k3s1@sha256:88d3fac10eb4a429d3c5275f4868fe4b13620f6bbca5bdb5dca0627ac76ae2a0}
+AWG_IMAGE=${E2E_AWG_IMAGE:-mirror.gcr.io/amneziavpn/amneziawg-go:3.1.20261116@sha256:e6ac67745f024e3e41a4897b8e72f090cd15c375e42c7e3e6f9c981e057edafd}
+# The build image: the pinned golang reference of deploy/Dockerfile itself
+# (one pin to move), unless E2E_GO_IMAGE replaces it.
+GO_PIN=$(sed -n 's#^FROM \(--platform=[^ ]* \)\{0,1\}\(golang:[^ ]*\) AS build$#\2#p' deploy/Dockerfile)
+[ -n "$GO_PIN" ] || { echo "deploy/Dockerfile: no FROM golang:... AS build line" >&2; exit 2; }
+# shellcheck disable=SC2034 # read by name in pull_image
+GO_IMAGE=${E2E_GO_IMAGE:-$GO_PIN}
+CURL_IMAGE=${E2E_CURL_IMAGE:-curlimages/curl:8.11.1@sha256:c1fe1679c34d9784c1b0d1e5f62ac0a79fca01fb6377cdd33e90473c6f9f9a69}
+PROM_IMAGE=${E2E_PROM_IMAGE:-mirror.gcr.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c} # the metrics step
 STEPS=${E2E_STEPS:-upgrade install managed limits ca firststart addserver multi metrics rollout daemonset conflict security delete nsdelete modes}
 OPNS=watari-system # the operator
 NS=e2e-a           # the main Egress object (e2e)
@@ -232,11 +251,41 @@ with_retry() {
   done
   return 1
 }
-# pull_image <image> [platform]: present on the host, pulled with retries otherwise.
+# mirrored <image>: where the host pulls it from: a docker.io image through
+# E2E_REGISTRY_MIRROR when that is set (the digest stays, so the content is
+# the same), any other image as it is.
+mirrored() {
+  local ref=$1 first=${1%%/*} host
+  [ -n "${E2E_REGISTRY_MIRROR:-}" ] || { echo "$ref"; return; }
+  case $ref in
+    docker.io/*) ref=${ref#docker.io/} ;;
+    */*) if [[ $first == *.* || $first == *:* || $first == localhost ]]; then echo "$ref"; return; fi ;;
+  esac
+  [[ $ref == */* ]] || ref=library/$ref
+  host=${E2E_REGISTRY_MIRROR#*://}
+  echo "${host%/}/$ref"
+}
+# image_pull <log file> <image> [platform]: the image on the host: present,
+# or pulled with retries (through mirrored). A reference with a digest
+# (name:tag@sha256:...) is pulled by the digest and tagged name:tag (k3d
+# image import, docker run and the pods' IfNotPresent use that name, with
+# the content of the digest). PULLED: the reference pulled; LOCAL: the name
+# on the host. Status 1: cannot be pulled (RETRY_DONE attempts).
+image_pull() {
+  local logf=$1 ref=$2
+  PULLED=$(mirrored "$ref") LOCAL=${ref%@*}
+  if [ "$LOCAL" != "$ref" ] && [[ ${LOCAL##*/} != *:* ]]; then LOCAL=$LOCAL:pinned; fi
+  if ! docker image inspect "$PULLED" >/dev/null 2>&1; then
+    with_retry "$logf" docker pull -q ${3:+--platform "$3"} "$PULLED" || return 1
+  fi
+  if [ "$PULLED" != "$LOCAL" ]; then docker tag "$PULLED" "$LOCAL"; fi
+}
+# pull_image <variable> [platform]: the image the variable names on the host
+# (image_pull); the variable is set to its name on the host.
 pull_image() {
-  docker image inspect "$1" >/dev/null 2>&1 && return 0
-  with_retry "$WORK/pull.log" docker pull -q ${2:+--platform "$2"} "$1" ||
-    fail "the image $1 cannot be pulled after $RETRY_DONE attempts: $(tail -1 "$WORK/pull.log")"
+  image_pull "$WORK/pull.log" "${!1}" "${2:-}" ||
+    fail "the image ${!1} cannot be pulled after $RETRY_DONE attempts: $(tail -1 "$WORK/pull.log")"
+  printf -v "$1" '%s' "$LOCAL"
 }
 # SKIPPED: the steps skipped for a reason outside the tree (the final line names them).
 SKIPPED=()
@@ -305,10 +354,11 @@ cleanup() {
 trap cleanup EXIT
 
 log "watari image"
-pull_image "$GO_IMAGE"
+pull_image GO_IMAGE
+GO_FROM=$PULLED # with the digest when pinned: the FROM keeps the pin
 TAG1=e2e-$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 IMG=watari.local/watari
-sed -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build#FROM \\1$GO_IMAGE AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
+sed -e "s#^FROM \\(--platform=[^ ]* \\)\\{0,1\\}golang:[^ ]* AS build\$#FROM \\1$GO_FROM AS build#" deploy/Dockerfile > "$WORK/Dockerfile"
 docker build -q --build-arg VERSION="$TAG1" -f "$WORK/Dockerfile" -t "$IMG:$TAG1" . >/dev/null
 docker tag "$IMG:$TAG1" "$IMG:${TAG1}-b" # a "new version" for the rollout: same code, another tag
 IMAGES=("$IMG:$TAG1" "$IMG:${TAG1}-b")
@@ -343,9 +393,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$WORK/slowserver" .
 
 log "k3d cluster $CL"
 k3d cluster delete "$CL" >/dev/null 2>&1 || true
-pull_image "$K3S_IMAGE"
-pull_image "$CURL_IMAGE"
-pull_image "$AWG_IMAGE" linux/amd64
+pull_image K3S_IMAGE
+pull_image CURL_IMAGE
+pull_image AWG_IMAGE linux/amd64
 # E2E_REGISTRY_MIRROR: the nodes pull the cluster's own images (coredns,
 # metrics-server, local-path-provisioner, pause: all on docker.io) through
 # this mirror (containerd falls back to docker.io when the mirror fails).
@@ -1143,12 +1193,19 @@ if has upgrade; then
   # image.pullPolicy IfNotPresent, and the controllers and instances
   # spec.image.pullPolicy IfNotPresent (the CRD default), so nothing pulls an
   # image that is already on the node.
+  # Pulled by its digest (the release of 1.8.0, or E2E_FROM_DIGEST), under
+  # the tag the released chart names.
   UP_IMAGE=ghcr.io/ifzenelse-team/watari:v$FROM_VERSION
+  up_digest=${E2E_FROM_DIGEST:-}
+  if [ -z "$up_digest" ] && [ "$FROM_VERSION" = 1.8.0 ]; then
+    up_digest=sha256:e9e3aa7b53cf552c33518a7e728ea0ac686720694275b744bcdbe2f0f5bcb30e
+  fi
+  [ -n "$up_digest" ] || echo "  note: $UP_IMAGE is pulled by its tag (no digest for v$FROM_VERSION; E2E_FROM_DIGEST pins it)"
   up_skip=
   if ! with_retry "$WORK/up/pull.txt" helm pull "$UP_CHART" --version "$FROM_VERSION" -d "$WORK/up"; then
     up_skip="the chart $UP_CHART:$FROM_VERSION cannot be pulled after $RETRY_DONE attempts ($(tail -1 "$WORK/up/pull.txt"))"
-  elif ! docker image inspect "$UP_IMAGE" >/dev/null 2>&1 && ! with_retry "$WORK/up/pull-image.txt" docker pull -q "$UP_IMAGE"; then
-    up_skip="the image $UP_IMAGE cannot be pulled after $RETRY_DONE attempts ($(tail -1 "$WORK/up/pull-image.txt"))"
+  elif ! image_pull "$WORK/up/pull-image.txt" "$UP_IMAGE${up_digest:+@$up_digest}"; then
+    up_skip="the image $UP_IMAGE${up_digest:+@$up_digest} cannot be pulled after $RETRY_DONE attempts ($(tail -1 "$WORK/up/pull-image.txt"))"
   fi
   if [ -n "$up_skip" ]; then
     # The compatibility check with the released version: E2E_REQUIRE_UPGRADE=1
@@ -1835,7 +1892,7 @@ if has metrics; then
   wait_ok $MNS m2 1/1
 
   log "metrics: a plain Prometheus ($PROM_IMAGE) with the scrape configuration of docs/operator.md"
-  pull_image "$PROM_IMAGE"
+  pull_image PROM_IMAGE
   k3d image import "$PROM_IMAGE" -c "$CL" >/dev/null
   # The documented block, verbatim (promcheck config takes it from the
   # docs), plus a short interval and the chart's alerts as a rules file.
