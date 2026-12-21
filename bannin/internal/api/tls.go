@@ -274,7 +274,10 @@ func (srv *Server) reject(reason string, leaf *x509.Certificate, remote netip.Ad
 //     validity and chain do not matter;
 //   - ca, mixed: chain to the CA tls.client_ca_file (extKeyUsage clientAuth,
 //     validity at time at) and URI SAN/CN from clients. If TLS has already
-//     verified the chain (ca mode, VerifiedChains), it is not re-verified.
+//     verified the chain (ca mode, VerifiedChains: the handshake), it is not
+//     re-verified; requests pass the state without VerifiedChains, so that
+//     the chain is verified against the CA and the time of the request
+//     (ServeHTTP).
 func authenticate(cfg *config.Config, pool *x509.CertPool, cs tls.ConnectionState, at time.Time) (cl config.Client, actor, reason string, chainOK bool) {
 	if len(cs.PeerCertificates) == 0 {
 		return config.Client{}, "", "no_certificate", false

@@ -77,7 +77,9 @@ SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @mount @swap @reboot @module @raw-io @cpu-emulation @debug @obsolete
 SystemCallErrorNumber=EPERM
 
-# Limits
+# Limits. The API port holds at most a quarter of LimitNOFILE in
+# connections at a time (within 16…256: 256 here); more wait in the kernel's
+# listen backlog. The rest is for docker exec pipes and the agent's files.
 LimitNOFILE=1024
 TasksMax=64
 MemoryMax=256M

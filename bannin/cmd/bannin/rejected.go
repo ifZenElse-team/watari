@@ -88,6 +88,7 @@ func (c *cli) rejected(args []string) int {
 		}
 		enc := json.NewEncoder(c.stdout)
 		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false) // names of refused certificates as they are: no \u003c for <
 		_ = enc.Encode(out)
 		return 0
 	}

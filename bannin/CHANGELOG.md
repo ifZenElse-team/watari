@@ -9,6 +9,47 @@ version.
 
 ## [Unreleased]
 
+### Fixed
+
+- **One client no longer holds the agent lock against the others** (#98).
+  An API request waits for the lock at most 5 s, or until its client gives
+  up, and is then answered `503 busy` with `Retry-After` — a code the API
+  already had and the watari controller already shows as a passing note and
+  retries. Before, a request waited behind every operation queued ahead of
+  it, past its client's timeout. A registration that changes nothing (same
+  key, PSK and label, and the last convergence left the slot on the server
+  without drift) is answered from the known state without a single
+  `docker exec`; only the confirmation is written, as by a renewal. Before,
+  each such repeat ran about eight `docker exec` under the lock. A change
+  made on the server meanwhile is repaired by the next reconciliation (at
+  most `peers.reconcile_interval` later), not by the repeat.
+- **`bannin rejected -json`** writes `<`, `>` and `&` as they are, like the
+  other `-json` outputs, not as `\u003c`, `\u003e`, `\u0026` (#121). Field
+  names and values are unchanged: a JSON parser reads the same output.
+- **A pasted join token with a line break or spaces around it** is accepted
+  (`POST /v1/join`); spaces around the argument of `bannin token revoke` are
+  ignored as well (#121).
+
+### Security
+
+- **Connections to the API port are limited** (#98): at most a quarter of
+  the open-file limit of the process at a time, within 16…256 (256 with
+  `LimitNOFILE=1024` of the unit; logged as `max_connections` at start).
+  Before, an allowed source could open connections until the process ran
+  out of descriptors. Over the limit the next connections wait in the
+  kernel's listen backlog; none is refused by the agent. No config key.
+- **ca and mixed modes: a changed client CA or an expired client
+  certificate applies to connections already open** (#98). The chain of a
+  CA certificate is verified on every request against the current
+  `tls.client_ca_file` and the time of the request, not only in the
+  handshake: such requests get `403 unauthenticated` and the connection is
+  closed (logged once a minute per key and address, `rejected: request on
+  an open connection`). A connection whose client certificate expires
+  within 5 minutes is closed after each response, so that the client
+  reconnects with its renewed certificate before the old one expires.
+  Pinned keys are unchanged (certificate validity is not checked for them).
+
+
 ## [1.10.0] — 2026-12-20
 
 Released together with watari 1.10.0. Updated in place from 1.9.3, 1.9.2,

@@ -323,7 +323,8 @@ func IDOf(text string) string {
 // error of register is returned as is and leaves the token untouched.
 func (s *Store) Redeem(ctx context.Context, text string, from netip.Addr,
 	register func(t Token) (by string, undo func(), err error)) (Token, error) {
-	m := tokenRe.FindStringSubmatch(text)
+	// A pasted token may come with a line break or spaces around it.
+	m := tokenRe.FindStringSubmatch(strings.TrimSpace(text))
 	if m == nil {
 		return Token{}, &RejectError{Reason: ReasonMalformed}
 	}

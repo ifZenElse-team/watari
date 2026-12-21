@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ import (
 	"github.com/ifZenElse-team/watari/bannin/internal/metrics"
 	"github.com/ifZenElse-team/watari/bannin/internal/rejected"
 	"github.com/ifZenElse-team/watari/bannin/internal/seen"
+	"golang.org/x/net/netutil"
 )
 
 // Server is the agent API. The config, certificates and rate limiter are
@@ -58,7 +60,13 @@ type Server struct {
 	// seen remembers when each client last reached the agent (nil: not
 	// kept, see RecordSeen).
 	seen atomic.Pointer[seen.Recorder]
+	// maxConns bounds the connections to the API port open at a time
+	// (Wrap; defaultMaxConnections).
+	maxConns int
 }
+
+// MaxConnections is how many connections the API port accepts at a time.
+func (srv *Server) MaxConnections() int { return srv.maxConns }
 
 // RecordSeen keeps when each registered client last reached the agent in r
 // (written to the state directory for `bannin client list`).
@@ -84,7 +92,8 @@ func New(cfg *config.Config, ag *agent.Agent, log *slog.Logger, m *metrics.Metri
 	if err != nil {
 		return nil, err
 	}
-	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New(), handshakes: lograte.NewSources()}
+	srv := &Server{ag: ag, log: log, m: m, rejects: newRejectLog(log), repeats: lograte.New(), handshakes: lograte.NewSources(),
+		maxConns: defaultMaxConnections()}
 	srv.repeats.OnFull = func(dropped int) {
 		log.Warn("log rate limiter full: records of new refusals not logged one by one", "not_logged", dropped)
 	}
@@ -158,20 +167,25 @@ func (srv *Server) Listen() (net.Listener, error) {
 	return srv.Wrap(ln), nil
 }
 
-// Wrap wraps a ready listener with the source filter and TLS (tests).
+// Wrap wraps a ready listener with the source filter, the connection limit
+// and TLS (tests).
+//
+// The limit counts the connections the source filter has let through, from
+// their acceptance until they are closed (a TLS handshake included; it is
+// bounded by ReadHeaderTimeout). While MaxConnections are open no new one is
+// accepted: the next ones wait in the kernel's listen backlog until one
+// closes, and once the backlog is full the kernel drops new connection
+// attempts, which clients retry (TCP SYN retransmission) — the process
+// never runs out of descriptors. A connection from a source that is not
+// allowed is closed by the filter and takes no place in the limit.
 func (srv *Server) Wrap(ln net.Listener) net.Listener {
-	return tls.NewListener(sourceListener{Listener: ln, srv: srv}, srv.tlsConfig())
+	return tls.NewListener(netutil.LimitListener(sourceListener{Listener: ln, srv: srv}, srv.maxConns), srv.tlsConfig())
 }
 
 // HTTPServer returns an http.Server with limits.
 func (srv *Server) HTTPServer() *http.Server {
 	return &http.Server{
-		Handler: srv,
-		// Connection accept time ≈ handshake time: the client certificate
-		// validity is checked against it when re-verified per request (mixed).
-		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
-			return context.WithValue(ctx, keyConnTime, time.Now())
-		},
+		Handler:           srv,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      90 * time.Second,
@@ -229,12 +243,20 @@ func (w *slogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// LockWait is how long a request waits for the agent's lock, held by the
+// operations of other clients (or by a reconciliation), before it is
+// answered 503 busy with Retry-After — or less, when its client gives up
+// first (the request context). Well below the request timeout of the
+// watari controller (accounts.request_timeout, 15 s by default), so that the
+// controller gets an answer it shows as a passing note and retries, not a
+// timeout of its own; a full registration takes several `docker exec`, well
+// under a second each on a healthy server, so a few operations queued ahead
+// still fit in. A variable for the tests only.
+var LockWait = 5 * time.Second
+
 type ctxKey int
 
-const (
-	keyActor ctxKey = iota
-	keyConnTime
-)
+const keyActor ctxKey = 0
 
 type reqInfo struct {
 	client config.Client
@@ -288,13 +310,17 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The client is identified anew on every request from the current config:
 	// a client removed from clients (or its fingerprint) loses access on
-	// already open connections too.
-	at, _ := r.Context().Value(keyConnTime).(time.Time)
-	if at.IsZero() {
-		at = time.Now()
-	}
+	// already open connections too. So is the chain of a certificate from
+	// the CA (ca and mixed modes): against the client CA and the time of
+	// this request, not those of the handshake — a CA changed since, or a
+	// certificate expired since, refuses the requests of connections already
+	// open as it refuses a new handshake (#98). A pinned key is still
+	// accepted whatever the validity of its certificate.
+	now := time.Now()
 	_, pool := srv.certs.Load().current()
-	cl, actor, reason, chainOK := authenticate(cfg, pool, *r.TLS, at)
+	cs := *r.TLS
+	cs.VerifiedChains = nil
+	cl, actor, reason, chainOK := authenticate(cfg, pool, cs, now)
 	if reason != "" {
 		// A client the agent does not know may do one thing, and only while a
 		// join token for its address is active: present the token.
@@ -303,10 +329,11 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		srv.m.Rejected(reason)
+		leaf := r.TLS.PeerCertificates[0]
 		if reason == "identity" {
-			leaf := r.TLS.PeerCertificates[0]
 			srv.recent.Load().AddIdentity(ap.Addr(), cfg.TLS.Mode, client.PinOf(leaf).String(), leaf.Subject.CommonName, uriStrings(leaf), chainOK)
 		}
+		srv.refusedOnConn(cfg, reason, r.TLS.PeerCertificates, ap.Addr(), now)
 		// It got this far only because a join token let its handshake through
 		// (or its rule was removed a moment ago): do not keep the connection.
 		w.Header().Set("Connection", "close")
@@ -331,6 +358,12 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, lang, http.StatusForbidden, client.CodeForbiddenSource, i18n.M("api.forbidden_source"))
 		return
 	}
+	if chainOK && notAfter(r.TLS.PeerCertificates).Sub(now) < certCloseMargin {
+		// The certificate expires soon: the client is asked to open a new
+		// connection for its next request, with the certificate it has by
+		// then, rather than to find this one refused once it has expired.
+		w.Header().Set("Connection", "close")
+	}
 	info := &reqInfo{client: cl, actor: agent.Actor{Identity: actor, Remote: ap.Addr().String(),
 		Clusters: cl.Clusters, MaxSlots: cl.MaxSlots}, id: newID(), lang: lang}
 	if !srv.lim.Load().allow(cl.Identity()) {
@@ -343,8 +376,49 @@ func (srv *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	srv.seen.Load().Seen(cl.Identity(), cl.Name, ap.Addr())
 	r.Body = http.MaxBytesReader(w, r.Body, cfg.Limits.MaxBodyBytes)
 	ctx := i18n.WithLang(context.WithValue(r.Context(), keyActor, info), lang)
+	ctx = agent.WithLockWait(ctx, LockWait)
 	r = r.WithContext(ctx)
 	srv.route(w, r, info)
+}
+
+// certCloseMargin: a connection whose client certificate from the CA expires
+// within this time is closed after each response (ServeHTTP). A variable for
+// the tests only.
+var certCloseMargin = 5 * time.Minute
+
+// notAfter is the earliest expiry of the certificates the client presented.
+func notAfter(chain []*x509.Certificate) time.Time {
+	var t time.Time
+	for _, c := range chain {
+		if t.IsZero() || c.NotAfter.Before(t) {
+			t = c.NotAfter
+		}
+	}
+	return t
+}
+
+// refusedOnConn logs a request refused on a connection whose TLS handshake
+// was accepted: the client was removed from the config since, its
+// certificate has expired since or no longer chains to the client CA, or
+// the connection was let in only for a join token. Rate-limited like the
+// other refusals (lograte): once a minute per reason, key and address.
+func (srv *Server) refusedOnConn(cfg *config.Config, reason string, chain []*x509.Certificate, remote netip.Addr, now time.Time) {
+	leaf := chain[0]
+	pin := client.PinOf(leaf).String()
+	src := remote.Unmap().String()
+	ok, skipped := srv.repeats.Allow("conn|" + reason + "|" + pin + "|" + src)
+	if !ok {
+		return
+	}
+	args := []any{"reason", reason, "mode", cfg.TLS.Mode, "public_key_sha256", pin,
+		"cn", rejected.Printable(leaf.Subject.CommonName, rejected.MaxNameLen), "remote", src}
+	if cfg.TLS.UsesCA() && now.After(notAfter(chain)) {
+		args = append(args, "certificate_expired_at", notAfter(chain).UTC().Format(time.RFC3339))
+	}
+	if skipped > 0 {
+		args = append(args, "repeated", skipped)
+	}
+	srv.log.Warn("rejected: request on an open connection: client no longer allowed", args...)
 }
 
 // route dispatches /v1. The path is compared unescaped: "%2F" and the like
