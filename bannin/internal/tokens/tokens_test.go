@@ -117,7 +117,8 @@ func TestRedeem(t *testing.T) {
 			t.Fatalf("%s: %v", want, err)
 		}
 	}
-	for _, in := range []string{"", text + " ", " " + text, text + "\n", strings.ToUpper(text)} {
+	// Spaces inside the token are not trimmed away (around it they are, below).
+	for _, in := range []string{"", text[:10] + " " + text[10:], strings.ToUpper(text)} {
 		if _, err := s.Redeem(ctx, in, local, reg); reason(err) == "" {
 			t.Fatalf("accepted %q", in)
 		}
@@ -133,8 +134,9 @@ func TestRedeem(t *testing.T) {
 	if l, _ := s.List(); l[0].State(s.now()) != StateActive || called != 0 {
 		t.Fatalf("%+v, called %d", l, called)
 	}
-	// an IPv4-mapped address is the same address
-	got, err := s.Redeem(ctx, text, netip.MustParseAddr("::ffff:198.51.100.7"), reg)
+	// an IPv4-mapped address is the same address; a pasted token with a
+	// line break and spaces around it is the same token (#121)
+	got, err := s.Redeem(ctx, " "+text+"\r\n", netip.MustParseAddr("::ffff:198.51.100.7"), reg)
 	if err != nil || called != 1 || got.ID != tok.ID || got.UsedBy != "sha256:by-east" || got.UsedFrom != "198.51.100.7" {
 		t.Fatalf("%+v %v", got, err)
 	}

@@ -160,3 +160,22 @@ func TestRejectedStaleKeyNotRefusedNow(t *testing.T) {
 		t.Errorf("a key refused after the address was admitted:\n%s", out)
 	}
 }
+
+// #121: `bannin rejected -json` writes <, > and & as they are (not as
+// \u003c …), like the other -json outputs; the fields stay the same.
+func TestRejectedJSONDoesNotEscapeHTML(t *testing.T) {
+	cfg := pinnedConfig(t, true)
+	id := refusedKey("192.0.2.5", testPin("D"), 1)
+	id.CN = "a<b>&c"
+	writeRejectedFile(t, cfg, rejected.File{Identities: []rejected.Identity{id}})
+	code, out, errs := bannin(t, "rejected", "-config", cfg, "-json")
+	if code != 0 || !strings.Contains(out, `"a<b>&c"`) || strings.Contains(out, `\u003c`) || strings.Contains(out, `\u0026`) {
+		t.Fatalf("%d %s %s", code, out, errs)
+	}
+	var got struct {
+		Identities []identityView `json:"identities"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil || len(got.Identities) != 1 || got.Identities[0].CN != "a<b>&c" {
+		t.Fatalf("-json: %v %s", err, out)
+	}
+}

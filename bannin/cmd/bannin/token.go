@@ -233,8 +233,9 @@ func (c *cli) tokenRevoke(args []string) int {
 		c.say(c.stderr, "token.revoke.usage")
 		return 2
 	}
-	// A pasted whole token is accepted too: only its id part is used.
-	id := pos[0]
+	// A pasted whole token is accepted too: only its id part is used. Spaces
+	// and line breaks around a pasted value do not count.
+	id := strings.TrimSpace(pos[0])
 	if tid := tokens.IDOf(id); tid != "" {
 		id = tid
 	}
