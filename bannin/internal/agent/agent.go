@@ -17,6 +17,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -25,7 +26,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -57,10 +57,17 @@ type Agent struct {
 	// repeats limits the audit records of repeated refusals (lograte).
 	repeats *lograte.Limiter
 
-	mu sync.Mutex // all mutating operations and reconciliation
+	// mu serializes all mutating operations and reconciliation: a channel
+	// holding one token rather than a sync.Mutex, so that waiting for it
+	// honours the context of a request (lock).
+	mu chan struct{}
 
-	server        atomic.Pointer[serverCache]
-	drift         atomic.Pointer[map[string][]string]
+	server atomic.Pointer[serverCache]
+	drift  atomic.Pointer[map[string][]string]
+	// applied: the last convergence of this process brought the server to
+	// the state without an error (recordDrift). With drift it is the known
+	// state an unchanged registration is answered from (putUnchanged).
+	applied       atomic.Bool
 	lastReconcile atomic.Pointer[time.Time]
 	lastSuccess   atomic.Pointer[time.Time]
 	lastError     atomic.Pointer[string]
@@ -88,7 +95,7 @@ type Options struct {
 // New creates an agent.
 func New(o Options) *Agent {
 	a := &Agent{resolver: o.Resolver, store: o.Store, log: o.Log, m: o.Metrics,
-		version: o.Version, forceRO: o.ReadOnly, Now: o.Now}
+		version: o.Version, forceRO: o.ReadOnly, Now: o.Now, mu: make(chan struct{}, 1)}
 	a.cfg.Store(o.Config)
 	if a.Now == nil {
 		a.Now = time.Now
@@ -122,9 +129,9 @@ func (a *Agent) conf() *config.Config { return a.cfg.Load() }
 // operations run under the lock and see either the old or the new config as
 // a whole.
 func (a *Agent) SetConfig(c *config.Config) {
-	a.mu.Lock()
+	a.mu <- struct{}{}
 	a.cfg.Store(c)
-	a.mu.Unlock()
+	<-a.mu
 	a.m.SetReadOnly(a.ReadOnly())
 	a.m.SetMaxSlots(c.Peers.MaxSlots)
 	// Server info for replicas (DNS, MTU, endpoint…) — rebuild on the next request.
@@ -145,17 +152,50 @@ type Actor struct {
 	MaxSlots int
 }
 
-// lock takes the process mutex and the state file lock.
+// stateLockWait bounds the wait for the state file lock held by another
+// bannin process (a command run on the server).
+const stateLockWait = 30 * time.Second
+
+type lockWaitKey struct{}
+
+// WithLockWait bounds how long an operation called with the returned
+// context waits for the agent's lock (the process lock and the state file
+// lock together) before it gives up with a busy error. The API sets it for
+// every request (api.LockWait): a client then gets a busy answer it retries
+// instead of waiting behind the operations of other clients until its own
+// timeout. Without it an operation waits as long as ctx allows (the
+// reconciliation and lease check of the service, the commands), for the
+// state file lock at most stateLockWait, as before.
+func WithLockWait(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, lockWaitKey{}, d)
+}
+
+// errLockWait — the lock was not free within the wait of the request.
+var errLockWait = errors.New("another operation holds the agent lock")
+
+// lock takes the process lock and the state file lock. It waits as long as
+// ctx allows (and WithLockWait, when set): a request whose client has given
+// up, or whose wait has passed, gets a busy error and leaves the lock to
+// the others.
 func (a *Agent) lock(ctx context.Context) (func(), error) {
-	a.mu.Lock()
-	lctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if d, ok := ctx.Value(lockWaitKey{}).(time.Duration); ok && d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+	select {
+	case a.mu <- struct{}{}:
+	case <-ctx.Done():
+		return nil, &Error{Code: client.CodeBusy, Msg: i18n.M("agent.lock_busy"), Err: errLockWait}
+	}
+	lctx, cancel := context.WithTimeout(ctx, stateLockWait)
 	defer cancel()
 	unlock, err := a.store.Lock(lctx)
 	if err != nil {
-		a.mu.Unlock()
+		<-a.mu
 		return nil, &Error{Code: client.CodeBusy, Msg: i18n.M("agent.state_locked"), Err: err}
 	}
-	return func() { unlock(); a.mu.Unlock() }, nil
+	return func() { unlock(); <-a.mu }, nil
 }
 
 func (a *Agent) load() (*state.State, error) {
@@ -218,6 +258,9 @@ func (a *Agent) put(ctx context.Context, actor Actor, slot client.Slot, req clie
 	st, err := a.load()
 	if err != nil {
 		return nil, err
+	}
+	if out := a.putUnchanged(ctx, st, slot.String(), pub, psk, req.Label); out != nil {
+		return out, nil
 	}
 	snap, err := a.read(ctx)
 	if err != nil {
@@ -286,6 +329,48 @@ func (a *Agent) put(ctx context.Context, actor Actor, slot client.Slot, req clie
 		out.Server = a.serverView(ctx, c)
 	}
 	return out, nil
+}
+
+// putUnchanged answers a registration that changes nothing — the slot
+// already has this key, PSK and label, and the last convergence left it on
+// the server without drift — from the known state, without reading the
+// server: only the confirmation is written, as by a renewal. A controller
+// repeats its registrations, and each full one runs several `docker exec`
+// under the agent lock, which kept the clients of other clusters waiting
+// (#98). Nil: not known to be unchanged and applied — the caller does the
+// full registration (which also repairs drift at once).
+//
+// Known means: a convergence of this process succeeded, found no drift on
+// the slot and none server-wide that makes a slot not applied, and the
+// server info is fresh (no config reload since, younger than
+// peers.reconcile_interval — as for GET /v1/server). A change made on the
+// server meanwhile is found by the next reconciliation, as for any slot that
+// is not registered again.
+func (a *Agent) putUnchanged(ctx context.Context, st *state.State, name, pub, psk, label string) *PutResult {
+	sl := st.Slots[name]
+	if sl == nil || sl.PublicKey != pub || sl.PresharedKey != psk || sl.Label != label || !a.applied.Load() {
+		return nil
+	}
+	if other := st.SlotByKey(pub); other != name {
+		return nil
+	}
+	if r := retiredOf(st, pub); r.PublicKey != "" {
+		return nil
+	}
+	d := a.drift.Load()
+	if d == nil || len((*d)[name]) > 0 || slices.Contains((*d)[""], DriftInterfaceDown) {
+		return nil
+	}
+	c := a.server.Load()
+	if c == nil || c.stale || a.Now().Sub(c.at) >= a.conf().Peers.ReconcileInterval {
+		return nil
+	}
+	sl.Confirm(a.Now().UTC())
+	if err := a.save(st); err != nil {
+		return nil // the full registration reports the error
+	}
+	return &PutResult{Result: client.ResultUnchanged, Peer: a.peerView(name, sl, nil), Applied: true,
+		Server: a.serverView(ctx, c)}
 }
 
 // slotsIn counts the slots of the given clusters.
@@ -588,8 +673,10 @@ func (a *Agent) Reconcile(ctx context.Context, dry bool) (*Report, error) {
 
 func (a *Agent) recordDrift(r *convergeResult, err error) {
 	if r == nil {
+		a.applied.Store(false)
 		return
 	}
+	a.applied.Store(err == nil && r.applied)
 	d := r.remaining
 	if err != nil && d == nil {
 		d = r.found

@@ -191,7 +191,14 @@ How the agent copes:
 
 - **One lock for all changes:** a process mutex plus `flock` on
   `/var/lib/bannin/lock` (the service and the `bannin reconcile`/`bannin delete`
-  commands do not interfere).
+  commands do not interfere). An API request waits for it at most 5 s, or
+  until its client gives up, and is then answered `503 busy` with
+  `Retry-After`: the requests of one client do not keep the others waiting
+  until their own timeout. A registration that changes nothing (the slot
+  already has this key, PSK and label, and the last convergence left it on
+  the server without drift) is answered from the known state without a
+  single `docker exec`: only its confirmation is written, as by a renewal; a
+  change made on the server meanwhile is repaired by the next reconciliation.
 - **Re-read before write and conditional write.** Every change starts by
   reading the files; the write is a fixed script inside the container: new
   content to a temporary file next to the target, check of its sha256
@@ -1061,7 +1068,7 @@ Errors use one JSON shape `{"error": {"code": "...", "message": "..."}}`;
 | 415 | `bad_request` (body is not `application/json`) |
 | 429 | `rate_limited` (with `Retry-After`) |
 | 502 | `server_state_invalid` — the interface config cannot be parsed, the agent does not write to it |
-| 503 | `server_unavailable` (Docker or the container unavailable), `busy`, `read_only`; join: `join_unavailable` (the service cannot write `clients.d`) |
+| 503 | `server_unavailable` (Docker or the container unavailable), `busy` (also: other requests held the agent lock for more than 5 s), `read_only`; join: `join_unavailable` (the service cannot write `clients.d`) |
 | 500 | `internal` |
 
 `slot_limit` also says which limit it is, as a machine value:
@@ -1108,7 +1115,15 @@ client; `limits.max_body_bytes` (4 KiB); `limits.max_renew_slots`;
 `peers.max_slots` (32) — own slots in total; `clients[].max_slots` — slots
 of one client (none by default). Both answer `409 slot_limit`. Each limiter
 keeps at most 1000 buckets; when it is full, the bucket used longest ago is
-dropped.
+dropped. The API port holds at most a quarter of the open-file limit of the
+process in connections at a time, within 16…256 (256 with `LimitNOFILE=1024`
+of the unit; the number is in the `bannin started` log record as
+`max_connections`). Connections from sources that are not allowed are closed
+at once and do not count. Over the limit no connection is refused: the next
+ones wait in the kernel's listen backlog until one closes (the TLS handshake
+and request headers must arrive within 5 s), and once the backlog is full
+the kernel drops new connection attempts, which clients retry. A few
+controllers need a few connections each.
 
 **`/healthz` and `/metrics`** — only on the local port `listen.local`
 (`127.0.0.1:9201`; the config rejects a non-loopback address). They are not
@@ -1279,12 +1294,21 @@ Design decisions:
 - In pinned mode TLS accepts any client certificate (`RequireAnyClientCert`)
   and the agent decides by fingerprint; possession of the private key is
   proven by the TLS 1.3 handshake itself (CertificateVerify). In `mixed` the
-  chain to the CA is verified by the agent itself (the same `x509.Verify`,
-  validity at connection time), so a self-signed certificate with the "right"
-  URI SAN but without a pinned key is rejected (covered by a test).
+  chain to the CA is verified by the agent itself (the same `x509.Verify`),
+  so a self-signed certificate with the "right" URI SAN but without a pinned
+  key is rejected (covered by a test).
 - The client is identified again **on every request** against the current
   config: a removed fingerprint or client loses access on already open
-  connections too.
+  connections too. In `ca` and `mixed` the chain of a CA certificate is also
+  verified again on every request, against the current `tls.client_ca_file`
+  and the time of the request: after a CA change, or once the client
+  certificate has expired, requests on connections opened before are refused
+  (`403 unauthenticated`, the connection is closed, a log record `rejected:
+  request on an open connection` once a minute per key and address). A
+  connection whose client certificate expires within 5 minutes is closed
+  after each response, so that the client opens the next one with the
+  certificate it has by then. Pinned keys are accepted whatever the validity
+  of their certificates, as before.
 
 ### Key storage
 

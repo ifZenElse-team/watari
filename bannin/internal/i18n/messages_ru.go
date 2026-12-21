@@ -329,6 +329,7 @@ bannin token revoke [-config F] ID`,
 	// Операции агента.
 	"agent.internal":                   "внутренняя ошибка",
 	"agent.state_locked":               "состояние занято другим процессом bannin",
+	"agent.lock_busy":                  "агент занят другими запросами — повторите позже",
 	"agent.state_unreadable":           "состояние агента не читается",
 	"agent.state_save_failed":          "не удалось сохранить состояние",
 	"agent.invalid_slot":               "неверное место",

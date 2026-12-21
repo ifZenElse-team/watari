@@ -28,7 +28,10 @@ info:
 
     Errors use one JSON shape: `{"error": {"code": "...", "message": "..."}}`.
     `code` is a stable machine-readable English identifier; `message` is for
-    people.
+    people. `503 busy` (with `Retry-After`) is a passing state: the agent
+    lock was held by other operations for longer than a request may wait
+    for it (5 s), or the server files kept changing during a write; retry
+    later.
 
     Language: human-readable fields (`error.message`, `problem`, `problems`,
     `live_error`) are rendered in the language selected by the optional
