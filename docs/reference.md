@@ -181,6 +181,9 @@ proxy:
                         # minutes for its headers. Opt-in: 60s when no client makes such requests, else above the slowest
   read_header_timeout: 10s
   allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
+                        # the RFC 1918 networks most pod networks live in; pods in the shared address
+                        # space 100.64.0.0/10 (EKS custom networking, some GKE setups) need it added;
+                        # a list replaces the default as a whole
   connect_ports: [443, 563]   # for CONNECT and SOCKS5
   allowed_destinations: []    # exceptions from the denied internal networks
 
@@ -554,10 +557,17 @@ backoff), but no field for `retry_max`.
 ### Threat model of the parameters endpoint
 
 The `PUT /v1/tunnels/{upstream}` endpoint on the instance's service port
-changes where the instance's traffic goes. The NetworkPolicy lets only the
-`watari` namespace reach the service port, but that is not enough: any pod in
-the namespace (or a compromised controller) could try to substitute the
-parameters.
+changes where the instance's traffic goes. Under the operator, the
+NetworkPolicy of the instances (`<name>-clients`, rendered by the operator
+for every Egress) lets only the controller pods of the same object reach the
+service port: the proxy ports are open to the object's namespace (unless
+`spec.proxy.networkPolicy.allowSameNamespace: false`), to
+`spec.proxy.networkPolicy.from` and to the controller, the metrics port (when
+enabled) to `spec.metrics.from`, and nothing else. That is not enough on its
+own: a compromised controller, a pod that copies the controller's labels, a
+cluster whose CNI does not enforce NetworkPolicies, or an installation from
+the plain manifests (`deploy/k8s` has no NetworkPolicy for the instances)
+could still try to substitute the parameters.
 
 **The chosen approach is pinning the server key in the instance config**, with
 no new secrets in the instance pod:
@@ -1720,8 +1730,11 @@ and crashed without acknowledging it, the lease expires and another instance
 takes the group. If an instance crashed **between** sending and acknowledging,
 the message is repeated. Two instances never send one group at the same time
 (lease), except when sending takes longer than `lease` (30 s with a Telegram
-timeout of 10 s — with a margin). Keys are computed inside the scripts — fine
-for a single Redis and Sentinel, not for Redis Cluster. Events that fall into
+timeout of 10 s — with a margin). A single Redis and Sentinel are
+supported, Redis Cluster is not: the scripts build the key names of a group
+inside (from `notify:due` and the prefix), and the keys of one group and
+`notify:due` are in different hash slots, which Redis Cluster refuses in one
+script. Events that fall into
 one window are merged; an instance that saw the failure after the window gives
 a separate message.
 
@@ -1777,8 +1790,8 @@ kubectl get --raw "/api/v1/namespaces/watari/pods/<controller pod>:9090/proxy/st
 ```
 
 **The watari instances' service port (9090) is not reachable through the API
-server.** The NetworkPolicy lets only pods of the `watari` namespace reach it
-(the controller and the instances themselves), while a request through the
+server.** The operator's NetworkPolicy of the instances lets only the
+controller pods of the same object reach it, while a request through the
 Kubernetes API server proxy (`…/pods/watari-N:9090/proxy/status`,
 `…/services/watari-headless:9090/proxy/…`) comes from the API server's address
 — and does not get through (a timeout or 503). This is intentional: the same
@@ -1787,7 +1800,9 @@ port serves the `PUT /v1/tunnels/{upstream}` endpoint, see
 Look at an instance's state through the controller: `/status?instance=watari-1`
 (the instance's full data — `instances[]`, `tunnels[]` with
 `instance=watari-1`). Only the **controller's** pods and Service are reachable
-through the API server proxy (the NetworkPolicy opens its port more widely).
+through the API server proxy (under the operator, the controller's
+NetworkPolicy opens its service port to its other replicas and to the
+operator pods, and its web UI port to everyone).
 
 ### How the controller works
 
@@ -2423,7 +2438,7 @@ text with `format=text`). The selection also works for `GET /`.
 | `hosting`, `city` | string | from the instances' config; `""` — not set |
 | `expected_country` | string | the expected country (ISO alpha-2, upper case) from the instances' config |
 | `location` | string | "hosting / city / country" in one line for display (from the fields above) |
-| `state` | string | `healthy` — healthy on all reachable instances; `partial` — on some; `down` — on none (or no data) |
+| `state` | string | `healthy` — healthy on all reachable instances; `partial` — on some; `down` — on none (or no data). A server being added (`introducing: true`) is `down` until its first tunnel is healthy, then `partial` until it is healthy everywhere: that is the change, not an outage (see `introducing`). The text view (`GET /`) and the web UI show it as "down (being added)"; the value of `state` has no separate code for it |
 | `status_text` | string | the same in words, with numbers and names |
 | `healthy_instances` / `total_instances` | number | on how many reachable instances it is healthy / how many are reachable |
 | `healthy_on` / `unhealthy_on` | [string] | instance names |
@@ -2439,7 +2454,7 @@ text with `format=text`). The selection also works for `GET /`.
 | `exit.detected_at`, `exit.age_seconds`, `exit.age_text` | time / null, number / null, string | the most recent detection and its age |
 | `connections_*`, `bytes_in`, `bytes_out`, `tunnel_rx_bytes`, `tunnel_tx_bytes` | number | sums over the upstream's tunnels on reachable instances |
 | `discrepancies` | [object] | discrepancies of the upstream — entries of the same shape as `issues[]` (they are also in `issues`) |
-| `introducing` | bool; absent when false | the server is being added to a working egress ([Planned operations](#planned-operations), `server_added`): its own problems are not raised |
+| `introducing` | bool; absent when false | the server is being added to a working egress ([Planned operations](#planned-operations), `server_added`): its own problems are not raised. Its `state` reads `down` (`agentReachable: true`, `healthy 0/3` in the object) until its first tunnel is healthy — usually one to two minutes (as seen in production), while every instance gets its slot at the agent and starts the tunnel; much longer while the agent awaits the registration of the cluster. **The verdict does not count it**: `upstream_not_configured`, `upstream_down`, `upstream_partial` and `account_pending` of this server are not raised, and a `planned_change` note is made instead. What the verdict still counts: the other servers, the instances (an instance with no healthy tunnel at all is `instance_not_ready`, an unreachable one `instance_unreachable`), `no_healthy_tunnels` when nothing else works, and this server's own problems once `start_grace` (3 min) has passed since it was added (or since its agent began to let the cluster in) without it becoming healthy everywhere; while its agent refuses the cluster, `awaiting_registration` is a note |
 
 Discrepancies are informational (`note`); kinds from `verdict.degrade_on` are
 `degraded`. Each one is in `issues`, `upstreams[].discrepancies` and the metric
@@ -3290,10 +3305,21 @@ within a minute. The logout is passed to the other replicas (an HMAC-signed
 a replica that was unreachable for all the attempts, or started after the
 logout, accepts a token copied before it until it expires; if theft is
 suspected, change the password or `session-secret`:
-that invalidates everything. Without `session_secret_file` the key is
-derived from the password alone: acceptable for `password_file` in a secret
-(a warning), an error for `password_hash` in a ConfigMap (anyone who reads
-the ConfigMap sees the hash and could forge a session).
+that invalidates everything. Under the operator the key is always a random
+one: the operator creates the Secret `<name>-controller-ui-session` (48
+random bytes) once, unless `spec.ui.sessionSecretRef` names one, and mounts
+it as `session_secret_file`. Without `session_secret_file` (a controller
+configured by hand) the key is derived from the password alone: a session
+can then be forged by anyone who can guess the password, so the key is as
+strong as the password, and a change of the password logs everyone out.
+That is acceptable for a long random `password_file` in a secret (a
+warning at start and in `watari controller -check`), and an error for
+`password_hash` in a ConfigMap (anyone who reads the ConfigMap sees the
+hash and could forge a session). A key generated by each process at start
+would not help: the two replicas would not accept each other's sessions,
+and every restart would log everyone out; give the replicas a shared
+random key instead (`openssl rand -base64 48` into a Secret, mounted as
+`session_secret_file`).
 
 CSRF: the login form uses a token in a cookie and in a field (double
 submit) plus an `Origin`/`Sec-Fetch-Site` check; the logout form uses a
@@ -4128,7 +4154,7 @@ state of the StatefulSet, pods and nodes from the API:
 | a node **under maintenance and not responding** (daemonset) | cordon / maintenance taint and NotReady | `maintenance_grace` (30 min) | `maintenance` "the node is not responding (under maintenance); the instance will return with the node"; merely under maintenance (the node is alive) is not a planned change but a note `node_maintenance` "the instance works until the node is shut down" |
 | a node **under maintenance**, the instance was evicted and waits for a node (fixed) | the pod is Pending, there is a node under maintenance, no free suitable nodes | `maintenance_grace` (30 min) | `maintenance` "node node-c is under maintenance: watari-2 is waiting for a node: node-c is under maintenance, no free suitable nodes, 4m of 30m" |
 | a new **controller configuration** reaches the replicas | the controller replicas have different config hashes | `config_wait` (2 min) | `config` "new configuration is being applied: waiting for the other controller replica"; `controller_config_split` with the same meaning |
-| a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); it starts only while some other tunnel is healthy, and goes on if the others then go down too (since 1.10.0). Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it. Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
+| a **server added** to a working egress is being introduced | the server is in the configuration and has never been healthy on all its instances: added while this controller runs, or a managed server at whose agent the cluster has never held a slot (`servers[].held`); it starts only while some other tunnel is healthy, and goes on if the others then go down too (since 1.10.0). Works without the scaling block too | `start_grace` (3 min) from when it was added or when its agent began to let the cluster in; no limit while the agent awaits the registration (`awaiting_registration` tells it) | `server_added` "vpn-3 is being added (40s of 3m): …"; `upstreams[].introducing: true`; `upstream_not_configured`, `upstream_down`, `upstream_partial`, `account_pending` are not raised for it; its `state` reads `down` until its first tunnel is healthy (one to two minutes), shown as "down (being added)" in the text view and the web UI — not an outage (`upstreams[].introducing` says what the verdict still counts). Healthy on every instance — over; once it has been healthy, its loss is a loss. A server that is down when the controller starts is not being introduced. The instances do not report its loss either until it has been healthy once or 3 minutes have passed since it was added to their configuration ([Telegram notifications](#telegram-notifications)); the operator writes one Normal event `ServerAdded` and one `ServerIntroduced` |
 | a **server taken out** of the egress: its slots are being released | the server is in `accounts.leaving` (the operator writes it when the server is removed from the object) and its agent may still hold slots of the cluster | none of its own: the release waits for the instances to stop reporting the upstream, at most 3 min from the removal; the operator drops the entry after `spec.deletion.timeout` (5 min) | `server_removed` "vpn-3 is being removed (40s): vpn-3: 3 slots to release once the instances stop using the server (still reported by egress-0; at most 2m20s more)"; `accounts.leaving[]`. The server is no longer in `upstreams` (its tunnel is not judged); released — over (the operator writes `SlotsReleased`) |
 
 **Verdict.** Within the time limit and while the other instances are

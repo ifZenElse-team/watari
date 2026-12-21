@@ -35,6 +35,8 @@ type Egress struct {
 type EgressList struct {
 	Metadata struct {
 		ResourceVersion string `json:"resourceVersion,omitempty"`
+		// Continue: the token of the next page of a list read with a limit.
+		Continue string `json:"continue,omitempty"`
 	} `json:"metadata"`
 	Items []Egress `json:"items"`
 }

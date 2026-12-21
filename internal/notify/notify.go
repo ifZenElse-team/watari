@@ -49,6 +49,7 @@ import (
 
 	"github.com/ifZenElse-team/watari/internal/config"
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/oneline"
 )
 
 // Dialer opens a connection through a tunnel (the pool).
@@ -762,7 +763,9 @@ func (n *Notifier) send(ctx context.Context, m outMsg) (retryAfter time.Duration
 	if token == "" {
 		return 0, true, errors.New("token file is empty")
 	}
-	text := m.text
+	// A text over the Bot API limit is refused (400) and would be dropped:
+	// it is cut at a character boundary, with a marker, instead (#121).
+	text := oneline.CutUTF16(m.text, oneline.TelegramLimit)
 	body := map[string]any{"chat_id": cfg.ChatID, "text": text, "disable_notification": m.silent}
 	if cfg.ThreadID != 0 {
 		body["message_thread_id"] = cfg.ThreadID

@@ -149,6 +149,10 @@ func TestParseRejects(t *testing.T) {
 		"bad MTU":            "[Interface]\nMTU = 10\n",
 		"bad bool":           "[Interface]\nRandomTrailers = maybe\n",
 		"unknown peer param": "[Interface]\nAddress = 10.0.0.2/32\nPrivateKey = " + priv + "\n[Peer]\nPublicKey = " + pub + "\nFoo = 1\n",
+		// #121: an unknown [Interface] key is refused as in [Peer], a peer
+		// key there as well (it would start a peer in the UAPI stream).
+		"unknown interface param": "[Interface]\nAddress = 10.0.0.2/32\nPrivateKey = " + priv + "\nFoo = 1\n[Peer]\nPublicKey = " + pub + "\nEndpoint = 192.0.2.1:51820\n",
+		"peer key in interface":   "[Interface]\nAddress = 10.0.0.2/32\nPrivateKey = " + priv + "\nPublicKey = " + pub + "\n[Peer]\nPublicKey = " + pub + "\nEndpoint = 192.0.2.1:51820\n",
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {

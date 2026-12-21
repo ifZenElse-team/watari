@@ -2,12 +2,103 @@
 
 ## Unreleased
 
+### Security
+
+- **The `bannin client add -update` hint of a refusal quotes its values
+  for the shell** (#121). The clusters and sources come from the agent (a
+  client file written by hand may hold anything): a value with a space, a
+  quote or a shell metacharacter made the suggested command wrong, or
+  unsafe to paste. A value that is not a plain word is now single-quoted;
+  the common hint stays as it was.
+- **An unknown `[Interface]` key of a tunnel file is refused** (#121), as
+  an unknown `[Peer]` key already was: it was passed on to the device,
+  which refused it only when configuring, without the line, and a peer
+  key there (`PublicKey`, `Endpoint`) started or changed a peer in the
+  device configuration. Every AmneziaWG device key (`Jc`…`I5`,
+  `RekeyAfterTime` and the others) is still accepted, so a file the device
+  accepted before is accepted now.
+
 ### Changed
 
 - Dependencies: prometheus/common 0.74.0, golang.org/x/crypto 0.62.0,
   x/net 0.65.0, x/sys 0.51.0, x/term 0.49.0; new indirect module
   github.com/pandatix/go-abnf (MIT) via prometheus/common, listed in
   THIRD_PARTY_LICENSES.
+
+### Fixed
+
+- **A controller replica with the old configuration could undo a mode
+  switch on the DaemonSet** (#99). `scaling.config_wait` held only the
+  change of `spec.replicas`: while a new configuration was reaching the
+  controller replicas, a leader that still had `mode: fixed` could exclude
+  a node from, or delete, the DaemonSet the switch to `daemonset` had just
+  created. The wait now holds every write of the scaling path: the
+  `spec.replicas` change, the DaemonSet (create, update, exclusion,
+  deletion) and the rollout's eviction; `scaling.daemonset.plan.blocked_by`
+  and `rollout.blocked_by` say `config_wait` meanwhile.
+- **The end-to-end script pulled images by tag** (#99). `hack/e2e-k3d.sh`
+  pulls every image by digest (k3s, curl, the VPN server image instead of
+  `amneziawg-go:latest`, Prometheus, the released image of
+  `E2E_FROM_VERSION` 1.8.0 or `E2E_FROM_DIGEST`), routes the docker.io ones
+  through `E2E_REGISTRY_MIRROR` when it is set, and builds with the pinned
+  golang image of `deploy/Dockerfile` (the old rewrite of its `FROM` replaced
+  the digest with a tag); an `E2E_*_IMAGE` value replaces the pinned
+  reference as before.
+- **A flaky netstack test** (#111). `TestPairCloseUnderLoad` failed now
+  and then under a fully parallel `go test ./...`: not a race in the close
+  path (the `-race` runs and the code show none), but the test. It closed
+  the devices once enough data had flowed, while a connection of another
+  stream could still be dialing (`operation aborted`), and it gave the
+  first handshake 15 s, three attempts of WireGuard, while loopback UDP on
+  a loaded host loses packets. It now waits for every connection and for
+  the data (events, not time), and for the handshake as long as the
+  protocol retries (90 s).
+- **Probe events of a rollout are documented** (#62). `docs/operator.md`
+  ("Operations", "Probe events during a rollout are expected") says that
+  every new instance answers 503 on `/readyz` until its first tunnel is
+  healthy (3–4 `Readiness probe failed` Warning events per new pod), that
+  a startup probe timeout under node load and one refused probe of a
+  stopping instance happen as well, that none of them affects traffic, and
+  how to tell them from a real problem.
+- **Kubernetes lists are read in pages** (#121). The controller's lists
+  (StatefulSet, DaemonSet, pods, nodes, its ConfigMap) and the operator's
+  list of Egress objects ask for 500 items a page (`limit`/`continue`)
+  instead of one response for a whole namespace or cluster; the watch
+  starts from the list's resourceVersion as before, and an expired
+  continue token restarts the list once without a limit.
+- **An event or status message of the operator cut in the middle of a
+  character** (#121): `truncate` cuts at a character boundary.
+- **No log record of a CONNECT whose client connection could not be taken
+  over** (#121). A failed Hijack (or an HTTP/2 connection, or a failed
+  write of the `200` answer; for SOCKS5 a failed success reply) now logs
+  the `connection refused or failed` record with the error, like any
+  other failed connection.
+- **A Telegram message longer than the Bot API limit** (#121). A text
+  over 4096 characters (UTF-16 code units, as Telegram counts them) is
+  cut at a character boundary with the marker `[…]` before it is sent;
+  before, the Bot API refused it, the instances dropped the notification
+  and the controller retried its alert for ever.
+- **Docs** (#121): `docs/reference.md` described the instances'
+  NetworkPolicy as open to the whole namespace on the service port; the
+  operator renders it open only to the controller pods of the same
+  object (and the proxy ports to the namespace, `networkPolicy.from` and
+  the controller). The web UI session key: why the operator always gives
+  a random one, what a key derived from the password means without
+  `session_secret_file`, and why a per-process random key is not the fix
+  (two replicas, restarts). `allowedClients`: the pod networks of
+  common CNIs, and that a cluster whose pods live in `100.64.0.0/10` (EKS
+  custom networking, some GKE setups) must add it to
+  `spec.proxy.allowedClients` (`docs/operator.md`, "Clients outside the
+  default networks"); the default does not change. The notification
+  queue: why Redis Cluster is not supported (the keys of a group and
+  `notify:due` are in different hash slots).
+- **A server being added read as an outage** (#122). Its `state` is
+  `down` until its first tunnel is healthy (one to two minutes); the text
+  view of the controller (`GET /`) and the web UI now show it as "down
+  (being added)" (an hourglass, not the red mark). `state` keeps its
+  values (no new one in a patch release). `docs/reference.md` says what
+  the verdict counts meanwhile: not this server's own problems until
+  `start_grace` has passed, but the other servers and the instances.
 
 ## v1.10.0 — 2026-12-20
 

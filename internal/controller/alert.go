@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ifZenElse-team/watari/internal/i18n"
+	"github.com/ifZenElse-team/watari/internal/oneline"
 )
 
 // The controller's alert.
@@ -407,6 +408,10 @@ func (a *alerter) round(ctx context.Context, text string, silent bool, logf func
 	if token == "" {
 		return AlertPath{}, i18n.Errorf("alert.token_empty")
 	}
+	// A text over the Bot API limit is refused (400), and the alert would be
+	// retried for ever: it is cut at a character boundary, with a marker,
+	// instead (#121).
+	text = oneline.CutUTF16(text, oneline.TelegramLimit)
 	body := map[string]any{"chat_id": cfg.ChatID, "text": text, "disable_notification": silent}
 	if cfg.ThreadID != 0 {
 		body["message_thread_id"] = cfg.ThreadID

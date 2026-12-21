@@ -212,12 +212,34 @@ func (c *Config) interfaceLine(k, v string) (string, error) {
 	}
 	// Other AmneziaWG parameters (Jc, Jmin, S1…, H1…, I1…, RekeyAfterTime…)
 	// are passed as is: the name in snake_case, the value unchanged (ranges
-	// like "100-120" included). The device itself validates them when it is
-	// configured.
+	// like "100-120" included). The device itself validates the values when
+	// it is configured. An unknown name is refused here, as in [Peer] (#121):
+	// passed on, it would fail only at the device, without the line, and a
+	// name of a peer key (PublicKey, Endpoint…) would start or change a peer
+	// in the UAPI stream.
+	name := snake(k)
+	if !deviceParams[name] {
+		return "", i18n.Errorf("awg.parse.unknown_interface_param")
+	}
 	if strings.ContainsAny(v, "\n\r") {
 		return "", i18n.Errorf("awg.parse.newline")
 	}
-	return snake(k) + "=" + v, nil
+	return name + "=" + v, nil
+}
+
+// deviceParams are the device keys of the AmneziaWG UAPI (amneziawg-go,
+// device/uapi.go handleDeviceLine) an [Interface] field may set as is; the
+// keys with a parser of their own (private_key, listen_port,
+// header_protection_key, random_trailers, disable_cookies) are handled
+// above, fwmark is skipped, replace_peers is not for a configuration file.
+var deviceParams = map[string]bool{
+	"jc": true, "jmin": true, "jmax": true,
+	"s1": true, "s2": true, "s3": true, "s4": true,
+	"h1": true, "h2": true, "h3": true, "h4": true,
+	"i1": true, "i2": true, "i3": true, "i4": true, "i5": true,
+	"content_padding_addition": true,
+	"rekey_after_time":         true, "rekey_timeout": true, "reject_after_time": true,
+	"keepalive_timeout": true, "max_handshake_attempts": true,
 }
 
 func (p *Peer) line(k, v string) error {

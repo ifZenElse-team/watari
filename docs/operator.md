@@ -293,7 +293,7 @@ API server (CRD schema) and by the operator, identically.
 | `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — a tunnelled connection without data, and a keep-alive proxy connection between requests |
 | `proxy.maxConnectionsPerClient` | no limit | opt-in: concurrent connections of one client address per instance (IPv6: a /64); over it HTTP 503 / SOCKS5 failure, `result="client_limit"` in `watari_proxy_connections_total`. Recommended: about half of `maxConnections` (`512` with the default), so that one client cannot take the whole instance. Leave it unset when the clients share an address: a NodePort/LoadBalancer Service that hides the client address, or one client pod that legitimately holds most of the connections |
 | `proxy.responseHeaderTimeout` | no limit | opt-in: a plain HTTP request (not CONNECT) waits this long for the destination's response headers, then 504. A non-streaming request to an LLM API can wait minutes for its headers, so set it above the slowest such request (for example `10m`), or `60s` when no client makes such requests |
-| `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy |
+| `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy. The default covers the pod networks that live in RFC 1918: k3s (`10.42.0.0/16`), kubeadm with Flannel or Calico (`10.244.0.0/16`, `192.168.0.0/16`), Cilium (`10.0.0.0/8`), AKS and most managed clusters. **A cluster whose pods live in the shared address space `100.64.0.0/10`** (EKS with custom networking, some GKE setups) or in another range outside these **must add it**, otherwise its pods are refused (403): see [Clients outside the default networks](#clients-outside-the-default-networks). A list replaces the default as a whole |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | or `least_latency` |
 | `proxy.service.type`, `annotations`, `labels` | `ClusterIP` | |
@@ -338,7 +338,7 @@ applied.
 | `copies.pending`: `from`, `to`, `blockedBy`, `notBefore`, `message` | a change of the number of instances that is accepted but waits: the step (`to`; a scale-down goes one instance at a time), the controller's code of the reason (`interval`, `converging`, `rollout`, `not_ready`, `verdict`, `config_wait`, `dry_run`… — `docs/reference.md`, `plan.blocked_by`), the earliest time when it is known in advance, and in words: "instance count 2 → 3: waiting, not earlier than 14:02:10 UTC — at least 2m between changes (spec.copies.changeInterval)". Absent when nothing waits. With verdict `ok`, `message` names it too; `Progressing` is True with reason `ScalingPostponed` (not for `dry_run`: `spec.copies.manage: false` waits for nothing) |
 | `version` | the version the instances run (the label of their pod template: image tag or digest prefix; `VERSION` of `kubectl get egress`). In a rollout it stays the previous version until an instance of the new one runs (the canary has its pod), then it is the new one: it changes once per rollout and never goes back, also while the controllers are replaced or restart (since 1.10.0, #92; before, it was the version of the template: the new one from the moment the template was written). The version being rolled out is `rollout.target` |
 | `rollout.phase`, `target`, `canary`, `updated`, `total`, `hint`, `message` | rollout; `hint` is the promotion command. While a controller that has just started (an operator upgrade replaces it) has not read the StatefulSet yet, the last known phase stays; an object without one shows `unknown` — never `off`, which means "no rollouts". `pending` (since 1.10.0, also from the operator itself): the operator has written a new pod template of the instances and the controller still reports the previous target at rest (`idle`/`done`) — or does not report its rollout at all because the same upgrade is replacing it (not reachable, just started, phase not known yet): the kept phase is then `pending` instead of `done` when the template is not the one the controller was last at rest on (the operator compares the template hash of the last report; an operator replica that has just taken over compares the version with the kept `target`) — or the controller is bringing the set to the new template (it says `pending` itself, usually for about a second); `target` is the new version from the moment the template is written, until the controller reports `canary` or another phase of the rollout. An operator upgrade or a `spec.image` change therefore shows `done` (previous target) → `pending` (new target, at least one status refresh, about 5 s) → `canary`. Since 1.10.0 the phase of one target only moves forward — `pending`, `canary`, then `verify`, `waiting_promotion` and `promoting` — and `pending` is shown for at least 3 s before a later phase of the same target: a report of an earlier phase (an operator replica or a controller behind the others, a controller just started that has not listed the pods yet and does not know how many are updated — it says `unknown` until it has) keeps the phase, the counters and `version` already shown, instead of going `canary` → `pending` → `canary` or showing `idle` with every instance updated in the middle of the rollout |
-| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing`, `abnormalRatio`, `slowRatio`, `slotsExpireAt` | upstreams across all instances; `slotsExpireAt` (since 1.9.0) — set only while the agent cannot be reached or refuses the controller (a countdown; empty in normal operation — the current lease is `upstreams[].agent.lease_expires_at` in the controller's `/status`): when the slots of this cluster there expire unless it is reached (the leases are not renewed meanwhile; under a quarter of the lease or 6 h the `Ready` reason is `AgentUnreachable` with a Warning event); `abnormalRatio` / `slowRatio` — the share of connections through the server over the last hour that ended abnormally after being established / got their first byte later than 8 s, in whole percent (`"2%"`), only with at least 50 connections in the hour and a 1.9.0 controller (details and how to read them: `docs/reference.md`, "Connection statistics per server"; whole percent keeps the object from being rewritten on every poll); `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
+| `servers[]`: `name`, `state`, `healthy`, `total`, `exitIP`, `exitCountry`, `agentReachable`, `agentJoin`, `agentJoinMessage`, `introducing`, `abnormalRatio`, `slowRatio`, `slotsExpireAt` | upstreams across all instances; `slotsExpireAt` (since 1.9.0) — set only while the agent cannot be reached or refuses the controller (a countdown; empty in normal operation — the current lease is `upstreams[].agent.lease_expires_at` in the controller's `/status`): when the slots of this cluster there expire unless it is reached (the leases are not renewed meanwhile; under a quarter of the lease or 6 h the `Ready` reason is `AgentUnreachable` with a Warning event); `abnormalRatio` / `slowRatio` — the share of connections through the server over the last hour that ended abnormally after being established / got their first byte later than 8 s, in whole percent (`"2%"`), only with at least 50 connections in the hour and a 1.9.0 controller (details and how to read them: `docs/reference.md`, "Connection statistics per server"; whole percent keeps the object from being rewritten on every poll); `agentJoin` — what the running controller saw of the join token (`joined`, `failed`; empty — not needed or not presented yet); `introducing` — a server added to a working object that has not been healthy on every instance yet: its problems do not count meanwhile (the verdict stays `ok`, `Progressing` `ChangeInProgress`), although its `state` reads `down` until its first tunnel is healthy, usually one to two minutes (`docs/reference.md`, `upstreams[].introducing`: what the verdict still counts), one Normal event `ServerAdded` when it appears and one `ServerIntroduced` when it is healthy everywhere |
 | `peers.cluster`, `clientSecretName`, `clientKeyFingerprint`, `servers`, `serversReachable` | connection to agents: the cluster the controller was given (set once applied; unchanged while the object is blocked), the fingerprint — both go into the agent config |
 | `peers.clientIdentityKind`, `peers.clientIdentity` | how the agents are to recognise the cluster, decided by the controller's certificate: `key` (by `clientKeyFingerprint`: a self-signed certificate, the pair the operator creates or a pinned pair in `spec.peers.clientSecretName`) or `uri` / `cn` (by `clientIdentity`, the URI SAN or the Common Name of a certificate issued by a CA: it survives a reissue, the fingerprint does not). Empty from a controller older than 1.9.0 |
 | `peers.registerCommand` | the ready command that registers the cluster at a bannin agent, on the VPN server as root: `bannin client add -name <cluster> -key <fingerprint> -cluster <cluster> -max-slots <n> -source <address>` (with a certificate from a CA: `-uri <URI SAN>` or `-cn <CN>` instead of `-key`, as `clientIdentityKind` says; the agent trusts that CA). `-max-slots` is the slot limit this object suggests (`max(2 × count, count + eligible nodes)`, at least 4, rounded up to a multiple of 4, at most 250; it only goes up while the object lives; "The limit the status suggests" in [Several Kubernetes clusters on one VPN server](#several-kubernetes-clusters-on-one-vpn-server)). `<address>` stays a placeholder in this field: replace it with the address the cluster connects from (the controller cannot know it: the public address of the nodes or of their NAT, as the server sees it; `bannin rejected` on the server lists the addresses its agent has just refused; since 1.9.0 it also lists the keys — or the certificates' CN and URI SANs — it refused at an admitted address, with the command for each: a cluster not registered yet, or an object deleted and created again, whose new key is registered with this command and `-update`). The `bannin client add -update …` commands of a refusal (`peers.refused[]`) and of a limit warning (`peers.limitWarnings[]`) carry the client's real name, clusters and sources instead, as the agent tells them (an agent older than 1.8.0-rc.17 does not: then they have `<address>` too). It stays when every agent accepts the cluster: it is also the command for a server added later. Whether it is needed now is told by `peers.unregistered` and the `Ready` reason; `status.message` names the command only while a server refuses |
@@ -408,6 +408,26 @@ reason=<reason>`):
 
 The `Progressing` reasons (`RolloutInProgress`, `RolloutWaitingPromotion`,
 `ChangeInProgress`, `Stable`) are in the condition only and write no event.
+
+### Clients outside the default networks
+
+`spec.proxy.allowedClients` defaults to the RFC 1918 networks and
+`fc00::/7`. Pods in the shared address space `100.64.0.0/10` (EKS with
+custom networking, some GKE setups) are refused with 403 until the range is
+added. The list replaces the default as a whole, so repeat the networks you
+keep:
+
+```yaml
+spec:
+  proxy:
+    allowedClients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7]
+```
+
+The default does not include `100.64.0.0/10` on purpose: it is also the
+carrier-grade NAT and Tailscale range, and the default of an existing object
+should not widen with an upgrade. Narrower is better: the pod CIDR of the
+cluster is enough (`kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`,
+or the CNI's configuration).
 
 ### Several exit points
 
@@ -1748,6 +1768,28 @@ if `spec.image` is not set — the instances (also as a rollout with gates);
 see [Upgrade](#upgrade) for the steps and
 [Upgrades and version skew](#upgrades-and-version-skew) for how the old and
 new versions run side by side meanwhile.
+
+**Probe events during a rollout are expected.** Every new instance (a
+rollout, a scale-up, a node added in daemonset mode, a restart) answers
+`503` on its readiness probe (`/readyz`) until its first tunnel is healthy:
+it is not ready to carry traffic before that. Kubernetes records each of
+these answers as a `Readiness probe failed` Warning event of the pod; the
+probe runs every 5 s, so a new pod typically gets 3–4 of them (as measured
+in production updates), and then becomes ready. Two other events are
+expected now and then: a startup probe that times out once on `/healthz`
+(`context deadline exceeded`) while the node is busy (the startup probe
+allows 30 failures, one a second), and one refused readiness probe of an
+instance or a controller replica that is stopping (its listener has just
+closed, a moment before the pod is gone). None of them affects traffic:
+the Service sends connections only to ready pods, and a stopping pod is
+already out of it. They are a problem only when they do not stop: the pod
+does not become ready within about a minute (`kubectl get pods`: `READY
+0/1`, the readiness events keep coming), it restarts (the liveness probe or
+the startup probe failed for good), or the object says so itself: the
+verdict is not `ok`, `Ready` is `False`, or the rollout stops
+(`status.rollout.phase: stopped`, with the instance and the reason). While
+a rollout or a scale-up runs normally, the verdict stays `ok` and
+`Progressing` is `True`.
 
 **Instance count and mode.** `spec.copies.count` and `spec.copies.mode` are
 changed by editing the object; switching fixed ↔ daemonset happens without

@@ -160,6 +160,12 @@ func TestUpdateCommandKeepsIdentification(t *testing.T) {
 		{uriID, &base, "bannin client add -update -name east -uri spiffe://example.com/w -cluster c -max-slots 8 -source 198.51.100.7/32"},
 		{keyID, &base, "bannin client add -update -name east -key sha256:p -cluster c -max-slots 8 -source 198.51.100.7/32"},
 		{uriID, nil, "bannin client add -update -name c -uri spiffe://example.com/w -cluster c -max-slots 8 -source <address>"},
+		// Values of a client file written by hand are quoted for the shell
+		// (a space, a quote, a metacharacter); plain words stay as they are (#121).
+		{keyID, with(func(l *client.ClientLimits) {
+			l.Clusters = []string{"east cluster", "it's"}
+			l.Sources = []string{"198.51.100.7/32", "10.0.0.0/8;reboot"}
+		}), `bannin client add -update -name east -key sha256:p -cluster 'east cluster' -cluster 'it'\''s' -cluster c -max-slots 8 -source 198.51.100.7/32 -source '10.0.0.0/8;reboot'`},
 	} {
 		if got := UpdateCommandFor(c.id, "c", 8, c.lim); got != c.want {
 			t.Errorf("%+v %+v:\n%q\nwant\n%q", c.id, c.lim, got, c.want)

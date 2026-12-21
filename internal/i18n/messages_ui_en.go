@@ -238,6 +238,7 @@ func init() {
 		"ui.state.upstream.healthy":             "healthy everywhere",
 		"ui.state.upstream.partial":             "healthy on some",
 		"ui.state.upstream.down":                "down",
+		"ui.state.upstream.introducing":         "{state} (being added)",
 		"ui.state.instance.ready":               "ready",
 		"ui.state.instance.not_ready":           "not ready",
 		"ui.state.instance.stopping":            "stopping",

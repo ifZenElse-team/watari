@@ -398,3 +398,99 @@ func TestModeSwitchNewInstancesPlannedFromFirstReport(t *testing.T) {
 	})
 	check("after the next evaluation", e.tc.Report())
 }
+
+// splitPeer makes the other controller replica answer with configuration
+// hash (different from this one's) and desired number of instances desired,
+// fetched just now: the controller replicas have different configurations
+// since since.
+func (e *fleetEnv) splitPeer(hash string, desired int, since time.Time) {
+	r := e.tc.replicas
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	const addr = "10.0.0.2:8080"
+	r.peers = map[string]*peerRec{addr: {addr: addr, ok: true, fetchedAt: e.tc.clk.Now(),
+		state: &ReplicaState{Replica: "egress-controller-1", ConfigHash: hash, Scaling: ReplicaScaling{Desired: &desired}}}}
+	r.order = []string{addr}
+	r.splitSince = since
+}
+
+// A fixed → daemonset switch, then the leadership goes to a controller
+// replica that still has the old configuration (fixed) while the other one
+// already has the new one: within config_wait it does not touch the
+// DaemonSet (no exclusion, no deletion) nor the StatefulSet; after
+// config_wait it acts on its own configuration (#99).
+func TestConfigWaitGuardsDaemonSetDuringModeSwitch(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1", "n2", "n3"}, fleetNames)
+	e.run(10, 10*time.Second, nil, func(r Report) bool { return len(healthyCopies(r)) == 3 })
+	e.reload(dsMode)
+	// The DaemonSet is created and its instances are healthy; the
+	// StatefulSet has not shrunk yet (change_interval).
+	e.run(60, 5*time.Second, switchInvariant(t, 3), func(r Report) bool {
+		h := healthyCopies(r)
+		return slices.Equal(e.kube.dsWriteLog(), []string{"create"}) && e.kube.replicas() == 3 &&
+			slices.Contains(h, "n1") && slices.Contains(h, "n2") && slices.Contains(h, "n3")
+	})
+	puts := len(e.kube.scalePuts())
+
+	// The new leader: no memory, the old configuration (fixed, count 3).
+	old := e.cloneController()
+	old.reload(fixed3)
+	since := old.tc.clk.Now()
+	var r Report
+	for range 8 { // 80 s < config_wait (2m)
+		old.splitPeer("new-config", 0, since)
+		r = old.step()
+		old.tc.clk.Add(10 * time.Second)
+	}
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create"}) {
+		t.Fatalf("the leader with the old configuration changed the DaemonSet within config_wait: %v", w)
+	}
+	if len(e.kube.scalePuts()) != puts || len(e.kube.evictLog()) != 0 {
+		t.Fatalf("the leader with the old configuration acted within config_wait: puts %v, evictions %v", e.kube.scalePuts(), e.kube.evictLog())
+	}
+	if d := r.Scaling.DaemonSet; d == nil || d.Plan.Action == "" || d.Plan.BlockedBy != BlockConfigWait {
+		t.Fatalf("the DaemonSet action is not shown waiting for config_wait: %+v", dsPlanOf(r))
+	}
+
+	// config_wait runs out: the leader follows its own configuration.
+	old.tc.clk.Add(time.Minute)
+	for range 6 {
+		old.splitPeer("new-config", 0, since)
+		old.step()
+		if len(e.kube.dsWriteLog()) > 1 {
+			break
+		}
+		old.tc.clk.Add(10 * time.Second)
+	}
+	if w := e.kube.dsWriteLog(); len(w) < 2 {
+		t.Fatalf("after config_wait the leader still waits: %v; %+v", w, dsPlanOf(old.tc.Report()))
+	}
+}
+
+// config_wait holds the rollout's eviction and the DaemonSet action as well
+// as the change of spec.replicas (#99).
+func TestConfigWaitGuardsEveryWrite(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1"}, fleetNames)
+	now := e.tc.clk.Now()
+	e.splitPeer("new-config", 0, now.Add(-10*time.Second))
+	plan := scalePlan{Desired: 3, DesiredKnown: true, Action: ScaleUp}
+	plan.DSAction.Kind = DSExclude
+	plan.RO.Evict, plan.RO.EvictUID, plan.RO.EvictCopy = "egress-2", "uid-2", "egress-2"
+	e.tc.scale.configWait(e.tc.cfg.Load(), &plan, now)
+	if plan.Blocked != BlockConfigWait || plan.DSAction.Blocked != BlockConfigWait || plan.RO.Blocked != BlockConfigWait || plan.RO.Evict != "" {
+		t.Fatalf("not every write waits: action %q, daemonset %q, rollout %q evict %q", plan.Blocked, plan.DSAction.Blocked, plan.RO.Blocked, plan.RO.Evict)
+	}
+	// After config_wait nothing is held.
+	plan = scalePlan{Desired: 3, DesiredKnown: true, Action: ScaleUp}
+	plan.DSAction.Kind = DSExclude
+	plan.RO.Evict = "egress-2"
+	e.tc.clk.Add(3 * time.Minute)
+	e.splitPeer("new-config", 0, now.Add(-10*time.Second))
+	e.tc.scale.configWait(e.tc.cfg.Load(), &plan, e.tc.clk.Now())
+	if plan.Blocked != "" || plan.DSAction.Blocked != "" || plan.RO.Blocked != "" || plan.RO.Evict != "egress-2" {
+		t.Fatalf("held after config_wait: %+v", plan)
+	}
+	if !strings.Contains(plan.ConfigWait.String(), "did not get the new configuration") {
+		t.Fatalf("config_wait: %q", plan.ConfigWait.String())
+	}
+}

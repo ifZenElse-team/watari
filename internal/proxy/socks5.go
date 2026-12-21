@@ -135,6 +135,7 @@ func (s *Server) handleSOCKS(c net.Conn) {
 	_ = c.SetWriteDeadline(time.Now().Add(s.headerTO))
 	if err := writeSocksReply(c, socksSucceeded); err != nil {
 		_ = up.Close()
+		s.finishWith(connAttrs(up, connectD), kindSOCKS, "CONNECT", client, dest, upstream.UpstreamOf(up), resultUpstreamError, start, 0, 0, err)
 		return
 	}
 	// The client may have sent the start of TLS right behind its request.

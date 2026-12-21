@@ -1408,6 +1408,12 @@ func (c *Controller) expectedDSNames() []string {
 // replica gets the same configuration or scaling.config_wait expires:
 // otherwise the desired number would "flicker", and a change of leader at
 // that moment would revert the change.
+//
+// The wait guards every write of the step, not only spec.replicas: the
+// DaemonSet (create, template update, exclusion of a node, deletion) and the
+// eviction of the rollout. A mode switch always changes the desired number
+// (daemonset: 0, fixed: count >= 1), and a leader that still has the old
+// mode would otherwise undo the switch on the DaemonSet (#99).
 func (s *scaler) configWait(cfg *Config, p *scalePlan, now time.Time) {
 	sc := cfg.Scaling
 	since, peer, peerDesired := s.c.replicas.splitInfo(cfg, now)
@@ -1420,6 +1426,14 @@ func (s *scaler) configWait(cfg *Config, p *scalePlan, now time.Time) {
 			"elapsed", i18n.Age(el), "wait", i18n.Age(sc.ConfigWait.D()))
 		if p.Action != ScaleNone {
 			p.Blocked, p.BlockedText = BlockConfigWait, p.ConfigWait
+		}
+		if a := &p.DSAction; a.Kind != "" && a.Blocked == "" {
+			a.Blocked, a.BlockedText = BlockConfigWait, p.ConfigWait
+		}
+		if r := &p.RO; r.Evict != "" && r.Blocked == "" {
+			r.Blocked, r.BlockedText = BlockConfigWait, p.ConfigWait
+			r.Evict, r.EvictUID, r.EvictCopy = "", "", ""
+			r.PhaseText = i18n.M("rollout.phase.with_wait", "phase", r.PhaseText, "why", r.BlockedText)
 		}
 		return
 	}
