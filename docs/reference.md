@@ -1169,7 +1169,7 @@ were removed, see [Controller configuration](#controller-configuration)).
   always has a request in flight (its answers are slower than the pace of
   its requests, or it polls one long poll after another) never leaves its
   tunnel waiting; on such a tunnel the instance holds the client's next
-  request once a whole response has come (since 1.10.0-rc.9, TLS 1.3): it
+  request once a whole response has come (since 1.10.0, TLS 1.3): it
   closes the tunnel instead of passing the request on, as soon as the
   server has been quiet for 0.3 s, and the client sends the request again
   on a new connection (see below). It does so only on a connection that has
@@ -1177,8 +1177,8 @@ were removed, see [Controller configuration](#controller-configuration)).
   one 0.3 s or more after its request (a whole answer, not an interim
   `100 Continue`; measured from the request's first record, not from the
   acknowledgements the client sends while it waits), with no request
-  multiplexed. Only a record that can begin a new request is held (since
-  1.10.0-rc.10): the client's first after the response — not when
+  multiplexed. Only a record that can begin a new request is held: the
+  client's first after the response — not when
   something it sent after the response has gone through already (the
   HEADERS of a request of an acknowledgement's size, then its DATA); not a
   record of the size of HTTP/2 control frames after 4 KiB or more of the
@@ -1199,9 +1199,9 @@ were removed, see [Controller configuration](#controller-configuration)).
     body records the server's earlier records have not yet acknowledged,
     and 64 more when the client has sent a record larger than control
     frames since the server's last response — only within 1 s of the
-    client's last such record (since 1.10.0-rc.9: a server sends no
-    WINDOW_UPDATE for a request without a body, and an answer of a few
-    bytes to a GET or a POST was taken for control frames before). A record
+    client's last such record (a server sends no WINDOW_UPDATE for a
+    request without a body, so an answer of a few bytes to a GET or a POST
+    is not taken for control frames). A record
     from the client is a
     request, unless it is an acknowledgement this very connection has
     shown: a small record (an HTTP/2 PING or WINDOW_UPDATE
@@ -1219,9 +1219,9 @@ were removed, see [Controller configuration](#controller-configuration)).
     keeps its tunnel until the deadline. A pause within a request body
     that the server's flow control or a slow path made (the client's record
     comes after the server's bytes, or right after the instance finished
-    passing the previous ones on) is not a new request (since
-    1.10.0-rc.9: a POST of 256 KiB through a slow path was taken for
-    multiplexing, and the tunnel was left to the deadline).
+    passing the previous ones on) is not a new request (otherwise a POST of
+    256 KiB through a slow path would be taken for multiplexing, and its
+    tunnel left to the deadline).
   - **Anything else** (TLS 1.2, a protocol other than TLS): its last bytes
     went to the client and it has been quiet for 0.3 s.
 
@@ -1230,11 +1230,15 @@ were removed, see [Controller configuration](#controller-configuration)).
   destination, and fails on the client's side before any response byte
   (clients should retry it; see "What a restart of an instance does to
   connections" in `docs/operator.md`). A request already in flight can
-  still be cut early in two HTTP/2 cases the records cannot show: requests
-  multiplexed on one connection that were sent together, or while another
-  response was arriving, when one response ends while another request
-  waits; and a request as small as an acknowledgement the connection has
-  sent, sent within 50 ms of a response. The shutdown log line `shutdown:
+  still be cut early in three HTTP/2 cases the records cannot show:
+  requests multiplexed on one connection that were sent together, or while
+  another response was arriving, when one response ends while another
+  request waits; a request as small as an acknowledgement the connection
+  has sent, sent within 50 ms of a response; and a streaming upload to a
+  server that answers before it has read the body, when the client pauses
+  its body for more than 50 ms after that answer (the acknowledgements of
+  the body sent before the pause may then be taken for a response). The
+  shutdown log line `shutdown:
   tunnels idle after a response closed` counts the tunnels closed this way
   (`tunnels`), of them at a held request (`at_next_request`).
 
@@ -1805,7 +1809,7 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   warning only once SRV has been failing for `poll.stale_after`; after a
   warning, "instance names from SRV again" (info) says it answers again
   (since 1.10.0; the note and `srv_error` show every failure, as before).
-  The address lookup itself is logged the same way (since 1.10.0-rc.4):
+  The address lookup itself is logged the same way (since 1.10.0):
   "instance discovery failed" is at info level the first time, a warning
   once discovery has been failing for `poll.stale_after` (and for a new
   error after that; the same error with another local port, as a DNS
@@ -1868,7 +1872,7 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   switches do nothing while the verdict is `unknown`. There is no setting
   for the window.
 
-  The same holds for discovery (since 1.10.0-rc.4): in the first second of
+  The same holds for discovery (since 1.10.0): in the first second of
   a new pod its DNS may not be reachable yet (the CNI is still programming
   the pod's network) and the lookup times out. While discovery has **not
   found a single address since the start** — it fails or returns none — and
@@ -1886,7 +1890,7 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   A controller that starts while a rollout stops an instance has never had
   an answer from it. SRV gives a DaemonSet pod no name (its target is the
   address with dashes), so the name (the node) comes from the pod list —
-  since 1.10.0-rc.4 also for a pod that is terminating. Before, such an
+  since 1.10.0 also for a pod that is terminating. Before, such an
   instance was known only by its address, its "not answering" matched no
   planned change, and the new controller went `degraded` ("10.42.…:9090 is
   not answering") on a planned rollout, a few seconds before `ok` "… a
@@ -1917,7 +1921,7 @@ through the API server proxy (the NetworkPolicy opens its port more widely).
   read within the window as before. The first verdict a controller logs is
   at info level when it is `unknown`. So is a change into `unknown` whose
   every reason is one of the start (`no_poll_yet`, `no_answer_yet`,
-  `lists_pending`, `discovery_pending`; since 1.10.0-rc.5): a controller
+  `lists_pending`, `discovery_pending`; since 1.10.0): a controller
   that started during a rollout says `ok` ("how many are expected is not
   known yet") and then, when an instance of the rollout begins to stop
   before the lists are read, `unknown` — before, that second change was a
@@ -1948,7 +1952,7 @@ Checked top to bottom; the verdict follows the most important entry of
 | no poll cycle has completed yet (seconds after start) | `unknown` | `no_poll_yet` |
 | the poll cycle has not completed for longer than `poll.unknown_after` | `unknown` | `poll_stalled` |
 | the controller started no more than `poll.stale_after` ago and no instance has answered it yet | `unknown` | `no_answer_yet` |
-| discovery by DNS has not found a single address since the controller started (it fails or returns none), no more than `poll.stale_after` ago, and the conditions of `tunnels_starting` for a new object do not hold (since 1.10.0-rc.4) | `unknown` | `discovery_pending` |
+| discovery by DNS has not found a single address since the controller started (it fails or returns none), no more than `poll.stale_after` ago, and the conditions of `tunnels_starting` for a new object do not hold (since 1.10.0) | `unknown` | `discovery_pending` |
 | discovery has no address at all | `critical` | `no_instances` |
 | no instance has fresh data | `critical` | `no_instances_reachable` |
 | no instance is ready **or** there are 0 healthy tunnels, but no tunnel has ever been healthy since the controller started or an agent admitted the cluster (the later of the two), less than 3 min ago, and no other critical problem is known (since 1.9.0) | `unknown` | `tunnels_starting` |
@@ -2298,7 +2302,7 @@ server and exit are unknown). Shortened: of `issues`, `upstreams`, `instances`,
 | `poll_stalled` | unknown | the poll cycle has not completed for longer than `poll.unknown_after` |
 | `no_answer_yet` | unknown | the controller has just started (no more than `poll.stale_after` ago) and no instance has answered it yet; after that — `no_instances_reachable` |
 | `lists_pending` | unknown | (since 1.9.3) the controller has just started its lists from the Kubernetes API (no more than `poll.stale_after` ago) and has not read them yet, and an instance has a problem the lists may explain (`instances_missing`, `instance_stopping`, `instance_not_ready`, `instance_never_answered`, `instance_unreachable`, `instance_gone`, `upstream_partial`, `account_pending`, `instance_unschedulable`): a replaced instance of a rollout or a scale-down looks like that until the controller sees the plan. Those entries are notes meanwhile; once the lists are read, the usual rules apply. A list that fails, or lists not read within the window, are reported as before (`scaling_api_error`, the problems degraded). The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
-| `discovery_pending` | unknown | (since 1.10.0-rc.4) the controller has just started (no more than `poll.stale_after` ago) and discovery by DNS has not found a single address since: the lookup fails (the DNS of a new pod may not be reachable in its first second) or returns none. The text carries the error. After the window — `no_instances`; a controller that has found instances once reports `no_instances` at once. The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
+| `discovery_pending` | unknown | (since 1.10.0) the controller has just started (no more than `poll.stale_after` ago) and discovery by DNS has not found a single address since: the lookup fails (the DNS of a new pod may not be reachable in its first second) or returns none. The text carries the error. After the window — `no_instances`; a controller that has found instances once reports `no_instances` at once. The operator keeps the object's last known state meanwhile, as for `no_answer_yet` |
 | `no_instances` | critical | discovery has no address at all |
 | `no_instances_reachable` | critical | no instance has fresh data |
 | `tunnels_starting` | unknown | (since 1.9.0) no tunnel is healthy, but none has ever been: no instance has reported a healthy tunnel to this controller since it started, and none says it has had one since it started (`ready`, a healthy upstream or `last_probe_ok_at`); the slots are being issued and the tunnels are coming up. Also: no instance there or answering yet at a new object (its StatefulSet created at most 3 min before the controller started), and the rest of a first start — some instances up, others missing, not answering, not ready or waiting for their slot ("the egress is starting: 1 of 2 instances are ready…"; those entries are notes meanwhile) — while the verdict has not been `ok` since the controller started and no instance says it was healthy before that. It lasts at most 3 min from the later of the controller's start and the moment an agent admitted the cluster (the registration); then — `no_healthy_tunnels`, `no_instances`, or the problems themselves (degraded). An agent that refuses or cannot be reached is said as before (critical), not as this. The object shows it as `Ready` False with the reason `TunnelsStarting`, `Degraded` False, a Normal event; no alert |
@@ -4604,11 +4608,11 @@ not restart pods by itself. The number of instances is not needed in CI.
   `pending` lasts until its next evaluation, about a second; under the
   operator `status.rollout.phase` is `pending` from the moment the operator
   writes the template until the controller reports the new target (since
-  1.10.0-rc.5; since 1.10.0-rc.6 also while the controllers replaced by
-  the same upgrade are not reachable or have just started; see
+  1.10.0, also while the controllers replaced by the same upgrade are not
+  reachable or have just started; see
   docs/operator.md, "status"). `status.version` stays the version the
   instances run until the canary of the new one has its pod, then changes
-  once (since 1.10.0-rc.8, #92); the new version is `status.rollout.target`.
+  once (since 1.10.0, #92); the new version is `status.rollout.target`.
 - **What is not a rollout**: an edit of the watari ConfigMap
   (`config.yaml`): the instances apply it on the fly and the template does
   not change; an edit of the controller configuration (including

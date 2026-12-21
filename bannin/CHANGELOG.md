@@ -9,6 +9,19 @@ version.
 
 ## [Unreleased]
 
+## [1.10.0] — 2026-12-20
+
+Released together with watari 1.10.0. Updated in place from 1.9.3, 1.9.2,
+1.9.1, 1.9.0 or 1.8.0, or from a 1.10.0 candidate (`sh install.sh -S -v
+1.10.0`): config, keys, clients, state and slots are kept; `rejected.json`
+only gains a field (`chain_verified`), `bannin rejected -json` only gains
+`identities[].placeholder` and `identities[].chain_verified`, and the API
+(protocol 1.4) only an added path. Or keep the agent you run: a watari
+controller of 1.10.0 works with agents of 1.8.0 to 1.9.3, only without
+their metrics (they answer `GET /v1/metrics` with 404), and with those of
+the 1.10.0 candidates. A watari controller of 1.8.0 to 1.9.3 works with
+this agent.
+
 ### Added
 
 - **`GET /v1/metrics`** on the API port (mTLS, any registered client):
