@@ -304,7 +304,7 @@ func RegisterCommandFor(id ClientIdentity, cluster string, maxSlots int) string 
 	if maxSlots > 0 {
 		limit = " -max-slots " + strconv.Itoa(maxSlots)
 	}
-	return "bannin client add -name " + cluster + " " + id.flags() + " -cluster " + cluster + limit + " -source " + registerSourcePlaceholder
+	return "bannin client add -name " + cluster + " " + id.flags() + " -cluster " + shellWord(cluster) + limit + " -source " + registerSourcePlaceholder
 }
 
 // maxClientSlots is the largest clients[].max_slots a bannin agent accepts.
@@ -658,13 +658,19 @@ func UpdateCommandFor(id ClientIdentity, cluster string, maxSlots int, lim *clie
 	}
 	var b strings.Builder
 	b.WriteString("bannin client add -update -name " + name + " " + ident)
+	// The clusters and sources come from the agent (a client file written by
+	// hand may have anything): quoted for the shell when they are not a
+	// plain word, so the hint is safe to paste (#121).
 	for _, c := range clusters {
-		b.WriteString(" -cluster " + c)
+		b.WriteString(" -cluster " + shellWord(c))
 	}
 	if maxSlots > 0 {
 		b.WriteString(" -max-slots " + strconv.Itoa(maxSlots))
 	}
 	for _, s := range sources {
+		if s != registerSourcePlaceholder {
+			s = shellWord(s)
+		}
 		b.WriteString(" -source " + s)
 	}
 	return b.String()

@@ -189,21 +189,27 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	connectD := time.Since(dialStart)
 	s.metrics.dial(kindHTTP, connectD)
+	// The connection through the tunnel is made; if the client's connection
+	// cannot be taken over or answered, the request still gets its finish
+	// line (#121), as a failed connection.
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		_ = up.Close()
+		s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultUpstreamError, start, 0, 0, errNoHijack)
 		s.httpError(w, r, http.StatusInternalServerError, i18n.M("proxy.http.cannot_hijack"))
 		return
 	}
 	c, brw, err := hj.Hijack()
 	if err != nil {
 		_ = up.Close()
+		s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultUpstreamError, start, 0, 0, err)
 		return
 	}
 	_ = c.SetDeadline(time.Time{})
 	if _, err := c.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
 		_ = up.Close()
 		_ = c.Close()
+		s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultUpstreamError, start, 0, 0, err)
 		return
 	}
 	// The client may have sent the start of TLS right after the headers: it is already buffered.
@@ -214,6 +220,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	s.finishWith(connAttrs(up, connectD), kindHTTP, "CONNECT", client, dest, upstream.UpstreamOf(up), resultOK, start, upB, downB, nil)
 }
+
+// errNoHijack: the client's connection cannot be taken over for a CONNECT
+// tunnel (an HTTP/2 connection).
+var errNoHijack = errors.New("the client connection does not support Hijack")
 
 // errorText is the client-facing text of a failed connection outcome.
 func errorText(result string) i18n.Message {

@@ -181,6 +181,9 @@ proxy:
                         # minutes for its headers. Opt-in: 60s when no client makes such requests, else above the slowest
   read_header_timeout: 10s
   allowed_clients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1/128]
+                        # the RFC 1918 networks most pod networks live in; pods in the shared address
+                        # space 100.64.0.0/10 (EKS custom networking, some GKE setups) need it added;
+                        # a list replaces the default as a whole
   connect_ports: [443, 563]   # for CONNECT and SOCKS5
   allowed_destinations: []    # exceptions from the denied internal networks
 
@@ -554,10 +557,17 @@ backoff), but no field for `retry_max`.
 ### Threat model of the parameters endpoint
 
 The `PUT /v1/tunnels/{upstream}` endpoint on the instance's service port
-changes where the instance's traffic goes. The NetworkPolicy lets only the
-`watari` namespace reach the service port, but that is not enough: any pod in
-the namespace (or a compromised controller) could try to substitute the
-parameters.
+changes where the instance's traffic goes. Under the operator, the
+NetworkPolicy of the instances (`<name>-clients`, rendered by the operator
+for every Egress) lets only the controller pods of the same object reach the
+service port: the proxy ports are open to the object's namespace (unless
+`spec.proxy.networkPolicy.allowSameNamespace: false`), to
+`spec.proxy.networkPolicy.from` and to the controller, the metrics port (when
+enabled) to `spec.metrics.from`, and nothing else. That is not enough on its
+own: a compromised controller, a pod that copies the controller's labels, a
+cluster whose CNI does not enforce NetworkPolicies, or an installation from
+the plain manifests (`deploy/k8s` has no NetworkPolicy for the instances)
+could still try to substitute the parameters.
 
 **The chosen approach is pinning the server key in the instance config**, with
 no new secrets in the instance pod:
@@ -1720,8 +1730,11 @@ and crashed without acknowledging it, the lease expires and another instance
 takes the group. If an instance crashed **between** sending and acknowledging,
 the message is repeated. Two instances never send one group at the same time
 (lease), except when sending takes longer than `lease` (30 s with a Telegram
-timeout of 10 s — with a margin). Keys are computed inside the scripts — fine
-for a single Redis and Sentinel, not for Redis Cluster. Events that fall into
+timeout of 10 s — with a margin). A single Redis and Sentinel are
+supported, Redis Cluster is not: the scripts build the key names of a group
+inside (from `notify:due` and the prefix), and the keys of one group and
+`notify:due` are in different hash slots, which Redis Cluster refuses in one
+script. Events that fall into
 one window are merged; an instance that saw the failure after the window gives
 a separate message.
 
@@ -1777,8 +1790,8 @@ kubectl get --raw "/api/v1/namespaces/watari/pods/<controller pod>:9090/proxy/st
 ```
 
 **The watari instances' service port (9090) is not reachable through the API
-server.** The NetworkPolicy lets only pods of the `watari` namespace reach it
-(the controller and the instances themselves), while a request through the
+server.** The operator's NetworkPolicy of the instances lets only the
+controller pods of the same object reach it, while a request through the
 Kubernetes API server proxy (`…/pods/watari-N:9090/proxy/status`,
 `…/services/watari-headless:9090/proxy/…`) comes from the API server's address
 — and does not get through (a timeout or 503). This is intentional: the same
@@ -1787,7 +1800,9 @@ port serves the `PUT /v1/tunnels/{upstream}` endpoint, see
 Look at an instance's state through the controller: `/status?instance=watari-1`
 (the instance's full data — `instances[]`, `tunnels[]` with
 `instance=watari-1`). Only the **controller's** pods and Service are reachable
-through the API server proxy (the NetworkPolicy opens its port more widely).
+through the API server proxy (under the operator, the controller's
+NetworkPolicy opens its service port to its other replicas and to the
+operator pods, and its web UI port to everyone).
 
 ### How the controller works
 
@@ -3290,10 +3305,21 @@ within a minute. The logout is passed to the other replicas (an HMAC-signed
 a replica that was unreachable for all the attempts, or started after the
 logout, accepts a token copied before it until it expires; if theft is
 suspected, change the password or `session-secret`:
-that invalidates everything. Without `session_secret_file` the key is
-derived from the password alone: acceptable for `password_file` in a secret
-(a warning), an error for `password_hash` in a ConfigMap (anyone who reads
-the ConfigMap sees the hash and could forge a session).
+that invalidates everything. Under the operator the key is always a random
+one: the operator creates the Secret `<name>-controller-ui-session` (48
+random bytes) once, unless `spec.ui.sessionSecretRef` names one, and mounts
+it as `session_secret_file`. Without `session_secret_file` (a controller
+configured by hand) the key is derived from the password alone: a session
+can then be forged by anyone who can guess the password, so the key is as
+strong as the password, and a change of the password logs everyone out.
+That is acceptable for a long random `password_file` in a secret (a
+warning at start and in `watari controller -check`), and an error for
+`password_hash` in a ConfigMap (anyone who reads the ConfigMap sees the
+hash and could forge a session). A key generated by each process at start
+would not help: the two replicas would not accept each other's sessions,
+and every restart would log everyone out; give the replicas a shared
+random key instead (`openssl rand -base64 48` into a Secret, mounted as
+`session_secret_file`).
 
 CSRF: the login form uses a token in a cookie and in a field (double
 submit) plus an `Origin`/`Sec-Fetch-Site` check; the logout form uses a

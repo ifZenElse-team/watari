@@ -11,9 +11,11 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -425,11 +427,18 @@ func (o *Operator) eventText(ctx context.Context, eg *v1.Egress, typ, reason, te
 	o.log.Log(ctx, level, "event", "egress", eg.Metadata.Namespace+"/"+eg.Metadata.Name, "type", typ, "reason", reason, "message", logText)
 }
 
+// truncate cuts s to at most n bytes (an event message), with "..." at the
+// end, at a rune boundary: a multi-byte character is never split into
+// invalid UTF-8 (#121).
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n-3] + "..."
+	cut := n - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 // Run runs until ctx is cancelled: the service port, leader election and, on
@@ -854,8 +863,8 @@ func (o *Operator) watch(ctx context.Context, scope string) {
 	coll := kube.Path(v1.Group, v1.Version, scope, v1.Plural, "")
 	backoff := time.Second
 	for ctx.Err() == nil {
-		var list v1.EgressList
-		if err := o.kc.Get(ctx, coll, &list); err != nil {
+		list, err := o.listEgresses(ctx, coll)
+		if err != nil {
 			o.log.Warn("listing Egress objects failed", "namespace", cmp.Or(scope, "*"), "error", err)
 			sleep(ctx, backoff)
 			backoff = min(backoff*2, 30*time.Second)
@@ -897,6 +906,43 @@ func (o *Operator) watch(ctx context.Context, scope string) {
 				break // 410 and errors: list again
 			}
 		}
+	}
+}
+
+// listPageSize is the limit of one page of the Egress list (limit and
+// continue of the API server): a cluster with many objects is read in pages,
+// not in one response (#121).
+const listPageSize = 500
+
+// listEgresses lists the Egress objects of a collection in pages. The pages
+// are one consistent snapshot and its resourceVersion is where the watch
+// starts. An expired continue token (410) restarts the list once without a
+// limit, in one response, as client-go does.
+func (o *Operator) listEgresses(ctx context.Context, coll string) (v1.EgressList, error) {
+	var all v1.EgressList
+	limit, cont := listPageSize, ""
+	for {
+		q := url.Values{}
+		if limit > 0 {
+			q.Set("limit", strconv.Itoa(limit))
+		}
+		if cont != "" {
+			q.Set("continue", cont)
+		}
+		var page v1.EgressList
+		if err := o.kc.Request(ctx, http.MethodGet, coll, q, "", nil, &page); err != nil {
+			if cont != "" && limit > 0 && kube.IsGone(err) {
+				all, limit, cont = v1.EgressList{}, 0, ""
+				continue
+			}
+			return v1.EgressList{}, err
+		}
+		all.Items = append(all.Items, page.Items...)
+		all.Metadata.ResourceVersion = page.Metadata.ResourceVersion
+		if page.Metadata.Continue == "" || limit == 0 {
+			return all, nil
+		}
+		cont = page.Metadata.Continue
 	}
 }
 

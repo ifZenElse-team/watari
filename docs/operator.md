@@ -293,7 +293,7 @@ API server (CRD schema) and by the operator, identically.
 | `proxy.maxConnections`, `connectTimeout`, `idleTimeout` | `1024`, `5s`, `10m` | `idleTimeout` — a tunnelled connection without data, and a keep-alive proxy connection between requests |
 | `proxy.maxConnectionsPerClient` | no limit | opt-in: concurrent connections of one client address per instance (IPv6: a /64); over it HTTP 503 / SOCKS5 failure, `result="client_limit"` in `watari_proxy_connections_total`. Recommended: about half of `maxConnections` (`512` with the default), so that one client cannot take the whole instance. Leave it unset when the clients share an address: a NodePort/LoadBalancer Service that hides the client address, or one client pod that legitimately holds most of the connections |
 | `proxy.responseHeaderTimeout` | no limit | opt-in: a plain HTTP request (not CONNECT) waits this long for the destination's response headers, then 504. A non-streaming request to an LLM API can wait minutes for its headers, so set it above the slowest such request (for example `10m`), or `60s` when no client makes such requests |
-| `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy |
+| `proxy.allowedClients[]` | RFC 1918 private networks and `fc00::/7` | second line of defence after the NetworkPolicy. The default covers the pod networks that live in RFC 1918: k3s (`10.42.0.0/16`), kubeadm with Flannel or Calico (`10.244.0.0/16`, `192.168.0.0/16`), Cilium (`10.0.0.0/8`), AKS and most managed clusters. **A cluster whose pods live in the shared address space `100.64.0.0/10`** (EKS with custom networking, some GKE setups) or in another range outside these **must add it**, otherwise its pods are refused (403): see [Clients outside the default networks](#clients-outside-the-default-networks). A list replaces the default as a whole |
 | `proxy.connectPorts[]`, `allowedDestinations[]` | `[443, 563]`, — | |
 | `proxy.selection` | `round_robin` | or `least_latency` |
 | `proxy.service.type`, `annotations`, `labels` | `ClusterIP` | |
@@ -408,6 +408,26 @@ reason=<reason>`):
 
 The `Progressing` reasons (`RolloutInProgress`, `RolloutWaitingPromotion`,
 `ChangeInProgress`, `Stable`) are in the condition only and write no event.
+
+### Clients outside the default networks
+
+`spec.proxy.allowedClients` defaults to the RFC 1918 networks and
+`fc00::/7`. Pods in the shared address space `100.64.0.0/10` (EKS with
+custom networking, some GKE setups) are refused with 403 until the range is
+added. The list replaces the default as a whole, so repeat the networks you
+keep:
+
+```yaml
+spec:
+  proxy:
+    allowedClients: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, fc00::/7]
+```
+
+The default does not include `100.64.0.0/10` on purpose: it is also the
+carrier-grade NAT and Tailscale range, and the default of an existing object
+should not widen with an upgrade. Narrower is better: the pod CIDR of the
+cluster is enough (`kubectl get nodes -o jsonpath='{.items[*].spec.podCIDR}'`,
+or the CNI's configuration).
 
 ### Several exit points
 

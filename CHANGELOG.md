@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Security
+
+- **The `bannin client add -update` hint of a refusal quotes its values
+  for the shell** (#121). The clusters and sources come from the agent (a
+  client file written by hand may hold anything): a value with a space, a
+  quote or a shell metacharacter made the suggested command wrong, or
+  unsafe to paste. A value that is not a plain word is now single-quoted;
+  the common hint stays as it was.
+- **An unknown `[Interface]` key of a tunnel file is refused** (#121), as
+  an unknown `[Peer]` key already was: it was passed on to the device,
+  which refused it only when configuring, without the line, and a peer
+  key there (`PublicKey`, `Endpoint`) started or changed a peer in the
+  device configuration. Every AmneziaWG device key (`Jc`…`I5`,
+  `RekeyAfterTime` and the others) is still accepted, so a file the device
+  accepted before is accepted now.
+
 ### Changed
 
 - Dependencies: prometheus/common 0.74.0, golang.org/x/crypto 0.62.0,
@@ -44,6 +60,38 @@
   a startup probe timeout under node load and one refused probe of a
   stopping instance happen as well, that none of them affects traffic, and
   how to tell them from a real problem.
+- **Kubernetes lists are read in pages** (#121). The controller's lists
+  (StatefulSet, DaemonSet, pods, nodes, its ConfigMap) and the operator's
+  list of Egress objects ask for 500 items a page (`limit`/`continue`)
+  instead of one response for a whole namespace or cluster; the watch
+  starts from the list's resourceVersion as before, and an expired
+  continue token restarts the list once without a limit.
+- **An event or status message of the operator cut in the middle of a
+  character** (#121): `truncate` cuts at a character boundary.
+- **No log record of a CONNECT whose client connection could not be taken
+  over** (#121). A failed Hijack (or an HTTP/2 connection, or a failed
+  write of the `200` answer; for SOCKS5 a failed success reply) now logs
+  the `connection refused or failed` record with the error, like any
+  other failed connection.
+- **A Telegram message longer than the Bot API limit** (#121). A text
+  over 4096 characters (UTF-16 code units, as Telegram counts them) is
+  cut at a character boundary with the marker `[…]` before it is sent;
+  before, the Bot API refused it, the instances dropped the notification
+  and the controller retried its alert for ever.
+- **Docs** (#121): `docs/reference.md` described the instances'
+  NetworkPolicy as open to the whole namespace on the service port; the
+  operator renders it open only to the controller pods of the same
+  object (and the proxy ports to the namespace, `networkPolicy.from` and
+  the controller). The web UI session key: why the operator always gives
+  a random one, what a key derived from the password means without
+  `session_secret_file`, and why a per-process random key is not the fix
+  (two replicas, restarts). `allowedClients`: the pod networks of
+  common CNIs, and that a cluster whose pods live in `100.64.0.0/10` (EKS
+  custom networking, some GKE setups) must add it to
+  `spec.proxy.allowedClients` (`docs/operator.md`, "Clients outside the
+  default networks"); the default does not change. The notification
+  queue: why Redis Cluster is not supported (the keys of a group and
+  `notify:due` are in different hash slots).
 
 ## v1.10.0 — 2026-12-20
 

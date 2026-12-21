@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -630,23 +631,56 @@ func (r *reflector[T]) run(ctx context.Context) {
 	}
 }
 
+// listPageSize is the limit of one page of a list (the API server's
+// limit/continue): a large namespace or cluster is read in pages, not in one
+// response (#121).
+const listPageSize = 500
+
+// list reads the whole collection in pages of listPageSize. The pages of one
+// list are one consistent snapshot; the resourceVersion the watch starts
+// from is the list's (the same on every page). A continue token that has
+// expired (410) restarts the list once without a limit, in one response, as
+// client-go does: the snapshot cannot be continued, and paging again could
+// expire again.
 func (r *reflector[T]) list(ctx context.Context) (string, error) {
-	var resp struct {
+	type page struct {
 		Metadata struct {
 			ResourceVersion string `json:"resourceVersion"`
+			Continue        string `json:"continue"`
 		} `json:"metadata"`
 		Items []T `json:"items"`
 	}
-	path := r.path
-	if len(r.query) > 0 {
-		path += "?" + r.query.Encode()
-	}
-	if err := r.kc.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
-		return "", err
-	}
-	items := make(map[string]T, len(resp.Items))
-	for i := range resp.Items {
-		items[r.key(&resp.Items[i])] = resp.Items[i]
+	items := map[string]T{}
+	limit := listPageSize
+	cont := ""
+	var rv string
+	for {
+		q := url.Values{}
+		for k, v := range r.query {
+			q[k] = v
+		}
+		if limit > 0 {
+			q.Set("limit", strconv.Itoa(limit))
+		}
+		if cont != "" {
+			q.Set("continue", cont)
+		}
+		var resp page
+		if err := r.kc.do(ctx, http.MethodGet, r.path+"?"+q.Encode(), nil, &resp); err != nil {
+			if cont != "" && isGone(err) && limit > 0 {
+				items, limit, cont = map[string]T{}, 0, ""
+				continue
+			}
+			return "", err
+		}
+		for i := range resp.Items {
+			items[r.key(&resp.Items[i])] = resp.Items[i]
+		}
+		rv = resp.Metadata.ResourceVersion
+		if resp.Metadata.Continue == "" || limit == 0 {
+			break
+		}
+		cont = resp.Metadata.Continue
 	}
 	r.mu.Lock()
 	r.items = items
@@ -655,7 +689,7 @@ func (r *reflector[T]) list(ctx context.Context) (string, error) {
 	r.mu.Unlock()
 	r.good(false)
 	r.changed()
-	return resp.Metadata.ResourceVersion, nil
+	return rv, nil
 }
 
 // watch is one event stream from resourceVersion rv. It returns the last

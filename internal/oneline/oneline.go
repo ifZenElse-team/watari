@@ -55,3 +55,44 @@ func Join(s string) string {
 	}
 	return strings.Join(ls, "; ")
 }
+
+// TelegramLimit is the most a Telegram message text may have, in the units
+// the Bot API counts (UTF-16 code units): a longer text is refused with 400
+// "message is too long".
+const TelegramLimit = 4096
+
+// CutMarker ends a text that was cut (language-neutral).
+const CutMarker = "\n[…]"
+
+// CutUTF16 returns s if it has at most limit UTF-16 code units; otherwise
+// its longest prefix of whole characters that, with CutMarker, fits in
+// limit (a character is never split, so the text stays valid UTF-8).
+func CutUTF16(s string, limit int) string {
+	if utf16Len(s) <= limit {
+		return s
+	}
+	room := limit - utf16Len(CutMarker)
+	n := 0
+	for i, r := range s {
+		w := 1
+		if r >= 0x10000 {
+			w = 2
+		}
+		if n+w > room {
+			return s[:i] + CutMarker
+		}
+		n += w
+	}
+	return s + CutMarker
+}
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n++
+		if r >= 0x10000 {
+			n++
+		}
+	}
+	return n
+}
