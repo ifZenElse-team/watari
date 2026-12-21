@@ -9,6 +9,17 @@ version.
 
 ## [Unreleased]
 
+## [1.10.1] — 2026-12-21
+
+Released together with watari 1.10.1. Updated in place from 1.10.0
+(`sh install.sh -S -v 1.10.1`), or from a 1.10.0 candidate, 1.9.3, 1.9.2,
+1.9.1, 1.9.0 or 1.8.0 (the notes of 1.10.0 apply as well): config, keys,
+clients, state and slots are kept; no new config key, and the API
+(protocol 1.4) is unchanged (`503 busy` is a code it already had). Or keep
+the agent you run: a watari controller of 1.10.1 works with agents of 1.8.0
+to 1.10.0 (those older than 1.10.0 without their metrics). A watari
+controller of 1.8.0 to 1.10.0 works with this agent.
+
 ### Fixed
 
 - **One client no longer holds the agent lock against the others** (#98).
@@ -48,7 +59,6 @@ version.
   within 5 minutes is closed after each response, so that the client
   reconnects with its renewed certificate before the old one expires.
   Pinned keys are unchanged (certificate validity is not checked for them).
-
 
 ## [1.10.0] — 2026-12-20
 

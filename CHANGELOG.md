@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## v1.10.1 — 2026-12-21
+
+**Upgrading.** In place from 1.10.0: `helm upgrade` to the 1.10.1 chart
+with `--reset-then-reuse-values` (or your values file again), then promote
+the canary of every object with the command in `status.rollout.hint`; from a
+1.10.0 candidate, 1.9.3, 1.9.2, 1.9.1, 1.9.0 or 1.8.0 the same, and the
+notes of 1.10.0 apply as well. No CRD, RBAC, admission policy, chart value
+or chart template changes and no new configuration keys; the `/status`
+contract and the status of the Egress are unchanged. The instances are
+rolled out with a canary and the gate, as with any operator update with a
+new image. What you may notice: a server being added reads "down (being
+added)" in the controller's text view and the web UI (#122); its `state`
+is still `down`. bannin, the agent on the VPN servers, is updated whenever
+it suits (`sh install.sh -S -v 1.10.1`): agents of 1.8.0 to 1.10.0 work
+with this controller, and the new agent with controllers of 1.8.0 and
+later. With bannin 1.10.1 (#98): a request that waits more than 5 s for the
+agent's lock is answered `503 busy` with `Retry-After` (the controller shows
+it as a passing note and retries); the API port holds at most a quarter of
+the process's open-file limit in connections at a time, within 16…256 (256
+with `LimitNOFILE=1024` of the shipped unit; logged as `max_connections` at
+start), and more connections wait in the kernel's listen backlog; in `ca`
+and `mixed` modes the chain of a CA client certificate is checked on every
+request, so a changed `tls.client_ca_file` or an expired certificate also
+refuses requests on connections already open (`403 unauthenticated`), and a
+connection whose certificate expires within 5 minutes is closed after each
+response; a registration (`PUT`) that changes nothing no longer re-applies
+the server, so a change made by hand on the server is repaired by the next
+reconciliation, at most `peers.reconcile_interval` later.
+
 ### Security
 
 - **The `bannin client add -update` hint of a refusal quotes its values
@@ -95,7 +124,8 @@
 - **A server being added read as an outage** (#122). Its `state` is
   `down` until its first tunnel is healthy (one to two minutes); the text
   view of the controller (`GET /`) and the web UI now show it as "down
-  (being added)" (an hourglass, not the red mark). `state` keeps its
+  (being added)" (an hourglass in the text view, a neutral mark in the web
+  UI; not the red mark). `state` keeps its
   values (no new one in a patch release). `docs/reference.md` says what
   the verdict counts meanwhile: not this server's own problems until
   `start_grace` has passed, but the other servers and the instances.
