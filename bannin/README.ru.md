@@ -246,7 +246,7 @@ English: [README.md](README.md)
 1. **Установка** ([Установка подробно](#установка-подробно)). `V` —
    выпуск без `v`, тот же, что у чарта watari:
    ```sh
-   V=1.10.0
+   V=1.10.1
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # сам install.sh перечислен в подписанном SHA256SUMS: проверить подпись, затем скрипт
