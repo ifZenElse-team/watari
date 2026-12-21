@@ -233,6 +233,7 @@ func init() {
 		"ui.state.upstream.healthy":             "исправен у всех",
 		"ui.state.upstream.partial":             "исправен у части",
 		"ui.state.upstream.down":                "не работает",
+		"ui.state.upstream.introducing":         "{state} (добавляется)",
 		"ui.state.instance.ready":               "готов",
 		"ui.state.instance.not_ready":           "не готов",
 		"ui.state.instance.stopping":            "завершается",

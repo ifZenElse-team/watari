@@ -192,6 +192,12 @@ func buildView(l i18n.Lang, rep *controller.Report, title, replica string, cfg [
 
 	for _, u := range rep.Upstreams {
 		uv := upstreamView{U: u, State: stateOf(l, "upstream", u.State)}
+		if u.Introducing && u.State != controller.UpstreamHealthy {
+			// A server being added reads "down (being added)", not as an
+			// outage (#122); the state code stays.
+			uv.State.Label = i18n.T(l, "ui.state.upstream.introducing", "state", uv.State.Label)
+			uv.State.Icon, uv.State.Class = "…", "info"
+		}
 		for _, c := range u.Exit.Countries {
 			if u.ExpectedCountry != "" && c != "" && !strings.EqualFold(c, u.ExpectedCountry) {
 				uv.Mismatch = true
@@ -361,7 +367,7 @@ func stateOf(l i18n.Lang, kind, code string) stateView {
 	// i18n:keys ui.state.planned.scale_up ui.state.planned.rollout ui.state.planned.maintenance ui.state.planned.scale_down
 	// i18n:keys ui.state.planned.mode_switch ui.state.planned.other
 	// i18n:keys ui.state.node.eligible ui.state.node.maintenance ui.state.node.not_ready ui.state.node.ineligible ui.state.node.absent
-	// i18n:keys ui.state.upstream.healthy ui.state.upstream.partial ui.state.upstream.down
+	// i18n:keys ui.state.upstream.healthy ui.state.upstream.partial ui.state.upstream.down ui.state.upstream.introducing
 	// i18n:keys ui.state.instance.ready ui.state.instance.not_ready ui.state.instance.stopping ui.state.instance.unreachable ui.state.instance.gone
 	// i18n:keys ui.state.cell.healthy ui.state.cell.unhealthy ui.state.cell.unavailable ui.state.cell.unknown ui.state.cell.absent ui.state.no_data
 	// i18n:keys ui.state.account.active ui.state.account.file ui.state.account.pending_registration ui.state.account.pending_delivery

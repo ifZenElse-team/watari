@@ -160,6 +160,7 @@ func init() {
 		"text.upstreams":             "выходы:",
 		"text.upstream.latency":      "задержка ср. {avg} / макс. {max} мс",
 		"text.upstream.error":        "ошибка ({instance}): {error}",
+		"text.upstream.introducing":  "{status} (добавляется)",
 		"text.servers":               "серверы:",
 		"text.server":                "сервер {server}",
 		"text.exit":                  "выход {exit}",

@@ -162,6 +162,7 @@ func init() {
 		"text.upstreams":             "upstreams:",
 		"text.upstream.latency":      "latency avg {avg} / max {max} ms",
 		"text.upstream.error":        "error ({instance}): {error}",
+		"text.upstream.introducing":  "{status} (being added)",
 		"text.servers":               "servers:",
 		"text.server":                "server {server}",
 		"text.exit":                  "exit {exit}",

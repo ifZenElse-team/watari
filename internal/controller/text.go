@@ -17,6 +17,7 @@ const (
 	iconBad     = "🔴"
 	iconWarn    = "⚠️"
 	iconUnknown = "❓"
+	iconIntro   = "⏳" // a server being added
 )
 
 func verdictIcon(v string) string {
@@ -125,6 +126,11 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 		b.WriteString("\n" + i18n.T(l, "text.upstreams") + "\n")
 		for _, u := range r.Upstreams {
 			icon := map[string]string{UpstreamHealthy: iconOK, UpstreamPartial: iconWarn, UpstreamDown: iconBad}[u.State]
+			status := u.StatusText
+			if u.Introducing && u.State != UpstreamHealthy {
+				// Being added: not an outage (#122).
+				icon, status = iconIntro, i18n.T(l, "text.upstream.introducing", "status", status)
+			}
 			title := u.Name
 			if u.Title != u.Name {
 				title += " (" + u.Title + ")"
@@ -132,7 +138,7 @@ func RenderText(r Report, lang ...i18n.Lang) string {
 			if u.Location != "" {
 				title += ", " + u.Location
 			}
-			fmt.Fprintf(&b, "  %s %s: %s", icon, title, u.StatusText)
+			fmt.Fprintf(&b, "  %s %s: %s", icon, title, status)
 			if u.LatencyAvgMs != nil {
 				b.WriteString("; " + i18n.T(l, "text.upstream.latency",
 					"avg", fmt.Sprintf("%.0f", *u.LatencyAvgMs), "max", fmt.Sprintf("%.0f", *u.LatencyMaxMs)))

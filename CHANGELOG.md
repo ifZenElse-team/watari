@@ -92,6 +92,13 @@
   default networks"); the default does not change. The notification
   queue: why Redis Cluster is not supported (the keys of a group and
   `notify:due` are in different hash slots).
+- **A server being added read as an outage** (#122). Its `state` is
+  `down` until its first tunnel is healthy (one to two minutes); the text
+  view of the controller (`GET /`) and the web UI now show it as "down
+  (being added)" (an hourglass, not the red mark). `state` keeps its
+  values (no new one in a patch release). `docs/reference.md` says what
+  the verdict counts meanwhile: not this server's own problems until
+  `start_grace` has passed, but the other servers and the instances.
 
 ## v1.10.0 — 2026-12-20
 
