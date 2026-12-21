@@ -1749,6 +1749,28 @@ see [Upgrade](#upgrade) for the steps and
 [Upgrades and version skew](#upgrades-and-version-skew) for how the old and
 new versions run side by side meanwhile.
 
+**Probe events during a rollout are expected.** Every new instance (a
+rollout, a scale-up, a node added in daemonset mode, a restart) answers
+`503` on its readiness probe (`/readyz`) until its first tunnel is healthy:
+it is not ready to carry traffic before that. Kubernetes records each of
+these answers as a `Readiness probe failed` Warning event of the pod; the
+probe runs every 5 s, so a new pod typically gets 3–4 of them (as measured
+in production updates), and then becomes ready. Two other events are
+expected now and then: a startup probe that times out once on `/healthz`
+(`context deadline exceeded`) while the node is busy (the startup probe
+allows 30 failures, one a second), and one refused readiness probe of an
+instance or a controller replica that is stopping (its listener has just
+closed, a moment before the pod is gone). None of them affects traffic:
+the Service sends connections only to ready pods, and a stopping pod is
+already out of it. They are a problem only when they do not stop: the pod
+does not become ready within about a minute (`kubectl get pods`: `READY
+0/1`, the readiness events keep coming), it restarts (the liveness probe or
+the startup probe failed for good), or the object says so itself: the
+verdict is not `ok`, `Ready` is `False`, or the rollout stops
+(`status.rollout.phase: stopped`, with the instance and the reason). While
+a rollout or a scale-up runs normally, the verdict stays `ok` and
+`Progressing` is `True`.
+
 **Instance count and mode.** `spec.copies.count` and `spec.copies.mode` are
 changed by editing the object; switching fixed ↔ daemonset happens without
 downtime (new instances come up first). The StatefulSet instance count is

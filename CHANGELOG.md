@@ -37,6 +37,13 @@
   a loaded host loses packets. It now waits for every connection and for
   the data (events, not time), and for the handshake as long as the
   protocol retries (90 s).
+- **Probe events of a rollout are documented** (#62). `docs/operator.md`
+  ("Operations", "Probe events during a rollout are expected") says that
+  every new instance answers 503 on `/readyz` until its first tunnel is
+  healthy (3–4 `Readiness probe failed` Warning events per new pod), that
+  a startup probe timeout under node load and one refused probe of a
+  stopping instance happen as well, that none of them affects traffic, and
+  how to tell them from a real problem.
 
 ## v1.10.0 — 2026-12-20
 
