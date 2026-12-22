@@ -14,7 +14,7 @@ metadata:
 spec:
   image:
     repository: ""                # empty: the operator image (default)
-    # tag: v1.10.1                # not set (default): the tag of the operator image; another instance version: a rollout with a canary and a promotion gate
+    # tag: v1.10.2                # not set (default): the tag of the operator image; another instance version: a rollout with a canary and a promotion gate
     pullPolicy: IfNotPresent
   imagePullSecrets: []            # [{name: registry-credentials}]
   logLevel: info

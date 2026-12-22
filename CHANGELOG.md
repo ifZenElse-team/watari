@@ -2,6 +2,62 @@
 
 ## Unreleased
 
+## v1.10.2 — 2026-12-22
+
+**Upgrading.** In place from 1.10.1 or 1.10.0: `helm upgrade` to the 1.10.2
+chart with `--reset-then-reuse-values` (or your values file again), then
+promote the canary of every object with the command in
+`status.rollout.hint`; from a 1.10.0 candidate, 1.9.3, 1.9.2, 1.9.1, 1.9.0
+or 1.8.0 the same, and the notes of 1.10.0 and 1.10.1 apply as well. No CRD,
+RBAC, admission policy, chart value or chart template changes and no new
+configuration keys; `/status` and the status of the Egress are unchanged.
+The instances are rolled out with a canary and the gate, as with any
+operator update with a new image. What you may notice: after an edit of
+`spec.copies.nodeSelector` or `spec.rollout`, a promotion included, the
+controller changes the DaemonSet or recreates the next instance only when
+both its replicas have the new configuration (up to a minute, at most
+`scaling.config_wait`, 2 min), with `config_wait` in `blocked_by` meanwhile
+(#126); and new fields and one new warning in the instances' log (#128).
+bannin, the agent on the VPN servers, is updated whenever it suits (`sh
+install.sh -S -v 1.10.2`): agents of 1.8.0 to 1.10.1 work with this
+controller, and the new agent with controllers of 1.8.0 and later.
+
+### Added
+
+- **The log tells whether an instance with an unhealthy tunnel was sending**
+  (#128). `tunnel unhealthy, removed from selection`, `tunnel unhealthy:
+  closed connections without incoming data`, `tunnel failed its first probe`
+  and `tunnel healthy` on a recovery carry `tx_bytes` and `rx_bytes` since
+  the last healthy probe (`last_healthy_probe_age`), `failing_tx_bytes` and
+  `failing_rx_bytes` since the first failed one (`failing_for`),
+  `send_errors` and `handshake_age`. "Sent, nothing came back" (loss on the
+  path, a server that does not answer) now differs from "sent nothing"
+  without a packet capture. The messages and the fields they had are
+  unchanged. `docs/reference.md`, "Traffic of an unhealthy tunnel", says
+  what the counters count and how to read them.
+- **Packets the node refuses to send are in the log** (#128): the warning
+  `tunnel packets not sent` with the error, at most once a minute per tunnel
+  (`repeated`: how many were left out). Until now only at the debug level.
+- **bannin logs what a registration, a deletion and a lease expiry change on
+  the server** (#128), as the periodic reconciliation does; see
+  `bannin/CHANGELOG.md`.
+
+### Fixed
+
+- **A controller replica with the old configuration could write the old
+  DaemonSet back** (#126). `scaling.config_wait` held the DaemonSet and the
+  rollout's eviction only when the two replicas wanted different numbers of
+  instances. In daemonset mode that number is 0 whatever `node_selector`
+  says: after an edit of it, a change of leader before the configuration had
+  reached both replicas made the leader with the old one restore the old
+  DaemonSet, and the next one change it again; each time Kubernetes at once
+  removed the pods from the nodes the selector left out. The two writes now
+  also wait while the settings they are decided by differ (`mode`,
+  `statefulset`, `daemonset`, `node_selector`, `manage`, `rollout.*`). The
+  replicas compare a hash of them, a new field of the internal
+  `/v1/replica`; a replica of an older version does not send it and counts
+  as different until it is gone.
+
 ## v1.10.1 — 2026-12-21
 
 **Upgrading.** In place from 1.10.0: `helm upgrade` to the 1.10.1 chart
