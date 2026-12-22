@@ -321,8 +321,13 @@ func (a *Agent) put(ctx context.Context, actor Actor, slot client.Slot, req clie
 	if err := a.save(st); err != nil {
 		return nil, err
 	}
+	var changed []string // the slot this registration changes; none when it only confirms
+	if result != client.ResultUnchanged {
+		changed = []string{name}
+	}
 	cres, cerr := a.converge(ctx, st, false)
 	a.recordDrift(cres, cerr)
+	a.logConverge("put", cres, changed...)
 	out := &PutResult{Result: result, Peer: a.peerView(name, st.Slots[name], nil)}
 	out.Applied, out.Problem = appliedFor(name, cres, cerr)
 	if c := a.server.Load(); c != nil {
@@ -458,6 +463,7 @@ func (a *Agent) del(ctx context.Context, slot client.Slot, reason string) (*Dele
 	}
 	cres, cerr := a.converge(ctx, st, false)
 	a.recordDrift(cres, cerr)
+	a.logConverge("delete", cres, name)
 	out := &DeleteResult{Result: client.ResultDeleted}
 	out.Applied, out.Problem = appliedFor(name, cres, cerr)
 	if out.Applied && retiredOf(st, sl.PublicKey).PublicKey != "" {
@@ -607,6 +613,7 @@ func (a *Agent) Expire(ctx context.Context) error {
 	}
 	cres, cerr := a.converge(ctx, st, false)
 	a.recordDrift(cres, cerr)
+	a.logConverge("expire", cres, expired...)
 	return cerr
 }
 
@@ -669,6 +676,29 @@ func (a *Agent) Reconcile(ctx context.Context, dry bool) (*Report, error) {
 	a.lastError.Store(&empty)
 	a.lastSuccess.Store(&now)
 	return rep, nil
+}
+
+// logConverge logs what a converge outside the periodic reconciliation
+// changed on the server, with the records of that reconciliation plus op
+// (put, delete, expire): "reconcile: done" per action carried out, "drift"
+// per slot found different. The slots op itself has just changed differ from
+// the server by design: they are no drift. A converge that changes nothing
+// logs nothing.
+func (a *Agent) logConverge(op string, r *convergeResult, changed ...string) {
+	if r == nil || len(r.done) == 0 {
+		return
+	}
+	for _, slot := range sortedKeys(r.found) {
+		if slices.Contains(changed, slot) {
+			continue
+		}
+		for _, c := range r.found[slot] {
+			a.log.Warn("drift", "slot", slot, "kind", c, "op", op)
+		}
+	}
+	for _, act := range r.done {
+		a.log.Info("reconcile: done", "action", act.String(), "op", op)
+	}
 }
 
 func (a *Agent) recordDrift(r *convergeResult, err error) {
