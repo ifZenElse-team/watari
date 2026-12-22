@@ -49,8 +49,10 @@ type Backend struct {
 	SetEndpointErr func(addr netip.AddrPort) error
 	// CheckErr is the error of checking a file on the device without start (Check).
 	CheckErr func(data string) error
-	checks   atomic.Int64
-	modes    sync.Map // name → Mode, set before start
+	// NoHandshake: tunnels started from now on have had no handshake yet.
+	NoHandshake atomic.Bool
+	checks      atomic.Int64
+	modes       sync.Map // name → Mode, set before start
 }
 
 // NewBackend returns an empty fake backend.
@@ -112,7 +114,9 @@ func (b *Backend) Start(_ context.Context, data []byte, opt upstream.StartOption
 		t.PublicKey, t.Addresses = c.PublicKey(), c.Addresses
 	}
 	t.endpoint = opt.Endpoint
-	t.hs.Store(time.Now().UnixNano())
+	if !b.NoHandshake.Load() {
+		t.hs.Store(time.Now().UnixNano())
+	}
 	t.connsAtClose.Store(-1)
 	if m, ok := b.modes.Load(opt.Name); ok {
 		t.mode.Store(int32(m.(Mode)))
@@ -174,6 +178,7 @@ type Tunnel struct {
 	// ConnsAtClose is how many connections were open at Close (-1: not closed).
 	connsAtClose atomic.Int64
 	tx           atomic.Uint64
+	rx, sendErrs atomic.Uint64
 	connsMu      sync.Mutex
 	conns        map[*Conn]struct{}
 }
@@ -338,7 +343,14 @@ func (t *Tunnel) Stats() upstream.TunnelStats {
 	if v := t.hs.Load(); v > 0 {
 		hs = time.Unix(0, v)
 	}
-	return upstream.TunnelStats{LastHandshake: hs, RxBytes: 1, TxBytes: 2 + t.tx.Load()}
+	return upstream.TunnelStats{LastHandshake: hs, RxBytes: 1 + t.rx.Load(), TxBytes: 2 + t.tx.Load(), SendErrors: t.sendErrs.Load()}
+}
+
+// AddTraffic grows the device counters: bytes sent and received, failed sends.
+func (t *Tunnel) AddTraffic(tx, rx, sendErrs uint64) {
+	t.tx.Add(tx)
+	t.rx.Add(rx)
+	t.sendErrs.Add(sendErrs)
 }
 
 // ConnsAtClose is how many connections were open at Close (-1: not closed yet).

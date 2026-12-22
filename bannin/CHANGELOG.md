@@ -9,6 +9,28 @@ version.
 
 ## [Unreleased]
 
+## [1.10.2] — 2026-12-22
+
+Released together with watari 1.10.2. Updated in place from 1.10.1 or 1.10.0
+(`sh install.sh -S -v 1.10.2`), or from a 1.10.0 candidate, 1.9.3, 1.9.2,
+1.9.1, 1.9.0 or 1.8.0 (the notes of 1.10.0 and 1.10.1 apply as well): config,
+keys, clients, state and slots are kept; no new config key, and the API
+(protocol 1.4) is unchanged. Or keep the agent you run: a watari controller
+of 1.10.2 works with agents of 1.8.0 to 1.10.1 (those older than 1.10.0
+without their metrics). A watari controller of 1.8.0 to 1.10.1 works with
+this agent.
+
+### Added
+
+- **The journal says what a registration, a deletion and a lease expiry
+  change on the server** (#128): `reconcile: done` per action carried out and
+  `drift` per slot found different, the records of the periodic
+  reconciliation, with `op` (`put`, `delete`, `expire`). The slot the
+  operation itself changes is not reported as drift. Before, a change of the
+  interface made by a registration was visible only as its `audit` record.
+  A registration that changes nothing and a renewal log nothing new. Log
+  only: nothing else changes.
+
 ## [1.10.1] — 2026-12-21
 
 Released together with watari 1.10.1. Updated in place from 1.10.0

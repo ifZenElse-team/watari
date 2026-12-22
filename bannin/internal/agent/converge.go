@@ -137,6 +137,10 @@ type plan struct {
 	retiredDone []string              // retired keys that will be gone everywhere after the plan
 	drift       map[string][]string   // slot → codes; "" — server-wide
 	actions     []i18n.Message        // for people (dry run, log)
+	// confActions: the first actions of the list are those on the interface
+	// config; one per live op follows, then those on the clients table.
+	confActions int
+	done        int // how many of actions apply has carried out
 }
 
 func (p *plan) addDrift(slot, code string) {
@@ -247,6 +251,8 @@ func (a *Agent) makePlan(st *state.State, s *snapshot) *plan {
 	if p.conf != nil {
 		newConf = p.conf
 	}
+
+	p.confActions = len(p.actions)
 
 	// 2. Live interface.
 	liveGone := map[string]bool{}
@@ -416,7 +422,10 @@ type convergeResult struct {
 	found     map[string][]string // drift found at the start
 	remaining map[string][]string // drift left afterwards (in a dry run — the same)
 	actions   []i18n.Message
-	applied   bool
+	// done: what was changed on the server, in every round: unlike actions,
+	// it keeps the rounds that were cut short or repeated.
+	done    []i18n.Message
+	applied bool
 }
 
 // errConflictLoop — the files change faster than the agent can write them.
@@ -475,6 +484,7 @@ func (a *Agent) converge(ctx context.Context, st *state.State, dry bool) (*conve
 			return res, nil
 		}
 		err = a.apply(ctx, st, s, p)
+		res.done = append(res.done, p.actions[:p.done]...)
 		if errors.Is(err, host.ErrChanged) {
 			a.log.Info("server file changed during write: re-reading and retrying", "attempt", attempt+1)
 			res.actions = nil
@@ -548,6 +558,7 @@ func (a *Agent) apply(ctx context.Context, st *state.State, s *snapshot, p *plan
 		}
 		a.log.Info("interface config updated", "path", t.ConfPath)
 	}
+	p.done = p.confActions
 	for _, op := range p.live {
 		var err error
 		if op.remove {
@@ -558,6 +569,7 @@ func (a *Agent) apply(ctx context.Context, st *state.State, s *snapshot, p *plan
 		if err != nil {
 			return a.hostErr(err, i18n.M("agent.op.live"))
 		}
+		p.done++
 	}
 	if p.table != nil {
 		if s.table != nil && !amnezia.SameForeignEntries(s.table, p.table, st.Owns) {
@@ -574,6 +586,7 @@ func (a *Agent) apply(ctx context.Context, st *state.State, s *snapshot, p *plan
 			return a.hostErr(err, i18n.M("agent.op.write_table"))
 		}
 	}
+	p.done = len(p.actions)
 	if len(p.retiredDone) > 0 {
 		for _, pub := range p.retiredDone {
 			r := retiredOf(st, pub)

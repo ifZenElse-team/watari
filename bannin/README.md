@@ -256,7 +256,7 @@ run on the VPN server as root.
 1. **Install** ([Installation details](#installation-details)). `V` is the
    release without `v`, the same as the watari chart:
    ```sh
-   V=1.10.1
+   V=1.10.2
    base=https://github.com/ifZenElse-team/watari/releases/download/v$V
    curl -fsSL -O $base/install.sh -O $base/SHA256SUMS -O $base/SHA256SUMS.sigstore.json
    # install.sh itself is listed in the signed SHA256SUMS: check the signature, then the script
@@ -1134,6 +1134,15 @@ record with `"msg":"audit"`: `op`, `actor` (identity from the certificate or
 `cli`), `remote`, `slot`, `result`, `address`, `key_id` (a short key
 fingerprint `k:…`; the key itself is never logged), `applied`, `problem`, on
 error — `code`. Keys and PSKs never appear in the log (checked by tests).
+What was changed on the server is a record `reconcile: done` per action
+(`action`: a section of the interface config, a peer of the interface, an
+entry of the clients table), whatever caused it: the periodic reconciliation
+(no `op`) or, since 1.10.2, a registration, a deletion or a lease expiry
+(`op`: `put`, `delete`, `expire`). A slot found different from the state is a
+`drift` record (WARN: `slot`, `kind`), not for the slot the operation itself
+changes. A registration that changes nothing and a renewal (`renew` never
+touches the server) add no such records. With `op` only the actions carried
+out are logged, those of an operation that failed midway included.
 Connections from addresses outside `allowed_sources` are logged sparingly
 (the port is public): the first connection of an address within a minute is
 a record `rejected: source address not allowed` (at most 10 addresses a

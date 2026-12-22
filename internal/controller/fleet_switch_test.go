@@ -494,3 +494,114 @@ func TestConfigWaitGuardsEveryWrite(t *testing.T) {
 		t.Fatalf("config_wait: %q", plan.ConfigWait.String())
 	}
 }
+
+// peerState makes the other controller replica answer with st, fetched just
+// now: the configurations have differed since since.
+func (e *fleetEnv) peerState(st ReplicaState, since time.Time) {
+	r := e.tc.replicas
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	const addr = "10.0.0.2:8080"
+	r.peers = map[string]*peerRec{addr: {addr: addr, ok: true, fetchedAt: e.tc.clk.Now(), state: &st}}
+	r.order = []string{addr}
+	r.splitSince = since
+}
+
+// daemonset mode, an edit of node_selector: the replica with the new
+// configuration has updated the DaemonSet, then the leadership goes to the
+// one that still has the old configuration. The desired number is 0 on both,
+// yet within config_wait the DaemonSet is not changed back (#126); after
+// config_wait the leader acts on its own configuration.
+func TestConfigWaitGuardsDaemonSetWithEqualDesired(t *testing.T) {
+	selector := func(k string) string { return dsMode + "  node_selector: {" + k + ": \"yes\"}\n" }
+	e := newFleetEnv(t, 0, selector("wide"), nil, fleetNames)
+	for _, n := range []string{"n1", "n2", "n3"} {
+		e.kube.addNode(n, func(k *kNode) {
+			k.Metadata.Labels["wide"] = "yes"
+			if n != "n3" {
+				k.Metadata.Labels["narrow"] = "yes"
+			}
+		})
+	}
+	e.run(20, 10*time.Second, nil, func(r Report) bool { return slices.Equal(healthyCopies(r), []string{"n1", "n2", "n3"}) })
+	old := e.cloneController() // the other replica: the old configuration
+
+	e.reload(selector("narrow"))
+	e.run(20, 10*time.Second, nil, func(r Report) bool {
+		return slices.Equal(e.kube.dsWriteLog(), []string{"create", "update"}) && slices.Equal(healthyCopies(r), []string{"n1", "n2"})
+	})
+	st := e.tc.ownReplicaState()
+
+	since := old.tc.clk.Now()
+	var r Report
+	for range 8 { // 80 s < config_wait (2m)
+		old.peerState(st, since)
+		r = old.step()
+		old.tc.clk.Add(10 * time.Second)
+	}
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create", "update"}) {
+		t.Fatalf("the leader with the old configuration changed the DaemonSet back within config_wait: %v", w)
+	}
+	d := r.Scaling.DaemonSet
+	if d == nil || d.Plan.Action != DSUpdate || d.Plan.BlockedBy != BlockConfigWait || !strings.Contains(d.Plan.BlockedText, "before the DaemonSet is changed") {
+		t.Fatalf("the DaemonSet update is not shown waiting for config_wait: %+v", dsPlanOf(r))
+	}
+	old.tc.clk.Add(time.Minute)
+	for range 6 {
+		old.peerState(st, since)
+		r = old.step()
+		if len(e.kube.dsWriteLog()) > 2 {
+			break
+		}
+		old.tc.clk.Add(10 * time.Second)
+	}
+	if w := e.kube.dsWriteLog(); !slices.Equal(w, []string{"create", "update", "update"}) {
+		t.Fatalf("after config_wait: %v; %+v", w, dsPlanOf(r))
+	}
+	if !strings.Contains(r.Scaling.Plan.ConfigWait, "the DaemonSet and the rollout follow") {
+		t.Fatalf("config_wait has run out: %q", r.Scaling.Plan.ConfigWait)
+	}
+}
+
+// Which differences between the configurations hold which writes, with the
+// same desired number on both replicas (#126).
+func TestConfigWaitByPlanSettings(t *testing.T) {
+	e := newFleetEnv(t, 3, fixed3, []string{"n1"}, fleetNames)
+	cfg := e.tc.cfg.Load()
+	now := e.tc.clk.Now()
+	three := 3
+	edit := func(f func(c *Config)) string {
+		c := *cfg
+		sc := *cfg.Scaling
+		ro := cfg.rollout()
+		c.Scaling, c.Rollout = &sc, &ro
+		f(&c)
+		return planConfigHash(&c)
+	}
+	for _, x := range []struct {
+		name string
+		peer ReplicaScaling
+		held bool
+	}{
+		{"another setting only", ReplicaScaling{Enabled: true, PlanConfigHash: edit(func(c *Config) { c.Scaling.RecentKeep++; c.Rollout.PromoteHint = "x" })}, false},
+		{"promote", ReplicaScaling{Enabled: true, PlanConfigHash: edit(func(c *Config) { c.Rollout.Promote = PromoteAuto })}, true},
+		{"node_selector", ReplicaScaling{Enabled: true, PlanConfigHash: edit(func(c *Config) { c.Scaling.NodeSelector = map[string]string{"a": "b"} })}, true},
+		{"an older version without the hash", ReplicaScaling{Enabled: true}, true},
+		{"no scaling block", ReplicaScaling{}, false},
+	} {
+		if x.peer.Enabled {
+			x.peer.Desired = &three
+		}
+		e.peerState(ReplicaState{Replica: "b", ConfigHash: "other", Scaling: x.peer}, now.Add(-10*time.Second))
+		plan := scalePlan{Desired: 3, DesiredKnown: true, Action: ScaleUp}
+		plan.DSAction.Kind = DSExclude
+		plan.RO.Evict = "egress-2"
+		e.tc.scale.configWait(cfg, &plan, now)
+		if plan.Blocked != "" {
+			t.Errorf("%s: the change of the number of instances is held although both want 3", x.name)
+		}
+		if held := plan.DSAction.Blocked == BlockConfigWait && plan.RO.Blocked == BlockConfigWait && plan.RO.Evict == ""; held != x.held {
+			t.Errorf("%s: held %v, want %v (%+v)", x.name, held, x.held, plan)
+		}
+	}
+}

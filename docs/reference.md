@@ -1120,7 +1120,8 @@ were removed, see [Controller configuration](#controller-configuration)).
   HTTPS request to `health.targets` along the same path as client traffic
   (far-side DNS, internal networks denied, TLS with certificate verification).
   Healthy if at least one address answered (with an expected code). The age of
-  the last handshake is an informational field in `/status` and metrics and
+  the last handshake is an informational field in `/status`, metrics and the
+  log ([Traffic of an unhealthy tunnel](#traffic-of-an-unhealthy-tunnel)) and
   does not affect the decision.
 - Hysteresis: `fall` failures in a row — "unhealthy", `rise` successes —
   "healthy". The first probe of a new tunnel sets the state at once (readiness
@@ -1618,6 +1619,56 @@ volume is hundreds of lines per minute; without this line one cannot answer
 "which upstream did the request go through and why did it fail". Failures and
 errors are warn; details of retries and failed probes are debug. Quieter —
 `log_level: warn`.
+
+### Traffic of an unhealthy tunnel
+
+The warnings `tunnel unhealthy, removed from selection`, `tunnel unhealthy:
+closed connections without incoming data` and `tunnel failed its first probe`,
+and `tunnel healthy` on a recovery (info; not for the first healthy probe of
+a new tunnel), carry what the tunnel sent and received (since 1.10.2):
+
+| Field | Meaning |
+|---|---|
+| `last_healthy_probe_age` | how long ago the last probe that found the tunnel healthy ended; `never` — not since the tunnel was started |
+| `tx_bytes`, `rx_bytes` | sent and received since then (since the tunnel was started, if `never`); includes the traffic before the outage |
+| `failing_for` | how long ago the first failed probe began |
+| `failing_tx_bytes`, `failing_rx_bytes` | sent and received since the first failed probe began: the traffic of the outage itself |
+| `send_errors` | failed sends in the time of `tx_bytes` |
+| `handshake_age` | how long ago the last handshake completed; `never` — none since the tunnel was started |
+
+In `tunnel healthy` the bytes, `failing_for` and `send_errors` are those of
+the outage: they end where the first probe of the successful run began, so
+the probes that proved the recovery are not in them. The two ages are as of
+the line itself.
+
+What the counters count. **Sent**: the UDP payload of every packet the
+node's socket accepted, counted after the send: data, keepalives, and
+handshake initiations with their AmneziaWG junk packets. So a tunnel without
+a session still sends (an initiation about every 5 s while there is
+something to send), and a sent byte does not prove that the packet left the
+node: a firewall may drop it later. A failed send is not in the bytes, it is
+in `send_errors`. **Received**: only packets that passed authentication
+(handshake answers, data, keepalives); others are not counted. The counters
+start from zero with every new tunnel (a changed key, DNS or MTU).
+
+How to read it:
+
+- `failing_tx_bytes` grows, `failing_rx_bytes` is 0: the instance sent,
+  nothing came back — loss on the path, or the server does not answer. A few
+  received bytes: partial loss.
+- `failing_tx_bytes` is 0 and `send_errors` is 0: the instance sent nothing.
+- `failing_tx_bytes` is 0 and `send_errors` is not: the node refused the
+  packets; the reason is in the warning `tunnel packets not sent` (`error`).
+  It is written at most once a minute per tunnel, the next one with
+  `repeated`: how many failed sends were not logged.
+- `handshake_age` in `tunnel healthy` of a few seconds: the traffic resumed
+  with a new handshake; older than `failing_for`: the same session went on. A
+  session in use is renewed about every 2 min; an age over 3 min means there
+  is no session.
+
+```json
+{"level":"WARN","msg":"tunnel unhealthy, removed from selection","upstream":"vpn-1","error":"…","last_healthy_probe_age":"16.2s","tx_bytes":48210,"rx_bytes":39120,"failing_for":"11.1s","failing_tx_bytes":7344,"failing_rx_bytes":0,"send_errors":0,"handshake_age":"1m35.4s"}
+```
 
 ## Telegram notifications
 
@@ -4221,7 +4272,17 @@ according to the leader's configuration"). On a follower the desired-value
 answer (`scaling.desired`, `desired_text`, `requested`, `capacity…`) comes
 from the leader, so through the shared Service the desired value does not
 "flicker" 2 ↔ 3, and a leader change at that moment reverts nothing (the
-change has not been made yet). `controller_config_split` within
+change has not been made yet). With `config_wait` the leader holds the
+DaemonSet (create, update, exclusion of a node, deletion) and the rollout's
+eviction as well (`daemonset.plan.blocked_by`, `rollout.blocked_by`). These
+two are held also when the desired numbers are equal but the settings they
+are decided by differ (since 1.10.2): `mode`, `statefulset`, `daemonset`,
+`node_selector`, `manage` and `rollout.*` except `promote_source` and
+`promote_hint`. In daemonset mode the desired number is 0 on both replicas
+whatever `node_selector` says, and a leader with the old one would write it
+back to the DaemonSet, which moves its pods at once. A replica older than
+1.10.2 does not report these settings and counts as different until it is
+gone. Any other difference holds nothing. `controller_config_split` within
 `config_wait` has the text "new configuration is being applied … waiting
 for the other replica"; beyond that, as before (also a `note`).
 
