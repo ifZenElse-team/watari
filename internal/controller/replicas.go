@@ -136,6 +136,11 @@ type ReplicaScaling struct {
 	Desired       *int   `json:"desired"`
 	DesiredSource string `json:"desired_source"`
 	DesiredText   string `json:"desired_text"`
+	// PlanConfigHash: a hash of the settings the DaemonSet and the rollout
+	// are planned from (planConfigHash). The leader compares it with its own
+	// while the replicas have different configurations (config_wait). Added
+	// in 1.10.2, "" from an older replica.
+	PlanConfigHash string `json:"plan_config_hash,omitempty"`
 	// DesiredTextCode, ClampedCode, CapacityTextCode and their parameters —
 	// the catalog codes of the texts (the follower renders them in the
 	// language of its own reader; without a code, the text as received).
@@ -345,23 +350,30 @@ func (r *replicaSync) sync(ctx context.Context) {
 	}
 }
 
-// splitInfo — the replicas have different configurations: since when, which
-// replica differs, and its desired number of instances (nil — not reported).
-func (r *replicaSync) splitInfo(cfg *Config, now time.Time) (time.Time, string, *int) {
+// splitPeer — a responding replica with a different configuration.
+type splitPeer struct {
+	name    string // pod name, or the address
+	scaling ReplicaScaling
+}
+
+// splitInfo — the replicas have different configurations: since when, and
+// the replicas that differ from this one.
+func (r *replicaSync) splitInfo(cfg *Config, now time.Time) (time.Time, []splitPeer) {
 	hash, _ := r.c.appliedConfig()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.splitSince.IsZero() {
-		return time.Time{}, "", nil
+		return time.Time{}, nil
 	}
+	var out []splitPeer
 	for _, a := range r.order {
 		p := r.peers[a]
 		if p == nil || p.state == nil || now.Sub(p.fetchedAt) > cfg.Poll.StaleAfter.D() || p.state.ConfigHash == hash {
 			continue
 		}
-		return r.splitSince, cmpOr(p.state.Replica, p.addr), p.state.Scaling.Desired
+		out = append(out, splitPeer{name: cmpOr(p.state.Replica, p.addr), scaling: p.state.Scaling})
 	}
-	return r.splitSince, "", nil
+	return r.splitSince, out
 }
 
 // errOldReplica — the replica has no /v1/replica endpoint (an older version;
@@ -543,7 +555,7 @@ func (c *Controller) ownReplicaStateIn(l i18n.Lang) ReplicaState {
 			ri = rolloutInfo(cfg, in.scale.plan.RO, in.scale.ro, in.scale.health, in.now).In(l)
 		}
 		st.Scaling = ReplicaScaling{Enabled: true, Plan: &pl, Actions: sc.Actions, Desired: sc.Desired, DesiredSource: sc.DesiredSource,
-			DesiredText: sc.DesiredText, DesiredTextCode: sc.DesiredTextCode, DesiredTextParams: sc.DesiredTextParams,
+			DesiredText: sc.DesiredText, PlanConfigHash: planConfigHash(cfg), DesiredTextCode: sc.DesiredTextCode, DesiredTextParams: sc.DesiredTextParams,
 			Clamped: sc.Clamped, ClampedCode: sc.ClampedCode, ClampedParams: sc.ClampedParams, Requested: sc.Requested, Capacity: sc.Capacity,
 			CapacityNodes: sc.CapacityNodes, CapacityText: sc.CapacityText, CapacityTextCode: sc.CapacityTextCode,
 			CapacityTextParams: sc.CapacityTextParams, Recent: nonNilEvents(in.scale.planned.events), Rollout: &ri}

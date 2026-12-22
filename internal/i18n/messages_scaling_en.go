@@ -152,8 +152,10 @@ func init() {
 		"scaling.leader.leader":    "this replica has the lowest address among those responding",
 
 		// The controller replicas have different configurations (scaling.plan.config_wait).
-		"scaling.config_wait.waiting": "a new configuration is being applied: waiting for the other controller replica ({peer}: desired {peer_desired}, this one {desired}), {elapsed} of {wait}",
-		"scaling.config_wait.expired": "the other controller replica ({peer}) did not get the new configuration within {wait}: the number of instances follows the leader's configuration",
+		"scaling.config_wait.waiting":      "a new configuration is being applied: waiting for the other controller replica ({peer}: desired {peer_desired}, this one {desired}), {elapsed} of {wait}",
+		"scaling.config_wait.waiting_plan": "a new configuration is being applied: waiting for the other controller replica ({peer}) before the DaemonSet is changed or an instance is evicted, {elapsed} of {wait}",
+		"scaling.config_wait.expired_plan": "the other controller replica ({peer}) did not get the new configuration within {wait}: the DaemonSet and the rollout follow the leader's configuration",
+		"scaling.config_wait.expired":      "the other controller replica ({peer}) did not get the new configuration within {wait}: the number of instances follows the leader's configuration",
 
 		// issues[] of the scaling area.
 		"scaling.issue.forbidden":     "scaling: no permission in the Kubernetes API, the number of instances does not change: {error}",

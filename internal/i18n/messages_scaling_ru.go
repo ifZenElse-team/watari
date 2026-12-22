@@ -152,8 +152,10 @@ func init() {
 		"scaling.leader.leader":    "эта копия — с наименьшим адресом среди отвечающих",
 
 		// The controller replicas have different configurations (scaling.plan.config_wait).
-		"scaling.config_wait.waiting": "новая конфигурация применяется: ждём вторую копию контроллера ({peer} — желаемое {peer_desired}, у этой {desired}), {elapsed} из {wait}",
-		"scaling.config_wait.expired": "вторая копия контроллера ({peer}) не получила новую конфигурацию за {wait} — число копий меняется по конфигурации ведущей",
+		"scaling.config_wait.waiting":      "новая конфигурация применяется: ждём вторую копию контроллера ({peer} — желаемое {peer_desired}, у этой {desired}), {elapsed} из {wait}",
+		"scaling.config_wait.waiting_plan": "новая конфигурация применяется: ждём вторую копию контроллера ({peer}), прежде чем менять DaemonSet или выселять копию, {elapsed} из {wait}",
+		"scaling.config_wait.expired_plan": "вторая копия контроллера ({peer}) не получила новую конфигурацию за {wait} — DaemonSet и выпуск версии идут по конфигурации ведущей",
+		"scaling.config_wait.expired":      "вторая копия контроллера ({peer}) не получила новую конфигурацию за {wait} — число копий меняется по конфигурации ведущей",
 
 		// issues[] of the scaling area.
 		"scaling.issue.forbidden":     "управление копиями: нет прав в API Kubernetes — число копий не меняется: {error}",

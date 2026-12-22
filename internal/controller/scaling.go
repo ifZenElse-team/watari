@@ -3,6 +3,8 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -1401,43 +1403,92 @@ func (c *Controller) expectedDSNames() []string {
 	return c.scale.plan.expectedDSNames()
 }
 
-// configWait: the controller replicas have different configurations and
-// their desired numbers of instances differ: a new configuration does not
-// reach the replicas at the same time (a ConfigMap takes up to a minute). The
-// leader does not change the number of instances until the other responding
-// replica gets the same configuration or scaling.config_wait expires:
-// otherwise the desired number would "flicker", and a change of leader at
-// that moment would revert the change.
+// planConfigHash is a hash of the settings that decide what is written to the
+// DaemonSet and which instance the rollout evicts. Two replicas with equal
+// hashes plan the same writes, whatever else differs in their
+// configurations. Settings that only change texts or time limits of the
+// report are left out: an edit of those does not make the leader wait.
+// "" without a scaling block: such a replica writes nothing.
+func planConfigHash(cfg *Config) string {
+	sc := cfg.Scaling
+	if sc == nil {
+		return ""
+	}
+	ro := cfg.rollout()
+	b, err := json.Marshal(struct {
+		Mode, StatefulSet, DaemonSet string
+		NodeSelector                 map[string]string `json:",omitempty"`
+		Manage                       bool
+		Promote, Canary              string
+		Soak, Pause, VerifyTimeout   time.Duration
+		MinAvailable                 int
+	}{sc.Mode, sc.StatefulSet, sc.DaemonSet, sc.NodeSelector, sc.Manage,
+		ro.Promote, ro.Canary, ro.Soak.D(), ro.Pause.D(), ro.VerifyTimeout.D(), ro.MinAvailable})
+	if err != nil {
+		return "" // cannot happen: strings, numbers and a string map
+	}
+	return hashText(sha256.Sum256(b))
+}
+
+// configWait: a new configuration does not reach the controller replicas at
+// the same time (a ConfigMap takes up to a minute). While they have different
+// configurations, the leader holds the writes the two would decide
+// differently until the other responding replica gets the same configuration
+// or scaling.config_wait expires: otherwise a change of leader at that moment
+// would revert the change, and the next one would make it again.
 //
-// The wait guards every write of the step, not only spec.replicas: the
-// DaemonSet (create, template update, exclusion of a node, deletion) and the
-// eviction of the rollout. A mode switch always changes the desired number
-// (daemonset: 0, fixed: count >= 1), and a leader that still has the old
-// mode would otherwise undo the switch on the DaemonSet (#99).
+//   - The desired numbers of instances differ: every write of the step is
+//     held — spec.replicas, the DaemonSet (create, template update, exclusion
+//     of a node, deletion) and the eviction of the rollout. A mode switch
+//     always changes the desired number (daemonset: 0, fixed: count >= 1),
+//     and a leader that still has the old mode would otherwise undo the
+//     switch on the DaemonSet (#99).
+//   - Only the settings of the DaemonSet and of the rollout differ
+//     (planConfigHash; in daemonset mode the desired number is 0 whatever
+//     node_selector says): the DaemonSet and the eviction are held (#126). A
+//     replica of a version without the hash counts as different: it cannot
+//     be told.
+//
+// Any other difference holds nothing.
 func (s *scaler) configWait(cfg *Config, p *scalePlan, now time.Time) {
 	sc := cfg.Scaling
-	since, peer, peerDesired := s.c.replicas.splitInfo(cfg, now)
-	if since.IsZero() || !p.DesiredKnown || peerDesired == nil || *peerDesired == p.Desired {
+	since, peers := s.c.replicas.splitInfo(cfg, now)
+	if since.IsZero() {
 		return
 	}
-	el := now.Sub(since)
-	if el < sc.ConfigWait.D() {
-		p.ConfigWait = i18n.M("scaling.config_wait.waiting", "peer", peer, "peer_desired", *peerDesired, "desired", p.Desired,
-			"elapsed", i18n.Age(el), "wait", i18n.Age(sc.ConfigWait.D()))
-		if p.Action != ScaleNone {
-			p.Blocked, p.BlockedText = BlockConfigWait, p.ConfigWait
-		}
-		if a := &p.DSAction; a.Kind != "" && a.Blocked == "" {
-			a.Blocked, a.BlockedText = BlockConfigWait, p.ConfigWait
-		}
-		if r := &p.RO; r.Evict != "" && r.Blocked == "" {
-			r.Blocked, r.BlockedText = BlockConfigWait, p.ConfigWait
-			r.Evict, r.EvictUID, r.EvictCopy = "", "", ""
-			r.PhaseText = i18n.M("rollout.phase.with_wait", "phase", r.PhaseText, "why", r.BlockedText)
-		}
+	byNumber := slices.IndexFunc(peers, func(x splitPeer) bool {
+		return p.DesiredKnown && x.scaling.Desired != nil && *x.scaling.Desired != p.Desired
+	})
+	own := planConfigHash(cfg)
+	byPlan := slices.IndexFunc(peers, func(x splitPeer) bool { return x.scaling.Enabled && x.scaling.PlanConfigHash != own })
+	el, wait := now.Sub(since), sc.ConfigWait.D()
+	expired := el >= wait
+	switch {
+	case byNumber >= 0 && expired:
+		p.ConfigWait = i18n.M("scaling.config_wait.expired", "peer", peers[byNumber].name, "wait", i18n.Age(wait))
+		return
+	case byNumber >= 0:
+		p.ConfigWait = i18n.M("scaling.config_wait.waiting", "peer", peers[byNumber].name, "peer_desired", *peers[byNumber].scaling.Desired,
+			"desired", p.Desired, "elapsed", i18n.Age(el), "wait", i18n.Age(wait))
+	case byPlan >= 0 && expired:
+		p.ConfigWait = i18n.M("scaling.config_wait.expired_plan", "peer", peers[byPlan].name, "wait", i18n.Age(wait))
+		return
+	case byPlan >= 0:
+		p.ConfigWait = i18n.M("scaling.config_wait.waiting_plan", "peer", peers[byPlan].name, "elapsed", i18n.Age(el), "wait", i18n.Age(wait))
+	default:
 		return
 	}
-	p.ConfigWait = i18n.M("scaling.config_wait.expired", "peer", peer, "wait", i18n.Age(sc.ConfigWait.D()))
+	if byNumber >= 0 && p.Action != ScaleNone {
+		p.Blocked, p.BlockedText = BlockConfigWait, p.ConfigWait
+	}
+	if a := &p.DSAction; a.Kind != "" && a.Blocked == "" {
+		a.Blocked, a.BlockedText = BlockConfigWait, p.ConfigWait
+	}
+	if r := &p.RO; r.Evict != "" && r.Blocked == "" {
+		r.Blocked, r.BlockedText = BlockConfigWait, p.ConfigWait
+		r.Evict, r.EvictUID, r.EvictCopy = "", "", ""
+		r.PhaseText = i18n.M("rollout.phase.with_wait", "phase", r.PhaseText, "why", r.BlockedText)
+	}
 }
 
 // slotsRemoved: the leader removed the slot of a gracefully stopped instance
