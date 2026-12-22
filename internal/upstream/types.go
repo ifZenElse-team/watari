@@ -46,8 +46,9 @@ type Tunnel interface {
 // TunnelStats are the device counters.
 type TunnelStats struct {
 	LastHandshake time.Time
-	RxBytes       uint64
-	TxBytes       uint64
+	RxBytes       uint64 // authenticated packets received
+	TxBytes       uint64 // UDP payload the socket accepted, handshakes and keepalives included
+	SendErrors    uint64 // failed sends (their bytes are not in TxBytes)
 }
 
 // StartOptions are tunnel start parameters on top of the key file.

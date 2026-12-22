@@ -289,11 +289,13 @@ func waitQuiet(t Tunnel) {
 
 // closeStalled closes the connections of an unhealthy tunnel that received no
 // bytes for longer than idle. Live ones (data flowing) are left alone.
-func (u *Upstream) closeStalled(t Tunnel, idle time.Duration) {
+// traffic are the log attributes of the outage (traffic.attrs).
+func (u *Upstream) closeStalled(t Tunnel, idle time.Duration, traffic []any) {
 	cut := time.Now().Add(-idle).UnixNano()
 	n := u.closeConns(t, func(c *trackedConn) bool { return c.lastIn.Load() < cut })
 	if n > 0 {
 		u.stalledClosed.Add(uint64(n)) //nolint:gosec // n > 0
-		u.log.Warn("tunnel unhealthy: closed connections without incoming data", "connections", n, "idle_over", idle.String())
+		u.log.Warn("tunnel unhealthy: closed connections without incoming data",
+			append([]any{"connections", n, "idle_over", idle.String()}, traffic...)...)
 	}
 }

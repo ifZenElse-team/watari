@@ -44,5 +44,5 @@ type awgTunnel struct{ *awg.Tunnel }
 
 func (t awgTunnel) Stats() upstream.TunnelStats {
 	s := t.Tunnel.Stats()
-	return upstream.TunnelStats{LastHandshake: s.LastHandshake, RxBytes: s.RxBytes, TxBytes: s.TxBytes}
+	return upstream.TunnelStats{LastHandshake: s.LastHandshake, RxBytes: s.RxBytes, TxBytes: s.TxBytes, SendErrors: s.SendErrors}
 }

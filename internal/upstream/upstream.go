@@ -98,6 +98,7 @@ type Upstream struct {
 	epErr   error // last resolution error (nil: it succeeded)
 	epErrAt time.Time
 	exit    exitState
+	traffic traffic // readings of the device counters for the health log lines
 
 	kick        chan struct{}
 	kickResolve chan struct{}
@@ -434,6 +435,7 @@ func (u *Upstream) tryStart(ctx context.Context, s Settings) error {
 	u.tunnel = t
 	u.gen++
 	u.health = healthState{}
+	u.traffic = traffic{base: trafficMark{at: time.Now()}} // a new device counts from zero
 	u.since = time.Now()
 	u.problem = i18n.Message{}
 	u.backoff = 0
@@ -545,6 +547,7 @@ func (u *Upstream) probeLoop(ctx context.Context, t Tunnel, gen uint64) {
 		}
 		s := u.pool.Settings()
 		last = time.Now()
+		from := markTraffic(t)
 		lat, err := u.probe(ctx, t, s)
 		if ctx.Err() != nil {
 			return
@@ -552,7 +555,7 @@ func (u *Upstream) probeLoop(ctx context.Context, t Tunnel, gen uint64) {
 		next := s.Interval
 		// A healthy tunnel failed a probe: the next one runs in a second, not
 		// after the full interval, so a failure is confirmed within seconds.
-		if suspect := u.recordProbe(t, gen, lat, err, s); suspect {
+		if suspect := u.recordProbe(t, gen, from, lat, err, s); suspect {
 			next = min(next, minKickGap)
 		}
 		timer.Reset(next)
@@ -614,8 +617,10 @@ func (u *Upstream) maintLoop(ctx context.Context, t Tunnel, gen uint64) {
 }
 
 // recordProbe accounts for a probe outcome. It returns true if the tunnel is
-// still considered healthy but the last probe failed.
-func (u *Upstream) recordProbe(t Tunnel, gen uint64, lat time.Duration, err error, s Settings) bool {
+// still considered healthy but the last probe failed. from is the reading of
+// the tunnel's counters at the start of the probe.
+func (u *Upstream) recordProbe(t Tunnel, gen uint64, from trafficMark, lat time.Duration, err error, s Settings) bool {
+	now := markTraffic(t) // before stalled connections are closed: that sends packets too
 	u.mu.Lock()
 	if gen != u.gen {
 		u.mu.Unlock()
@@ -642,13 +647,14 @@ func (u *Upstream) recordProbe(t Tunnel, gen uint64, lat time.Duration, err erro
 		u.since = time.Now()
 		u.healthy.Store(healthy)
 	}
+	link := u.traffic.observe(from, now, u.health.okStreak, healthy)
 	u.mu.Unlock()
 	suspect := healthy && err != nil
 	if !healthy && err != nil && s.CloseStalled {
 		// Unhealthy (just now or still): connections without incoming data for
 		// longer than timeout are closed, so clients reconnect through a healthy
 		// tunnel instead of hanging until idle_timeout.
-		u.closeStalled(t, s.Timeout)
+		u.closeStalled(t, s.Timeout, link)
 	}
 
 	if !changed {
@@ -669,12 +675,14 @@ func (u *Upstream) recordProbe(t Tunnel, gen uint64, lat time.Duration, err erro
 	}
 	u.pool.emit(ev)
 	switch {
+	case healthy && wasKnown: // a recovery: the traffic of the outage
+		u.log.Info("tunnel healthy", append([]any{"probe_latency_ms", lat.Milliseconds()}, link...)...)
 	case healthy:
 		u.log.Info("tunnel healthy", "probe_latency_ms", lat.Milliseconds())
 	case wasKnown:
-		u.log.Warn("tunnel unhealthy, removed from selection", "error", err)
+		u.log.Warn("tunnel unhealthy, removed from selection", append([]any{"error", err}, link...)...)
 	default:
-		u.log.Warn("tunnel failed its first probe", "error", err)
+		u.log.Warn("tunnel failed its first probe", append([]any{"error", err}, link...)...)
 	}
 	return suspect
 }

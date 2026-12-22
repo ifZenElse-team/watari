@@ -45,8 +45,15 @@ type Options struct {
 // Stats are the tunnel counters read from the device.
 type Stats struct {
 	LastHandshake time.Time // zero: no handshake yet
-	RxBytes       uint64
-	TxBytes       uint64
+	// RxBytes: packets that passed authentication (handshake answers, data,
+	// keepalives); others that arrive are not counted.
+	RxBytes uint64
+	// TxBytes: UDP payload, counted after the socket accepted it — data,
+	// keepalives, handshake initiations with their junk packets.
+	TxBytes uint64
+	// SendErrors: sends the socket refused (not in TxBytes); counted here,
+	// the device only logs them.
+	SendErrors uint64
 	// Endpoint is the server address of the first peer as the device sees it
 	// now (the new one after SetEndpoint). Zero: not set. The pool does not
 	// need it (it knows what it applied); it is kept to check that an address
@@ -61,6 +68,7 @@ type Tunnel struct {
 	dev  *device.Device
 	tnet *netstack.Net
 	peer string // the "public_key=…" UAPI line of the first peer, for SetEndpoint
+	send *sendErrors
 }
 
 // Start brings the tunnel up. The handshake happens on the first packet (or on
@@ -98,6 +106,7 @@ func Start(ctx context.Context, cfg *Config, opt Options) (*Tunnel, error) {
 	if err != nil {
 		return nil, i18n.Wrap(err, "awg.err.netstack")
 	}
+	send := &sendErrors{log: log}
 	dlog := &device.Logger{
 		Verbosef: func(format string, args ...any) {
 			if log.Enabled(ctx, slog.LevelDebug-4) {
@@ -106,6 +115,9 @@ func Start(ctx context.Context, cfg *Config, opt Options) (*Tunnel, error) {
 		},
 		Errorf: func(format string, args ...any) {
 			log.Debug("awg: " + fmt.Sprintf(format, args...))
+			if err := sendError(format, args); err != nil {
+				send.note(err, time.Now())
+			}
 		},
 	}
 	dev := device.NewDevice(tdev, conn.NewDefaultBind(), dlog)
@@ -118,7 +130,7 @@ func Start(ctx context.Context, cfg *Config, opt Options) (*Tunnel, error) {
 		dev.Close()
 		return nil, i18n.Wrap(err, "awg.err.device_up")
 	}
-	return &Tunnel{dev: dev, tnet: tnet, peer: cfg.peerSelector(0)}, nil
+	return &Tunnel{dev: dev, tnet: tnet, peer: cfg.peerSelector(0), send: send}, nil
 }
 
 // checkEndpoint is a placeholder address for checking a key without bringing
@@ -217,7 +229,9 @@ func (t *Tunnel) Stats() Stats {
 	if err != nil {
 		return Stats{}
 	}
-	return parseStats(s)
+	st := parseStats(s)
+	st.SendErrors = t.send.n.Load()
+	return st
 }
 
 func parseStats(s string) Stats {
